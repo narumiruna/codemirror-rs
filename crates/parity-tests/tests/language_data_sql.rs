@@ -3,7 +3,7 @@ use codemirror_rs::language_data::CatalogLanguageExt as _;
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
 
@@ -35,6 +35,9 @@ fn byte(value: &Value) -> usize {
 }
 
 fn load(entry: &LanguageDescription) -> Arc<NativeLanguageSupport> {
+    // Keep this first-poll assertion independent of other fixture tests.
+    static LOAD: Mutex<()> = Mutex::new(());
+    let _guard = LOAD.lock().unwrap();
     let mut future = entry.catalog_support_load().unwrap().load();
     let Poll::Ready(Ok(support)) =
         Pin::new(&mut future).poll(&mut Context::from_waker(Waker::noop()))

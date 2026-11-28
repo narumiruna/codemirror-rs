@@ -3,7 +3,7 @@ use codemirror_rs::language_data::CatalogLanguageExt as _;
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
 
@@ -25,6 +25,9 @@ use codemirror_rs::{
 use serde_json::{Value, json};
 
 fn load(name: &str) -> Arc<NativeLanguageSupport> {
+    // Another test can join the shared load before its ready future is set.
+    static LOAD: Mutex<()> = Mutex::new(());
+    let _guard = LOAD.lock().unwrap();
     let entry = LanguageDescription::match_name(LANGUAGES, name, false).unwrap();
     let mut future = entry.catalog_support_load().unwrap().load();
     let Poll::Ready(Ok(support)) =
