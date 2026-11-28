@@ -242,7 +242,7 @@ fn is_stream_space(ch: char) -> bool {
 fn count_columns(chars: impl Iterator<Item = char>, tab_size: NonZeroUsize, start: usize) -> usize {
     chars.fold(start, |column, ch| {
         let width = if ch == '\t' {
-            tab_size.get() - column % tab_size.get()
+            tab_size.get() - column % tab_size
         } else {
             1
         };

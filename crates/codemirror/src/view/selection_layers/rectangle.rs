@@ -242,7 +242,7 @@ fn columns(line: &str, tab_size: NonZeroUsize) -> impl Iterator<Item = (usize, u
         0usize,
         move |col, (start, grapheme)| {
             let width = if grapheme == "\t" {
-                tab_size.get() - *col % tab_size.get()
+                tab_size.get() - *col % tab_size
             } else {
                 1
             };
