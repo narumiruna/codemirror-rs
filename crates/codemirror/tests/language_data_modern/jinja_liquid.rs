@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangePermission, ChangeSet, Compartment,
     EditorSelection, EditorState, Extension, MapMode, READ_ONLY, StateEffectType, Text,
     Transaction, TransactionExtension,

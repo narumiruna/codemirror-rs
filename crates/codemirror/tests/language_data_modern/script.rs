@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Text,
     Transaction,
     autocomplete::{brackets::close_brackets_enabled, session::SourceResult},
@@ -102,8 +102,7 @@ fn script_factories_replay_source_order_and_reconfiguration() {
             tr = tr.with_effects([slot.reconfigure(Extension::group(names.iter().map(|name| {
                 let name = name.as_str().unwrap();
                 if let Some(name) = name.strip_prefix("high ") {
-                    return super::bundle(name)
-                        .with_precedence(gpui_editor_codemirror::Precedence::High);
+                    return super::bundle(name).with_precedence(codemirror_rs::Precedence::High);
                 }
                 super::extension(name)
             })))]);
@@ -239,8 +238,8 @@ fn assert_retained(document: Option<Arc<SupportedDocument>>, original: &str) {
 fn jsx_catalog_keeps_the_direct_scoped_helper_separate() {
     for row in rows().filter(|row| row["kind"] == "input" && row["mode"] == "plain") {
         let name = row["name"].as_str().unwrap();
-        let entry = gpui_editor_codemirror::language_data::LanguageDescription::match_name(
-            gpui_editor_codemirror::language_data::LANGUAGES,
+        let entry = codemirror_rs::language_data::LanguageDescription::match_name(
+            codemirror_rs::language_data::LANGUAGES,
             name,
             false,
         )

@@ -2,7 +2,7 @@
 
 use std::ptr;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorState, Transaction,
     language::{
         HighlightTag,
@@ -164,7 +164,7 @@ fn effective_tags_and_spans_stay_borrowed_from_their_snapshot_after_an_edit() {
     let language = wast_language().with_node_props(&[source]);
     let mut state = EditorState::with_extensions("(module)", language.extension()).unwrap();
     let before = attached_language_snapshot(&state).unwrap();
-    let styled = |snapshot: &gpui_editor_codemirror::language_data::SupportedDocument| {
+    let styled = |snapshot: &codemirror_rs::language_data::SupportedDocument| {
         let NativeSyntax::Wast(wast) = snapshot.syntax() else {
             panic!("expected WAST")
         };

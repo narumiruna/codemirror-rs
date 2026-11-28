@@ -6,7 +6,7 @@
 //! uses four-column tabs, an indent unit of two, and clamps negative values
 //! to zero. Final-state probes use indent units of two and three.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

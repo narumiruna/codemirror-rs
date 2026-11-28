@@ -3,7 +3,7 @@
 //! editor views and measured computed styles for upstream CSS rules,
 //! `highlightingFor` classes, and the syntax spans in a rendered JSON document.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorState, Text,
     language::{
         Color, DEFAULT_HIGHLIGHT_STYLE, HighlightLayer, HighlightProperties, HighlightRule,

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Extension,
     LINE_SEPARATOR, Precedence, TAB_SIZE, Text, Transaction, change_filter,
     commands::CommentTokens,

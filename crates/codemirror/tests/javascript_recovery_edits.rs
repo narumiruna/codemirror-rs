@@ -1,7 +1,7 @@
 //! Editor sequences from the SHA-512-verified JavaScript language and grammar.
 //! Regenerate with `fixtures/javascript_recovery_edits.mjs`.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     autocomplete::session::SourceResult,
     language::{

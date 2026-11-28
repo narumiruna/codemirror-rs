@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorState, Extension, Text, Transaction,
     language::{
         Color,

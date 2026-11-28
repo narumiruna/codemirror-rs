@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::language::{
+use codemirror_rs::language::{
     HighlightTag, TagModifier,
     lezer::{StyleTags, SyntaxNode, style_tags},
 };

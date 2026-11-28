@@ -1,6 +1,4 @@
-use gpui_editor_codemirror::{
-    Assoc, Change, ChangeDesc, ChangeSet, EditError, MapMode, RangeTouch, Text,
-};
+use codemirror_rs::{Assoc, Change, ChangeDesc, ChangeSet, EditError, MapMode, RangeTouch, Text};
 
 fn edit(source: &str, changes: &ChangeSet) -> String {
     let mut text = Text::new(source);

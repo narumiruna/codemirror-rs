@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::markdown::{MarkdownDialect, MarkdownDocument},
 };
@@ -29,7 +29,7 @@ fn pinned_markdown_trees() {
 
 #[test]
 fn keeps_delimiter_depth_bounded_on_large_runs() {
-    use gpui_editor_codemirror::language::markdown::MarkdownNodeKind;
+    use codemirror_rs::language::markdown::MarkdownNodeKind;
 
     let run = "*".repeat(16_000);
     let source = format!("text {run}café{run} end");

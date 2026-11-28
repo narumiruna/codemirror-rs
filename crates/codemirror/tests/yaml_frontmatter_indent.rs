@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorState, Extension, Transaction,
     language::{
         INDENT_UNIT, IndentDecision, IndentOptions, IndentStyle, get_indentation, indent_service,

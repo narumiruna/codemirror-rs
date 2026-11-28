@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, Text,
     language::{BidiIsolateOptions, bidi_isolates},
     language_data::{cpp_language, rust_language},

@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangePermission, ChangeSet, ConfigurationError, EditError, EditorSelection,
     EditorState, Extension, MapMode, Precedence, StateEffectType, StateField, Transaction,
     TransactionExtension, change_filter, transaction_extender, transaction_filter,

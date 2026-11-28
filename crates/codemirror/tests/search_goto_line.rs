@@ -4,7 +4,7 @@
 //! position. On failure it only closes the dialog. Expected offsets below are
 //! native UTF-8 bytes; a split surrogate pair snaps to the scalar start.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, READ_ONLY, SelectionRange, Text, Transaction, search,
     view::{SCROLL_INTO_VIEW, ScrollStrategy, ScrollTarget},
 };

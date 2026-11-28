@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{EditError, Text};
+use codemirror_rs::{EditError, Text};
 use serde_json::{Value, json};
 
 fn rows(kind: &str) -> impl Iterator<Item = Value> + '_ {

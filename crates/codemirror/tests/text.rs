@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::{Change, ChangeSet, EditError, Text};
+use codemirror_rs::{Change, ChangeSet, EditError, Text};
 
 #[test]
 fn cloned_text_shares_bytes_until_an_edit() {

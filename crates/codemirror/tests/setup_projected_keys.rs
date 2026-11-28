@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Text, Transaction,
     commands::visual::{VerticalDistance, VisualCursor, VisualDirection, VisualGeometry},
     language_data::NativeLanguage,

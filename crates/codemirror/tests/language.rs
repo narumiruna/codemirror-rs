@@ -7,7 +7,7 @@
 
 use std::{borrow::Cow, cell::RefCell, num::NonZeroUsize, ops::Range, rc::Rc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, EditError, EditorState, Text, Transaction,
     language::{
         HighlightTag, IndentOptions, LanguageData, StreamDocument, StreamLanguage, StreamSettings,

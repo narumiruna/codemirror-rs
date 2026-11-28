@@ -6,7 +6,7 @@
 //! Expected tokens have raw styles and UTF-8 byte ranges. Split surrogate
 //! pairs with matching styles form one token. Indents are from before each line.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

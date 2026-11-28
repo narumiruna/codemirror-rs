@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, LINE_SEPARATOR, READ_ONLY, SelectionRange,
     Transaction,
     language::markdown::{MarkdownDialect, MarkdownDocument, paste_url_as_link},

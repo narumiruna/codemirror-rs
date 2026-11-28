@@ -6,7 +6,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{CharCategory, EditorState, Extension, word_characters};
+use codemirror_rs::{CharCategory, EditorState, Extension, word_characters};
 use serde_json::Value;
 
 fn fixture() -> impl Iterator<Item = Value> {

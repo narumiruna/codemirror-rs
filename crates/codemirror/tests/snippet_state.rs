@@ -1,6 +1,6 @@
 use std::{ops::Range, slice::from_ref};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, History, SelectionRange, Transaction,
     TransactionCoordinates,
     autocomplete::{

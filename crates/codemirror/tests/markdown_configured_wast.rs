@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorState, Extension,
     Text, Transaction,
     language::{
@@ -46,7 +46,7 @@ fn install(named: WastLanguage, fallback: WastLanguage) -> Extension {
 
 #[test]
 fn detached_editor_body_retains_strict_parser_policy_and_row_identity() {
-    use gpui_editor_codemirror::language::StreamSettings;
+    use codemirror_rs::language::StreamSettings;
     let property = NodeProp::new();
     let strict = wast_language()
         .with_node_props(&[property.add(|row| row.is_top().then_some(true))])
@@ -75,7 +75,7 @@ fn detached_editor_body_retains_strict_parser_policy_and_row_identity() {
 
 #[test]
 fn reindent_input_reparses_with_the_configured_wast_strategy() {
-    use gpui_editor_codemirror::{
+    use codemirror_rs::{
         EditorSelection,
         commands::Indentation,
         language::{

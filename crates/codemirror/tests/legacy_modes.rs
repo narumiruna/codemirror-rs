@@ -7,7 +7,7 @@
 //! bytes. A token split inside a surrogate pair was joined to the other half
 //! with the same style. The tests require only Rust and do not run the oracle.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     language::{HighlightTag, StreamSettings},
     legacy_modes::{CommentTokens, LegacyMode},

@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::lsp::{
+use codemirror_rs::lsp::{
     SyncKind,
     rpc::{
         FrameError, LspEvent, LspSession, LspState, PendingRequests, RequestId, ResponseError,

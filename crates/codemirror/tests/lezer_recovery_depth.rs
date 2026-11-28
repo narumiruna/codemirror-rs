@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::wast::{WastDocument, WastNodeKind},
 };

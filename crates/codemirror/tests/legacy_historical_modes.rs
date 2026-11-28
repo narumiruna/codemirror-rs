@@ -6,7 +6,7 @@
 //! indents to zero. At a Yacas stall it verifies that the mode returns `error`
 //! without consuming input, then advances one scalar. Only Rust runs these tests.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::{HighlightTag, StreamSettings, TagModifier},

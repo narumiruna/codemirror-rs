@@ -3,7 +3,7 @@
 
 use std::{ops::Range, ptr};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     autocomplete::{
         Completion, CompletionMatcher, CompletionResult, CompletionSection, MatchMode, SectionRank,

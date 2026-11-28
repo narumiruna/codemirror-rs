@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Extension, LINE_SEPARATOR, SelectionRange, Text,
     search::{
         SelectionMatchConfig, highlight_selection_matches, select_next_occurrence,

@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use gpui_editor_codemirror::language::lezer::{
+use codemirror_rs::language::lezer::{
     Action, ActionKind, ContextTracker, DecodeError, ExternalOptions, ExternalToken,
     ExternalTokenizer, GrammarError, GrammarSpec, ParseError, Parser, ReuseStats,
     SERIALIZED_VERSION, SerializedTables, Specialization, Specializer, StackView, SyntaxTree,

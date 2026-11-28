@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     AnnotationType, Assoc, Change, ChangePermission, ChangeSet, EditError, EditorSelection,
     EditorState, Extension, History, MapMode, StateEffectType, StateField, Transaction,
     TransactionCoordinates, TransactionExtension, change_filter, transaction_extender,

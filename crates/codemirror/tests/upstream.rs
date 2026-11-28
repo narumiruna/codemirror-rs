@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, EditorSelection, EditorState, History, SelectionRange, Transaction,
 };
 
@@ -206,7 +206,7 @@ fn undoes_and_redoes_two_separate_edits() {
 
 mod rust_contract {
     use super::*;
-    use gpui_editor_codemirror::{EditError, Text};
+    use codemirror_rs::{EditError, Text};
 
     #[test]
     fn maps_selections_strictly_inside_a_replacement() {

@@ -4,7 +4,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Extension,
     Transaction, change_filter,
     merge::{
@@ -25,10 +25,7 @@ fn view(a: &str, b: &str, config: MergeViewConfig) -> MergeView {
     MergeView::new(EditorState::new(a), EditorState::new(b), config).unwrap()
 }
 
-fn assert_chunks(
-    view: &MergeView,
-    expected: &[[usize; 4]],
-) -> Arc<[gpui_editor_codemirror::merge::Chunk]> {
+fn assert_chunks(view: &MergeView, expected: &[[usize; 4]]) -> Arc<[codemirror_rs::merge::Chunk]> {
     let (a, a_side) = get_chunks(view.state(Side::A)).unwrap().unwrap();
     let (b, b_side) = get_chunks(view.state(Side::B)).unwrap().unwrap();
     assert_eq!((a_side, b_side), (Side::A, Side::B));

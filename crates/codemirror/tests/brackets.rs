@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::brackets::{
         BracketConfig, BracketDirection::*, BracketMatch, bracket_near, bracket_near_in,

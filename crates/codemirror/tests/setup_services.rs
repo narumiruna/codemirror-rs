@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Assoc, Compartment, ConfigurationError, EditorSelection,
     EditorState, Extension, SelectionRange, StateField, Text, Transaction,
     language::lezer::{LANGUAGE_DATA, LanguageFacet},
@@ -240,7 +240,7 @@ fn fold_keys_use_projected_bounds_and_announce_logical_lines() {
     let selection = EditorSelection::single(anchor, anchor);
     let messages = Arc::new(Mutex::new(Vec::new()));
     let state = EditorState::create_from_text(
-        gpui_editor_codemirror::Text::new(source),
+        codemirror_rs::Text::new(source),
         Some(selection.clone()),
         update_listener({
             let messages = Arc::clone(&messages);

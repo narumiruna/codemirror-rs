@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, History,
     HistoryIsolation, READ_ONLY, Transaction, transaction_filter,
     view::{EditorView, SCROLL_INTO_VIEW, ScrollTarget},

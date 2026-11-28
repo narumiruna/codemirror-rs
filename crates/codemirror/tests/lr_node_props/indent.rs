@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, sync::Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     TAB_SIZE,
     language::{
         INDENT_UNIT, IndentDecision, IndentOptions, IndentStyle, get_indentation, indent_service,
@@ -125,7 +125,7 @@ fn lr_indent_properties_match_pinned_queries_and_continuations() {
         let selected = update(
             &original,
             Transaction::default()
-                .with_selection(gpui_editor_codemirror::EditorSelection::single(head, head)),
+                .with_selection(codemirror_rs::EditorSelection::single(head, head)),
         );
         if scope != "yaml" {
             assert!(Arc::ptr_eq(&snapshot(&original), &snapshot(&selected)));

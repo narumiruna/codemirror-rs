@@ -3,7 +3,7 @@
 //! dependency closure against the SHA-512 pins in docs/codemirror-upstream.json.
 //! The capture asserts competing classes are on one unnested span.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     language::{
         Color,
         HighlightLayer::{Active, Fallback, Resolved},

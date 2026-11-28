@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, EditorState, Extension, Text,
     language::{BidiIsolateOptions, bidi_isolates, configured_bidi_isolates, java::JavaDocument},
     language_data::NativeLanguage,

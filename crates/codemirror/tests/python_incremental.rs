@@ -4,7 +4,7 @@
 //! mapped UTF-16 positions back to original UTF-8 bytes. A `u16:` endpoint
 //! has no matching UTF-8 boundary. No JavaScript runs here.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     autocomplete::session::SourceResult,
     language::{

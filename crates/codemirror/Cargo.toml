@@ -6,9 +6,6 @@ description = "A partial Rust port of CodeMirror 6"
 repository.workspace = true
 license.workspace = true
 
-[lib]
-name = "gpui_editor_codemirror"
-
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }

@@ -1,6 +1,6 @@
 //! Trees from the SHA-512-verified Lezer LR 1.4.13 and Common 1.5.7 packages.
 
-use gpui_editor_codemirror::language::lezer::{
+use codemirror_rs::language::lezer::{
     ExternalOptions, ExternalToken, ExternalTokenizer, GrammarSpec, ParseError, Parser,
     SerializedTables, SyntaxTree, Tokenizer,
 };

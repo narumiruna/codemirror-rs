@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Compartment, EditorState, Extension, Precedence, Text, Transaction,
     autocomplete::session::SourceResult,
     language::{

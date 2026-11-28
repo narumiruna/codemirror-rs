@@ -5,7 +5,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Precedence,
     Transaction,
     autocomplete::{brackets::close_brackets_enabled, session::SourceResult},

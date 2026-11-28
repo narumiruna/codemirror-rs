@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     language::{
         IndentOptions, StreamSettings, TagModifier,
@@ -229,7 +229,7 @@ fn edited_styles_match_fresh_parses_and_pinned_oracles() {
 
 #[test]
 fn css_glr_fallback_does_not_keep_checkpoints() {
-    use gpui_editor_codemirror::language::css::CssNodeKind;
+    use codemirror_rs::language::css::CssNodeKind;
 
     let source = "/* 😀 */\r\n.a { --color: red; --padding: 12px; --margin: 23px; --display: block; }\r\n.b { --width: 3px; }";
     let doc = CssDocument::parse(Text::new(source));

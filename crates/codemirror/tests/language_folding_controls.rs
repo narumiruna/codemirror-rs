@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorState, Extension, PHRASES, Transaction,
     language::fold::{
         FOLD_GUTTER_CLASS, FoldCommand, FoldGutterClick, FoldGutterConfig, FoldGutterMarker,

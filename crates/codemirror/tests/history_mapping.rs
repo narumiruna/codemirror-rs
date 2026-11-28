@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, Extension,
     History, HistoryIsolation, MapMode, SelectionRange, StateEffectType, StateField, Transaction,
     inverted_effects, transaction_filter,

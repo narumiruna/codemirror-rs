@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{Text, language::lezer_grammar::LezerDocument};
+use codemirror_rs::{Text, language::lezer_grammar::LezerDocument};
 
 // The matching Node EditorState checks are in the app's lezer_oracle.mjs.
 #[test]

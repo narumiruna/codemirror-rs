@@ -1,6 +1,6 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Extension,
     RangeSet, Transaction, change_filter, inverted_effects, transaction_filter,
     view::{
@@ -138,7 +138,7 @@ fn plugin_maps_decorations_through_description_on_edit_undo_and_redo() {
     let mark = Decoration::mark(MarkDecoration::new("mapped"));
     let ranges = vec![mark.try_range(4..6).unwrap()];
     let set = DecorationSet::new(view.state().text(), ranges, false).unwrap();
-    let too_short = gpui_editor_codemirror::ChangeDesc::new(5, vec![]).unwrap();
+    let too_short = codemirror_rs::ChangeDesc::new(5, vec![]).unwrap();
     assert!(matches!(
         set.map_desc(&too_short),
         Err(EditError::InvalidRange)

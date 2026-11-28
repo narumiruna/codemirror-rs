@@ -2,7 +2,7 @@
 //! 1.4.13. The oracle normalized CR and CRLF and mapped UTF-16 node positions
 //! back to UTF-8 byte positions in the original text. No JavaScript runs here.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     language::{
         IndentOptions, StreamSettings,

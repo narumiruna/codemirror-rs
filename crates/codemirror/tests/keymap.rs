@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::view::keymap::{
+use codemirror_rs::view::keymap::{
     KeyBinding, KeyEvent, KeyModifiers, KeyPlatform, KeyResult, KeySequence, Keymap, KeymapError,
 };
 

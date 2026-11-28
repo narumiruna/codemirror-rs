@@ -3,7 +3,7 @@
 //! published basics and spec inputs, plus cases for recovery and comment ownership.
 //! The oracle mapped UTF-16 positions to UTF-8 bytes. No JavaScript runs here.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::yaml::{YamlDocument, YamlNode},
 };

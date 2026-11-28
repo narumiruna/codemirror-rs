@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditError, EditorState, Extension, Precedence, StateEffect,
     Transaction,
     view::{

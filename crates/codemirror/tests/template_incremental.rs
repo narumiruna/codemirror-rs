@@ -4,7 +4,7 @@
 //! In external scratch, fresh and TreeFragment parses agreed. The fixture
 //! maps logical UTF-16 offsets back to original UTF-8 bytes.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     language::{
         IndentOptions, StreamSettings,

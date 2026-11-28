@@ -6,7 +6,7 @@
 //! Token rows contain raw styles and UTF-8 byte ranges for each logical line.
 //! Two halves of a surrogate pair with the same style form one scalar token.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, ops::Range};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::{
         IndentOptions, StreamSettings,

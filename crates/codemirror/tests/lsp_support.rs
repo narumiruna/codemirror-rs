@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, time::Duration};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorState, Text,
     lint::{LintState, Severity, diagnostic_count, set_diagnostics_for},
     lsp::{

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     language::{HighlightTag, TagModifier},
     theme_one_dark::{
         COLOR, Color, EditorSurfaceColors, HighlightLayer, HighlightStyle, ONE_DARK,
@@ -344,9 +344,7 @@ fn stock_presets_match_active_highlighter_layering() {
             | "scopeMissFallback" => None,
             "themeOnlyFallback" | "themeOnlyScopedFallback" => Some(ONE_DARK_THEME),
             "viewHostFirst" | "viewHostSecond" => {
-                use gpui_editor_codemirror::{
-                    EditorState, Extension, theme_one_dark::one_dark_theme,
-                };
+                use codemirror_rs::{EditorState, Extension, theme_one_dark::one_dark_theme};
                 let host = override_editor_surface(HOST_SURFACE);
                 let theme = one_dark_theme();
                 let layers = if name == "viewHostFirst" {
@@ -450,7 +448,7 @@ fn stock_presets_match_active_highlighter_layering() {
 
 #[test]
 fn host_surface_layers_match_pinned_chromium_reconfiguration() {
-    use gpui_editor_codemirror::{
+    use codemirror_rs::{
         Compartment, EditorSelection, EditorState, Extension, Precedence, Transaction,
         theme_one_dark::{one_dark_theme, view_style},
         view::EditorView,
@@ -538,7 +536,7 @@ fn reconfigure_fixture() -> Value {
 fn installed_view_and_highlight_channels_follow_chromium_reconfiguration() {
     use std::sync::LazyLock;
 
-    use gpui_editor_codemirror::{
+    use codemirror_rs::{
         Compartment, EditorSelection, EditorState, Extension, Precedence, Transaction,
         language::{
             DEFAULT_HIGHLIGHT_STYLE,

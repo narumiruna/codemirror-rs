@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::combine_config;
+use codemirror_rs::combine_config;
 use serde_json::{Value, json};
 
 fn entries(value: &Value) -> Vec<(&str, Option<Value>)> {

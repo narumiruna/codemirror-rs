@@ -7,7 +7,7 @@
 //! Adjacent slices of one surrogate pair form one scalar token. Each fixture
 //! document starts with a fresh upstream parser and state.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

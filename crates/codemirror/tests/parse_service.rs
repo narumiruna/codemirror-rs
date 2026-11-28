@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, convert::Infallible, ops::Range};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     language::{
         ParseJob, ParseRequest, ParseService, ParseSkip, ParseStep, html::HtmlEmbeddedLanguage,

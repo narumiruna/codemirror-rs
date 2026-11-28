@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Compartment, EditorState, Extension, Precedence, Transaction,
     commands::CommentTokens,
     language::{IndentOptions, fold::foldable_in_state, get_indentation},

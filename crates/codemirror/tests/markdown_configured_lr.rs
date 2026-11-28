@@ -9,7 +9,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorSelection,
     EditorState, Extension, HistoryIsolation, StateField, Text, Transaction, TransactionExtension,
     commands::CommentTokens,
@@ -698,7 +698,7 @@ fn deferred_refresh_publishes_ready_handles_without_remounting_other_fences() {
     );
     let mut state = with_deferred(source, config);
     let previous = markdown_snapshot(&state).unwrap();
-    let root = |document: &gpui_editor_codemirror::language_data::SupportedDocument| {
+    let root = |document: &codemirror_rs::language_data::SupportedDocument| {
         let NativeSyntax::Markdown(doc) = document.syntax() else {
             unreachable!()
         };

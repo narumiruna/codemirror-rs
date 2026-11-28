@@ -13,11 +13,11 @@ use std::{
     },
 };
 
-use gpui_editor_codemirror::language_data::{
+use codemirror_rs::language_data::{
     LANGUAGES, LanguageDescription, LoadInvocation, LoadSource, NativeLanguage, NativeLoaders,
     NativeSyntax, UnavailableLanguage,
 };
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::{javascript::JavascriptOptions, sass::SassDialect, sql::SqlDialect},
     legacy_modes::LegacyMode,

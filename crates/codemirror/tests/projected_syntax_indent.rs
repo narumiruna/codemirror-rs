@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, EditorSelection, EditorState, History, Text, Transaction,
     commands::{
         Indentation, indent_selection_with_projection, insert_blank_line_with_projection,

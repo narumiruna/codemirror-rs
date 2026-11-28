@@ -7,7 +7,7 @@
 //! line. Matching slices of one surrogate pair form one scalar token. Indents
 //! were read before tokenizing each line in an independent scan.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

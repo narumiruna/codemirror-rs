@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::{
         TagModifier,
@@ -585,7 +585,7 @@ fn markup_edits_keep_utf8_and_crlf() {
 
 #[test]
 fn mounts_available_languages_and_projects_spans_across_host_markup() {
-    use gpui_editor_codemirror::language_data::{NativeLanguage, NativeSyntax};
+    use codemirror_rs::language_data::{NativeLanguage, NativeSyntax};
     let source = concat!(
         "> ```sql extra\r\n",
         "> SELECT '字\r\n",
@@ -627,7 +627,7 @@ fn mounts_available_languages_and_projects_spans_across_host_markup() {
 
 #[test]
 fn base_dialect_and_html_overlays() {
-    use gpui_editor_codemirror::language::markdown::{BLOCK_COMMENT, language_data};
+    use codemirror_rs::language::markdown::{BLOCK_COMMENT, language_data};
 
     assert_eq!(language_data().get("commentTokens"), Some(&BLOCK_COMMENT));
     let doc = MarkdownDocument::parse(Text::new(

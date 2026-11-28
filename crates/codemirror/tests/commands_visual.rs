@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, EditError, EditorSelection, EditorState, Extension, PHRASES, READ_ONLY, SelectionRange,
     Transaction,
     commands::visual::{

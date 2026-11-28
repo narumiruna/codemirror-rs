@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Precedence,
     StateEffect, Transaction,
     view::{

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, EditorState, Precedence, RangeValue, Text,
     language::sql::{SqlBidiIsolate, SqlBidiIsolateOptions, SqlDialect, SqlDocument},
     view::{

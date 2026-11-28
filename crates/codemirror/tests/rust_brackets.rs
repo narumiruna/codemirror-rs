@@ -1,6 +1,6 @@
 use std::{ops::Range, ptr, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Text, Transaction,
     language::{
         brackets::{

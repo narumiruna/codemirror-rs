@@ -6,7 +6,7 @@
 
 use std::{cell::RefCell, ops::Range as ByteRange, rc::Rc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditError, EditorSelection, EditorState, Extension, Precedence,
     RangeValue, Text, Transaction,
     view::{

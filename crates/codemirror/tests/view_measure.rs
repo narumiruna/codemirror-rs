@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use gpui_editor_codemirror::view::{
+use codemirror_rs::view::{
     ViewException,
     measure::{
         MAX_MEASURE_ROUNDS, MAX_PENDING_MEASURES, MeasureDrain, MeasureKey, MeasureQueue,

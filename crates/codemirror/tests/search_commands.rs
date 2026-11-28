@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Extension, PHRASES, PhraseMap, READ_ONLY, Transaction,
     search::{self, SearchOptions, SearchQuery},
     view::{ANNOUNCE, SCROLL_INTO_VIEW, ScrollTarget},

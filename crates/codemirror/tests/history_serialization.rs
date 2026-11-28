@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, Extension, History, HistoryIsolation,
     StateEffectType, Transaction, inverted_effects,
 };

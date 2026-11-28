@@ -4,7 +4,7 @@
 // Tree and highlight offsets were converted from UTF-16 to UTF-8 bytes.
 use std::{fmt::Write, ops::Range};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, SelectionRange, Text,
     language::{
         IndentOptions, StreamSettings, TagModifier,

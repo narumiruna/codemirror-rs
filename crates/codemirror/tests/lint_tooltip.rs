@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorState, Extension,
     Transaction,
     lint::{

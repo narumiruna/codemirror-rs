@@ -5,7 +5,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Precedence,
     Transaction,
     autocomplete::{brackets::close_brackets_enabled, session::SourceResult},
@@ -208,7 +208,7 @@ fn stock_sql_catalog_bundles_match_the_pinned_editor() {
                     )
                 }
                 Some(NativeSyntax::Json(doc)) => (
-                    gpui_editor_codemirror::language_data::JsonLanguage::active_name(&state),
+                    codemirror_rs::language_data::JsonLanguage::active_name(&state),
                     doc.root().kind().name(),
                     Value::Null,
                 ),

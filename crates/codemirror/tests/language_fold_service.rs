@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorState, Extension, Precedence,
     language::{
         fold::{fold_code, fold_service, foldable, folded_ranges},
@@ -92,7 +92,7 @@ fn basic_gutter_shows_and_toggles_a_service_fold_without_syntax() {
     )
     .unwrap();
     let mut editor = basic_setup::<()>(state, KeyPlatform::Mac).unwrap();
-    let marker = |editor: &gpui_editor_codemirror::setup::SetupEditor<()>| {
+    let marker = |editor: &codemirror_rs::setup::SetupEditor<()>| {
         let slots = editor.gutters(1..=3, None).unwrap();
         let gutter = slots
             .iter()

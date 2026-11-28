@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangePermission, ChangeSet, Compartment, EditorSelection, EditorState,
     Extension, Text, Transaction,
     autocomplete::{brackets::close_brackets_enabled, session::SourceResult},
@@ -163,7 +163,7 @@ fn configured_xml_composes_sources_and_preserves_the_stock_parser() {
 fn catalog_xml_tracks_syntax_and_preserves_provider_order() {
     let slot = Compartment::new();
     let outside_source: XmlCompletionSource = Arc::new(|_, _, _| None);
-    let outside = gpui_editor_codemirror::language::language_data_provider({
+    let outside = codemirror_rs::language::language_data_provider({
         let source = outside_source.clone();
         move |_, _, _| {
             vec![Arc::new(

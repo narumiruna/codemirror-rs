@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorState, Extension, Precedence, Transaction,
     view::{
         EditorView, ViewException, ViewPlugin, ViewPluginType, ViewUpdate, Viewport,

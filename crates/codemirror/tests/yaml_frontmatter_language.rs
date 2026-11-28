@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     language::yaml::frontmatter_language::{YamlFrontmatterDocument, YamlFrontmatterLanguage},
     language_data::{NativeLanguage, NativeSyntax, SyntaxUpdateError},

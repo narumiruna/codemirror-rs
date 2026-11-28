@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     CharCategory, EditorSelection, EditorState, Extension, Text, Transaction,
     commands::{cursor_group_forward, delete_group_forward},
     search::{
@@ -179,9 +179,8 @@ fn query_equality_uses_callback_identity_and_ignores_the_literal_flag() {
     );
     assert_eq!(first, literal);
     assert_ne!(first, literal.with_replacement("text"));
-    let is_later = |found: &gpui_editor_codemirror::search::SearchMatch<'_>, _: &EditorState| {
-        found.range.start != 0
-    };
+    let is_later =
+        |found: &codemirror_rs::search::SearchMatch<'_>, _: &EditorState| found.range.start != 0;
     let query = first.clone().with_test(is_later);
     assert_eq!(query, query.clone());
     assert_ne!(query, first.with_test(is_later));

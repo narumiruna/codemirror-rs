@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::{
@@ -37,8 +37,7 @@ fn matches_upstream_syntax_trees_and_highlights() {
             .enumerate()
             .map(|(index, node)| {
                 let range = node.range();
-                let key =
-                    |n: gpui_editor_codemirror::language::php::PhpNode<'_>| (n.name(), n.range());
+                let key = |n: codemirror_rs::language::php::PhpNode<'_>| (n.name(), n.range());
                 let parent = node.parent().map(|parent| seen[&key(parent)]);
                 seen.insert(key(node), index);
                 json!([node.name(), range.start, range.end, parent])

@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Transaction,
     language_data::{LANGUAGES, LanguageDescription, NativeSyntax, attached_language_snapshot},
     transaction_filter,

@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, EditorSelection, EditorState, READ_ONLY, SelectionRange, Transaction,
     commands::{
         IndentUnit, Indentation, indent_selection, insert_blank_line, insert_newline_and_indent,

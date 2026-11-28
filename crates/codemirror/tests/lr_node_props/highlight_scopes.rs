@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     language::{
         HighlightContext, HighlightLayer::Active, HighlightProperties, HighlightRule,
         HighlightSelector, HighlightStyle, HighlightTag, HighlightTheme::Light,

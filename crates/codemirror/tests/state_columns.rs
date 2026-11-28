@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::{Assoc, count_column, find_cluster_break, find_column};
+use codemirror_rs::{Assoc, count_column, find_cluster_break, find_column};
 use serde_json::Value;
 
 #[test]

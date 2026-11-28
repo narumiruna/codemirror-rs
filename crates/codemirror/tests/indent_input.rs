@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, History, SelectionRange, Transaction,
     commands::{IndentUnit, Indentation},
     language_data::{LANGUAGES, LanguageDescription, NativeLanguage},

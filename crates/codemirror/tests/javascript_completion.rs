@@ -3,7 +3,7 @@
 //! 6.7.6, `@codemirror/language` 6.13.1, `@lezer/javascript` 1.5.7,
 //! `@lezer/lr` 1.4.13, and `@lezer/common` 1.5.7. Positions use UTF-8 bytes.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Text,
     autocomplete::session::SourceResult,
     language::javascript::{

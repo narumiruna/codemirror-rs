@@ -3,7 +3,7 @@
 //! `@codemirror/language` 6.13.1, and `@lezer/xml` 1.0.6.
 //! `|` marks carets; the native editor uses UTF-8 byte offsets.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, EditorSelection, EditorState, History, READ_ONLY, SelectionRange, Transaction,
     language::xml::{auto_close_tags, auto_close_tags_in},
 };

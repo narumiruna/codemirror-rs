@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditError, EditorSelection, EditorState, Extension,
     LINE_SEPARATOR, Precedence, SelectionRange, Text, Transaction,
     language::fold::{FOLD_GUTTER_CLASS, fold_effect, fold_service, unfold_effect},

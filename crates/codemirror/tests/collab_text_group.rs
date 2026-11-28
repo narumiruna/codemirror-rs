@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, ConfigurationError, EditError, EditorSelection, EditorState,
     StateEffectType, Transaction,
     collab::{

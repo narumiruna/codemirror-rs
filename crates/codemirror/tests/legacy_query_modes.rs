@@ -6,7 +6,7 @@
 //! Token ranges use UTF-8 bytes. Tokens that split a surrogate pair in the
 //! oracle form one scalar token. Indents were read before scanning each line.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

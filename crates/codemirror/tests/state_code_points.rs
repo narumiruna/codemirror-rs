@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::utf16::{code_point_at, code_point_size, from_code_point};
+use codemirror_rs::utf16::{code_point_at, code_point_size, from_code_point};
 use serde_json::Value;
 
 #[test]

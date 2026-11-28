@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Compartment, EditorSelection, EditorState, Extension, Precedence, Transaction,
     search::{
         SearchPanelInput, close_search_panel, get_search_query, open_search_panel, search_panel_id,

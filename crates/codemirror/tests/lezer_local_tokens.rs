@@ -2,7 +2,7 @@
 //! The oracle compared `LRParser.parse` with `LRLanguage` on `EditorState`
 //! documents, including edited states. The Rust tests do not run JavaScript.
 
-use gpui_editor_codemirror::language::lezer::{
+use codemirror_rs::language::lezer::{
     GrammarError, GrammarSpec, LocalTokenGroup, ParseError, Parser, SerializedTables,
     Specialization, Specializer, SyntaxTree, TableError, Tokenizer, TreeFragment,
 };

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorSelection,
     EditorState, Extension, Precedence, Transaction,
     language::{LanguageData, lezer::ParseError},

@@ -1,6 +1,6 @@
 //! Pinned default EditorState indentation and raw V8 lint from `fixtures/json_oracle.mjs`.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, Extension, Precedence, Text, Transaction,
     commands::{
         Indentation, indent_selection_with_projection, insert_newline_and_indent_with_projection,

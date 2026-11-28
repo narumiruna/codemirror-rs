@@ -1,6 +1,6 @@
 use std::{borrow::Cow, num::NonZeroUsize};
 
-use gpui_editor_codemirror::stream_parser::{
+use codemirror_rs::stream_parser::{
     InvalidStreamPosition, StreamParser, StringStream, TokenizeError, Tokenizer,
 };
 use regex::Regex;

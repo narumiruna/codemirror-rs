@@ -3,7 +3,7 @@
 
 use std::ops::Range as ByteRange;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, EditorState, MapMode, Range, RangeValue, Text, Transaction,
     view::{
         MarkDecoration,

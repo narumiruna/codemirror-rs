@@ -6,7 +6,7 @@
 //! Indent and fold queries use LF-normalized CodeMirror logical lines.
 //! Regenerate the fixture with `fixtures/xml_parser.mjs`.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     language::{IndentOptions, StreamSettings, TagModifier, lezer::ReuseStats, xml::XmlDocument},
 };

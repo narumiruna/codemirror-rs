@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, READ_ONLY, SelectionRange,
     Text, Transaction,
     commands::{CommandResult, copy_line_with_projection, move_line_with_projection},

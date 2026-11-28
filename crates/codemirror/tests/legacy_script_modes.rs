@@ -5,7 +5,7 @@
 //! tokens, mapped offsets to UTF-8 bytes, and clamped negative indents to zero.
 //! End-state probes also use indent unit 3 with the same state. Tests run Rust only.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

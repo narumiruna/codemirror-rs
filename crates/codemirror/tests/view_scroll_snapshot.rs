@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeDesc, ChangeSet, EditorSelection, SelectionRange, Text,
     view::{
         FixedScroller, SCROLL_SNAPSHOT, ScrollBlock, ScrollDelta, ScrollOffset, ScrollRect,

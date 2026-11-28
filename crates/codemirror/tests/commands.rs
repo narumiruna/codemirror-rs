@@ -16,8 +16,8 @@
 
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::commands::*;
-use gpui_editor_codemirror::{EditorSelection, EditorState, History, SelectionRange, Transaction};
+use codemirror_rs::commands::*;
+use codemirror_rs::{EditorSelection, EditorState, History, SelectionRange, Transaction};
 
 type Snapshot<'a> = (&'a str, &'a [(usize, usize)], usize);
 type Command = fn(&EditorState) -> CommandResult;
@@ -139,7 +139,7 @@ fn oracle_document_selection() {
 
 #[test]
 fn simplify_selection_retains_the_main_ranges_metadata() {
-    use gpui_editor_codemirror::Assoc;
+    use codemirror_rs::Assoc;
     use serde_json::{Value, json};
 
     let byte = |value: &Value| usize::try_from(value.as_u64().unwrap()).unwrap();

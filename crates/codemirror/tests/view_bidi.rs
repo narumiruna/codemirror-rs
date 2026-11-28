@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::view::{
+use codemirror_rs::view::{
     MarkDecoration,
     bidi::{
         BIDI_ISOLATED_RANGES, BidiIsolate, BidiSpan, Direction, bidi_spans, line_isolates,
         move_by_char, move_visually,
     },
 };
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, EditError, EditorSelection, EditorState, Extension, RangeSet, SelectionRange, Text,
 };
 use serde_json::Value;
@@ -134,7 +134,7 @@ fn document_motion_crosses_crlf_empty_and_rtl_lines() {
     // `EditorView.moveByChar` from the pinned 6.44.0 archive. The oracle uses
     // RTL for line two and maps normalized UTF-16 offsets to original bytes.
     let text = Text::new("na\r\nאב\r\n\r\nx😀");
-    let order = |line: &gpui_editor_codemirror::Line<'_>| {
+    let order = |line: &codemirror_rs::Line<'_>| {
         let direction = if line.number == 2 {
             Direction::Rtl
         } else {

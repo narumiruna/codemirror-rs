@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditError, EditorSelection, EditorState, Extension,
     MapMode, Precedence, StateEffect, StateEffectType, Transaction, TransactionCoordinates,
     TransactionExtension, inverted_effects, transaction_extender, transaction_filter,

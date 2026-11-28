@@ -1,6 +1,6 @@
 //! Recovery order for unrecognized supplementary scalars in Lezer LR 1.4.13.
 
-use gpui_editor_codemirror::{Text, language::json::JsonDocument};
+use codemirror_rs::{Text, language::json::JsonDocument};
 use serde_json::{Value, json};
 
 #[test]

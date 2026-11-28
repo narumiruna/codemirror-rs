@@ -10,7 +10,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, TAB_SIZE,
     Transaction,
     commands::CommentTokens,

@@ -1,6 +1,6 @@
 use std::{slice::from_ref, time::Duration};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, READ_ONLY, Transaction,
     autocomplete::{
         AutocompleteCommand::{self, *},

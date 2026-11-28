@@ -1,12 +1,10 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::search::{
+use codemirror_rs::search::{
     CursorOptions, RegExpCursor, SearchCursor, SearchError, SearchMatch, SearchOptions,
     SearchQuery, extension, get_search_query, select_matches, set_search_query,
 };
-use gpui_editor_codemirror::{
-    EditorSelection, EditorState, Extension, SelectionRange, Text, Transaction,
-};
+use codemirror_rs::{EditorSelection, EditorState, Extension, SelectionRange, Text, Transaction};
 
 fn ranges<'a>(matches: impl Iterator<Item = SearchMatch<'a>>) -> Vec<Range<usize>> {
     matches.map(|result| result.range).collect()

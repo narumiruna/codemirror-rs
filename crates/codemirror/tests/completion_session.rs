@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, EditorSelection, EditorState, READ_ONLY, Transaction,
     autocomplete::session::{
         CompletionConfig, CompletionItem, CompletionQuery, CompletionSession, CompletionStatus,
@@ -242,8 +242,8 @@ fn result_callbacks_remap_and_update_options_without_reusing_old_option_ids() {
             let mut mapped = result.clone();
             mapped.from = change.map_pos(
                 mapped.from,
-                gpui_editor_codemirror::Assoc::Before,
-                gpui_editor_codemirror::MapMode::Simple,
+                codemirror_rs::Assoc::Before,
+                codemirror_rs::MapMode::Simple,
             )?;
             Some(mapped)
         })

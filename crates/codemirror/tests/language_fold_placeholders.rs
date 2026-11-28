@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, PHRASES, Transaction,
     language::fold::{
         FoldPlaceholderConfig, PrepareFoldPlaceholder, code_folding_with_placeholders, fold_effect,

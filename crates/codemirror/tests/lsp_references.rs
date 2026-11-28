@@ -1,6 +1,6 @@
 use std::ops::Range as ByteRange;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     lsp::{
         DocumentWorkspace, LspError, PositionIndex, Range, SyncKind, features::FeatureError,

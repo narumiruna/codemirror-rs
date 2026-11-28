@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorState,
     language::{
         Color, CustomTagModifier, HighlightProperties, HighlightRule, HighlightSelector,

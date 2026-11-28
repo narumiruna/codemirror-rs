@@ -6,7 +6,7 @@
 
 use std::{num::NonZeroUsize, ops::Range};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, EditorState, Text, Transaction,
     commands::CommentTokens,
     language::{
@@ -469,66 +469,63 @@ fn catalog_java_support_matches_standalone_language_and_installs_only_java_data(
     )
     .unwrap();
     let mut installed = support.parse(state.text().clone()).unwrap();
-    let check =
-        |state: &EditorState,
-         installed: &gpui_editor_codemirror::language_data::SupportedDocument| {
-            let standalone = NativeLanguage::Java.parse(state.text().clone()).unwrap();
-            let (NativeSyntax::Java(direct), NativeSyntax::Java(with_support)) =
-                (&standalone, installed.syntax())
-            else {
-                panic!("Java parser in both language forms");
-            };
-            assert_eq!(with_support.root().name(), "Program");
-            assert!(
-                with_support
-                    .nodes()
-                    .map(|n| (n.term(), n.range()))
-                    .eq(direct.nodes().map(|n| (n.term(), n.range())))
-            );
-            assert_eq!(
-                installed.highlights(0..state.text().len()).unwrap(),
-                standalone
-                    .highlights(0..state.text().len())
-                    .unwrap()
-                    .collect::<Vec<_>>()
-            );
-            for at in [
-                0,
-                state.text().as_str().find("void").unwrap(),
-                state.text().len(),
-            ] {
-                for side in [Assoc::Before, Assoc::After] {
-                    assert_eq!(installed.language_at(at, side), Some(NativeLanguage::Java));
-                    let comments =
-                        state.language_data_at::<CommentTokens>("commentTokens", at, side);
-                    let [comments] = comments.as_slice() else {
-                        panic!("Java comment markers");
-                    };
-                    assert_eq!(
-                        (comments.line, comments.block),
-                        (Some("//"), Some(("/*", "*/")))
-                    );
-                    let tests =
-                        state.language_data_at::<fn(&str) -> bool>("indentOnInput", at, side);
-                    let [test] = tests.as_slice() else {
-                        panic!("Java indentation trigger");
-                    };
-                    assert!(test(" \tcase "));
-                    assert!(!test("default: "));
-                    assert!(
-                        state
-                            .language_data_at::<CloseBracketData>("closeBrackets", at, side)
-                            .is_empty()
-                    );
-                    assert!(
-                        state
-                            .language_data_at::<&str>("wordChars", at, side)
-                            .is_empty()
-                    );
-                    assert!(installed.completions(at, true).is_empty());
-                }
-            }
+    let check = |state: &EditorState,
+                 installed: &codemirror_rs::language_data::SupportedDocument| {
+        let standalone = NativeLanguage::Java.parse(state.text().clone()).unwrap();
+        let (NativeSyntax::Java(direct), NativeSyntax::Java(with_support)) =
+            (&standalone, installed.syntax())
+        else {
+            panic!("Java parser in both language forms");
         };
+        assert_eq!(with_support.root().name(), "Program");
+        assert!(
+            with_support
+                .nodes()
+                .map(|n| (n.term(), n.range()))
+                .eq(direct.nodes().map(|n| (n.term(), n.range())))
+        );
+        assert_eq!(
+            installed.highlights(0..state.text().len()).unwrap(),
+            standalone
+                .highlights(0..state.text().len())
+                .unwrap()
+                .collect::<Vec<_>>()
+        );
+        for at in [
+            0,
+            state.text().as_str().find("void").unwrap(),
+            state.text().len(),
+        ] {
+            for side in [Assoc::Before, Assoc::After] {
+                assert_eq!(installed.language_at(at, side), Some(NativeLanguage::Java));
+                let comments = state.language_data_at::<CommentTokens>("commentTokens", at, side);
+                let [comments] = comments.as_slice() else {
+                    panic!("Java comment markers");
+                };
+                assert_eq!(
+                    (comments.line, comments.block),
+                    (Some("//"), Some(("/*", "*/")))
+                );
+                let tests = state.language_data_at::<fn(&str) -> bool>("indentOnInput", at, side);
+                let [test] = tests.as_slice() else {
+                    panic!("Java indentation trigger");
+                };
+                assert!(test(" \tcase "));
+                assert!(!test("default: "));
+                assert!(
+                    state
+                        .language_data_at::<CloseBracketData>("closeBrackets", at, side)
+                        .is_empty()
+                );
+                assert!(
+                    state
+                        .language_data_at::<&str>("wordChars", at, side)
+                        .is_empty()
+                );
+                assert!(installed.completions(at, true).is_empty());
+            }
+        }
+    };
     check(&state, &installed);
     let edit = ChangeSet::single(Change::new(0..0, "/* note */\n")).unwrap();
     state.update(Transaction::new(edit.clone())).unwrap();

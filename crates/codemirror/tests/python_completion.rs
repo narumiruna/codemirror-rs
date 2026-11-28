@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, Text, Transaction,
     autocomplete::{
         active_snippet, next_snippet_field,

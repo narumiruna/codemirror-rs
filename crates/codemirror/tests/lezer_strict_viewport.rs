@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorState, Text, Transaction,
     language::{
         lezer::{NodeProp, ParseError, SyntaxTree},

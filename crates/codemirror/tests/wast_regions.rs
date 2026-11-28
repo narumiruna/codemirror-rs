@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorState, Extension, Transaction,
     language::markdown::{
         MarkdownCodeLanguages, MarkdownConfig, MarkdownParserConfig, markdown, markdown_snapshot,

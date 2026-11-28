@@ -49,7 +49,7 @@ fn diff(
 
 #[test]
 fn maps_pinned_range_geometry_without_inserted_text() {
-    use gpui_editor_codemirror::{MapMode, RangeValue};
+    use codemirror_rs::{MapMode, RangeValue};
 
     #[derive(Clone)]
     struct MappedValue<'a> {

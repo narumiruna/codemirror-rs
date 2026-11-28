@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, ChangeSet, Compartment, EditorState, MapMode, StateEffectType, Transaction,
     collab::{
         CollabConfig, CollabError, Update, collab, get_client_id, get_synced_version,

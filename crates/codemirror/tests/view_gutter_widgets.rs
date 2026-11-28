@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, EditorState, Extension, Precedence, RangeSet,
     view::{
         ScrollRect,
@@ -175,7 +175,7 @@ fn exact_marker_ties_use_the_same_heap_order_as_the_pinned_gutter() {
 
 #[test]
 fn fixed_gutters_cover_physical_edges_in_both_directions() {
-    use gpui_editor_codemirror::{Compartment, Transaction};
+    use codemirror_rs::{Compartment, Transaction};
 
     let expected: Value =
         serde_json::from_str(include_str!("fixtures/view_gutter_widgets.json")).unwrap();

@@ -2,7 +2,7 @@
 //! 6.13.0, with the tarball's SHA-512 checked against the project pin.
 //! Fixtures omit zero-height widgets and use native byte offsets.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     merge::{Chunk, CollapseConfig, MergeProjection, ProjectionRow, Side},
 };

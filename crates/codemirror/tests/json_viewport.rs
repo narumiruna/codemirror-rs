@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorSelection, EditorState,
     Extension, StateField, Transaction,
     language::{
@@ -271,9 +271,9 @@ fn bare_and_published_states_read_the_configured_root_facet() {
             .into_iter()
             .eq(std::iter::once(0..state.text().len()))
     );
-    assert!(!configured.is_active_at(&state, 0, gpui_editor_codemirror::Assoc::After));
+    assert!(!configured.is_active_at(&state, 0, codemirror_rs::Assoc::After));
     let probe = |state: &EditorState, at| {
-        state.language_data_at::<&str>("probe", at, gpui_editor_codemirror::Assoc::After)
+        state.language_data_at::<&str>("probe", at, codemirror_rs::Assoc::After)
     };
     assert_eq!(probe(&state, 0), ["entry", "root"]);
     let view = EditorView::<()>::new(state);

@@ -6,7 +6,7 @@
 - [CodeMirror 6 migration coverage](docs/codemirror-migration-coverage.md)
 - [Upstream package pins](docs/codemirror-upstream.json) and [license notices](docs/licenses/)
 
-The Cargo package is `codemirror-rs`. Its Rust library name remains `gpui_editor_codemirror` for compatibility with GPUI Editor.
+Add the `codemirror-rs` package and import it as `codemirror_rs` in Rust code.
 
 From the repository root, run:
 

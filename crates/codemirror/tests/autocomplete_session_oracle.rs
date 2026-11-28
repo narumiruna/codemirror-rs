@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Extension,
     READ_ONLY, StateEffectType, Transaction,
     autocomplete::{
@@ -30,7 +30,7 @@ fn state_reactivation_options_allow_reusing_one_provider_but_conflict_atomically
     assert_eq!(
         state.update(Transaction::default().with_effects([conflict.append()])),
         Err(EditError::Configuration(
-            gpui_editor_codemirror::ConfigurationError::InvalidFieldData
+            codemirror_rs::ConfigurationError::InvalidFieldData
         )),
     );
     assert_eq!(state.text().as_str(), "a");

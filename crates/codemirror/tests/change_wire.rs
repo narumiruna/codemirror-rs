@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ChangeSet, ChangeSpec, EditorState, StateEffect, StateEffectType, Text, Transaction,
     collab::{
         CollabConfig, Update, UpdateDescription, collab, get_synced_version, rebase_updates,

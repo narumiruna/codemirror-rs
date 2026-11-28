@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorSelection, EditorState,
     Extension, Facet, StateContext, StateEffectType, StateField, Transaction,
     collab::{
@@ -190,7 +190,7 @@ fn shared_effects_can_read_both_state_views_before_the_update_is_queued() {
 
 #[test]
 fn internal_wast_publication_captures_effect_only_origins() {
-    use gpui_editor_codemirror::{language_data::wast_language, view::EditorView};
+    use codemirror_rs::{language_data::wast_language, view::EditorView};
 
     let effect = StateEffectType::<()>::new();
     let counter = StateField::new(|_| Ok(0_u32), |count, _| Ok(count + 1));

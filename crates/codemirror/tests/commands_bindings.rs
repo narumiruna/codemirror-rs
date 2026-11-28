@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     commands::bindings::{
         CommandId, TabFocusMode, default_keymap, emacs_style_keymap, history_keymap,
         indent_with_tab, standard_keymap, temporarily_set_tab_focus_mode, toggle_tab_focus_mode,

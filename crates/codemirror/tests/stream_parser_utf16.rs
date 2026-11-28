@@ -5,9 +5,7 @@
 
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::stream_parser::utf16::{
-    RegExp, RegExpError, RegExpMatch, StringStream,
-};
+use codemirror_rs::stream_parser::utf16::{RegExp, RegExpError, RegExpMatch, StringStream};
 
 const TAB: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 const CRAB: [u16; 2] = [0xd83e, 0xdd80];

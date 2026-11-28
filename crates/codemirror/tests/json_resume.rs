@@ -1,6 +1,6 @@
 use std::ptr;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::{
         json::{JsonParseJob, JsonParseOutput},

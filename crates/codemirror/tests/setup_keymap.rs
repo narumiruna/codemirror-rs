@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Transaction,
     autocomplete::{
         AutocompleteCommand,

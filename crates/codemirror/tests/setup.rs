@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Compartment, EditorSelection, EditorState, Extension, READ_ONLY, Text, Transaction,
     autocomplete::brackets::{close_brackets, insert_bracket},
     commands::bindings::TabFocusMode,

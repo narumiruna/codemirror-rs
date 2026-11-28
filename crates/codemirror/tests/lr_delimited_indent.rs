@@ -5,7 +5,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorState, Text,
     language::{
         IndentOptions, StreamSettings, get_indentation,

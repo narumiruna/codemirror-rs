@@ -1,6 +1,6 @@
 use std::{cell::Cell, sync::Arc, time::Duration};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Transaction,
     autocomplete::session::{
         CompletionConfig, CompletionItem, CompletionNode, CompletionQuery, CompletionSession,

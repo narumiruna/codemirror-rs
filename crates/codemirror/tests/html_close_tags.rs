@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, EditorSelection, EditorState, History, READ_ONLY, SelectionRange, Transaction,
     language::html::{HtmlOptions, auto_close_tags, auto_close_tags_in},
 };

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangePermission, ChangeSet, Compartment, EditError, EditorSelection,
     EditorState, Extension, Facet, StateField, Transaction, change_filter,
     commands::CommentTokens,
@@ -238,12 +238,13 @@ fn tracked_edits_share_unchanged_body_and_reuse_both_mounted_prefixes() {
     assert!(updated.body_reuse_stats().nodes_reused > 100);
 
     let fresh = language.parse(state.text().clone()).unwrap();
-    let spans = |doc: &gpui_editor_codemirror::language::yaml::frontmatter_language::YamlFrontmatterDocument| {
-        doc.highlights(0..doc.text().len())
-            .unwrap()
-            .map(|span| (span.range, span.tags.to_vec()))
-            .collect::<Vec<_>>()
-    };
+    let spans =
+        |doc: &codemirror_rs::language::yaml::frontmatter_language::YamlFrontmatterDocument| {
+            doc.highlights(0..doc.text().len())
+                .unwrap()
+                .map(|span| (span.range, span.tags.to_vec()))
+                .collect::<Vec<_>>()
+        };
     assert_eq!(spans(updated), spans(&fresh));
     assert_eq!(updated.body().text(), fresh.body().text());
 }

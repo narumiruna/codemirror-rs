@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeDesc, ChangeSet, ChangeSpec,
     ConfigurationError, EditError, EditorSelection, EditorState, Extension, History,
     LINE_SEPARATOR, MapMode, RangeTouch, SelectionRange, SerializationError, StateField, Text,

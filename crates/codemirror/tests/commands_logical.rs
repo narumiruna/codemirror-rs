@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, READ_ONLY, SelectionRange, Transaction,
     commands::{
         CommandResult, cursor_matching_bracket, delete_to_line_end, delete_to_line_start,
@@ -119,7 +119,7 @@ fn check(case: &Value, command: impl FnOnce(&EditorState) -> CommandResult) {
         let announcements: Vec<_> = transaction
             .effects()
             .iter()
-            .filter_map(|effect| effect.get(&gpui_editor_codemirror::view::ANNOUNCE))
+            .filter_map(|effect| effect.get(&codemirror_rs::view::ANNOUNCE))
             .collect();
         assert_eq!(
             json!(announcements),

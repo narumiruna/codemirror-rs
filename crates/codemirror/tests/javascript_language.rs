@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::{
         IndentOptions, StreamSettings,
@@ -86,7 +86,7 @@ fn check_byte_ranges(doc: &JavascriptDocument) {
 
 #[test]
 fn comment_folds_use_pinned_logical_endpoints_and_reject_split_scalars() {
-    use gpui_editor_codemirror::{Change, ChangeSet};
+    use codemirror_rs::{Change, ChangeSet};
     use serde_json::Value;
 
     let byte = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok());

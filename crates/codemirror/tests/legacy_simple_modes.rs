@@ -7,7 +7,7 @@
 //! line, with leading whitespace removed. Token offsets use UTF-8 bytes.
 //! Adjacent halves of a surrogate pair are joined when their styles agree.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::{LanguageData, StreamLanguage, StreamSettings},

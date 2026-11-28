@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Transaction,
     language::{
         INDENT_UNIT, IndentDecision, IndentOptions, IndentStyle, MarkdownWastIndent,

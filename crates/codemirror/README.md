@@ -1,4 +1,4 @@
-# GPUI Editor CodeMirror core
+# codemirror-rs crate guide
 
 `codemirror-rs` provides text, transactions, history, commands, keymaps, language services, and other editor components. It does not depend on GPUI, a browser, or JavaScript. It is a partial port of CodeMirror 6, not a replacement for the full JavaScript API. See the [migration coverage](../../docs/codemirror-migration-coverage.md) for the ported features, gaps, and verification results.
 

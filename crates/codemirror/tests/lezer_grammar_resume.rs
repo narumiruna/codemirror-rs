@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::{
         lezer::{ParseError, SyntaxTree},

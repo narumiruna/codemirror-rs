@@ -1,6 +1,6 @@
 //! Byte-range fixtures from the pinned WAST parser and CodeMirror editor.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, ConfigurationError, EditorState, Text, Transaction,
     language::{
         lezer::{ParseError, SyntaxTree},

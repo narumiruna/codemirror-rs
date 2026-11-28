@@ -5,7 +5,7 @@
 //! without a browser, layout, or visual rendering. Positions are UTF-8 bytes,
 //! with upstream chunk ends clipped to EOF.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, Compartment, EditorSelection, EditorState, Extension,
     Text, Transaction, change_filter,
     merge::{

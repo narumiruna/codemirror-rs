@@ -5,7 +5,7 @@
 //! indent unit 2 and tab size 4. Styles are raw and positions are UTF-8
 //! bytes. The fixture includes CRLF lines; line endings do not produce tokens.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

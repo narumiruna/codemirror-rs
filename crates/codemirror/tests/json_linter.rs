@@ -4,7 +4,7 @@
 //! for raw input (CodeMirror `Text.of(source.split('\n'))`), with conversion
 //! of diagnostic ranges from UTF-16 to UTF-8. Native exceptions are separate.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     language::json::{json_editor_linter, json_parse_linter},
     lint::Severity,

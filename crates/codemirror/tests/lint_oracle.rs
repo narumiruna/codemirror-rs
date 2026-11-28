@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, Extension, Transaction,
     lint::{
         Diagnostic, LintBatch, LintCommand, LintConfig, LintGutterConfig, LintResult, LintSession,

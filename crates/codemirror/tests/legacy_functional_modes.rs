@@ -5,7 +5,7 @@
 //! surrogate halves with the same style. End-state probes also use unit 3.
 //! These tests run only Rust.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     commands::CommentTokens,
     language::StreamSettings,

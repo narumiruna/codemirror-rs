@@ -2,7 +2,7 @@
 //! `upstreamReused` counts entries in its reused-tree buffer, not LR actions.
 //! The native tests do not run JavaScript and do not expect the same reuse count.
 
-use gpui_editor_codemirror::language::lezer::{
+use codemirror_rs::language::lezer::{
     ContextTracker, ExternalTokenizer, GrammarSpec, LocalTokenGroup, ParseError, Parser,
     ReuseStats, SerializedTables, Specialization, Specializer, SyntaxTree, Tokenizer, TreeFragment,
 };

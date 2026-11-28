@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroUsize, ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorState, TAB_SIZE, Text, Transaction,
     commands::CommentTokens,
     language::{
@@ -28,7 +28,7 @@ fn number(value: &Value) -> usize {
     value.as_u64().unwrap().try_into().unwrap()
 }
 
-fn factory() -> gpui_editor_codemirror::language_data::NativeLanguageSupport {
+fn factory() -> codemirror_rs::language_data::NativeLanguageSupport {
     let entry = LanguageDescription::match_filename(LANGUAGES, "script.wast").unwrap();
     let wat = LanguageDescription::match_filename(LANGUAGES, "module.wat").unwrap();
     assert_eq!(entry.name, wat.name);
@@ -168,11 +168,8 @@ fn edited_wast_snapshots_match_pinned_editor_transactions() {
                 TAB_SIZE.of(NonZeroUsize::new(8).unwrap()),
                 INDENT_UNIT.of(IndentStyle::parse("    ").unwrap()),
             ];
-            state = EditorState::with_extensions(
-                source,
-                gpui_editor_codemirror::Extension::group(settings),
-            )
-            .unwrap();
+            state = EditorState::with_extensions(source, codemirror_rs::Extension::group(settings))
+                .unwrap();
             doc = support.parse(state.text().clone()).unwrap();
         } else {
             let changes = ChangeSet::new(

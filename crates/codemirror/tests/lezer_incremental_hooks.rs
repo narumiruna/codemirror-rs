@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_editor_codemirror::language::lezer::{
+use codemirror_rs::language::lezer::{
     ContextTracker, ExternalOptions, ExternalToken, ExternalTokenizer, GrammarSpec, ParseError,
     Parser, ReuseStats, SerializedTables, Specializer, StackView, SyntaxTree, TokenInput,
     Tokenizer, TreeFragment,

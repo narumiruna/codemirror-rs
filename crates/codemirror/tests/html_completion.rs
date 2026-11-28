@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, Text, Transaction,
     autocomplete::session::{
         CompletionConfig, CompletionSession, CompletionStatus, SourceId, SourceResult,

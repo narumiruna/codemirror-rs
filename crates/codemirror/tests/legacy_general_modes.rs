@@ -5,7 +5,7 @@
 //! halves form one scalar token. Indentation uses four-column tabs and an
 //! indent unit of two, with final-state probes at units two and three.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

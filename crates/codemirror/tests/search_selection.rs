@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditError, EditorSelection, EditorState, READ_ONLY, SelectionRange, Transaction,
     search::{
         HighlightSelectionOptions, SCROLL_TO_OCCURRENCE, SearchOptions, SearchQuery, extension,
@@ -64,10 +64,7 @@ fn scroll_target(transaction: &Transaction) -> Option<usize> {
 fn select_query_matches_selects_full_regex_groups_and_marks_the_first_primary() {
     let mut editor = EditorState::with_extensions(
         "🦀 Δ:1 β:23",
-        gpui_editor_codemirror::Extension::group([
-            extension(SearchOptions::default()),
-            READ_ONLY.of(true),
-        ]),
+        codemirror_rs::Extension::group([extension(SearchOptions::default()), READ_ONLY.of(true)]),
     )
     .unwrap();
     assert!(select_matches(&editor).is_none());

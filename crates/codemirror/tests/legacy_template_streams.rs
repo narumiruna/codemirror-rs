@@ -7,7 +7,7 @@
 
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

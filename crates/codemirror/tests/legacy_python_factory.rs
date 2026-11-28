@@ -5,7 +5,7 @@
 //! offsets to UTF-8 bytes, and clamped negative indents to zero. End-state
 //! probes use both units 2 and 3. These tests run Rust only.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,
@@ -194,7 +194,7 @@ fn replays_an_edit_inside_a_format_expression() {
 
 #[test]
 fn retains_definition_style_when_an_edit_joins_declaration_names() {
-    use gpui_editor_codemirror::{
+    use codemirror_rs::{
         language::{StreamDocument, TagModifier},
         legacy_modes::LegacyPython,
     };

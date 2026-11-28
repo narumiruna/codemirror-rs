@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     language::{IndentOptions, StreamSettings, TagModifier, lezer::ReuseStats, rust::RustDocument},
 };

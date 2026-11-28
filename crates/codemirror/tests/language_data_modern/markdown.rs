@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Precedence,
     READ_ONLY, Text, Transaction,
     autocomplete::session::SourceResult,

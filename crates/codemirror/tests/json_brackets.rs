@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{Text, language::json::JsonDocument};
+use codemirror_rs::{Text, language::json::JsonDocument};
 use serde_json::{Value, json};
 
 #[test]

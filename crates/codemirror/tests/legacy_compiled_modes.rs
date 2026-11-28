@@ -4,7 +4,7 @@
 //! and indents with tab size 4 and indent unit 2. The end-state probes also use
 //! unit 3. Matching surrogate tokens are joined into UTF-8 scalar ranges.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

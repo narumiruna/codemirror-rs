@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, Compartment, ConfigurationError, EditError,
     EditorSelection, EditorState, Text, Transaction, change_filter,
     merge::{

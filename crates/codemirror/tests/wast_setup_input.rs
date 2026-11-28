@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Compartment, EditorSelection, EditorState, Extension, Precedence, Text, Transaction,
     language::{
         LanguageData,

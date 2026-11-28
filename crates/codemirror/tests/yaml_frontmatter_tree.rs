@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorState, Extension, Text, Transaction,
     language::{lezer::SyntaxNode, yaml::frontmatter_language::YamlFrontmatterLanguage},
     language_data::{NativeLanguage, NativeSyntax},

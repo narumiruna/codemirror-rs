@@ -2,7 +2,7 @@
 //! for @codemirror/state 6.7.6 in docs/codemirror-upstream.json. The external
 //! Node oracle converted native byte offsets to UTF-16 and back for edits.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState,
     RangeEdit, SelectionRange, SerializationError, Transaction, TransactionCoordinates,
     collab::{CollabConfig, Update, collab, get_synced_version, receive_updates, sendable_updates},

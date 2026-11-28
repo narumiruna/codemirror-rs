@@ -4,7 +4,7 @@
 #[path = "range_set/oracle.rs"]
 mod oracle;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeDesc, ChangeSet, EditorState, MapMode, Range, RangeComparator, RangeSet,
     RangeSetBuilder, RangeSetError, RangeSetUpdate, RangeValue, SpanIterator, Text, Transaction,
     lint::{self, Diagnostic, Severity, diagnostic_count, for_each_diagnostic, set_diagnostics},

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorSelection, EditorState,
     Extension, SelectionRange, StateEffect, Transaction,
     language::{
@@ -350,7 +350,7 @@ fn toggle_finds_the_nearest_container_and_unfold_keeps_nested_ranges() {
     );
     assert!(
         transaction.effects()[1]
-            .get(&gpui_editor_codemirror::view::ANNOUNCE)
+            .get(&codemirror_rs::view::ANNOUNCE)
             .is_some()
     );
     state.update(transaction).unwrap();

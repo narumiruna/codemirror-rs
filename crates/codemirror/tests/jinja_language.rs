@@ -1,7 +1,7 @@
 // Tree, tag, indent, and fold expectations were checked with the published
 // @codemirror/lang-jinja 6.0.1 and pinned dependencies in a scratch directory.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     commands::CommentTokens,
     language::{

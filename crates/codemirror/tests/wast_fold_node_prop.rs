@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Precedence, Text,
     Transaction,
     language::{
@@ -65,7 +65,7 @@ fn with_app(callback: WastFoldCallback) -> WastLanguage {
 
 #[test]
 fn installed_contiguous_wast_fold_uses_mounted_callback_after_services() {
-    use gpui_editor_codemirror::language::markdown::{
+    use codemirror_rs::language::markdown::{
         MarkdownCodeLanguages, MarkdownCodeParser, MarkdownConfig, MarkdownParserConfig,
         markdown_with_parser,
     };

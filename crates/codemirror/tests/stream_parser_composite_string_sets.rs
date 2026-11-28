@@ -3,9 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::stream_parser::utf16::{
-    RegExp, RegExpError, RegExpMatch, StringStream,
-};
+use codemirror_rs::stream_parser::utf16::{RegExp, RegExpError, RegExpMatch, StringStream};
 use serde_json::{Value, json};
 
 #[test]

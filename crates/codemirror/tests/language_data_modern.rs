@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Precedence,
     Text, Transaction,
     autocomplete::brackets::close_brackets_enabled,
@@ -74,7 +74,7 @@ fn extension(name: &str) -> Extension {
         "high JSON" => bundle("JSON").with_precedence(Precedence::High),
         "outside" => language_data_provider(|_, _, _| {
             let source: GoCompletionSource = |_, _, _| None;
-            let script: gpui_editor_codemirror::language_data::ScriptCompletionSource =
+            let script: codemirror_rs::language_data::ScriptCompletionSource =
                 Arc::new(|_, _, _| None);
             vec![
                 Arc::new(LanguageData::default().with("autocomplete", source)),

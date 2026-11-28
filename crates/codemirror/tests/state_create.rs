@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Compartment, ConfigurationError, EditError, EditorSelection,
     EditorState, Extension, Facet, LINE_SEPARATOR, Precedence, SelectionRange, StateField, Text,
 };

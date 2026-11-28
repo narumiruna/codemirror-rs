@@ -5,7 +5,7 @@
 //! tab size 4. UTF-16 ranges were converted to UTF-8 without counting CRLF
 //! as a token. Only Rust runs these tests.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

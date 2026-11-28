@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, EditorState, Extension, Text, Transaction,
     language::sql::{
         NativeSqlSchemaExtension, SqlDialect, SqlDocument, SqlNamespace, SqlSchemaConfig,

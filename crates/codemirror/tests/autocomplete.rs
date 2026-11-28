@@ -8,7 +8,7 @@ mod sources;
 
 use std::{ops::Range, slice::from_ref};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, SelectionRange, Text,
     Transaction,
     autocomplete::{

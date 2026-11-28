@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, EditError, Text,
     language::{StreamSettings, javascript::JavascriptOptions, yaml::YamlNode},
     language_data::{
@@ -26,7 +26,7 @@ fn built_in_support_reuses_validated_syntax_and_keeps_bad_edits_atomic() {
     let mut expected = old;
     change.apply_to(&mut expected).unwrap();
     let fresh = support.parse(expected.clone()).unwrap();
-    let highlights = |doc: &gpui_editor_codemirror::language_data::SupportedDocument| {
+    let highlights = |doc: &codemirror_rs::language_data::SupportedDocument| {
         doc.highlights(0..doc.text().len())
             .unwrap()
             .into_iter()

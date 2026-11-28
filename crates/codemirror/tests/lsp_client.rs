@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Transaction,
     change_filter,
     lsp::{

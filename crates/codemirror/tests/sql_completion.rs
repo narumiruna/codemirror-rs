@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditorSelection, EditorState, Text, Transaction,
     autocomplete::{
         SectionRank,
@@ -247,7 +247,7 @@ fn schema_source(
     config: &Value,
     spec: SqlDialectSpec<'_>,
     schema: Option<&SqlNamespace>,
-) -> gpui_editor_codemirror::language::sql::SqlSchemaCompletionSource {
+) -> codemirror_rs::language::sql::SqlSchemaCompletionSource {
     let extras = |key: &str| {
         config[key]
             .as_array()

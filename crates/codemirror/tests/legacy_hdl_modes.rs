@@ -6,7 +6,7 @@
 //! It used tab size 4 and indent unit 2, clamped negative indents to zero,
 //! and probed the final state with indent units 2 and 3. Only Rust runs here.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

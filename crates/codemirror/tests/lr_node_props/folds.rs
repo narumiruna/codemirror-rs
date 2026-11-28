@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection,
     language::{
         fold::{fold_service, foldable_in_state},

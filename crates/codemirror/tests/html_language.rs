@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Text,
     commands::CommentTokens,
     language::{

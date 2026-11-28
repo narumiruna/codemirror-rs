@@ -5,7 +5,7 @@
 //! `getIndentation`, and `foldable`. The oracle converted UTF-16 offsets to
 //! original UTF-8 bytes. Rust tests do not require JS.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     language::{
         IndentOptions, StreamSettings, TagModifier,

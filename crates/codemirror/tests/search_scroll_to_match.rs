@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     ChangePermission, Compartment, EditorSelection, EditorState, Extension, Precedence, READ_ONLY,
     SelectionRange, StateEffectType, Transaction, change_filter,
     search::{

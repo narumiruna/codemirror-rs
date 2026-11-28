@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, EditorState, PHRASES, Range, Text, Transaction,
     view::{
         MarkDecoration, MatchDecorator, ViewUpdate, Viewport,

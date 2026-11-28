@@ -4,7 +4,7 @@
 //! harness queried each line's indentation before tokenizing it, with indent
 //! unit 2 and tab size 4. It records raw styles and UTF-8 byte ranges.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
     language::StreamSettings,

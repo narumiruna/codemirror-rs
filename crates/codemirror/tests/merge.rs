@@ -1,4 +1,4 @@
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, EditError, Text,
     merge::{Chunk, DiffChange, DiffConfig, Side, diff, presentable_diff},
 };

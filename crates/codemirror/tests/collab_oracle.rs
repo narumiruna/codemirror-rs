@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeDesc, ChangePermission, ChangeSet, EditorSelection, EditorState,
     Extension, History, MapMode, StateEffect, StateEffectType, Text, Transaction, change_filter,
     collab::{

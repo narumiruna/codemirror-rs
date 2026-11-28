@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui_editor_codemirror::legacy_modes::LegacyMode;
+use codemirror_rs::legacy_modes::LegacyMode;
 use serde_json::{Value, json};
 
 fn export_inventory() -> Value {

@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
     Transaction,
     autocomplete::brackets::close_brackets_enabled,

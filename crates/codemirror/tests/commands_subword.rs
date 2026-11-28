@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     EditorSelection, EditorState, Extension, READ_ONLY, SelectionRange, Transaction,
     commands::{
         cursor_subword_backward, cursor_subword_forward, select_subword_backward,

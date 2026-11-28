@@ -1,7 +1,6 @@
 use std::{cell::Cell, ops::Range, sync::Mutex, time::Instant};
 
-use futures_util::FutureExt;
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorState, Extension, READ_ONLY, Transaction,
     change_filter,
     language::{
@@ -13,6 +12,7 @@ use gpui_editor_codemirror::{
     lint::{self, Diagnostic, LintConfig, LintSession, LintSource, LintState, Severity},
     view::EditorView,
 };
+use futures_util::FutureExt;
 use serde_json::{Value, json};
 
 fn javascript(typescript: bool, jsx: bool) -> NativeLanguage {

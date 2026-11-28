@@ -7,7 +7,7 @@
 
 use std::ops::Range as ByteRange;
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Compartment, EditError, EditorSelection, EditorState, Extension, SelectionRange, Text,
     Transaction,
     setup::{basic_setup, try_minimal_setup},

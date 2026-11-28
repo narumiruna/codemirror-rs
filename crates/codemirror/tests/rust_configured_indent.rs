@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Compartment, ConfigurationError, EditError, EditorSelection, EditorState, Extension,
     StateField, StateFieldReader, TAB_SIZE, Transaction, TransactionExtension, change_filter,
     collab::{CollabConfig, collab, sendable_updates},

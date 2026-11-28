@@ -7,7 +7,7 @@
 //! and `cpp()`. See `fixtures/cpp_edit_oracle.mjs` to regenerate the data.
 //! No JavaScript is required to run the Rust tests.
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangeSet, EditError, Text,
     commands::CommentTokens,
     language::{

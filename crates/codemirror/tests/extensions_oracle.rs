@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorState, Extension, Facet,
     Precedence, StateEffectType, StateField, StateFieldOptions, Transaction,
 };

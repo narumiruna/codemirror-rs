@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Assoc, Change, ChangePermission, ChangeSet, Compartment, EditorSelection, EditorState,
     Extension, HistoryIsolation, Text, Transaction,
     autocomplete::brackets::close_brackets_enabled,

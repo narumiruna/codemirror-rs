@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Change, ChangePermission, ChangeSet, Compartment, EditError, EditorState, Extension, READ_ONLY,
     Text, Transaction, TransactionCoordinates, change_filter,
     merge::{

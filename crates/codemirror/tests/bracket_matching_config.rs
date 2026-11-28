@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use gpui_editor_codemirror::{
+use codemirror_rs::{
     Compartment, ConfigurationError, EditError, EditorSelection, EditorState, Extension, Range,
     SelectionRange, Text, Transaction,
     language::brackets::{BracketMatchingOptions, bracket_match_decorations, bracket_matching},
