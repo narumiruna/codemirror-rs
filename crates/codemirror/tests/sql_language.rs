@@ -334,7 +334,7 @@ fn keyword_metadata_matches_upstream_order_labels_and_types() {
                 .bytes()
                 .chain([0])
                 .chain(word.completion_type().bytes())
-                .chain([b'\n'])
+                .chain(*b"\n")
         });
         let actual = bytes.fold(0xcbf29ce484222325_u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)

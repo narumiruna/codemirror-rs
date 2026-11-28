@@ -142,8 +142,9 @@ fn local_match(input: &TokenInput<'_>, data: &[u16]) -> Result<Option<ExternalTo
         let Some(unit) = input.peek(length)? else {
             break;
         };
-        let Some(edge) = data[accept_end..accept_end + 3 * edges]
-            .chunks_exact(3)
+        let (edges, _) = data[accept_end..accept_end + 3 * edges].as_chunks::<3>();
+        let Some(edge) = edges
+            .iter()
             .find(|edge| edge[0] <= unit && (edge[1] == 0 || unit < edge[1]))
         else {
             break;

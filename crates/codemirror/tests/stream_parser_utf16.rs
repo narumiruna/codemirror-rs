@@ -316,7 +316,7 @@ fn regexp_word_classes_and_boundaries_follow_unicode_ignore_case() {
         let folded_word = matches!(flags, "diu" | "div");
         let mut expected = (b'0'..=b'9')
             .chain(b'A'..=b'Z')
-            .chain([b'_'])
+            .chain(*b"_")
             .chain(b'a'..=b'z')
             .map(u16::from)
             .collect::<Vec<_>>();

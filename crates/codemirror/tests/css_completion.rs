@@ -74,7 +74,7 @@ fn assert_oracle(result: Option<SourceResult>, expected: Option<(usize, Options)
                     .chain(item.kind.as_deref().unwrap().bytes())
                     .chain([0])
                     .chain(item.insert.as_deref().unwrap_or_default().bytes())
-                    .chain([b'\n'])
+                    .chain(*b"\n")
                 {
                     hash = (hash ^ u32::from(byte)).wrapping_mul(16_777_619);
                 }

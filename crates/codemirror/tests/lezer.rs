@@ -2302,7 +2302,7 @@ fn does_not_reuse_a_number_that_read_the_old_eof() {
 fn encode(words: &[u32]) -> String {
     fn digit(n: u32) -> char {
         let mut byte = n as u8 + b' ';
-        for skipped in [b'"', b'\\'] {
+        for skipped in *b"\"\\" {
             if byte >= skipped {
                 byte += 1;
             }

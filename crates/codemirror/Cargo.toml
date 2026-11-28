@@ -5,7 +5,6 @@ edition.workspace = true
 description = "A partial Rust port of CodeMirror 6"
 repository.workspace = true
 license.workspace = true
-publish.workspace = true
 
 [lib]
 name = "gpui_editor_codemirror"

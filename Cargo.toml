@@ -5,5 +5,4 @@ members = ["crates/codemirror"]
 [workspace.package]
 edition = "2024"
 repository = "https://github.com/narumiruna/codemirror-rs"
-license = "MIT"
-publish = false
+license = "MIT AND Unicode-3.0"

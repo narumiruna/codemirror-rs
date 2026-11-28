@@ -1,11 +1,20 @@
-# rust-template
+# codemirror-rs
 
-The root [`Cargo.toml`](Cargo.toml) defines a Cargo workspace with one member, [`crates/cli`](crates/cli/). The CLI package has its own [`Cargo.toml`](crates/cli/Cargo.toml), source in [`src/`](crates/cli/src/), and integration tests in [`tests/`](crates/cli/tests/).
+`codemirror-rs` is a partial Rust port of CodeMirror 6. It provides editor state, transactions, history, commands, and language services. It does not require GPUI or a browser.
 
-From the repository root, use `cargo build`, `cargo run`, or `cargo test`.
+- [Crate guide](crates/codemirror/README.md)
+- [CodeMirror 6 migration coverage](docs/codemirror-migration-coverage.md)
+- [Upstream package pins](docs/codemirror-upstream.json) and [license notices](docs/licenses/)
 
-Keep [`LICENSE`](LICENSE) and [`crates/cli/LICENSE`](crates/cli/LICENSE) in sync. The CLI package includes its own copy when built with `cargo package`.
+The Cargo package is `codemirror-rs`. Its Rust library name remains `gpui_editor_codemirror` for compatibility with GPUI Editor.
 
-GitHub Actions checks formatting, runs Clippy, and runs tests on Linux for pull requests and pushes to `main`.
+From the repository root, run:
 
-[Changenote](https://github.com/changenote/changenote) uses [`.changenote/`](.changenote/) to manage a release pull request. On pushes to `main`, it also publishes tags and GitHub Releases for verified releases. Manual runs only manage the release pull request. In the repository's Actions settings, allow GitHub Actions to create pull requests. No custom secrets or registry uploads are needed.
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+prek run --all-files
+```
+
+The Rust tests use fixtures stored in this repository. The [crate guide](crates/codemirror/README.md#codemirror-6-reference) describes how to verify the upstream references.

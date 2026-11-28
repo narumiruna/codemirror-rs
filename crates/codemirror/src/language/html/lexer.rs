@@ -197,7 +197,7 @@ pub(super) fn raw_end(source: &str, name: &str) -> usize {
     let mut offset = 0;
     while let Some(less) = source[offset..].find('<') {
         offset += less;
-        let closing = b"</".iter().copied().chain(name.bytes()).chain([b'>']);
+        let closing = b"</".iter().copied().chain(name.bytes()).chain(*b">");
         let matched = closing
             .zip(source[offset..].bytes())
             .take_while(|(a, b)| a == b)

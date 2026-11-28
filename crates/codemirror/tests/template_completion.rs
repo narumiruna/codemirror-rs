@@ -53,7 +53,7 @@ fn signature(result: SourceResult) -> (usize, usize, u32) {
             &boosts,
             &commit,
         ];
-        for byte in fields.join("\0").bytes().chain([b'\n']) {
+        for byte in fields.join("\0").bytes().chain(*b"\n") {
             hash = (hash ^ u32::from(byte)).wrapping_mul(16_777_619);
         }
     }

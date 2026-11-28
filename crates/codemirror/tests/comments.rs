@@ -28,8 +28,10 @@ fn marked(spec: &str) -> (String, EditorSelection) {
         [at] => EditorSelection::single(*at, *at),
         _ => EditorSelection::new(
             offsets
-                .chunks_exact(2)
-                .map(|group| SelectionRange::new(group[0], group[1]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[anchor, head]| SelectionRange::new(anchor, head))
                 .collect(),
             0,
         )
