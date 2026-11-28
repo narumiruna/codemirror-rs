@@ -5,14 +5,11 @@
 //! draws projections and supplies geometry, language snapshots, and completion
 //! sources. Without geometry, existing shortcuts keep their logical behavior.
 
-use std::{
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, ConfigurationError, EditError, EditorState,
-    Extension, Facet, Precedence, RangeEdit, SelectionRange, Transaction,
+    Extension, Precedence, RangeEdit, SelectionRange, Transaction,
     autocomplete::{
         AutocompleteCommand,
         brackets::{close_brackets, close_brackets_enabled, delete_bracket_pair, insert_bracket},
@@ -26,8 +23,10 @@ use crate::{
     language::{
         DEFAULT_HIGHLIGHT_STYLE, HighlightLayer,
         brackets::{BracketMatch, bracket_matching, state_bracket_matches},
-        fold::{FoldCommand, code_folding, syntax_fallback},
+        fold::{FoldCommand, code_folding},
         line_projection::{command_line_projection, editor_line_extension},
+        markdown::MarkdownMarkupCommand,
+        stock_folds::syntax_fallback,
     },
     language_data::{
         NativeLanguageSupport, NativeSyntax, attached_language_snapshot,
@@ -38,7 +37,10 @@ use crate::{
     transaction_filter,
     view::{
         ViewHighlight,
-        keymap::{KeyBinding, KeyEvent, KeyPlatform, KeyResult, KeySequence, Keymap},
+        keymap::{
+            KeyBinding, KeyEvent, KeyPlatform, KeyResult, KeySequence, Keymap, KeymapInputs,
+            keymap_input, keymap_inputs,
+        },
         selection_layers::{
             CrosshairCursor, crosshair_cursor, draw_selection, drop_cursor, rectangular_selection,
         },
@@ -55,11 +57,10 @@ pub use bindings::{SetupCommand, basic_setup_keymap, minimal_setup_keymap};
 pub use render::SetupDecorations;
 
 type SetupBindings = Vec<KeyBinding<SetupCommand>>;
-static KEYMAPS: LazyLock<Facet<SetupBindings, Vec<SetupBindings>>> = LazyLock::new(Facet::collect);
 
 /// Add bindings to the setup editor in extension precedence order.
 pub fn setup_keymap(bindings: Vec<KeyBinding<SetupCommand>>) -> Extension {
-    KEYMAPS.of(bindings)
+    keymap_input(bindings)
 }
 
 /// A portable editor with the preset's native behavior.
@@ -67,7 +68,7 @@ pub struct SetupEditor<M> {
     view: EditorView<M>,
     platform: KeyPlatform,
     keyboard: Keymap<SetupCommand>,
-    keyboard_inputs: Option<Arc<Vec<SetupBindings>>>,
+    keyboard_inputs: Option<KeymapInputs>,
     sequence: KeySequence,
     tab_focus: TabFocusMode,
     crosshair: Option<CrosshairCursor>,
@@ -302,22 +303,36 @@ impl<M: Clone> SetupEditor<M> {
         if context.scope == "editor" && self.tab_focus.bypass_key_bindings(event, now) {
             return Ok(output);
         }
-        let inputs = self.view.state().context().facet(&KEYMAPS)?;
+        let inputs = keymap_inputs(self.view.state())?;
         if !self
             .keyboard_inputs
             .as_ref()
             .is_some_and(|previous| Arc::ptr_eq(previous, &inputs))
         {
-            let bindings = if inputs.is_empty() {
-                // A full reconfiguration can remove the preset's extensions.
-                if self.basic {
+            let mut bindings = Vec::new();
+            let mut configured = false;
+            for group in inputs.iter() {
+                if let Some(keys) = group.downcast_ref::<SetupBindings>() {
+                    configured = true;
+                    bindings.extend(keys.iter().cloned());
+                } else if let Some(keys) =
+                    group.downcast_ref::<Vec<KeyBinding<MarkdownMarkupCommand>>>()
+                {
+                    configured = true;
+                    bindings.extend(
+                        keys.iter()
+                            .cloned()
+                            .map(|key| bindings::map(key, SetupCommand::Markdown)),
+                    );
+                }
+            }
+            if !configured {
+                bindings = if self.basic {
                     basic_setup_keymap()
                 } else {
                     minimal_setup_keymap()
-                }
-            } else {
-                inputs.iter().flatten().cloned().collect()
-            };
+                };
+            }
             self.keyboard = Keymap::new(self.platform, bindings)
                 .map_err(|_| ConfigurationError::InvalidFieldData)?;
             self.keyboard_inputs = Some(inputs);

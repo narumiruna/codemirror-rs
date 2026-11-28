@@ -1,0 +1,12 @@
+[package]
+name = "codemirror-language-data"
+version = "0.1.0"
+edition.workspace = true
+description = "CodeMirror stock language catalog and shared loaders"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-languages.workspace = true
+codemirror-state.workspace = true
+regex = "1"

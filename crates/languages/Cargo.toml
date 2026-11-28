@@ -1,0 +1,22 @@
+[package]
+name = "codemirror-languages"
+version = "0.1.0"
+edition.workspace = true
+description = "Bundled CodeMirror grammars and their native editor services"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-autocomplete.workspace = true
+codemirror-commands.workspace = true
+codemirror-language.workspace = true
+codemirror-legacy-modes.workspace = true
+codemirror-lint.workspace = true
+codemirror-state.workspace = true
+codemirror-stream-parser.workspace = true
+codemirror-syntax.workspace = true
+codemirror-view.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+regex = "1"
+serde_json = "1"

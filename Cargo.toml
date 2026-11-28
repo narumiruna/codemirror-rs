@@ -1,8 +1,47 @@
 [workspace]
 resolver = "3"
-members = ["crates/codemirror"]
+members = [
+    "crates/autocomplete",
+    "crates/codemirror",
+    "crates/collab",
+    "crates/commands",
+    "crates/history",
+    "crates/language",
+    "crates/language-data",
+    "crates/languages",
+    "crates/legacy-modes",
+    "crates/lint",
+    "crates/lsp-client",
+    "crates/merge",
+    "crates/parity-tests",
+    "crates/search",
+    "crates/state",
+    "crates/stream-parser",
+    "crates/syntax",
+    "crates/theme-one-dark",
+    "crates/view",
+]
 
 [workspace.package]
 edition = "2024"
 repository = "https://github.com/narumiruna/codemirror-rs"
 license = "MIT AND Unicode-3.0"
+
+[workspace.dependencies]
+codemirror-autocomplete = { path = "crates/autocomplete", version = "0.1" }
+codemirror-collab = { path = "crates/collab", version = "0.1" }
+codemirror-commands = { path = "crates/commands", version = "0.1" }
+codemirror-history = { path = "crates/history", version = "0.1" }
+codemirror-language = { path = "crates/language", version = "0.1" }
+codemirror-language-data = { path = "crates/language-data", version = "0.1" }
+codemirror-languages = { path = "crates/languages", version = "0.1" }
+codemirror-legacy-modes = { path = "crates/legacy-modes", version = "0.1" }
+codemirror-lint = { path = "crates/lint", version = "0.1" }
+codemirror-lsp-client = { path = "crates/lsp-client", version = "0.1" }
+codemirror-merge = { path = "crates/merge", version = "0.1" }
+codemirror-search = { path = "crates/search", version = "0.1" }
+codemirror-state = { path = "crates/state", version = "0.1" }
+codemirror-stream-parser = { path = "crates/stream-parser", version = "0.1" }
+codemirror-syntax = { path = "crates/syntax", version = "0.1" }
+codemirror-theme-one-dark = { path = "crates/theme-one-dark", version = "0.1" }
+codemirror-view = { path = "crates/view", version = "0.1" }

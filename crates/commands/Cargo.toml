@@ -1,0 +1,13 @@
+[package]
+name = "codemirror-commands"
+version = "0.1.0"
+edition.workspace = true
+description = "Editing commands and key bindings"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-language.workspace = true
+codemirror-state.workspace = true
+codemirror-view.workspace = true
+unicode-segmentation = "1"

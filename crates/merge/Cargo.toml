@@ -1,0 +1,13 @@
+[package]
+name = "codemirror-merge"
+version = "0.1.0"
+edition.workspace = true
+description = "Diff and merge sessions for CodeMirror documents"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-state.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
