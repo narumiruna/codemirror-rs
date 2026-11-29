@@ -4,11 +4,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the workspace from main to crates.io.
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -21,8 +16,6 @@ jobs:
     name: release
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      release-commit: ${{ steps.changenote.outputs.release-commit }}
     permissions:
       contents: write # Push the release branch.
       pull-requests: write # Open and update the managed release pull request.
@@ -31,44 +24,5 @@ jobs:
         with:
           persist-credentials: false
       - uses: changenote/action@b5a808ce21642ccc01587dc66fd34ce522b74da9 # v0.4.0
-        id: changenote
         with:
           version: v0.15.0
-          release-script: echo 'Verified release commit for crates.io publishing.'
-
-  publish:
-    name: Publish to crates.io
-    needs: release
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (needs.release.outputs.release-commit != '' || inputs.publish)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      id-token: write # Request a GitHub OIDC token for crates.io.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.release.outputs.release-commit || github.sha }}
-          persist-credentials: false
-      - name: Find versions to publish
-        id: plan
-        run: |
-          packages=$(bash .github/scripts/crates-to-publish.sh)
-          printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
-      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        if: steps.plan.outputs.packages != ''
-        id: auth
-      - name: Publish crates
-        if: steps.plan.outputs.packages != ''
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          PACKAGES: ${{ steps.plan.outputs.packages }}
-        run: |
-          read -ra names <<< "$PACKAGES"
-          args=()
-          for name in "${names[@]}"; do
-            args+=(--package "$name")
-          done
-          cargo publish --locked --registry crates-io "${args[@]}"
