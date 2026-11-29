@@ -21,6 +21,6 @@ The Rust tests use fixtures stored in this repository. The [crate guide](crates/
 
 Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. Changenote updates the version in `crates/codemirror/Cargo.toml`. Update other crate versions separately when needed.
 
-Configure [Trusted Publishing](https://crates.io/docs/trusted-publishing) for `codemirror-rs` on crates.io. Set the repository owner to `narumiruna`, the repository name to `codemirror-rs`, and the workflow filename to `release.yml`. Leave the environment blank. After the release pull request merges, run **Release** on `main` with `publish` enabled.
+Configure [Trusted Publishing](https://crates.io/docs/trusted-publishing) for `codemirror-rs` on crates.io. Set the repository owner to `narumiruna`, the repository name to `codemirror-rs`, and the workflow filename to `release.yml`. Leave the environment blank. The **Release** workflow publishes `codemirror-rs` automatically after Changenote verifies the merge of a version pull request. To retry publication for a version already on `main`, run **Release** on `main` with `publish` enabled.
 
 The workflow publishes only `codemirror-rs`. Publish child crates separately, in dependency order, before publishing a version that needs them. Crates.io requires an API token for the first publication of each new crate. Do not store that token in GitHub.

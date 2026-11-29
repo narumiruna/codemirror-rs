@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish codemirror-rs to crates.io.
+        description: Retry publication of codemirror-rs from main.
         type: boolean
         default: false
 
@@ -21,6 +21,8 @@ jobs:
     name: release
     if: github.ref == 'refs/heads/main' && !inputs.publish
     runs-on: ubuntu-latest
+    outputs:
+      release-commit: ${{ steps.changenote.outputs.release-commit }}
     permissions:
       contents: write # Push the release branch.
       pull-requests: write # Open and update the managed release pull request.
@@ -29,12 +31,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: changenote/action@b5a808ce21642ccc01587dc66fd34ce522b74da9 # v0.4.0
+        id: changenote
         with:
           version: v0.15.0
+          # Expose the verified release commit to the publish job.
+          release-script: echo 'Verified release commit for crates.io publishing.'
 
   publish:
     name: Publish codemirror-rs
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: release
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.publish || (needs.release.result == 'success' && needs.release.outputs.release-commit != ''))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.release.outputs.release-commit || github.sha }}
           persist-credentials: false
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
