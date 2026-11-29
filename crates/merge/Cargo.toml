@@ -2,6 +2,7 @@
 name = "codemirror-merge"
 version = "0.1.0"
 edition.workspace = true
+publish = false
 description = "Diff and merge sessions for CodeMirror documents"
 repository.workspace = true
 license.workspace = true

@@ -2,6 +2,7 @@
 name = "codemirror-legacy-modes"
 version = "0.1.0"
 edition.workspace = true
+publish = false
 description = "CodeMirror legacy language modes and stream factories"
 repository.workspace = true
 license.workspace = true

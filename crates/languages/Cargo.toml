@@ -2,6 +2,7 @@
 name = "codemirror-languages"
 version = "0.1.0"
 edition.workspace = true
+publish = false
 description = "Bundled CodeMirror grammars and their native editor services"
 repository.workspace = true
 license.workspace = true

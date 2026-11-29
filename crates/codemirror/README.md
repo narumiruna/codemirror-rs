@@ -1,12 +1,12 @@
 # codemirror-rs crate guide
 
-`codemirror-rs` provides text, transactions, history, commands, keymaps, language services, and other editor components. It does not depend on GPUI, a browser, or JavaScript. It is a partial port of CodeMirror 6, not a replacement for the full JavaScript API. See the [migration coverage](../../docs/codemirror-migration-coverage.md) for the ported features, gaps, and verification results.
+`codemirror-rs` provides text, transactions, history, commands, keymaps, language services, and other editor components. It does not depend on GPUI, a browser, or JavaScript. It is a partial port of CodeMirror 6, not a replacement for the full JavaScript API. See the [migration coverage](https://github.com/narumiruna/codemirror-rs/blob/main/docs/codemirror-migration-coverage.md) for the ported features, gaps, and verification results.
 
 See [LICENSE](LICENSE) for the project and third-party license notices.
 
 ## Workspace
 
-`codemirror-rs` re-exports the editor types and assembles the presets. Import the individual crate when an application needs only part of the editor.
+`codemirror-rs` re-exports the editor types and assembles the presets. Use it as the crates.io dependency. The source workspace keeps the components as private Cargo crates so you can build or check them separately.
 
 | Crates | Responsibility |
 | --- | --- |
@@ -17,7 +17,7 @@ See [LICENSE](LICENSE) for the project and third-party license notices.
 | `codemirror-collab`, `codemirror-merge`, `codemirror-lsp-client` | Collaboration, merge sessions, and language server integration. |
 | `codemirror-languages`, `codemirror-legacy-modes`, `codemirror-language-data` | Bundled grammars and mounts, legacy modes, and the stock catalog. |
 | `codemirror-theme-one-dark` | Theme values and highlighting rules. |
-| [`codemirror-parity-tests`](../parity-tests/tests/) | Unpublished integration tests and pinned upstream fixtures. |
+| [`codemirror-parity-tests`](https://github.com/narumiruna/codemirror-rs/tree/main/crates/parity-tests/tests) | Unpublished integration tests and pinned upstream fixtures. |
 
 ### API changes
 
@@ -28,7 +28,7 @@ After the split, import the trait for calls that were methods on state, view, or
 - `language::wast::WastStateExt` and `view::WastViewportExt` for WAST viewport queries and work.
 - `language::wast::{WastSyntaxNodeExt, WastSyntaxTreeExt}` for WAST node and tree queries on Lezer types.
 
-Use `with_language_scope(language.highlight_id())` instead of `with_native_scope(language)`. `HighlightContext::language()` now returns a `LanguageId`. The [language crate guide](../language/README.md#highlight-scopes) shows how to update WAST-specific scopes.
+Use `with_language_scope(language.highlight_id())` instead of `with_native_scope(language)`. `HighlightContext::language()` now returns a `LanguageId`. The [language crate guide](https://github.com/narumiruna/codemirror-rs/blob/main/crates/language/README.md#highlight-scopes) shows how to update WAST-specific scopes.
 
 ## Edit and history rules
 
@@ -92,7 +92,7 @@ The host owns callback delivery and repaint. There is no GPUI scheduler, browser
 
 ## CodeMirror 6 reference
 
-The [reference manifest](../../docs/codemirror-upstream.json) pins the npm archives and integrity digests. Run `node crates/parity-tests/tests/fixtures/verify_pinned_modules.mjs` from the workspace root to check the pinned dependency graph. Pass an archive directory to reuse downloaded files. The first [Rust fixtures](../parity-tests/tests/upstream.rs) use independent inputs checked against these releases:
+The [reference manifest](https://github.com/narumiruna/codemirror-rs/blob/main/docs/codemirror-upstream.json) pins the npm archives and integrity digests. Run `node crates/parity-tests/tests/fixtures/verify_pinned_modules.mjs` from the workspace root to check the pinned dependency graph. Pass an archive directory to reuse downloaded files. The first [Rust fixtures](https://github.com/narumiruna/codemirror-rs/blob/main/crates/parity-tests/tests/upstream.rs) use independent inputs checked against these releases:
 
 | Package | npm `gitHead` | Upstream tests inspected |
 | --- | --- | --- |

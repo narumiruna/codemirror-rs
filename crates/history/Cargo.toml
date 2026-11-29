@@ -2,6 +2,7 @@
 name = "codemirror-history"
 version = "0.1.0"
 edition.workspace = true
+publish = false
 description = "Undo and redo for CodeMirror editor transactions"
 repository.workspace = true
 license.workspace = true
