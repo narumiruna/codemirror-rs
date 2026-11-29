@@ -1,3 +1,9 @@
+## 0.1.2
+
+### Patch Changes
+
+- Use crates.io Trusted Publishing for releases without a stored API token.
+
 ## 0.1.1
 
 ### Patch Changes
