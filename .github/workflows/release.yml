@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish codemirror-rs to crates.io.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -14,7 +19,7 @@ concurrency:
 jobs:
   release:
     name: release
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write # Push the release branch.
@@ -26,3 +31,21 @@ jobs:
       - uses: changenote/action@b5a808ce21642ccc01587dc66fd34ce522b74da9 # v0.4.0
         with:
           version: v0.15.0
+
+  publish:
+    name: Publish codemirror-rs
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Request a GitHub OIDC token for crates.io.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --package codemirror-rs --registry crates-io
