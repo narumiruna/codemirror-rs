@@ -1,3 +1,9 @@
+## 0.1.5
+
+### Patch Changes
+
+- Publish codemirror-rs as one standalone package. Keep the components as private workspace crates for development.
+
 ## 0.1.4
 
 ### Patch Changes
