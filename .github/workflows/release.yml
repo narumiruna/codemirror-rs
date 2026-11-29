@@ -52,9 +52,15 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.release-commit || github.sha }}
           persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: '3.12'
+          enable-cache: false
+      - name: Verify standalone crate
+        run: uv run --no-project python scripts/package_crate.py package --locked
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - name: Publish crate
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked --package codemirror-rs --registry crates-io
+        run: uv run --no-project python scripts/package_crate.py publish --locked --package codemirror-rs --registry crates-io

@@ -2,6 +2,7 @@
 name = "codemirror-stream-parser"
 version = "0.1.0"
 edition.workspace = true
+publish = false
 description = "CodeMirror-style native and UTF-16 stream tokenizers"
 repository.workspace = true
 license.workspace = true

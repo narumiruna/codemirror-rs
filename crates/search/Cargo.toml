@@ -2,6 +2,7 @@
 name = "codemirror-search"
 version = "0.1.0"
 edition.workspace = true
+publish = false
 description = "Search, replace, and match highlighting for CodeMirror editors"
 repository.workspace = true
 license.workspace = true

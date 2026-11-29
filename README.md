@@ -6,7 +6,7 @@
 - [CodeMirror 6 migration coverage](docs/codemirror-migration-coverage.md)
 - [Upstream package pins](docs/codemirror-upstream.json) and [license notices](docs/licenses/)
 
-Add `codemirror-rs` for the complete editor, or depend directly on a smaller crate such as `codemirror-state` or `codemirror-stream-parser`. See the [workspace and API guide](crates/codemirror/README.md#workspace) for package boundaries and import changes.
+Add `codemirror-rs` from crates.io for the complete editor. The repository keeps private Cargo crates for development. For example, run `cargo check --locked -p codemirror-state` to check only the state crate. See the [workspace and API guide](crates/codemirror/README.md#workspace) for the component boundaries.
 
 From the repository root, run:
 
@@ -19,8 +19,12 @@ prek run --all-files
 
 The Rust tests use fixtures stored in this repository. The [crate guide](crates/codemirror/README.md#codemirror-6-reference) describes how to verify the upstream references.
 
-Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. Changenote updates the version in `crates/codemirror/Cargo.toml`. Update other crate versions separately when needed.
+Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. Changenote updates the version in `crates/codemirror/Cargo.toml`. The private crates are not published separately.
 
 Configure [Trusted Publishing](https://crates.io/docs/trusted-publishing) for `codemirror-rs` on crates.io. Set the repository owner to `narumiruna`, the repository name to `codemirror-rs`, and the workflow filename to `release.yml`. Leave the environment blank. The **Release** workflow publishes `codemirror-rs` automatically after Changenote verifies the merge of a version pull request. To retry publication for a version already on `main`, run **Release** on `main` with `publish` enabled.
 
-The workflow publishes only `codemirror-rs`. Publish child crates separately, in dependency order, before publishing a version that needs them. Crates.io requires an API token for the first publication of each new crate. Do not store that token in GitHub.
+Release assembles a standalone `codemirror-rs` package in a temporary directory. The package includes the private crates as modules and does not depend on child crates from crates.io. To assemble and verify the archive without uploading it, run:
+
+```sh
+uv run --no-project python scripts/package_crate.py package --locked
+```
