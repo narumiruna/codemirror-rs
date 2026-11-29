@@ -1,3 +1,9 @@
+## 0.1.3
+
+### Patch Changes
+
+- Publish codemirror-rs on demand from the Release workflow. Continue to prepare version pull requests with Changenote.
+
 ## 0.1.2
 
 ### Patch Changes
