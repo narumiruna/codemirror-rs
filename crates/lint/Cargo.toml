@@ -1,0 +1,11 @@
+[package]
+name = "codemirror-lint"
+version = "0.1.0"
+edition.workspace = true
+description = "Diagnostics, panels, and tooltips for CodeMirror editors"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-state.workspace = true
+codemirror-view.workspace = true

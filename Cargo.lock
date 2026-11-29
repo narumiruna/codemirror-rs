@@ -18,15 +18,202 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
-name = "codemirror-rs"
-version = "0.0.1"
+name = "codemirror-autocomplete"
+version = "0.1.0"
 dependencies = [
+ "codemirror-state",
+ "codemirror-view",
+ "regex",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "codemirror-collab"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+]
+
+[[package]]
+name = "codemirror-commands"
+version = "0.1.0"
+dependencies = [
+ "codemirror-language",
+ "codemirror-state",
+ "codemirror-view",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "codemirror-history"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+ "serde_json",
+]
+
+[[package]]
+name = "codemirror-language"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+ "codemirror-stream-parser",
+ "codemirror-syntax",
+ "codemirror-view",
+ "serde_json",
+]
+
+[[package]]
+name = "codemirror-language-data"
+version = "0.1.0"
+dependencies = [
+ "codemirror-languages",
+ "codemirror-state",
+ "regex",
+]
+
+[[package]]
+name = "codemirror-languages"
+version = "0.1.0"
+dependencies = [
+ "codemirror-autocomplete",
+ "codemirror-commands",
+ "codemirror-language",
+ "codemirror-legacy-modes",
+ "codemirror-lint",
+ "codemirror-state",
+ "codemirror-stream-parser",
+ "codemirror-syntax",
+ "codemirror-view",
  "futures-util",
  "pulldown-cmark",
  "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "codemirror-legacy-modes"
+version = "0.1.0"
+dependencies = [
+ "codemirror-language",
+ "codemirror-state",
+ "codemirror-stream-parser",
+ "codemirror-syntax",
+ "regex",
  "regress",
  "serde_json",
+]
+
+[[package]]
+name = "codemirror-lint"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+ "codemirror-view",
+]
+
+[[package]]
+name = "codemirror-lsp-client"
+version = "0.1.0"
+dependencies = [
+ "codemirror-lint",
+ "codemirror-state",
+ "codemirror-view",
+ "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "codemirror-merge"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+ "serde_json",
+]
+
+[[package]]
+name = "codemirror-parity-tests"
+version = "0.0.0"
+dependencies = [
+ "codemirror-rs",
+ "futures-util",
+ "regex",
+ "regress",
+ "serde_json",
+]
+
+[[package]]
+name = "codemirror-rs"
+version = "0.0.1"
+dependencies = [
+ "codemirror-autocomplete",
+ "codemirror-collab",
+ "codemirror-commands",
+ "codemirror-history",
+ "codemirror-language-data",
+ "codemirror-languages",
+ "codemirror-legacy-modes",
+ "codemirror-lint",
+ "codemirror-lsp-client",
+ "codemirror-merge",
+ "codemirror-search",
+ "codemirror-state",
+ "codemirror-stream-parser",
+ "codemirror-theme-one-dark",
+ "codemirror-view",
+]
+
+[[package]]
+name = "codemirror-search"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+ "codemirror-view",
+ "regex",
+ "regress",
  "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "codemirror-state"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "codemirror-stream-parser"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "regress",
+]
+
+[[package]]
+name = "codemirror-syntax"
+version = "0.1.0"
+dependencies = [
+ "codemirror-state",
+]
+
+[[package]]
+name = "codemirror-theme-one-dark"
+version = "0.1.0"
+dependencies = [
+ "codemirror-language",
+ "codemirror-state",
+ "codemirror-view",
+]
+
+[[package]]
+name = "codemirror-view"
+version = "0.1.0"
+dependencies = [
+ "codemirror-history",
+ "codemirror-state",
+ "regex",
  "unicode-segmentation",
 ]
 

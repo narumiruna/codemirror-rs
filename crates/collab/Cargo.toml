@@ -1,0 +1,10 @@
+[package]
+name = "codemirror-collab"
+version = "0.1.0"
+edition.workspace = true
+description = "Collaboration and rebasing for CodeMirror editor state"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-state.workspace = true

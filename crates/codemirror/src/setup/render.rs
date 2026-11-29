@@ -9,9 +9,10 @@ use crate::{
         brackets::state_bracket_match_decorations,
         fold::{
             FOLD_GUTTER_CLASS, FoldGutterClick, FoldGutterConfig, FoldPlaceholder,
-            fold_placeholder_decorations, folded_ranges, syntax_fallback,
+            fold_placeholder_decorations, folded_ranges,
         },
         line_projection::configured_editor_lines,
+        stock_folds::syntax_fallback,
     },
     language_data::NativeSyntax,
     search::{highlight_search_matches, selection_match_decorations},

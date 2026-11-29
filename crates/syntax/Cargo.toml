@@ -1,0 +1,10 @@
+[package]
+name = "codemirror-syntax"
+version = "0.1.0"
+edition.workspace = true
+description = "Lezer LR tables, parser runtime, and syntax tree types"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-state.workspace = true

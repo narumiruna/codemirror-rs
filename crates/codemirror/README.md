@@ -4,6 +4,32 @@
 
 See [LICENSE](LICENSE) and [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) for the license notices included in the crate.
 
+## Workspace
+
+`codemirror-rs` re-exports the editor types and assembles the presets. Import the individual crate when an application needs only part of the editor.
+
+| Crates | Responsibility |
+| --- | --- |
+| `codemirror-state`, `codemirror-history` | Text, selections, transactions, extension state, undo and redo. State has no parser or view dependency. |
+| `codemirror-stream-parser`, `codemirror-syntax` | Stream tokenization and UTF-16 compatibility, and the Lezer parser runtime and syntax trees. |
+| `codemirror-view`, `codemirror-language` | Host-neutral view and input services, and parser-independent language services and configured syntax. The view never imports the language crate. |
+| `codemirror-commands`, `codemirror-search`, `codemirror-autocomplete`, `codemirror-lint` | Editing commands, search, completion, and diagnostics. |
+| `codemirror-collab`, `codemirror-merge`, `codemirror-lsp-client` | Collaboration, merge sessions, and language server integration. |
+| `codemirror-languages`, `codemirror-legacy-modes`, `codemirror-language-data` | Bundled grammars and mounts, legacy modes, and the stock catalog. |
+| `codemirror-theme-one-dark` | Theme values and highlighting rules. |
+| [`codemirror-parity-tests`](../parity-tests/tests/) | Unpublished integration tests and pinned upstream fixtures. |
+
+### API changes
+
+After the split, import the trait for calls that were methods on state, view, or syntax types:
+
+- `language_data::CatalogLanguageExt` for `catalog_support_load`.
+- `language::lezer::LrStateExt` and `view::LrViewportExt` for JSON and Lezer viewport queries and work.
+- `language::wast::WastStateExt` and `view::WastViewportExt` for WAST viewport queries and work.
+- `language::wast::{WastSyntaxNodeExt, WastSyntaxTreeExt}` for WAST node and tree queries on Lezer types.
+
+Use `with_language_scope(language.highlight_id())` instead of `with_native_scope(language)`. `HighlightContext::language()` now returns a `LanguageId`. The [language crate guide](../language/README.md#highlight-scopes) shows how to update WAST-specific scopes.
+
 ## Edit and history rules
 
 - All offsets are UTF-8 bytes. Edits must start and end at character boundaries. `Text` keeps LF and CRLF bytes as given. Logical line ranges omit their line endings.
@@ -66,7 +92,7 @@ The host owns callback delivery and repaint. There is no GPUI scheduler, browser
 
 ## CodeMirror 6 reference
 
-The [reference manifest](../../docs/codemirror-upstream.json) pins the npm archives and integrity digests. Run `node tests/fixtures/verify_pinned_modules.mjs` from this crate to check the pinned dependency graph. Pass an archive directory to reuse downloaded files. The first [Rust fixtures](tests/upstream.rs) use independent inputs checked against these releases:
+The [reference manifest](../../docs/codemirror-upstream.json) pins the npm archives and integrity digests. Run `node crates/parity-tests/tests/fixtures/verify_pinned_modules.mjs` from the workspace root to check the pinned dependency graph. Pass an archive directory to reuse downloaded files. The first [Rust fixtures](../parity-tests/tests/upstream.rs) use independent inputs checked against these releases:
 
 | Package | npm `gitHead` | Upstream tests inspected |
 | --- | --- | --- |

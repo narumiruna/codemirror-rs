@@ -72,7 +72,10 @@ pub fn minimal_setup_keymap() -> Vec<KeyBinding<SetupCommand>> {
         .collect()
 }
 
-fn map<C>(key: KeyBinding<C>, convert: impl Fn(C) -> SetupCommand) -> KeyBinding<SetupCommand> {
+pub(super) fn map<C>(
+    key: KeyBinding<C>,
+    convert: impl Fn(C) -> SetupCommand,
+) -> KeyBinding<SetupCommand> {
     KeyBinding {
         key: key.key,
         mac: key.mac,

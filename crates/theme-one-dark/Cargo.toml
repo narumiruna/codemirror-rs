@@ -1,0 +1,12 @@
+[package]
+name = "codemirror-theme-one-dark"
+version = "0.1.0"
+edition.workspace = true
+description = "One Dark themes and syntax highlighting"
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+codemirror-language.workspace = true
+codemirror-state.workspace = true
+codemirror-view.workspace = true
