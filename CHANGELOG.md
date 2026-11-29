@@ -1,3 +1,9 @@
+## 0.1.4
+
+### Patch Changes
+
+- Publish codemirror-rs to crates.io automatically after Changenote verifies the merge of a version pull request.
+
 ## 0.1.3
 
 ### Patch Changes
