@@ -1,3 +1,9 @@
+## 0.1.1
+
+### Patch Changes
+
+- Publish the workspace crates to crates.io when a Changenote release pull request merges.
+
 ## 0.1.0
 
 ### Minor Changes
