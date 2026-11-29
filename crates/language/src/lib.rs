@@ -1,7 +1,6 @@
 //! Stream language, highlighting, and parsing services for native editors.
 //!
-//! Positions are UTF-8 byte offsets. See `UPSTREAM-LICENSE` for the upstream
-//! MIT notice.
+//! Positions are UTF-8 byte offsets. See `LICENSE` for the license notices.
 
 pub mod bidi;
 #[doc(hidden)]
