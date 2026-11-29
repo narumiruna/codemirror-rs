@@ -19,4 +19,6 @@ prek run --all-files
 
 The Rust tests use fixtures stored in this repository. The [crate guide](crates/codemirror/README.md#codemirror-6-reference) describes how to verify the upstream references.
 
-Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. The Git tag uses the version in `crates/codemirror/Cargo.toml`; Changenote does not update child crate versions.
+Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. Changenote updates the version in `crates/codemirror/Cargo.toml`. Update other crate versions separately when needed.
+
+Set the `CARGO_REGISTRY_TOKEN` GitHub repository secret to a crates.io API token that can publish new crates and versions. After a Changenote release pull request merges into `main`, the Release workflow publishes the workspace crates to crates.io. It skips `codemirror-parity-tests` and versions already on crates.io. If crates.io limits the publish rate, the workflow waits 10 minutes before it tries the remaining crates.

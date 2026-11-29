@@ -16,6 +16,7 @@ jobs:
     name: release
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 240
     permissions:
       contents: write # Push the release branch.
       pull-requests: write # Open and update the managed release pull request.
@@ -24,5 +25,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: changenote/action@b5a808ce21642ccc01587dc66fd34ce522b74da9 # v0.4.0
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         with:
           version: v0.15.0
+          publish-script: bash .github/scripts/publish-crates.sh
