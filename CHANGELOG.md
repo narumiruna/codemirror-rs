@@ -1,3 +1,11 @@
+## 0.1.0
+
+### Minor Changes
+
+- Split the editor into Rust crates for state, syntax, view, editor features, and bundled languages. Keep `codemirror-rs` as the full editor entry point. Import the language query traits for viewport and catalog methods, and use typed language IDs for highlight scopes.
+
+- Rename the Rust library from `gpui_editor_codemirror` to `codemirror_rs`. Update Rust imports or use a dependency alias to keep the previous name. The crates.io package name stays `codemirror-rs`.
+
 ## 0.0.1
 
 ### Patch Changes
