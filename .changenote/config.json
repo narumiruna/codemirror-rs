@@ -9,77 +9,9 @@
   ],
   "packages": {
     "codemirror-rs": {
-      "path": "crates/codemirror",
-      "version_file": "Cargo.toml",
+      "path": ".",
+      "version_file": "crates/codemirror/Cargo.toml",
       "tag_prefix": "v"
-    },
-    "codemirror-autocomplete": {
-      "path": "crates/autocomplete",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-collab": {
-      "path": "crates/collab",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-commands": {
-      "path": "crates/commands",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-history": {
-      "path": "crates/history",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-language": {
-      "path": "crates/language",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-language-data": {
-      "path": "crates/language-data",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-languages": {
-      "path": "crates/languages",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-legacy-modes": {
-      "path": "crates/legacy-modes",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-lint": {
-      "path": "crates/lint",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-lsp-client": {
-      "path": "crates/lsp-client",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-merge": {
-      "path": "crates/merge",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-search": {
-      "path": "crates/search",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-state": {
-      "path": "crates/state",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-stream-parser": {
-      "path": "crates/stream-parser",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-syntax": {
-      "path": "crates/syntax",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-theme-one-dark": {
-      "path": "crates/theme-one-dark",
-      "version_file": "Cargo.toml"
-    },
-    "codemirror-view": {
-      "path": "crates/view",
-      "version_file": "Cargo.toml"
     }
   }
 }

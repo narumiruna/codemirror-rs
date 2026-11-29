@@ -18,3 +18,5 @@ prek run --all-files
 ```
 
 The Rust tests use fixtures stored in this repository. The [crate guide](crates/codemirror/README.md#codemirror-6-reference) describes how to verify the upstream references.
+
+Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. The Git tag uses the version in `crates/codemirror/Cargo.toml`; Changenote does not update child crate versions.
