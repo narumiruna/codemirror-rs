@@ -791,7 +791,15 @@ impl YamlFrontmatter {
         if !text.as_str().starts_with("---") {
             return None;
         }
-        let start = source.after_break(3);
+        let after_break = |at| {
+            let end = source.after_break(at);
+            if end - at == 2 && !text.splits_raw_crlf(at + 1) {
+                at + 1
+            } else {
+                end
+            }
+        };
+        let start = after_break(3);
         if start == 3 || start == text.len() {
             return None;
         }
@@ -799,7 +807,7 @@ impl YamlFrontmatter {
         let mut closing = None;
         while end < text.len() {
             let line_end = source.line_end(end);
-            let next = source.after_break(line_end);
+            let next = after_break(line_end);
             if &text.as_str()[end..line_end] == "---" {
                 closing = Some(end..next);
                 break;

@@ -451,19 +451,14 @@ impl YamlFrontmatterDocument {
     }
 
     /// Read the outer `Document`, `Frontmatter`, and `Body` syntax, including
-    /// wrapper errors. Ranges use original bytes. With explicit LF, syntax
-    /// can end a delimiter after CR but before LF in CRLF. Native mounts
-    /// and editing APIs keep CRLF intact.
+    /// wrapper errors. Ranges use original bytes. With explicit LF on raw
+    /// text, syntax can end a delimiter inside CRLF while the native mount
+    /// keeps the pair intact. Structured text honors its recorded breaks.
     /// A tracked state snapshot builds this tree before publication. For a
     /// standalone document, this query builds and caches the tree on demand.
     pub fn wrapper_tree(&self) -> Result<&SyntaxTree, ParseError> {
         self.wrapper
-            .get_or_init(|| {
-                tree::parse(
-                    self.text.as_str(),
-                    self.line_policy == WastLinePolicy::ExplicitLf,
-                )
-            })
+            .get_or_init(|| tree::parse(&self.text, self.line_policy == WastLinePolicy::ExplicitLf))
             .as_ref()
             .map_err(|&error| error)
     }
@@ -474,7 +469,7 @@ impl YamlFrontmatterDocument {
     }
 
     /// The absolute source range of the native content mount. With explicit
-    /// LF, this start can follow the outer `Body` syntax start by one byte.
+    /// LF on raw text, it can start one byte after the outer `Body` node.
     pub fn body_range(&self) -> Range<usize> {
         self.body_start..self.text.len()
     }

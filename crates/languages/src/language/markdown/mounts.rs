@@ -437,27 +437,27 @@ impl MarkdownDocument {
         ranges: &[Range<usize>],
         settings: StreamSettings,
     ) -> Option<Result<MarkdownMount, ParseError>> {
+        let host = self.text();
         let explicit_lf_wast = self.mount_line_policy == WastLinePolicy::ExplicitLf
+            && !host.has_explicit_lines()
             && language
                 .as_ref()
                 .is_some_and(|parser| parser.language() == NativeLanguage::Wast);
-        let mut input = String::new();
+        let mut text = Text::default();
         let mut segments = Vec::with_capacity(ranges.len());
-        let raw = self.text().as_str();
         for mut source in ranges.iter().filter(|range| !range.is_empty()).cloned() {
-            // The Markdown tree excluded the CRLF at a line end. For an LF
-            // WAST mount, only the LF is a break; the preceding CR is content.
-            if explicit_lf_wast && raw.as_bytes().get(source.end..source.end + 2) == Some(b"\r\n") {
+            // The raw Markdown tree excluded the whole CRLF. The raw WAST
+            // explicit-LF policy treats its CR as part of the mounted line.
+            if explicit_lf_wast && host.splits_raw_crlf(source.end + 1) {
                 source.end += 1;
             }
-            let start = input.len();
-            input.push_str(raw.get(source.clone())?);
+            let start = text.len();
+            text = text.append_text(&host.slice_owned(source.clone())?).ok()?;
             segments.push(Segment { source, start });
         }
         if segments.is_empty() {
             return None;
         }
-        let text = Text::new(input);
         let lone_cr_breaks = self.mount_line_policy.lone_cr_breaks();
         let syntax = match &language {
             Some(MarkdownCodeParser::Native(NativeLanguage::Cpp)) => cpp_language()
