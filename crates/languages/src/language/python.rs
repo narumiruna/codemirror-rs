@@ -2,8 +2,9 @@
 //! and `@lezer/python` 1.1.20. See `docs/licenses/codemirror-lang-python.txt`.
 //!
 //! The parser uses the published tables and native contextual tokenizers.
-//! Positions are UTF-8 byte offsets in the original text. Indentation and
-//! multiline-string folds treat LF, CRLF, and lone CR as line breaks.
+//! Positions are UTF-8 byte offsets in the original text. Raw text uses LF,
+//! CRLF, and lone CR as line breaks. Explicitly stored lines keep their
+//! original content for tokenization and their recorded bounds for queries.
 //! The strict parser runs on documents up to 1 MiB and tracks up to 256 nested
 //! contexts, subject to the shared LR and GLR work limits. For unexpected tokens
 //! in up to 64 KiB of newline-normalized input, it can retry with closing syntax
@@ -121,23 +122,20 @@ impl<'a> PythonNode<'a> {
                 first.data().range.end..last.data().range.start
             }
             "Body" => {
-                let text = self.doc.text.as_str();
+                let text = &self.doc.text;
                 let end = if range.end == text.len() {
                     range.end
+                } else if range.end > 0 && text.splits_raw_crlf(range.end - 1) {
+                    range.end - 2
                 } else {
-                    let prefix = &text[..range.end];
-                    prefix.strip_suffix("\r\n").map_or_else(
-                        || prefix.char_indices().next_back().map_or(0, |(at, _)| at),
-                        str::len,
-                    )
+                    text.as_str()[..range.end]
+                        .char_indices()
+                        .next_back()
+                        .map_or(0, |(at, _)| at)
                 };
                 // A missing colon can put the Body start on a line break.
-                // Skip one editor character without splitting a CRLF pair.
-                let width = if text[range.start..].starts_with("\r\n") {
-                    2
-                } else {
-                    1
-                };
+                // Skip one editor character without splitting a recorded CRLF.
+                let width = 1 + usize::from(text.splits_raw_crlf(range.start + 1));
                 (range.start + width)..end
             }
             "String" | "FormatString" => {
@@ -185,9 +183,11 @@ impl PythonDocument {
     }
 
     fn parse_with_prefix(text: Text, prefix: Option<(&parser::Cache, Option<usize>)>) -> Self {
-        let parsed = parser::parse(text.as_str(), prefix);
+        let parsed = parser::parse(&text, prefix);
         let mut doc = Self {
-            editor_lines: super::line_projection::editor_lines(text.as_str()),
+            editor_lines: (!text.has_explicit_lines())
+                .then(|| super::line_projection::editor_lines(text.as_str()))
+                .flatten(),
             text,
             nodes: parsed.nodes,
             highlights: Vec::new(),
@@ -205,7 +205,7 @@ impl PythonDocument {
         &self.text
     }
 
-    // Lone CR becomes LF without changing any syntax or editor byte offsets.
+    // In raw text, project lone CR without changing byte offsets.
     fn editor_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
