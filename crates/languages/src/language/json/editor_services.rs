@@ -6,7 +6,7 @@ use crate::{
         CommandResult,
         logical::{ParentQuery, choose_parent, resolve_parent},
     },
-    language::{BidiIsolateOptions, lezer::LrPublication, line_projection::splits_crlf},
+    language::{BidiIsolateOptions, lezer::LrPublication},
     language_data::{NativeSyntax, attached_language_snapshot},
     view::{MarkDecoration, Viewport},
 };
@@ -44,9 +44,8 @@ fn expand(
     doc: &JsonDocument,
     covered: impl Fn(usize) -> bool,
 ) -> CommandResult {
-    let boundary = |at| {
-        covered(at) && state.text().is_char_boundary(at) && !splits_crlf(state.text().as_str(), at)
-    };
+    let text = state.text();
+    let boundary = |at| covered(at) && text.is_char_boundary(at) && !text.splits_raw_crlf(at);
     let valid = |range: &Range<usize>| boundary(range.start) && boundary(range.end);
     let start = state.selection();
     let selection = EditorSelection::new(

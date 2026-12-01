@@ -15,7 +15,8 @@ pub use extension::{
     state_bracket_matches,
 };
 pub use syntax::{
-    BracketMates, directional_bracket_near, match_named_siblings, named_delimiter, named_sibling,
+    BracketMates, directional_bracket_near, directional_bracket_near_text, match_named_siblings,
+    named_delimiter, named_sibling,
 };
 
 const DEFAULT_BRACKETS: &str = "()[]{}";
@@ -195,10 +196,10 @@ enum ScanPolicy {
 }
 
 impl ScanPolicy {
-    fn scan_units(self, chunk: &str) -> usize {
+    fn scan_units(self, text: &Text, base: usize, chunk: &str) -> usize {
         match self {
             Self::Scalar => chunk.len(),
-            Self::Editor { logical_lines } => editor_scan_units(logical_lines, chunk),
+            Self::Editor { logical_lines } => editor_scan_units(text, base, logical_lines, chunk),
         }
     }
 
@@ -210,8 +211,8 @@ impl ScanPolicy {
     }
 }
 
-fn editor_scan_units(logical: bool, chunk: &str) -> usize {
-    if logical && chunk == "\r\n" {
+fn editor_scan_units(text: &Text, base: usize, logical: bool, chunk: &str) -> usize {
+    if logical && chunk == "\r\n" && text.splits_raw_crlf(base + 1) {
         1
     } else {
         chunk.encode_utf16().count()
@@ -326,7 +327,7 @@ fn match_in(
             }
         }
         bytes += chunk.len();
-        distance += policy.scan_units(chunk);
+        distance += policy.scan_units(text, base, chunk);
     }
     Some(BracketMatch {
         start,
@@ -425,10 +426,10 @@ pub fn match_editor_text(
                 depth -= 1;
             }
         }
+        distance += editor_scan_units(lines, base, true, chunk);
         if forward {
             base += chunk.len();
         }
-        distance += editor_scan_units(true, chunk);
     }
     Some(BracketMatch {
         start,

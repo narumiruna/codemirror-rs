@@ -8,10 +8,9 @@ use super::{
     super::{
         brackets::{
             BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
-            bracket_pairs, directional_bracket_near, match_configured_editor_text,
+            bracket_pairs, directional_bracket_near_text, match_configured_editor_text,
         },
         lezer::{CLOSED_BY, LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
-        line_projection::splits_crlf,
         markdown::markdown_snapshot,
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
@@ -21,7 +20,7 @@ use super::{
 /// Return a verified JSON gap from the YAML front matter body or a Markdown
 /// fence. The whole gap must be in one source segment. This does no parse work.
 pub fn mounted_bracket_gap(state: &EditorState, at: usize) -> Option<Range<usize>> {
-    if !state.text().is_char_boundary(at) || splits_crlf(state.text().as_str(), at) {
+    if !state.text().is_char_boundary(at) || state.text().splits_raw_crlf(at) {
         return None;
     }
     if let Some(snapshot) = YamlFrontmatterDocument::state_snapshot(state)
@@ -89,7 +88,7 @@ impl QuoteSyntax<'_> {
 impl CloseBracketSyntax for QuoteSyntax<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        if !self.covers(at) || splits_crlf(self.doc.text().as_str(), at) {
+        if !self.covers(at) || self.doc.text().splits_raw_crlf(at) {
             return None;
         }
         self.covered_node(self.doc.resolve(at, side)?)
@@ -123,7 +122,7 @@ impl JsonDocument {
         at: usize,
         covers: impl Fn(usize) -> bool,
     ) -> Option<Range<usize>> {
-        if !covers(at) || splits_crlf(self.text().as_str(), at) {
+        if !covers(at) || self.text().splits_raw_crlf(at) {
             return None;
         }
         let node = self.node_at(at, None)?;
@@ -165,24 +164,21 @@ impl JsonDocument {
         head: usize,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        directional_bracket_near(
-            self.text().as_str(),
-            head,
-            config.after_cursor,
-            |pos, dir| self.match_bracket_at(pos, dir, config),
-        )
+        directional_bracket_near_text(self.text(), head, config.after_cursor, |pos, dir| {
+            self.match_bracket_at(pos, dir, config)
+        })
     }
 
     /// Match from this UTF-8 byte position and direction. `after_cursor`
-    /// applies only to caret queries. Positions inside CRLF return `None`.
+    /// applies only to caret queries. Positions inside a raw CRLF ending return `None`.
     pub fn match_bracket_at(
         &self,
         pos: usize,
         direction: BracketDirection,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        let source = self.text().as_str();
-        if splits_crlf(source, pos) {
+        let text = self.text();
+        if text.splits_raw_crlf(pos) {
             return None;
         }
         let side = if direction == Forward {
@@ -192,7 +188,7 @@ impl JsonDocument {
         };
         let start = self.node_at(pos, Some(side))?;
         if let Some(hit) = match_lr_marked(
-            self.text(),
+            text,
             LrSyntaxNode::json(start),
             pos,
             direction,
@@ -201,12 +197,14 @@ impl JsonDocument {
             return Some(hit);
         }
         match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
-            !splits_crlf(source, at)
-                && !splits_crlf(source, at + 1)
+            !text.splits_raw_crlf(at)
+                && !text.splits_raw_crlf(at + 1)
                 && self
                     .node_at(at, Some(Assoc::After))
                     .is_some_and(|candidate| candidate.kind() == start.kind())
         })
-        .filter(|hit| !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end))
+        .filter(|hit| {
+            !text.splits_raw_crlf(hit.start.start) && !text.splits_raw_crlf(hit.start.end)
+        })
     }
 }
