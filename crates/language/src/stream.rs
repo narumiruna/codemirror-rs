@@ -140,7 +140,6 @@ impl<M: StreamParser> StreamLanguage<M> {
         let mut parsed = Parsed {
             checkpoints: Vec::new(),
             tokens: Vec::new(),
-            first_single_lf: None,
         };
         let mut styles = HashMap::new();
         let mut from = start;
@@ -151,9 +150,6 @@ impl<M: StreamParser> StreamLanguage<M> {
             let single_lf = !is_break && segment == "\n";
             // The pin treats a chunk equal to LF as empty, even if it is
             // content. Leave any recorded break after it for the next step.
-            if single_lf {
-                parsed.first_single_lf.get_or_insert(from);
-            }
             let mut next = from + segment.len();
             let (line, units) = if is_break || single_lf {
                 ("", 1)
@@ -251,7 +247,6 @@ impl ChunkProgress {
 struct Parsed<S> {
     checkpoints: Vec<Checkpoint<S>>,
     tokens: Vec<CachedToken>,
-    first_single_lf: Option<usize>,
 }
 
 struct Checkpoint<S> {
@@ -357,9 +352,9 @@ impl<M: StreamParser> StreamDocument<'_, M> {
 
     /// Get the mode's indentation at a byte position, or `None` if the mode
     /// gives no indentation, the position is invalid, or the query is too far
-    /// from the resume position to replay. With no indentation override,
-    /// a query at EOF uses the saved final parse state. An interior query can
-    /// replay a content LF as part of its stored line.
+    /// from the resume position to replay. Without an override, an interior
+    /// query replays from the preceding parse chunk and a query at EOF uses
+    /// the saved final state. Replay can read a content LF within a stored line.
     pub fn indentation(
         &self,
         position: usize,
@@ -373,12 +368,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         let mode = &self.language.mode;
         let checkpoint = self.checkpoint_at(position);
         let override_indentation = options.override_indentation;
-        // Parse checkpoints after a content LF can contain blank-line state
-        // where indentation would have replayed the LF as ordinary content.
-        // Use the containing full-document chunk's state for those queries.
-        let chunk_replay = override_indentation.is_none()
-            && position != lines.len()
-            && self.parsed.first_single_lf.is_some_and(|at| position >= at);
+        let chunk_replay = override_indentation.is_none() && position != lines.len();
         let scan_start = if chunk_replay {
             checkpoint.chunk.start
         } else {
@@ -481,11 +471,6 @@ impl<M: StreamParser> StreamDocument<'_, M> {
                 checkpoint.chunk,
             )
             .map_err(StreamUpdateError::Tokenize)?;
-        self.parsed.first_single_lf = self
-            .parsed
-            .first_single_lf
-            .filter(|&at| at < checkpoint.start)
-            .or(new.first_single_lf);
         let token_index = checkpoint.token_index;
         self.parsed.tokens.truncate(token_index);
         self.parsed.tokens.extend(new.tokens);

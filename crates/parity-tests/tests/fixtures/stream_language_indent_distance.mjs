@@ -31,6 +31,10 @@ try {
         ['first line before CRLF', '', 'a', 12000, '\r\nnext', [10000, 10001, 12000]],
         ['later line after CRLF', 'p'.repeat(512) + '\r\n', 'a', 12000, '', [10000, 10001, 10002, 11999]],
         ['one token covers the line', '#', 'a', 12000, '', [9999, 10000]],
+        ['ordinary line inside the first chunk', 'prior\r\n', 'a', 6, '\nlast', [0, 1, 3, 6]],
+        ['first line after a chunk boundary', 'p'.repeat(511) + '\r\n', 'a', 6, '\nlast', [0, 1, 2, 6]],
+        ['supplementary scalar after a chunk boundary', 'p'.repeat(511) + '\n', '🦀', 4, '', [0, 1, 2, 4]],
+        ['blank line starts the next chunk', 'p'.repeat(511) + '\n\n', 'a', 6, '', [0, 1, 2, 6]],
     ]) {
         const doc = prefix + atom.repeat(count) + suffix;
         let state = EditorState.create({doc, extensions: [language]});
