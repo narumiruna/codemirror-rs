@@ -1,0 +1,205 @@
+use std::ops::Range;
+
+use super::Text;
+
+/// Order in which a text cursor reads chunks. The units in a chunk keep their
+/// original order in both directions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Forward,
+    Reverse,
+}
+
+impl Direction {
+    fn sign(self) -> i128 {
+        match self {
+            Self::Forward => 1,
+            Self::Reverse => -1,
+        }
+    }
+}
+
+/// A cursor over nonempty line content and stored breaks. Each stored break
+/// is a separate chunk that contains one LF unit. CR and LF within a stored
+/// line are content, not breaks. Chunks are persistent [`Text`] slices.
+///
+/// Use [`Text::cursor`] or [`Text::cursor_range`] to start a cursor. Call
+/// [`Iterator::next`] to advance without skipping. This iterator is not fused:
+/// a signed skip can produce more chunks after a step returned `None`.
+#[derive(Debug)]
+pub struct TextCursor<'a> {
+    text: &'a Text,
+    direction: Direction,
+    raw_position: usize,
+    range: Option<RangeCursor>,
+    value: Text,
+    done: bool,
+}
+
+#[derive(Debug)]
+struct RangeCursor {
+    // CodeMirror tracks this separately from the raw cursor. In particular,
+    // a reverse skip can put it past document end. Keep the integer math
+    // wider than a document offset or a signed skip.
+    position: i128,
+    lower: i128,
+    upper: i128,
+}
+
+impl Text {
+    /// Start a cursor over the whole document, like CodeMirror's `Text.iter`.
+    pub fn cursor(&self, direction: Direction) -> TextCursor<'_> {
+        TextCursor {
+            text: self,
+            direction,
+            raw_position: match direction {
+                Direction::Forward => 0,
+                Direction::Reverse => self.len(),
+            },
+            range: None,
+            value: Text::default(),
+            done: false,
+        }
+    }
+
+    /// Start a cursor like CodeMirror's `Text.iterRange(from, to)`. If `from`
+    /// is greater than `to`, read in reverse. Equal endpoints give no chunks.
+    /// Return `None` if either offset is beyond the document end. Any offset
+    /// within the document is valid, including between the units of a pair.
+    ///
+    /// With no skips, the endpoints bound the returned chunks. Signed skips
+    /// follow CodeMirror's range rules and can read outside the upper bound
+    /// in reverse. See [`TextCursor::next_with_skip`].
+    pub fn cursor_range(&self, from: usize, to: usize) -> Option<TextCursor<'_>> {
+        if from.max(to) > self.len() {
+            return None;
+        }
+        let mut cursor = self.cursor(if from > to {
+            Direction::Reverse
+        } else {
+            Direction::Forward
+        });
+        cursor.range = Some(RangeCursor {
+            position: cursor.raw_position as i128,
+            lower: from.min(to) as i128,
+            upper: from.max(to) as i128,
+        });
+        Some(cursor)
+    }
+}
+
+impl TextCursor<'_> {
+    /// The last chunk, or empty text before the first step or after a step
+    /// that returned `None`.
+    pub fn value(&self) -> &Text {
+        &self.value
+    }
+
+    /// Whether the last chunk is a stored break (not a content LF).
+    pub fn line_break(&self) -> bool {
+        self.value.line_count() == 2
+    }
+
+    /// Whether the last step returned `None`. This is false before the first
+    /// step, even for an empty document or range.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// Skip code units in the cursor's direction, then return the next chunk.
+    /// A negative skip goes against the direction. The whole-document cursor
+    /// starts at the relevant document edge and counts from the far edge of
+    /// its last chunk thereafter. A negative skip can restart it after `None`.
+    ///
+    /// A range cursor uses CodeMirror's `iterRange` skip rules. They also
+    /// account for the distance from its internal position to the range's
+    /// bounds. For example, the first negative skip in a forward range reads
+    /// from twice `from` (capped at `to`). The first positive skip in reverse
+    /// reads from the document end, even when that is above `from`. At the
+    /// directional endpoint, a range cursor cannot rewind.
+    pub fn next_with_skip(&mut self, skip: isize) -> Option<Text> {
+        self.value = self
+            .next_span(skip as i128)
+            .map_or_else(Text::default, |span| {
+                self.text.slice(span).expect("valid cursor chunk")
+            });
+        self.done = self.value.is_empty();
+        (!self.done).then(|| self.value.clone())
+    }
+
+    fn next_span(&mut self, skip: i128) -> Option<Range<usize>> {
+        let (skip, limit) = match &self.range {
+            Some(range) => range.step(skip, self.direction)?,
+            None => (skip, self.text.len() as i128),
+        };
+        let span = self.raw_span(skip);
+        if let Some(range) = &mut self.range {
+            // Count the raw chunk before applying the range limit.
+            range.position +=
+                (skip + span.as_ref().map_or(0, Range::len) as i128) * self.direction.sign();
+        }
+        let span = span?;
+        let len = limit.min(span.len() as i128) as usize;
+        (len != 0).then(|| match self.direction {
+            Direction::Forward => span.start..span.start + len,
+            Direction::Reverse => span.end - len..span.end,
+        })
+    }
+
+    fn raw_span(&mut self, skip: i128) -> Option<Range<usize>> {
+        let len = self.text.len();
+        // A raw negative skip walks backward, then walks forward over the
+        // returned chunk. This is equivalent to seeking to the clamped target.
+        let target = (self.raw_position as i128 + skip * self.direction.sign())
+            .clamp(0, len as i128) as usize;
+        self.raw_position = target;
+        let unit = match self.direction {
+            Direction::Forward if target < len => target,
+            Direction::Forward => return None,
+            Direction::Reverse => target.checked_sub(1)?,
+        };
+        let line = self.text.line_at(unit)?.range;
+        let span = if unit == line.end {
+            unit..unit + 1
+        } else {
+            match self.direction {
+                Direction::Forward => target..line.end,
+                Direction::Reverse => line.start..target,
+            }
+        };
+        self.raw_position = match self.direction {
+            Direction::Forward => span.end,
+            Direction::Reverse => span.start,
+        };
+        Some(span)
+    }
+}
+
+impl Iterator for TextCursor<'_> {
+    type Item = Text;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_with_skip(0)
+    }
+}
+
+impl RangeCursor {
+    // Apply PartialTextCursor's signed clamp before adding the distance to
+    // the range. In reverse, a requested positive skip can become negative.
+    fn step(&self, skip: i128, direction: Direction) -> Option<(i128, i128)> {
+        let (lead, remaining) = match direction {
+            Direction::Forward => (self.lower - self.position, self.upper - self.position),
+            Direction::Reverse => (self.position - self.upper, self.position - self.lower),
+        };
+        if remaining <= 0 {
+            return None;
+        }
+        let skip = match skip.cmp(&0) {
+            std::cmp::Ordering::Less => skip.max(self.lower - self.position),
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => skip.min(self.upper - self.position),
+        };
+        let skip = (skip + lead.max(0)).min(remaining);
+        Some((skip, remaining - skip))
+    }
+}
