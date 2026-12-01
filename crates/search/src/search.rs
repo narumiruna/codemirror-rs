@@ -1,7 +1,8 @@
 //! In-document search based on `@codemirror/search` 6.7.3.
 //!
-//! All ranges use UTF-8 byte offsets into the original [`Text`]. Use
-//! [`extension`] for query state, [`SearchAction`] to run search actions, and
+//! The editor search API uses UTF-8 byte offsets into the original [`Text`].
+//! For lossless code-unit literal search and replace plans, see [`utf16`].
+//! Use [`extension`] for query state, [`SearchAction`] to run search actions, and
 //! [`scroll_to_match`] to change the effect used to reveal a match. Use the
 //! highlight functions to create native marks in a viewport.
 //!
@@ -44,6 +45,7 @@ mod panel;
 mod query_state;
 mod regexp;
 mod selection;
+pub mod utf16;
 
 use std::{fmt, iter::FusedIterator, ops::Range, sync::Arc};
 

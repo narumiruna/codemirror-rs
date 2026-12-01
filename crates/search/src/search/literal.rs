@@ -29,12 +29,7 @@ impl LiteralPattern {
 
     fn from_normalized(normalized: String, ignore_case: bool, units: usize) -> Self {
         let query: Vec<_> = lower_if(normalized, ignore_case).chars().collect();
-        let mut fallback = vec![0; query.len()];
-        let mut matched = 0;
-        for index in 1..query.len() {
-            matched = advance(&query, &fallback, matched, query[index]);
-            fallback[index] = matched;
-        }
+        let fallback = fallback_table(&query);
         Self {
             data: Arc::new(PatternData { query, fallback }),
             ignore_case,
@@ -437,9 +432,24 @@ impl<'a> Iterator for SearchCursor<'a> {
 
 impl FusedIterator for SearchCursor<'_> {}
 
-fn advance(query: &[char], fallback: &[usize], mut matched: usize, ch: char) -> usize {
-    while matched > 0 && query[matched] != ch {
+pub(super) fn fallback_table<T: Copy + Eq>(query: &[T]) -> Vec<usize> {
+    let mut fallback = vec![0; query.len()];
+    let mut matched = 0;
+    for index in 1..query.len() {
+        matched = advance(query, &fallback, matched, query[index]);
+        fallback[index] = matched;
+    }
+    fallback
+}
+
+pub(super) fn advance<T: Eq>(
+    query: &[T],
+    fallback: &[usize],
+    mut matched: usize,
+    unit: T,
+) -> usize {
+    while matched > 0 && query[matched] != unit {
         matched = fallback[matched - 1];
     }
-    matched + usize::from(query[matched] == ch)
+    matched + usize::from(query[matched] == unit)
 }
