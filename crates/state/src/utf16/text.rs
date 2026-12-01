@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range, sync::Arc};
+use std::{fmt, iter::FusedIterator, ops::Range, sync::Arc};
 
 use crate::EditError;
 
@@ -91,6 +91,24 @@ impl Text {
                 .as_ref()
                 .map_or(0, |node| node.breaks_before(position)),
         )
+    }
+
+    /// Read the given unit range without copying its text. Emit LF for stored
+    /// breaks. Any in-bounds unit endpoint is valid, even within a surrogate pair.
+    pub fn iter_units(&self, range: Range<usize>) -> Result<Units, EditError> {
+        self.check_range(&range)?;
+        let mut units = Units {
+            pending: Vec::new(),
+            leaf: None,
+            offset: range.start,
+            remaining: range.len(),
+        };
+        if let Some(root) = &self.0
+            && !range.is_empty()
+        {
+            units.descend(root.clone());
+        }
+        Ok(units)
     }
 
     /// Copy the text, emitting LF for each stored break.
@@ -199,6 +217,67 @@ impl PartialEq for Text {
 }
 
 impl Eq for Text {}
+
+/// An owning, forward iterator over the units of a [`Text`] range. It owns
+/// shared nodes from the original snapshot, not a flat copy of the range.
+pub struct Units {
+    pending: Vec<Arc<Node>>,
+    leaf: Link,
+    offset: usize,
+    remaining: usize,
+}
+
+impl Units {
+    fn descend(&mut self, mut node: Arc<Node>) {
+        while let Kind::Branch(left, right) = &node.kind {
+            node = if self.offset < left.len {
+                self.pending.push(right.clone());
+                left.clone()
+            } else {
+                self.offset -= left.len;
+                right.clone()
+            };
+        }
+        self.leaf = Some(node);
+    }
+}
+
+impl Iterator for Units {
+    type Item = u16;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        if self
+            .leaf
+            .as_ref()
+            .is_some_and(|node| self.offset == node.len)
+        {
+            self.offset = 0;
+            let next = self.pending.pop().expect("remaining units have a leaf");
+            self.descend(next);
+        }
+        let Kind::Leaf(leaf) = &self.leaf.as_ref().expect("range has a leaf").kind else {
+            unreachable!("leaf traversal cannot stop at a branch");
+        };
+        let unit = leaf.units[self.offset];
+        self.offset += 1;
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            self.pending.clear();
+            self.leaf = None;
+        }
+        Some(unit)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for Units {}
+impl FusedIterator for Units {}
 
 fn checked_len(retained: usize, inserted: usize) -> Result<usize, EditError> {
     retained
@@ -531,6 +610,36 @@ mod tests {
             [vec![], vec![65, high], vec![13, LF], vec![high], vec![]]
         );
         assert_eq!(edited.replace(3..4, &second).unwrap(), text);
+    }
+
+    #[test]
+    fn units_seek_to_leaf_seams_and_hold_the_source_snapshot() {
+        let mut first = vec![65; LEAF_UNITS - 1];
+        first.extend([0xd83d, 0xde00, 13, LF]);
+        let text = Text::from_lines(&[&first, &[0xd800]]).unwrap();
+        let mut units = text.iter_units(LEAF_UNITS - 1..text.len()).unwrap();
+        let low_half = text.iter_units(LEAF_UNITS..LEAF_UNITS + 1).unwrap();
+        assert_eq!(text.iter_units(text.len()..text.len()).unwrap().count(), 0);
+        assert!(matches!(
+            text.iter_units(0..text.len() + 1),
+            Err(EditError::InvalidRange)
+        ));
+        let reversed = Range { start: 1, end: 0 };
+        assert!(matches!(
+            text.iter_units(reversed),
+            Err(EditError::InvalidRange)
+        ));
+        drop(text);
+        assert_eq!(units.len(), 6);
+        assert_eq!(units.next(), Some(0xd83d));
+        assert_eq!(units.len(), 5);
+        assert_eq!(
+            units.by_ref().collect::<Vec<_>>(),
+            [0xde00, 13, LF, LF, 0xd800]
+        );
+        assert_eq!(units.next(), None);
+        assert_eq!(units.next(), None);
+        assert_eq!(low_half.collect::<Vec<_>>(), [0xde00]);
     }
 
     #[test]

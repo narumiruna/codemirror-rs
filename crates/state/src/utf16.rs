@@ -15,7 +15,7 @@ mod wire;
 pub use crate::change::utf16_changes::{Change, ChangeDesc, ChangeSet};
 pub use cursor::{Direction, TextCursor};
 pub use selection::{EditorSelection, SelectionRange};
-pub use text::{Line, Text};
+pub use text::{Line, Text, Units};
 
 /// A lossless document with a selection, measured in UTF-16 units.
 #[derive(Clone, Debug, Eq, PartialEq)]
