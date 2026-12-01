@@ -5,7 +5,7 @@ use super::{
         brackets::{
             BracketConfig, BracketDirection,
             BracketDirection::{Backward, Forward},
-            BracketMatch, bracket_pairs, directional_bracket_near, editor_bracket_index,
+            BracketMatch, bracket_pairs, directional_bracket_near_text, editor_bracket_index,
             match_configured_editor_text, match_editor_text, named_delimiter,
         },
         lezer::{BRACKET_MATCHING_HANDLE, CLOSED_BY, LrSyntaxNode, OPENED_BY, match_lr_marked},
@@ -18,9 +18,9 @@ use super::{
 impl XmlDocument {
     /// Match XML syntax at a collapsed caret with default editor settings.
     /// The caret and result ranges use UTF-8 bytes in the original text.
-    /// Return `None` if the caret is invalid or splits a CRLF line break.
+    /// Return `None` if the caret is invalid or splits a raw CRLF ending.
     pub fn bracket_near(&self, head: usize) -> Option<BracketMatch> {
-        directional_bracket_near(self.text.as_str(), head, true, |pos, direction| {
+        directional_bracket_near_text(self.text(), head, true, |pos, direction| {
             self.match_bracket(pos, direction, None)
         })
     }
@@ -32,12 +32,21 @@ impl XmlDocument {
         head: usize,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        directional_bracket_near(
-            self.text.as_str(),
-            head,
-            config.after_cursor,
-            |pos, direction| self.match_bracket(pos, direction, Some(config)),
-        )
+        directional_bracket_near_text(self.text(), head, config.after_cursor, |pos, dir| {
+            self.match_bracket_at(pos, dir, config)
+        })
+    }
+
+    /// Match in one direction at an original UTF-8 byte position. The
+    /// `after_cursor` option applies only to caret queries. A position inside
+    /// a raw CRLF ending has no match.
+    pub fn match_bracket_at(
+        &self,
+        pos: usize,
+        direction: BracketDirection,
+        config: BracketConfig<'_>,
+    ) -> Option<BracketMatch> {
+        self.match_bracket(pos, direction, Some(config))
     }
 
     fn match_bracket(
@@ -46,6 +55,10 @@ impl XmlDocument {
         direction: BracketDirection,
         config: Option<BracketConfig<'_>>,
     ) -> Option<BracketMatch> {
+        let text = self.text();
+        if !text.is_char_boundary(pos) || text.splits_raw_crlf(pos) {
+            return None;
+        }
         let forward = direction == Forward;
         let side = if forward { Side::Right } else { Side::Left };
         let node = self.path(pos, side).last()?;
@@ -53,7 +66,7 @@ impl XmlDocument {
         let configured = self.has_configured_brackets();
         let marked = if configured {
             match_lr_marked(
-                &self.text,
+                text,
                 LrSyntaxNode::xml(node),
                 pos,
                 direction,
@@ -82,11 +95,17 @@ impl XmlDocument {
                 pos,
                 direction,
                 config,
-                same_syntax,
-            );
+                |at| {
+                    // Neither byte of a raw CRLF is a delimiter on its own.
+                    !text.splits_raw_crlf(at) && !text.splits_raw_crlf(at + 1) && same_syntax(at)
+                },
+            )
+            .filter(|hit| {
+                !text.splits_raw_crlf(hit.start.start) && !text.splits_raw_crlf(hit.start.end)
+            });
         }
         let at = if forward { pos } else { pos.checked_sub(1)? };
-        let index = editor_bracket_index(*self.text.as_str().as_bytes().get(at)?)?;
+        let index = editor_bracket_index(*text.as_str().as_bytes().get(at)?)?;
         if index.is_multiple_of(2) != forward {
             return None;
         }
