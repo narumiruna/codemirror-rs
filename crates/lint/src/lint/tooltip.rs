@@ -1,6 +1,8 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -10,7 +12,10 @@ use crate::{
     },
 };
 
-use super::{Diagnostic, LintState, lint_line_at, lint_lines, providers, published_diagnostics};
+use super::{
+    Diagnostic, DiagnosticMarker, LintState, lint_line_at, lint_lines, markers, providers,
+    published_diagnostics,
+};
 
 /// Return whether to hide a lint tooltip for an accepted update. The range
 /// uses old-document bytes. Return `None` to defer to the default policy.
@@ -120,7 +125,8 @@ pub(super) fn should_hide(update: &StateUpdate<'_>, range: Range<usize>) -> bool
 
 /// The source segment and display list for a lint tooltip. The segment is in
 /// current UTF-8 byte coordinates. It does not change when filters modify the
-/// display list. Use live diagnostic identities for editor actions.
+/// display list. The display values do not identify active diagnostics. Use
+/// [`plan_lint_tooltip_at`] to bind actions for an unfiltered body tooltip.
 #[derive(Clone, Debug)]
 pub struct LintTooltip {
     pub range: Range<usize>,
@@ -135,6 +141,95 @@ pub fn lint_tooltip_at(
     position: usize,
     side: Assoc,
 ) -> Result<Option<LintTooltip>, EditError> {
+    Ok(resolve_tooltip(state, position, side)?.map(|(tooltip, _)| tooltip))
+}
+
+/// Bind a rendered body tooltip to its diagnostic identities. Create a new
+/// plan for each new hover and keep it for the lifetime of those buttons.
+/// A value-list tooltip filter can return copies or new diagnostics. If any
+/// such filter runs, the plan contains display metadata only.
+#[derive(Debug)]
+pub struct LintTooltipPlan {
+    tooltip: LintTooltip,
+    source: Option<DiagnosticMarker>,
+    fired: HashMap<(usize, usize), Instant>,
+}
+
+impl LintTooltipPlan {
+    /// The tooltip's display metadata captured when the plan was built.
+    pub fn tooltip(&self) -> &LintTooltip {
+        &self.tooltip
+    }
+
+    /// Handle a `mousedown` or `click` on a rendered action button.
+    /// Prevent the event's default in the host before calling this method,
+    /// even when the action does not run. Use a monotonic event time.
+    ///
+    /// The first event is handled immediately. Ignore events on the same
+    /// button less than 100 ms after the last handled event. An event on a
+    /// stale bound button also starts this interval. Ignored events do not
+    /// extend it.
+    ///
+    /// Look up the original diagnostic in the current state's body markers.
+    /// The callback gets the first start and last end in marker layer order,
+    /// not the old tooltip segment or the full range used by [`super::run_action`].
+    /// Return `None` if the button is stale, filtered, suppressed, or invalid.
+    /// The host applies the returned transaction and manages tooltip lifetime.
+    pub fn plan_action(
+        &mut self,
+        state: &EditorState,
+        diagnostic_index: usize,
+        action_index: usize,
+        now: Instant,
+    ) -> Result<Option<Transaction>, EditError> {
+        let Some(diagnostic) = self
+            .source
+            .as_ref()
+            .and_then(|source| source.diagnostics().get(diagnostic_index))
+        else {
+            return Ok(None);
+        };
+        let Some(action) = diagnostic.actions.get(action_index) else {
+            return Ok(None);
+        };
+        let button = (diagnostic_index, action_index);
+        if self
+            .fired
+            .get(&button)
+            .is_some_and(|last| now.saturating_duration_since(*last) < Duration::from_millis(100))
+        {
+            return Ok(None);
+        }
+        let transaction = LintState::get(state)
+            .and_then(|lint| markers::find_selection(lint.markers(), Some(diagnostic), 0))
+            .map(|found| (action.apply)(state, found.range))
+            .transpose()?;
+        self.fired.insert(button, now);
+        Ok(transaction)
+    }
+}
+
+/// Resolve the same body segment and display list as [`lint_tooltip_at`] and
+/// bind the unfiltered actions to the original body diagnostics.
+pub fn plan_lint_tooltip_at(
+    state: &EditorState,
+    position: usize,
+    side: Assoc,
+) -> Result<Option<LintTooltipPlan>, EditError> {
+    Ok(
+        resolve_tooltip(state, position, side)?.map(|(tooltip, source)| LintTooltipPlan {
+            tooltip,
+            source,
+            fired: HashMap::new(),
+        }),
+    )
+}
+
+fn resolve_tooltip(
+    state: &EditorState,
+    position: usize,
+    side: Assoc,
+) -> Result<Option<(LintTooltip, Option<DiagnosticMarker>)>, EditError> {
     if !state.text().is_char_boundary(position) {
         return Err(EditError::InvalidRange);
     }
@@ -147,41 +242,48 @@ pub fn lint_tooltip_at(
             || ((position > mark.from || side == Assoc::After)
                 && (position < mark.to || side == Assoc::Before))
         {
-            found = Some(LintTooltip {
-                range: mark.from..mark.to,
-                diagnostics: filter_tooltip_diagnostics(
-                    state,
-                    mark.value
-                        .diagnostics()
-                        .iter()
-                        .map(|diagnostic| (**diagnostic).clone())
-                        .collect(),
-                ),
-            });
+            found = Some((mark.from..mark.to, mark.value.clone()));
             false
         } else {
             true
         }
     });
-    Ok(found)
+    Ok(found.map(|(range, source)| {
+        let values = source.diagnostics().iter().map(|d| (**d).clone()).collect();
+        let (diagnostics, filtered) = filter_display_diagnostics(state, values);
+        (
+            LintTooltip { range, diagnostics },
+            (!filtered).then_some(source),
+        )
+    }))
 }
 
 /// Apply the installed tooltip filters in extension order to the diagnostics
 /// already selected by the host. This does not change markers or panel rows.
+/// The result is display metadata and does not supply action identities.
 pub fn filter_tooltip_diagnostics(
     state: &EditorState,
-    mut diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
+    filter_display_diagnostics(state, diagnostics).0
+}
+
+fn filter_display_diagnostics(
+    state: &EditorState,
+    mut diagnostics: Vec<Diagnostic>,
+) -> (Vec<Diagnostic>, bool) {
     let context = state.context();
     let configs = context
         .facet(&providers::LINTERS)
         .expect("valid lint configuration");
+    let mut filtered = false;
     for filter in providers::combine_callbacks(
         configs
             .iter()
             .filter_map(|input| input.config.tooltip_filter.as_ref()),
     ) {
+        filtered = true;
         diagnostics = filter(diagnostics, &context);
     }
-    diagnostics
+    (diagnostics, filtered)
 }

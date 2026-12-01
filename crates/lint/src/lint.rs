@@ -57,8 +57,8 @@ pub use providers::{
 pub use scheduler::{DEFAULT_LINT_DELAY, LintRun, LintScheduler};
 use scheduler::{DOCUMENT_VERSION, PublicationScope};
 pub use tooltip::{
-    LintTooltip, LintTooltipHide, filter_tooltip_diagnostics, lint_hover_tooltip, lint_tooltip_at,
-    plan_lint_navigation_hover,
+    LintTooltip, LintTooltipHide, LintTooltipPlan, filter_tooltip_diagnostics, lint_hover_tooltip,
+    lint_tooltip_at, plan_lint_navigation_hover, plan_lint_tooltip_at,
 };
 
 /// Diagnostic priority, from lowest to highest.

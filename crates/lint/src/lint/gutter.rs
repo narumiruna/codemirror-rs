@@ -250,7 +250,9 @@ pub fn lint_gutter_widget_marker(
 }
 
 /// A native gutter tooltip plan for one line or block marker. The host owns
-/// pointer dwell, cancellation, rendering, and placement.
+/// pointer dwell, cancellation, rendering, and placement. The diagnostics
+/// are display values; this plan does not bind gutter actions to live body
+/// diagnostics.
 #[derive(Clone, Debug)]
 pub struct LintGutterTooltip {
     pub delay: Duration,

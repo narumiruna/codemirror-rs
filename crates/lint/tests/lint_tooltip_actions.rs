@@ -1,0 +1,231 @@
+//! Replay rendered buttons from @codemirror/lint 6.9.8 in Chromium. From the root:
+//! `node crates/parity-tests/tests/fixtures/capture_browser_fixture.mjs <archives> <chrome> @codemirror/lint crates/lint/tests/fixtures/lint_tooltip_actions.mjs crates/lint/tests/fixtures/lint_tooltip_actions_driver.mjs`
+//! The trace includes Chromium event order and default prevention. Native hosts
+//! own those events; the planner replay compares callback and transaction results.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use codemirror_lint::{
+    Action, Diagnostic, LintConfig, LintState, LintTooltipPlan, Severity, lint_tooltip_at, linter,
+    marker_list_filter, plan_lint_tooltip_at, run_action, set_diagnostics,
+};
+use codemirror_state::{AnnotationType, Assoc, EditorState, Extension, Transaction};
+
+fn diagnostic(
+    message: &str,
+    range: std::ops::Range<usize>,
+    actions: &[&str],
+    annotation: &AnnotationType<String>,
+) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(range, Severity::Warning, message);
+    for &name in actions {
+        let name = name.to_owned();
+        let annotation = annotation.clone();
+        diagnostic
+            .actions
+            .push(Action::new(name.clone(), move |_, range| {
+                Ok(Transaction::default().with_annotation(
+                    annotation.of(format!("{name}:{}..{}", range.start, range.end)),
+                ))
+            }));
+    }
+    diagnostic
+}
+
+fn standard_diagnostics(annotation: &AnnotationType<String>) -> Vec<Diagnostic> {
+    vec![
+        diagnostic("span", 8..16, &["Fix", "Ignore"], annotation),
+        diagnostic("inner", 10..13, &["Other"], annotation),
+    ]
+}
+
+fn edit(state: &mut EditorState, at: usize, insert: &str) {
+    state
+        .update(Transaction::new(state.changes([(at..at, insert)]).unwrap()))
+        .unwrap();
+}
+
+fn plan(state: &EditorState, at: usize) -> LintTooltipPlan {
+    plan_lint_tooltip_at(state, at, Assoc::After)
+        .unwrap()
+        .unwrap()
+}
+
+fn browser_rows(case: &str) -> impl Iterator<Item = [&str; 8]> {
+    include_str!("fixtures/lint_tooltip_actions.tsv")
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>().try_into().unwrap())
+        .filter(move |row: &[&str; 8]| row[0] == case)
+}
+
+fn browser_action(trace: &str) -> Option<&str> {
+    trace
+        .split(',')
+        .nth(1)
+        .filter(|entry| !entry.starts_with("end:"))
+}
+
+#[test]
+fn body_actions_match_the_pinned_browser() {
+    const SOURCE: &str = "😀pre\nabcdefgh tail";
+    let annotation = AnnotationType::<String>::new();
+    let now = Instant::now();
+    for case in ["live", "late-point", "replacement"] {
+        let mut diagnostics = standard_diagnostics(&annotation);
+        let mut extensions = vec![linter(None, LintConfig::default())];
+        let (source, hit) = match case {
+            "late-point" => {
+                diagnostics = vec![
+                    diagnostic("span", 4..8, &["Fix"], &annotation),
+                    diagnostic("point", 6..6, &[], &annotation),
+                    diagnostic("tail", 9..13, &[], &annotation),
+                ];
+                ("😀abcd tail", 7)
+            }
+            "replacement" => {
+                // The browser can publish the same JS object again. Use the
+                // native shared marker filter to publish the same Arc again.
+                let original = Arc::new(diagnostics[0].clone());
+                extensions.push(marker_list_filter(move |mut list, _| {
+                    if list.last().is_some_and(|d| d.message == "reuse span") {
+                        list.pop();
+                        list[0] = original.clone();
+                    }
+                    list
+                }));
+                (SOURCE, 11)
+            }
+            _ => (SOURCE, 11),
+        };
+        let mut state = EditorState::with_extensions(source, Extension::group(extensions)).unwrap();
+        let publish_original = |state: &mut EditorState| {
+            let mut values = diagnostics.clone();
+            if case == "replacement" {
+                values.push(Diagnostic::new(0..0, Severity::Hint, "reuse span"));
+            }
+            state.update(set_diagnostics(values)).unwrap();
+        };
+        publish_original(&mut state);
+        let mut button_plan = plan(&state, hit);
+        let mut count = 0;
+        for [_, step, _, ms, row, button, _, trace] in browser_rows(case) {
+            match step {
+                "independent button" => edit(&mut state, 0, "é"),
+                "new button" => button_plan = plan(&state, 13),
+                "last matching marker in layer order" => {
+                    edit(&mut state, 6, "🦀");
+                    let span = &LintState::get(&state).unwrap().panel_diagnostics()[0];
+                    // The pre-existing action path still gets the whole span.
+                    let panel = run_action(&state, span, 0).unwrap().unwrap();
+                    assert_eq!(panel.annotation(&annotation).unwrap(), "Fix:4..12");
+                }
+                "equal values with shared actions" => {
+                    state.update(set_diagnostics(diagnostics.clone())).unwrap();
+                }
+                "restored identity still throttled" => publish_original(&mut state),
+                _ => (),
+            }
+            let tr = button_plan
+                .plan_action(
+                    &state,
+                    row.parse().unwrap(),
+                    button.parse().unwrap(),
+                    now + Duration::from_millis(ms.parse().unwrap()),
+                )
+                .unwrap();
+            assert_eq!(
+                tr.as_ref()
+                    .and_then(|tr| tr.annotation(&annotation))
+                    .map(String::as_str),
+                browser_action(trace),
+                "{case}: {step}"
+            );
+            if let Some(tr) = tr {
+                state.update(tr).unwrap();
+            }
+            count += 1;
+        }
+        assert!(count > 0, "no browser rows for {case}");
+    }
+}
+
+#[test]
+fn value_filtered_rows_are_metadata_only() {
+    let annotation = AnnotationType::<String>::new();
+    let mut state = EditorState::with_extensions(
+        "😀pre\nabcdefgh tail",
+        linter(
+            None,
+            LintConfig {
+                tooltip_filter: Some(Arc::new(|mut values, _| {
+                    let retained = values.pop().unwrap();
+                    let cloned = values[0].clone();
+                    vec![retained, cloned]
+                })),
+                ..Default::default()
+            },
+        ),
+    )
+    .unwrap();
+    state
+        .update(set_diagnostics(standard_diagnostics(&annotation)))
+        .unwrap();
+    let mut button_plan = plan(&state, 11);
+    let raw = lint_tooltip_at(&state, 11, Assoc::After).unwrap().unwrap();
+    assert_eq!(raw.range, 10..13);
+    assert_eq!(raw.range, button_plan.tooltip().range);
+    assert_eq!(raw.diagnostics[0].message, "inner");
+    assert_eq!(raw.diagnostics[1].message, "span");
+    assert_eq!(button_plan.tooltip().diagnostics[1].actions[0].name, "Fix");
+
+    for [_, step, _, _, row, button, _, trace] in browser_rows("filtered") {
+        let row = row.parse::<usize>().unwrap();
+        // Upstream keeps input object identity in row 0 and rejects row 1's
+        // clone. The native value filter cannot express this distinction.
+        assert_eq!(browser_action(trace), (row == 0).then_some("Other:10..13"));
+        assert!(
+            button_plan
+                .plan_action(&state, row, button.parse().unwrap(), Instant::now())
+                .unwrap()
+                .is_none(),
+            "{step}"
+        );
+    }
+    let span = &LintState::get(&state).unwrap().panel_diagnostics()[0];
+    assert!(run_action(&state, span, 0).unwrap().is_some());
+}
+
+#[test]
+fn a_bound_button_builds_an_edit_against_the_current_state() {
+    let mut state =
+        EditorState::with_extensions("abc", linter(None, LintConfig::default())).unwrap();
+    let mut diagnostic = Diagnostic::new(1..2, Severity::Warning, "replace b");
+    diagnostic
+        .actions
+        .push(Action::new("Fix", |state, live_range| {
+            Ok(Transaction::new(state.changes([(live_range, "B")])?))
+        }));
+    state.update(set_diagnostics(vec![diagnostic])).unwrap();
+    let mut button_plan = plan(&state, 1);
+    edit(&mut state, 0, "é");
+    let now = Instant::now();
+    assert!(
+        button_plan
+            .plan_action(&state, 1, 0, now)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        button_plan
+            .plan_action(&state, 0, 1, now)
+            .unwrap()
+            .is_none()
+    );
+    let tr = button_plan.plan_action(&state, 0, 0, now).unwrap().unwrap();
+    assert_eq!(state.text().as_str(), "éabc");
+    state.update(tr).unwrap();
+    assert_eq!(state.text().as_str(), "éaBc");
+}

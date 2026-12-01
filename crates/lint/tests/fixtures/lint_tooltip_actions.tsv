@@ -1,0 +1,17 @@
+live	pointer press	mousedown	0	0	0	1	mousedown:1:0,Fix:8..16,dispatch:Fix,end:1
+live	pointer release	click	20	0	0	1	click:1:0,end:1
+live	independent button	click	25	0	1	1	click:0:0,Ignore:10..18,dispatch:Ignore,end:1
+live	before cutoff	click	99	0	0	1	click:0:0,end:1
+live	at cutoff; mapped	click	100	0	0	1	click:0:0,Fix:10..18,dispatch:Fix,end:1
+live	press after click	mousedown	101	0	0	1	mousedown:0:0,end:1
+live	different row	click	101	1	0	1	click:0:0,Other:12..15,dispatch:Other,end:1
+live	second cutoff	click	200	0	0	1	click:0:0,Fix:10..18,dispatch:Fix,end:1
+live	new button	click	201	0	0	1	click:0:0,Fix:10..18,dispatch:Fix,end:1
+late-point	last matching marker in layer order	mousedown	0	0	0	1	mousedown:0:0,Fix:4..6,dispatch:Fix,end:1
+replacement	equal values with shared actions	mousedown	0	0	0	1	mousedown:0:0,end:1
+replacement	restored identity still throttled	click	99	0	0	1	click:0:0,end:1
+replacement	restored identity at cutoff	click	100	0	0	1	click:0:0,Fix:8..16,dispatch:Fix,end:1
+filtered	retained input reordered	click	0	0	0	1	click:0:0,Other:10..13,dispatch:Other,end:1
+filtered	clone with shared actions	click	0	1	0	1	click:0:0,end:1
+gutter	gutter uses live body range	mousedown	0	0	0	1	mousedown:0:0,Fix:10..18,dispatch:Fix,end:1
+gutter	same visible button after replacement	click	100	0	0	1	click:0:0,end:1

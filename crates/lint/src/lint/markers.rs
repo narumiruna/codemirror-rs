@@ -197,7 +197,9 @@ fn short_line_breaks(text: &Text, range: Range<usize>, line_separator: Option<&s
     true
 }
 
-fn find_selection(
+// The pin reads the last matching marker's end in layer order, even for a
+// tooltip action. This is not necessarily the end of the full mapped range.
+pub(super) fn find_selection(
     markers: &RangeSet<DiagnosticMarker>,
     wanted: Option<&Arc<Diagnostic>>,
     after: usize,
