@@ -73,7 +73,7 @@ impl EditorState {
             for range in &mut updated {
                 *range = range.map(mapped.desc(), Assoc::Before)?;
             }
-            let before_next = changes.desc().map(next.changes.desc(), true)?;
+            let before_next = changes.mapped_desc(next.changes.desc(), true)?;
             updated.push(next.selection.map(&before_next, Assoc::Before)?);
             changes = changes.compose(&mapped)?;
         }

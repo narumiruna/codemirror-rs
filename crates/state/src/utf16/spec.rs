@@ -1,8 +1,10 @@
 //! Merge lossless edits using State 6.7.6 transaction coordinate rules.
 
+use std::ops::Range;
+
 use crate::{Assoc, EditError};
 
-use super::{ChangeSet, EditorSelection, EditorState, Transaction, input::ChangeSpec};
+use super::{ChangeDesc, ChangeSet, EditorSelection, EditorState, Transaction, input::ChangeSpec};
 
 /// Input to one unit-coordinate transaction spec.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +42,36 @@ impl TransactionPlan {
     /// with the inverse edit. This consumes the explicit selection.
     pub fn apply(self, state: &EditorState) -> Result<Transaction, EditError> {
         state.update(&self.changes, self.selection)
+    }
+
+    /// Deny edits within protected original-document unit ranges. Keep the
+    /// scroll request and map the explicit selection back over denied edits.
+    /// The ranges must be sorted and non-overlapping. See
+    /// [`ChangeSet::filter_protected`] for endpoint rules.
+    pub fn filter_protected(self, protected: &[Range<usize>]) -> Result<Self, EditError> {
+        let (allowed, denied) = self.changes.filter_protected(protected)?;
+        let back = denied.map(allowed.desc(), false)?.inverted();
+        self.filtered(allowed, &back)
+    }
+
+    /// Deny all document changes. Keep the scroll request and map the
+    /// explicit selection back to the unedited document.
+    pub fn reject_changes(self) -> Result<Self, EditError> {
+        let allowed = ChangeSet::of(self.changes.length(), [])?;
+        let back = self.changes.desc().inverted();
+        self.filtered(allowed, &back)
+    }
+
+    fn filtered(self, changes: ChangeSet, back: &ChangeDesc) -> Result<Self, EditError> {
+        let selection = self
+            .selection
+            .map(|selection| selection.map_desc(back, Assoc::Before))
+            .transpose()?;
+        Ok(Self {
+            changes,
+            selection,
+            ..self
+        })
     }
 }
 
@@ -88,7 +120,7 @@ impl EditorState {
             } else {
                 let mapped = next.changes.map(&result.changes, false)?;
                 result.selection = if let Some(selection) = next.selection {
-                    let before = result.changes.desc().map(next.changes.desc(), true)?;
+                    let before = result.changes.mapped_desc(next.changes.desc(), true)?;
                     Some(selection.map_desc(&before, Assoc::Before)?)
                 } else {
                     map_selection(result.selection, &mapped)?

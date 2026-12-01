@@ -2,7 +2,12 @@ use std::ops::Range;
 
 use crate::{Assoc, EditError, MapMode, utf16::Text};
 
-use super::{ChangeDesc as OffsetDesc, Payload, Section, compose, flush_specs, push, rebase};
+use super::{
+    ChangeDesc as OffsetDesc, Payload, RangeTouch, Section, compose, flush_specs, push, rebase,
+};
+
+#[path = "protected.rs"]
+mod protected;
 
 /// The old and new extents of an edit in UTF-16 units, without inserted text.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,6 +36,26 @@ impl ChangeDesc {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Old and new ranges of unchanged sections, in unit coordinates.
+    pub fn gaps(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        self.0.gaps()
+    }
+
+    /// Old and new ranges of individual changes, in unit coordinates.
+    pub fn changed_ranges(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        self.0.changed_ranges()
+    }
+
+    /// Old and new ranges of groups of adjacent changes, in unit coordinates.
+    pub fn changed_range_groups(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        self.0.changed_range_groups()
+    }
+
+    /// Report whether an edit touches or strictly covers this old unit range.
+    pub fn touches_range(&self, range: Range<usize>) -> RangeTouch {
+        self.0.touches_range(range)
     }
 
     /// Map a unit position into the result. Return `None` for an invalid
@@ -236,6 +261,16 @@ impl ChangeSet {
             return Ok(self.clone());
         }
         Self::from_sections(rebase(&self.sections, &over.0.sections, before)?)
+    }
+
+    /// Map the description using this set's section rules. Unlike
+    /// [`ChangeDesc::map`], this can join adjacent deletion sections even
+    /// when `over` is empty.
+    pub fn mapped_desc(&self, over: &ChangeDesc, before: bool) -> Result<ChangeDesc, EditError> {
+        self.desc
+            .0
+            .map_as_set(&over.0, before)
+            .and_then(ChangeDesc::check_lengths)
     }
 
     fn check_length(&self, length: usize) -> Result<(), EditError> {
