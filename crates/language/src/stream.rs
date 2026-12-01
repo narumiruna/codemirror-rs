@@ -6,7 +6,16 @@
 //! A content chunk equal to LF is parsed as blank without changing the
 //! stored line boundaries.
 
-use std::{collections::HashMap, fmt, num::NonZeroUsize, ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    fmt,
+    num::NonZeroUsize,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use codemirror_state::{
     Assoc, ChangeSet, EditError, LanguageData, Text, line_projection::editor_lines,
@@ -126,6 +135,7 @@ impl<M: StreamParser> StreamLanguage<M> {
             lone_cr_breaks,
             settings,
             parsed,
+            indented_from: AtomicUsize::new(NO_OVERRIDE_ORIGIN),
         })
     }
 
@@ -223,6 +233,8 @@ impl<M: StreamParser> StreamLanguage<M> {
 }
 
 const STREAM_CHUNK_SIZE: usize = 512;
+const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
+const NO_OVERRIDE_ORIGIN: usize = usize::MAX;
 
 // Full-document chunk boundaries for indentation replay. The pin ends each
 // chunk after the first parsing step that reaches 512 UTF-16 units.
@@ -294,6 +306,7 @@ pub struct StreamDocument<'a, M: StreamParser> {
     lone_cr_breaks: bool,
     settings: StreamSettings,
     parsed: Parsed<M::State>,
+    indented_from: AtomicUsize,
 }
 
 impl<M: StreamParser> StreamDocument<'_, M> {
@@ -354,7 +367,9 @@ impl<M: StreamParser> StreamDocument<'_, M> {
     /// gives no indentation, the position is invalid, or the query is too far
     /// from the resume position to replay. Without an override, an interior
     /// query replays from the preceding parse chunk and a query at EOF uses
-    /// the saved final state. Replay can read a content LF within a stored line.
+    /// the saved final state. With an override, later queries use the first
+    /// query's line until it is more than 10,000 UTF-16 units behind them.
+    /// Replay can read a content LF within a stored line.
     pub fn indentation(
         &self,
         position: usize,
@@ -366,17 +381,20 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         let lines = self.syntax_lines();
         let context = context.with_lines(lines);
         let mode = &self.language.mode;
-        let checkpoint = self.checkpoint_at(position);
         let override_indentation = options.override_indentation;
-        let chunk_replay = override_indentation.is_none() && position != lines.len();
-        let scan_start = if chunk_replay {
-            checkpoint.chunk.start
+        let origin = override_indentation.and_then(|_| {
+            let start = self.indented_from.load(Ordering::Relaxed);
+            (start != NO_OVERRIDE_ORIGIN
+                && !indent_distance_exceeds(lines, start, position, MAX_INDENT_SCAN_DISTANCE))
+            .then_some(start)
+        });
+        let before = origin.unwrap_or(position);
+        let scan_start = if before == lines.len() {
+            before
         } else {
-            checkpoint.start
+            self.checkpoint_at(before).chunk.start
         };
-        // The pin resumes one UTF-16 unit after a saved chunk. Use that same
-        // upper bound for the normal per-line scan limit.
-        const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
+        // The pin resumes one UTF-16 unit after a saved chunk.
         if indent_distance_exceeds(
             lines,
             scan_start,
@@ -385,20 +403,12 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         ) {
             return Ok(None);
         }
-        let (checkpoint, start) = if override_indentation.is_some() {
-            // An override can affect state on any earlier line.
-            (&self.parsed.checkpoints[0], 0)
-        } else if chunk_replay {
-            let start = if scan_start == 0 {
-                0
-            } else {
-                resume_after_chunk(lines, scan_start)
-            };
-            (self.checkpoint_at(scan_start), start)
+        let start = if scan_start == 0 || scan_start == lines.len() {
+            scan_start
         } else {
-            (checkpoint, checkpoint.start)
+            resume_after_chunk(lines, scan_start)
         };
-        let mut state = mode.copy_state(&checkpoint.state);
+        let mut state = mode.copy_state(&self.checkpoint_at(scan_start).state);
         if start < position {
             let mut line = lines.line_at(start).unwrap();
             while line.range.start < position {
@@ -425,7 +435,12 @@ impl<M: StreamParser> StreamDocument<'_, M> {
                 line = lines.line(line.number + 1).unwrap();
             }
         }
-        let text = indent_text(context.line_at(position, Assoc::After).unwrap().text);
+        let line = context.line_at(position, Assoc::After).unwrap();
+        if override_indentation.is_some() && origin.is_none() {
+            self.indented_from
+                .store(line.range.start, Ordering::Relaxed);
+        }
+        let text = indent_text(line.text);
         Ok(match &self.language.indent {
             Some(indent) => indent(mode, &state, text, &context),
             None => mode.indent(&state, text, self.settings.indent_unit),
@@ -483,6 +498,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
             }));
         self.text = text;
         self.projected_lines = projected_lines;
+        *self.indented_from.get_mut() = NO_OVERRIDE_ORIGIN;
         Ok(())
     }
 
@@ -499,7 +515,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
 }
 
 fn indent_distance_exceeds(text: &Text, start: usize, end: usize, mut limit: usize) -> bool {
-    if end - start <= limit {
+    if end.saturating_sub(start) <= limit {
         return false;
     }
     let end = end - usize::from(text.splits_raw_crlf(end));
