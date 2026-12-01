@@ -26,6 +26,7 @@ enum Kind {
 struct Leaf {
     text: Box<str>,
     breaks: Box<[LeafBreak]>,
+    explicit_lines: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -404,6 +405,7 @@ impl Node {
             kind: Kind::Leaf(Leaf {
                 text: text.into_boxed_str(),
                 breaks,
+                explicit_lines,
             }),
         })
     }
@@ -507,8 +509,7 @@ fn merge_leaves(left: &Leaf, right: &Leaf) -> Link {
                 ..*ending
             }))
             .collect();
-        let explicit_lines = breaks.iter().any(|ending| !ending.joins_cr)
-            || text.bytes().filter(|&byte| byte == b'\n').count() != breaks.len();
+        let explicit_lines = left.explicit_lines || right.explicit_lines;
         Node::leaf_with_breaks(text, breaks, explicit_lines)
     })
 }

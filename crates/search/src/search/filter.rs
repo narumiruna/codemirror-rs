@@ -2,7 +2,7 @@ use std::{fmt, ops::Range, sync::Arc};
 
 use crate::{Assoc, CharCategorizer, CharCategory, EditorState, Text, find_cluster_break};
 
-use super::SearchMatch;
+use super::{SearchLines, SearchMatch, take_units};
 
 type Predicate = dyn Fn(&SearchMatch<'_>, &EditorState) -> bool + Send + Sync;
 
@@ -73,11 +73,12 @@ impl MatchFilter {
 
     pub(super) fn matches_literal_word(
         &self,
-        source: &str,
+        text: &Text,
         range: Range<usize>,
         fragment: Range<usize>,
-        lone_cr_breaks: bool,
+        lines: SearchLines,
     ) -> bool {
+        let source = text.as_str();
         let cat = self.word_category.as_ref().expect("whole-word cursor");
         if fragment.start < range.start && range.end < fragment.end {
             let local = range.start - fragment.start..range.end - fragment.start;
@@ -90,11 +91,16 @@ impl MatchFilter {
             start: from,
             end: to,
         } = range;
-        let (before, left_unit) = context_bytes(source[..from].chars().rev(), Assoc::Before);
-        let (after, right_unit) = context_bytes(source[to..].chars(), Assoc::After);
+        // Keep the historical raw-context behavior for native cursors.
+        let lines = match lines {
+            SearchLines::Stored | SearchLines::Default => lines,
+            _ => SearchLines::Explicit,
+        };
+        let (before, left_unit) = context_bytes(text, 0..from, lines, true);
+        let (after, right_unit) = context_bytes(text, to..source.len(), lines, false);
         let start = from - before;
         let end = to + after;
-        let raw_break = if lone_cr_breaks { "\r" } else { "\r\n" };
+        let raw_break = if lines.breaks_lone_cr() { "\r" } else { "\r\n" };
         if left_unit.is_none() && right_unit.is_none() && !source[start..end].contains(raw_break) {
             return word_boundaries(cat, &source[start..end], before..to - start, [None; 2]);
         }
@@ -105,21 +111,11 @@ impl MatchFilter {
         if left_unit.is_some() {
             buffer.push('\0');
         }
-        let mut append = |segment: &str| {
-            let mut start = 0;
-            for (at, _) in segment.match_indices('\r') {
-                let pair = segment.as_bytes().get(at + 1) == Some(&b'\n');
-                if pair || lone_cr_breaks {
-                    buffer.push_str(&segment[start..at]);
-                    buffer.push('\n');
-                    start = at + 1 + usize::from(pair);
-                }
-            }
-            buffer.push_str(&segment[start..]);
-            buffer.len()
-        };
-        let local = append(&source[start..from])..append(&source[from..to]);
-        append(&source[to..end]);
+        buffer.push_str(&lines.project(text, start..from).text);
+        let local_start = buffer.len();
+        buffer.push_str(&lines.project(text, from..to).text);
+        let local = local_start..buffer.len();
+        buffer.push_str(&lines.project(text, to..end).text);
         if right_unit.is_some() {
             buffer.push('\0');
         }
@@ -146,27 +142,24 @@ impl MatchFilter {
     }
 }
 
-fn context_bytes(chars: impl Iterator<Item = char>, side: Assoc) -> (usize, Option<u16>) {
-    let (first, second, half) = match side {
-        Assoc::Before => ('\n', '\r', 1),
-        Assoc::After => ('\r', '\n', 0),
-    };
-    let mut chars = chars.peekable();
-    let mut bytes = 0;
-    let mut units = 2;
-    while units > 0 {
-        let Some(ch) = chars.next() else { break };
-        if ch.len_utf16() > units {
-            return (bytes, Some(ch.encode_utf16(&mut [0; 2])[half]));
-        }
-        bytes += ch.len_utf8();
-        // A complete CRLF is one separator in CodeMirror's Text.
-        if ch == first && chars.next_if_eq(&second).is_some() {
-            bytes += 1;
-        }
-        units -= ch.len_utf16();
+fn context_bytes(
+    text: &Text,
+    range: Range<usize>,
+    lines: SearchLines,
+    reverse: bool,
+) -> (usize, Option<u16>) {
+    let (bytes, extra) = take_units(text, range.clone(), 2, lines, reverse);
+    if extra == 0 {
+        return (bytes, None);
     }
-    (bytes, None)
+    let at = if reverse {
+        range.end - bytes
+    } else {
+        range.start + bytes - 4
+    };
+    let scalar = text.as_str()[at..].chars().next().unwrap();
+    let unit = scalar.encode_utf16(&mut [0; 2])[usize::from(reverse)];
+    (bytes - 4, Some(unit))
 }
 
 fn word_boundaries(

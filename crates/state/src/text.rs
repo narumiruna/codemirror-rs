@@ -354,6 +354,18 @@ impl Text {
             .map_or(self.len(), |lf| self.ending_start(lf))
     }
 
+    /// Whether this snapshot carries explicitly indexed line content.
+    #[doc(hidden)]
+    pub fn has_explicit_lines(&self) -> bool {
+        self.0.tree.has_explicit_lines()
+    }
+
+    /// Whether the position lies between the CR and LF of one raw line ending.
+    #[doc(hidden)]
+    pub fn splits_raw_crlf(&self, position: usize) -> bool {
+        self.ending_start(position) != position
+    }
+
     fn lf_joins_cr(&self, lf: usize) -> bool {
         self.0
             .tree

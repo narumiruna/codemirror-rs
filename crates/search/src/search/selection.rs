@@ -7,7 +7,6 @@ use crate::{
     Assoc, CharCategorizer, CharCategory, ConfigurationError, EditError, EditorSelection,
     EditorState, Extension, Facet, MapMode, RangeSet, SelectionRange, StateEffectType, StateField,
     Text, Transaction,
-    line_projection::splits_crlf,
     view::{MarkDecoration, SCROLL_INTO_VIEW, ScrollTarget, Viewport},
 };
 
@@ -44,8 +43,7 @@ impl SearchQuery {
 /// Select all non-overlapping matches of the sole nonempty selection.
 /// Matching is case sensitive and does not interpret escapes. With projected
 /// lines, read the selection with the configured output separator but scan the
-/// document with LF breaks. Explicit LF and selections that split CRLF keep
-/// raw bytes.
+/// document with LF breaks. Selections that split a raw CRLF keep raw bytes.
 /// Keep the match at the original start as primary, or use the first match if
 /// none starts there. Return `None` when no match is found. Like upstream,
 /// this command accepts one more match than [`select_matches`].
@@ -80,13 +78,13 @@ impl<'a> SelectionSearch<'a> {
         // A native caret inside CRLF has no corresponding CodeMirror position.
         if lines.normalizes_crlf()
             && selection.ranges().iter().any(|range| {
-                splits_crlf(text.as_str(), range.anchor())
-                    || splits_crlf(text.as_str(), range.head())
+                text.splits_raw_crlf(range.anchor()) || text.splits_raw_crlf(range.head())
             })
         {
             lines = SearchLines::Raw;
         }
-        let separator = matches!(lines, SearchLines::Explicit).then(|| state.line_break());
+        let separator = matches!(lines, SearchLines::Explicit | SearchLines::Stored)
+            .then(|| state.line_break());
         Self {
             text,
             lines,
@@ -108,7 +106,7 @@ impl<'a> SelectionSearch<'a> {
         if matches!(self.lines, SearchLines::Default | SearchLines::ExplicitLf)
             && raw.contains('\r')
         {
-            self.lines.project(self.text.as_str(), range).text
+            self.lines.project(self.text, range).text
         } else {
             Cow::Borrowed(raw)
         }
@@ -123,8 +121,11 @@ impl<'a> SelectionSearch<'a> {
         let mut len = 0;
         while len <= MAX_MARKED_SELECTION {
             let Some((at, ch)) = chars.next() else { break };
-            if ch == '\r' && self.lines.projects_pair(source, start + at) {
-                chars.next_if(|&(_, next)| next == '\n');
+            if ch == '\r'
+                && chars.peek().is_some_and(|&(_, next)| next == '\n')
+                && self.lines.projects_pair(self.text, start + at)
+            {
+                chars.next();
             }
             len += ch.len_utf16();
         }
@@ -143,9 +144,19 @@ impl<'a> SelectionSearch<'a> {
     fn word_unit_at(&self, at: usize, side: Assoc, cat: &CharCategorizer) -> bool {
         let source = self.text.as_str();
         if let Some(separator) = &self.separator {
-            let at_break = match side {
-                Assoc::Before => source[..at].ends_with('\n'),
-                Assoc::After => source[at..].starts_with('\n') || source[at..].starts_with("\r\n"),
+            let at_break = if matches!(self.lines, SearchLines::Stored) {
+                let line = self.text.line_at(at).expect("valid selection boundary");
+                match side {
+                    Assoc::Before => at == line.range.start && line.number > 1,
+                    Assoc::After => at == line.range.end && at < self.text.len(),
+                }
+            } else {
+                match side {
+                    Assoc::Before => source[..at].ends_with('\n'),
+                    Assoc::After => {
+                        source[at..].starts_with('\n') || source[at..].starts_with("\r\n")
+                    }
+                }
             };
             if at_break {
                 // Upstream slices one logical unit, which renders as the

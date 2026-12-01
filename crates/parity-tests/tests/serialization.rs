@@ -208,6 +208,11 @@ fn utf16_state_json_matches_pinned_separator_selection_and_field_restore() {
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(state.text().as_str(), row["nativeText"], "{name}");
         assert_eq!(
+            json!(state.text().to_lines()),
+            row["lines"],
+            "{name}: lines"
+        );
+        assert_eq!(
             state.selection().to_json(),
             row["nativeSelection"],
             "{name}"
@@ -238,17 +243,6 @@ fn utf16_state_json_projects_raw_line_breaks_but_rejects_interior_endpoints() {
     let mut invalid = encoded.clone();
     invalid["selection"]["ranges"][0]["head"] = json!(3);
     assert_eq!(EditorState::from_utf16_json(&invalid).unwrap_err(), split);
-    let unmatched_lf =
-        json!({"doc":"a\nb||c","selection":{"ranges":[{"anchor":2,"head":2}],"main":0}});
-    assert_eq!(
-        EditorState::from_utf16_json_with_fields(
-            &unmatched_lf,
-            LINE_SEPARATOR.of("||".into()),
-            &[]
-        )
-        .unwrap_err(),
-        SerializationError::InvalidFormat("editor state")
-    );
     let field = StateField::new(|_| Ok(0), |value, _| Ok(*value));
     let reserved = field.json("doc", |v, _| Ok(json!(v)), |_, _| Ok(0));
     assert_eq!(

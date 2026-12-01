@@ -435,13 +435,19 @@ impl EditorState {
         let (mut byte, mut units) = (0, 0);
         let text = self.text();
         let selection = self.selection().map_wire_positions(|position| {
-            if position > 0
-                && text.as_str().as_bytes().get(position - 1..=position) == Some(b"\r\n")
-            {
+            if text.splits_raw_crlf(position) {
                 return Err(EditError::InvalidRange.into());
             }
-            let span = text.slice(byte..position).ok_or(EditError::InvalidRange)?;
-            units += span.encode_utf16().count() - span.match_indices("\r\n").count();
+            let mut cursor = text
+                .cursor_range(byte, position)
+                .ok_or(EditError::InvalidRange)?;
+            while let Some(part) = cursor.next() {
+                units += if cursor.line_break() {
+                    1
+                } else {
+                    part.encode_utf16().count()
+                };
+            }
             byte = position;
             Ok(units)
         })?;
@@ -507,7 +513,6 @@ impl EditorState {
     /// configured input separator before decoding selection coordinates.
     /// With no selection policy, retain only the main range as CodeMirror
     /// does. Field initializers receive the final native text and selection.
-    /// Reject an LF that the explicit separator would leave inside a line.
     pub fn from_utf16_json_with_fields(
         value: &Value,
         extension: Extension,
@@ -523,10 +528,7 @@ impl EditorState {
             .static_facet(&LINE_SEPARATOR)
             .map_err(EditError::from)?;
         let separator = separator.as_deref().unwrap_or("");
-        if !separator.is_empty() && source.split(separator).any(|line| line.contains('\n')) {
-            return Err(invalid);
-        }
-        let text = Text::new(parse_lines(source, separator));
+        let text = parse_lines(source, separator);
         let (mut byte, mut units) = (0, 0);
         let selection = selection.map_wire_positions(|position| {
             byte = utf16_end_with_lines(&text, byte, position - units, true)?;
@@ -596,12 +598,12 @@ fn utf16_end_with_lines(
     mut units: usize,
     logical_lines: bool,
 ) -> Result<usize, SerializationError> {
-    let mut chars = text.as_str()[start..].char_indices().peekable();
+    let mut chars = text.as_str()[start..].char_indices();
     while let Some((offset, ch)) = chars.next() {
         if units == 0 {
             return Ok(start + offset);
         }
-        if logical_lines && ch == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n') {
+        if logical_lines && ch == '\r' && text.splits_raw_crlf(start + offset + 1) {
             chars.next();
         }
         units = units

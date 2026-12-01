@@ -6,21 +6,12 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from './pinned_modules.mjs';
 
-// Native Text keeps a trailing content CR separate from the next line break.
-function nativeText(lines) {
-    let source = '', pos = 0, bytes = 0;
+// Convert pinned UTF-16 positions in the flattened document to UTF-8 bytes.
+function nativeText(doc) {
+    const source = doc.toString();
+    let pos = 0, bytes = 0;
     const offsets = new Map([[0, 0]]);
-    for (const [index, line] of lines.entries()) {
-        if (index) {
-            const br = source.endsWith('\r') ? '\r\n' : '\n';
-            source += br;
-            offsets.set(++pos, bytes += br.length);
-        }
-        for (const scalar of line) {
-            source += scalar;
-            offsets.set(pos += scalar.length, bytes += Buffer.byteLength(scalar));
-        }
-    }
+    for (const scalar of source) offsets.set(pos += scalar.length, bytes += Buffer.byteLength(scalar));
     return {source, byte(at) { assert.ok(offsets.has(at), `invalid position ${at}`); return offsets.get(at); }};
 }
 
@@ -38,9 +29,9 @@ try {
 
     const separator = '🦀::';
     const cases = [
-        {id: 'guarded LF selection matches a content CR plus LF', separator: '\n',
+        {id: 'explicit LF selection matches a content CR plus LF', separator: '\n',
             lines: ['a\r', 'b | a\r', 'b'], ranges: [[0, 4]], min: 4},
-        {id: 'guarded LF selection length does not count the extra CR', separator: '\n',
+        {id: 'explicit LF selection does not add a position', separator: '\n',
             lines: ['a\r', 'b | a\r', 'b'], ranges: [[0, 4]], min: 5},
         {id: 'CRLF output does not match a logical LF alone', separator: '\r\n',
             lines: ['a', 'b | a', 'b'], ranges: [[0, 3]]},
@@ -68,10 +59,13 @@ try {
             lines: ['! cat', 'cat | cat'], ranges: [[12, 15]], wholeWords: true},
         {id: 'whole-word selection can start on a word-like separator', separator: '::q',
             lines: ['!', 'a | ::qa'], ranges: [[1, 3]], wholeWords: true},
+        {id: 'selection keeps an embedded LF as content', separator: '::',
+            lines: ['x\ny | x\ny', 'x', 'y'], ranges: [[0, 3]]},
+        {id: 'selection renders only stored breaks with the custom separator', separator: '::',
+            lines: ['x\ny | x::y | x', 'y'], ranges: [[13, 16]]},
     ];
 
     for (const {id, separator, lines, ranges, main = 0, min, max, visible, wholeWords} of cases) {
-        const {source, byte} = nativeText(lines);
         const selection = EditorSelection.create(ranges.map(([a, h]) => EditorSelection.range(a, h)), main);
         const extension = highlightSelectionMatches({minSelectionLength: min, maxMatches: max, wholeWords});
         // Exercise CRLF parsing, and use a retained Text for custom separators
@@ -80,6 +74,7 @@ try {
         const state = EditorState.create({doc, selection,
             extensions: [extension, EditorState.allowMultipleSelections.of(true), EditorState.lineSeparator.of(separator)]});
         assert.deepEqual(state.doc.toJSON(), lines);
+        const {source, byte} = nativeText(state.doc);
         const visibleRanges = (visible ?? [[0, state.doc.length]]).map(([from, to]) => ({from, to}));
         const plugin = extension.find(ext => ext instanceof ViewPlugin);
         assert.ok(plugin);
@@ -105,7 +100,7 @@ try {
             return {handled, ranges: result.selection.ranges.map(r => [byte(r.anchor), byte(r.head)]),
                 main: result.selection.mainIndex, scroll, referenceError};
         }
-        console.log(JSON.stringify({kind: 'selection', id, source, separator,
+        console.log(JSON.stringify({kind: 'selection', id, source, separator, lines,
             ranges: ranges.map(range => range.map(byte)), main, min, max, wholeWords,
             visible: visibleRanges.map(({from, to}) => [byte(from), byte(to)]),
             marks, all: command(selectSelectionMatches), next: command(selectNextOccurrence)}));

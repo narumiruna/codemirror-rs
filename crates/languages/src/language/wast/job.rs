@@ -92,7 +92,7 @@ impl WastParseJob {
             &mut self.offsets,
             text,
             changes,
-            |source| policy.input(source),
+            |source| policy.input(source.as_str()),
         )
     }
 

@@ -6,22 +6,12 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from './pinned_modules.mjs';
 
-// Native storage uses an extra CR in the break when line content ends in CR.
+// Convert pinned UTF-16 positions in the flattened document to UTF-8 bytes.
 function native(doc) {
+    const raw = doc.toString();
     const offsets = new Map([[0, 0]]);
-    let raw = '', utf16 = 0, bytes = 0, first = true;
-    for (const line of doc.iterLines()) {
-        if (!first) {
-            const ending = raw.endsWith('\r') ? '\r\n' : '\n';
-            raw += ending;
-            offsets.set(++utf16, bytes += ending.length);
-        }
-        first = false;
-        for (const ch of line) {
-            raw += ch;
-            offsets.set(utf16 += ch.length, bytes += Buffer.byteLength(ch));
-        }
-    }
+    let utf16 = 0, bytes = 0;
+    for (const ch of raw) offsets.set(utf16 += ch.length, bytes += Buffer.byteLength(ch));
     return {raw, byte(at) { assert.ok(offsets.has(at), `invalid position ${at}`); return offsets.get(at); }};
 }
 
@@ -55,9 +45,11 @@ try {
 
     for (const [id, separator, lines, pattern, options, from = 0, trailing = 0] of [
         ['whole-word test and rejection across a content CR', '::', ['🦀 A\r', 'β / A\r', 'β / A\r', 'βx / A', 'β'], 'a\\r\\nβ', {wholeWord: true, reject: 3}, 3, 1],
-        ['LF alone matches the complete native terminator', '\r\n', ['🦀 A\r', 'β A', 'β'], '\\nβ'],
+        ['LF alone excludes the preceding content CR', '\r\n', ['🦀 A\r', 'β A', 'β'], '\\nβ'],
         ['LF without a content CR does not skip that content', '::', ['🦀 A\r', 'β A', 'β'], 'A\\nβ'],
+        ['range can end after the content CR but before the logical LF', '\n', ['🦀 A\r', 'β'], 'A\\r', {}, 0, 2],
         ['preserve a lone CR as line content', '\r\n', ['🦀 A\rβ'], 'A\\rβ'],
+        ['embedded LF and content CR followed by a logical LF', '::', ['🦀 A\nB\r', 'β'], 'A\\nB\\r\\nβ'],
     ]) {
         const {state, query, input, byte, visits} = example(separator, lines, pattern, options);
         const to = state.doc.length - trailing;

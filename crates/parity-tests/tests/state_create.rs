@@ -74,9 +74,7 @@ fn create_matches_pinned_defaults_and_explicit_policy() {
     assert_eq!(describe(&conflict), expected["allow_conflict"]);
 
     let mixed = EditorState::create("a\nb\r\nc", None, line("\r\n")).unwrap();
-    assert_eq!(mixed.text().as_str(), expected["unmatched_lf"]["text"]);
-    assert_eq!(expected["unmatched_lf"]["lines"], json!(["a\nb", "c"]));
-    assert_eq!(mixed.text().to_lines(), ["a", "b", "c"]);
+    assert_eq!(describe(&mixed), expected["unmatched_lf"]);
 }
 
 #[test]

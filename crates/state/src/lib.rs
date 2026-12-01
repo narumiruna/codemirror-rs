@@ -226,7 +226,11 @@ impl EditorState {
         source: impl Into<String>,
         extension: Extension,
     ) -> Result<Self, ConfigurationError> {
-        let mut state = Self::new(source);
+        Self::with_text_extensions(Text::new(source), extension)
+    }
+
+    fn with_text_extensions(text: Text, extension: Extension) -> Result<Self, ConfigurationError> {
+        let mut state = Self::from_text(text);
         state.extensions = Extensions::create(extension, &state.text, &state.selection)?;
         Ok(state)
     }

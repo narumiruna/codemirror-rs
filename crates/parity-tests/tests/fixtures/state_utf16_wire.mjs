@@ -26,6 +26,8 @@ try {
         ['configured CRLF', 'é\r\n🍵尾\r\nz', '\r\n', [[1, 0], [6, 7]], 1, true],
         ['configured long separator', 'é<:>🍵尾<:>z', '<:>', [[1, 0], [6, 7]], 1, true],
         ['literal CR before configured break', 'a\r||😀||z', '||', [[2, 1], [6, 3]], 1, true],
+        ['unmatched LF with an explicit separator', 'a\nb||c', '||', [[2, 2]], 0, false],
+        ['literal CRLF with an explicit separator', 'a\r\n😀||tail', '||', [[2, 3], [5, 6]], 1, true],
         ['lone CR stays content with explicit LF', 'a\ré\n🦀Z', '\n', [[0, 2], [7, 6]], 0, true],
     ]) {
         const selection = EditorSelection.create(ranges.map(([anchor, head]) =>
@@ -35,38 +37,22 @@ try {
         const extensions = [overrides, multiple ? EditorState.allowMultipleSelections.of(true) : []];
         const state = EditorState.fromJSON(value, {extensions}, {seen});
         const output = state.toJSON({seen});
-        const lines = [...state.doc.iterLines()];
+        const lines = state.doc.toJSON();
+        const nativeText = state.doc.toString();
         const offsets = new Map([[0, 0]]);
-        // Preserve a literal trailing CR separately from the native LF break.
         let units = 0, bytes = 0;
-        let nativeText = '';
-        for (let i = 0; i < lines.length; i++) {
-            if (i > 0) {
-                const lf = lines[i - 1].endsWith('\r') ? '\r\n' : '\n';
-                nativeText += lf;
-                bytes += lf.length;
-                offsets.set(++units, bytes);
-            }
-            nativeText += lines[i];
-            for (const ch of lines[i]) {
-                units += ch.length;
-                bytes += Buffer.byteLength(ch);
-                offsets.set(units, bytes);
-            }
+        for (const ch of nativeText) {
+            units += ch.length;
+            bytes += Buffer.byteLength(ch);
+            offsets.set(units, bytes);
         }
         const {selection: {ranges: selected, main: primary}} = output;
         const nativeSelection = {ranges: selected.map(({anchor, head}) => {
             assert(offsets.has(anchor) && offsets.has(head), name);
             return {anchor: offsets.get(anchor), head: offsets.get(head)};
         }), main: primary};
-        console.log(JSON.stringify({name, value, separator, multiple, nativeText, nativeSelection, output}));
+        console.log(JSON.stringify({name, value, separator, multiple, lines, nativeText, nativeSelection, output}));
     }
-    const doc = 'a\nb||c';
-    const internalLf = EditorState.fromJSON({doc, selection: EditorSelection.single(2).toJSON()},
-        {extensions: EditorState.lineSeparator.of('||')});
-    assert.equal(internalLf.doc.lines, 2);
-    assert.equal(internalLf.doc.line(1).text, 'a\nb');
-    assert.equal(internalLf.toJSON().doc, doc);
 } finally {
     rmSync(root, {recursive: true, force: true});
 }

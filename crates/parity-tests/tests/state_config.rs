@@ -71,33 +71,19 @@ fn pinned_line_separator_splits_explicit_inputs_and_joins_output() {
         assert_eq!(policy.text().as_str(), source, "{id}");
         let parsed = policy.to_text(source);
         let insertion = policy.to_text(insert);
-        if id == "unmatched-lf-is-content" {
-            // The pinned CRLF policy does not split an unmatched LF. Native
-            // Text always breaks on LF, including a LF that was not parsed.
-            assert_eq!(case["created"]["lines"], json!(["a\nb", "c"]));
-            assert_eq!(parsed.to_lines(), ["a", "b", "c"]);
-            assert_eq!(insertion.to_lines(), ["", "末"]);
-            continue;
-        }
         assert_eq!(json!(insertion.to_lines()), case["parsed"], "{id}");
         assert_eq!(json!(parsed.to_lines()), case["created"]["lines"], "{id}");
         let mut state = match case["created"]["configured"].as_str() {
-            Some(separator) => EditorState::with_line_separator(source, separator, extension),
-            None => EditorState::with_extensions(parsed.as_str(), extension),
-        }
-        .unwrap();
+            Some(separator) => {
+                EditorState::with_line_separator(source, separator, extension).unwrap()
+            }
+            None => EditorState::create_from_text(parsed, None, extension).unwrap(),
+        };
         assert_document(&state, &case["created"], id);
         let end = state.text().len();
         let changes = state.changes([(end..end, insert)]).unwrap();
         state.update(Transaction::new(changes)).unwrap();
-        if id == "cr-at-edit-seam" {
-            // A native CR immediately before LF becomes part of the ending.
-            assert_eq!(case["edited"]["lines"], json!(["a\r", "b"]));
-            assert_eq!(state.text().as_str(), "a\r\nb");
-            assert_eq!(state.text().to_lines(), ["a", "b"]);
-        } else {
-            assert_document(&state, &case["edited"], id);
-        }
+        assert_document(&state, &case["edited"], id);
     }
 }
 

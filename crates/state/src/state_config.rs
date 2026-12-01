@@ -110,29 +110,29 @@ pub static PHRASES: LazyLock<Facet<Arc<PhraseMap>, Vec<Arc<PhraseMap>>>> = LazyL
     })
 });
 
-pub(crate) fn parse_lines(source: &str, separator: &str) -> String {
-    if separator.is_empty() {
-        return source.replace("\r\n", "\n").replace('\r', "\n");
+pub(crate) fn parse_lines(source: &str, separator: &str) -> Text {
+    if !separator.is_empty() {
+        return Text::from_lines(&source.split(separator).collect::<Vec<_>>());
     }
-    let mut lines = source.split(separator);
-    let mut text = String::with_capacity(source.len());
-    text.push_str(lines.next().unwrap_or_default());
-    for line in lines {
-        // Keep a trailing CR in the line content rather than using it in the break.
-        if text.ends_with('\r') {
-            text.push('\r');
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (at, ending) in source.match_indices(['\r', '\n']) {
+        if at < start {
+            continue;
         }
-        text.push('\n');
-        text.push_str(line);
+        lines.push(&source[start..at]);
+        let crlf = ending == "\r" && source.as_bytes().get(at + 1) == Some(&b'\n');
+        start = at + 1 + usize::from(crlf);
     }
-    text
+    lines.push(&source[start..]);
+    Text::from_lines(&lines)
 }
 
 impl EditorState {
     /// Create a state by parsing `source` with the configured [`LINE_SEPARATOR`].
     /// The first input in precedence order wins. With no input or an empty input,
-    /// CRLF, LF, and CR all become LF. Native `Text` treats any remaining LF as
-    /// a line break, even if it did not match the separator.
+    /// CRLF, LF, and CR all become LF. With a nonempty separator, only exact
+    /// matches become line breaks. Other CR and LF bytes stay line content.
     ///
     /// Selection positions are UTF-8 byte offsets in the parsed text. With no
     /// selection, the cursor starts at zero. All endpoints are checked before
@@ -154,10 +154,7 @@ impl EditorState {
     ) -> Result<Self, EditError> {
         let configuration = InitialConfiguration::new(extension)?;
         let separator = configuration.static_facet(&LINE_SEPARATOR)?;
-        let text = Text::new(parse_lines(
-            source.as_ref(),
-            separator.as_deref().unwrap_or(""),
-        ));
+        let text = parse_lines(source.as_ref(), separator.as_deref().unwrap_or(""));
         Self::finish_create(text, selection, configuration)
     }
 
@@ -216,7 +213,7 @@ impl EditorState {
         let policy = LINE_SEPARATOR
             .of(separator)
             .with_precedence(Precedence::Highest);
-        Self::with_extensions(text, Extension::group([policy, extension]))
+        Self::with_text_extensions(text, Extension::group([policy, extension]))
     }
 
     /// Return whether transactions retain multiple selections.
@@ -242,15 +239,11 @@ impl EditorState {
             .to_owned()
     }
 
-    /// Parse a string with the current separator. Use LF for parsed line breaks,
-    /// or CRLF if needed to keep a CR at the end of a line's content. LF bytes
-    /// that do not match the separator still make native logical lines.
-    /// Use [`Text::new`] to keep the original bytes instead.
+    /// Parse a string with the current separator. Represent parsed breaks as
+    /// LF and keep unmatched CR and LF as content. Use [`Text::new`] instead
+    /// to keep raw bytes and index raw LF and CRLF endings.
     pub fn to_text(&self, source: &str) -> Text {
-        Text::new(parse_lines(
-            source,
-            self.line_separator().as_deref().unwrap_or(""),
-        ))
+        parse_lines(source, self.line_separator().as_deref().unwrap_or(""))
     }
 
     /// Build changes from byte ranges and strings. Parse each insertion with
@@ -259,7 +252,7 @@ impl EditorState {
     /// range starts a new group that maps over all preceding groups.
     /// The set requires the start document's byte length, even with no edits.
     /// Transactions that take a prebuilt [`ChangeSet`] do not parse it again.
-    /// At an edit boundary, adjacent CR and LF bytes become one line ending.
+    /// A parsed ending remains separate from a content CR at an edit boundary.
     pub fn changes<S: AsRef<str>>(
         &self,
         changes: impl IntoIterator<Item = (Range<usize>, S)>,
@@ -268,9 +261,7 @@ impl EditorState {
         let separator = separator.as_deref().unwrap_or("");
         let changes = changes
             .into_iter()
-            .map(|(range, text)| {
-                self.resolve_change(range, Text::new(parse_lines(text.as_ref(), separator)))
-            })
+            .map(|(range, text)| self.resolve_change(range, parse_lines(text.as_ref(), separator)))
             .collect::<Result<Vec<_>, _>>()?;
         ChangeSet::from_specs(changes, self.text().len())
     }
@@ -288,7 +279,7 @@ impl EditorState {
         while let Some(group) = pending.last_mut() {
             match group.next() {
                 Some(ChangeSpec::String(range, insert)) => {
-                    let insert = Text::new(parse_lines(insert, separator));
+                    let insert = parse_lines(insert, separator);
                     resolved.push(self.resolve_change(range.clone(), insert)?);
                 }
                 Some(ChangeSpec::Text(range, insert)) => {

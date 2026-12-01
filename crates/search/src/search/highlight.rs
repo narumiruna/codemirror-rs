@@ -1,5 +1,5 @@
 use crate::{
-    EditError, EditorState, RangeSet,
+    EditError, EditorState, RangeSet, Text,
     view::{MarkDecoration, Viewport},
 };
 
@@ -42,7 +42,6 @@ pub fn highlight_search_matches(
     let Ok(pattern) = query.pattern() else {
         return Ok(RangeSet::empty());
     };
-    let source = text.as_str();
     let line_policy = |range| SearchLines::for_scan(text, &range, Some(state));
     let mut marks = Vec::new();
     let mut parts = parts.iter().peekable();
@@ -51,7 +50,7 @@ pub fn highlight_search_matches(
         while let Some(next) = parts.next_if(|next| {
             let gap = end..next.start;
             take_units(
-                source,
+                text,
                 gap.clone(),
                 2 * REGEXP_MARGIN - 1,
                 line_policy(gap.clone()),
@@ -61,8 +60,8 @@ pub fn highlight_search_matches(
             end = next.end;
         }
         let lines = line_policy(part.start..end);
-        let start = part.start - margin_bytes(source, 0..part.start, pattern, lines, true).0;
-        let (right, split_right) = margin_bytes(source, end..source.len(), pattern, lines, false);
+        let start = part.start - margin_bytes(text, 0..part.start, pattern, lines, true).0;
+        let (right, split_right) = margin_bytes(text, end..text.len(), pattern, lines, false);
         let mut cursor = query.cursor_in(text, start..end + right, pattern, Some(state));
         if split_right && let SearchMatches::RegExp(cursor) = &mut cursor {
             cursor.limit_to_high_surrogate(query.search(), !query.options().case_sensitive);
@@ -89,7 +88,7 @@ pub fn highlight_search_matches(
 }
 
 fn margin_bytes(
-    source: &str,
+    text: &Text,
     range: std::ops::Range<usize>,
     pattern: &Pattern,
     lines: SearchLines,
@@ -97,19 +96,19 @@ fn margin_bytes(
 ) -> (usize, bool) {
     match pattern {
         Pattern::Literal(literal) => (
-            literal_window_bytes(source, range, literal.units, lines, left),
+            literal_window_bytes(text, range, literal.units, lines, left),
             false,
         ),
         Pattern::RegExp(regexp) if left && !regexp.is_multiline() => {
             // The pinned linewise cursor advances a low-surrogate start to
             // the end of the scalar. Its input still starts at the line start.
             (
-                literal_window_bytes(source, range, REGEXP_MARGIN, lines, left),
+                literal_window_bytes(text, range, REGEXP_MARGIN, lines, left),
                 false,
             )
         }
         Pattern::RegExp(regexp) => {
-            let (bytes, extra) = take_units(source, range, REGEXP_MARGIN, lines, left);
+            let (bytes, extra) = take_units(text, range, REGEXP_MARGIN, lines, left);
             (bytes, !regexp.is_multiline() && extra != 0)
         }
     }

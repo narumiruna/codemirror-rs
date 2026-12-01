@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, LINE_SEPARATOR, Transaction,
+    EditorSelection, EditorState, Extension, LINE_SEPARATOR, Text, Transaction,
     search::{self, SearchCursor, SearchOptions, SearchPanelInput, SearchQuery},
     view::Viewport,
 };
@@ -120,22 +120,26 @@ fn explicit_separator_literal_highlight_merges_visible_ranges_by_logical_gap() {
 
 #[test]
 fn text_only_and_split_crlf_literal_cursors_remain_raw() {
-    let state = EditorState::create("🦀A\r::β", None, LINE_SEPARATOR.of("::".into())).unwrap();
-    let text = state.text();
+    let raw = "🦀A\r\nβ";
+    let separator = LINE_SEPARATOR.of("::".into());
+    let parsed = EditorState::create("🦀A\r::β", None, separator.clone()).unwrap();
+    let native = EditorState::create_from_text(Text::new(raw), None, separator).unwrap();
+    let text = native.text();
     let query = SearchQuery::new(r"\nβ", SearchOptions::default()).unwrap();
-    let scan = 0..text.len();
-    assert_eq!(text.as_str(), "🦀A\r\r\nβ");
-    let bound = query.in_state(&state);
+    let scan = 0..raw.len();
+    assert_eq!(parsed.text().as_str(), raw);
+    let bound = query.in_state(&native);
     let projected = bound.cursor(scan.clone()).unwrap().next().unwrap();
-    assert_eq!(projected.range, 6..10);
+    assert_eq!(projected.range, 5..9);
     assert_eq!(projected.text, "\r\nβ");
     for hit in [
         SearchCursor::new(text, "\nβ").next(),
-        query.cursor(text, scan).unwrap().next(),
-        bound.cursor(7..text.len()).unwrap().next(),
+        query.cursor(text, scan.clone()).unwrap().next(),
+        bound.cursor(6..raw.len()).unwrap().next(),
+        query.in_state(&parsed).cursor(scan).unwrap().next(),
     ] {
         let hit = hit.unwrap();
-        assert_eq!(hit.range, 7..10);
+        assert_eq!(hit.range, 6..9);
         assert_eq!(hit.text, "\nβ");
     }
 }

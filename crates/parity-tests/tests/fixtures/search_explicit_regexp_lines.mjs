@@ -6,24 +6,14 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from './pinned_modules.mjs';
 
-// Map pinned UTF-16 positions to native UTF-8 offsets. A native break after a
-// content CR uses CRLF so the content CR does not become part of the break.
+// Convert pinned UTF-16 positions in the flattened document to UTF-8 bytes.
 function native(text) {
+    const raw = text.toString();
     const offsets = [0];
-    let raw = '', bytes = 0, first = true;
-    for (const line of text.iterLines()) {
-        if (first) {
-            first = false;
-        } else {
-            const separator = raw.endsWith('\r') ? '\r\n' : '\n';
-            raw += separator;
-            offsets.push(bytes += separator.length);
-        }
-        for (const ch of line) {
-            if (ch.length === 2) offsets.push(undefined);
-            raw += ch;
-            offsets.push(bytes += Buffer.byteLength(ch));
-        }
+    let bytes = 0;
+    for (const ch of raw) {
+        if (ch.length === 2) offsets.push(undefined);
+        offsets.push(bytes += Buffer.byteLength(ch));
     }
     const byte = pos => {
         assert.notEqual(offsets[pos], undefined, `invalid native position ${pos}`);
@@ -46,19 +36,21 @@ try {
     }
 
     const pattern = '(A)(\\r)(\\n)(β)';
-    for (const [id, command, separator, searchText, replace, selected] of [
+    for (const [id, command, separator, searchText, replace, selected, lines = ['🦀A\r', 'β / A\r', 'β']] of [
         ['next scans logical CR plus LF with custom output', findNext, '::', pattern, '', false],
         ['previous wraps to the last logical match', findPrevious, '\r\n', pattern, '', false],
-        ['physical extra CR is not regex input', findNext, '::', 'A\\r\\r\\nβ', '', false],
+        ['no extra CR is present in regex input', findNext, '::', 'A\\r\\r\\nβ', '', false],
         ['content CR is still available to linewise search', findNext, '\n', 'A(\\x0d)$', '', false],
-        ['guarded LF finds the logical content CR and line break', findNext, '\n', pattern, '', false],
-        ['guarded LF wraps Find Previous', findPrevious, '\n', pattern, '', false],
-        ['guarded LF replacement expands a bare captured line break', replaceAll, '\n', pattern, '[$3$4]', false],
-        ['guarded LF replacement preserves a captured content CR', replaceNext, '\n', pattern, '<$&>', true],
+        ['explicit LF finds both content CR and the logical break', findNext, '\n', pattern, '', false],
+        ['explicit LF wraps Find Previous', findPrevious, '\n', pattern, '', false],
+        ['explicit LF replacement expands a bare captured line break', replaceAll, '\n', pattern, '[$3$4]', false],
+        ['explicit LF replacement preserves a captured content CR', replaceNext, '\n', pattern, '<$&>', true],
         ['all replacements expand only the logical capture break', replaceAll, '\r\n', pattern, '[$2$3$4]', false],
         ['next replacement maps selection and scroll over the parsed insertion', replaceNext, '\r\n', pattern, '<$&>', true],
+        ['linewise regex can match an embedded LF but not the logical break', findPrevious, '::', 'A(\\x0a)B', '', false, ['🦀A\nB / A', 'B']],
+        ['linewise regex treats CRLF inside one line as content', findNext, '::', 'A(\\x0d)(\\x0a)B', '', false, ['🦀A\r\nB / A\r', 'B']],
     ]) {
-        const source = ['🦀A\r', 'β / A\r', 'β'].join(separator);
+        const source = lines.join(separator);
         let state = EditorState.create({doc: source, extensions: [search(), EditorState.lineSeparator.of(separator)]});
         const before = native(state.doc);
         const selection = selected ? {anchor: 2, head: 6} : {anchor: 0, head: 0};

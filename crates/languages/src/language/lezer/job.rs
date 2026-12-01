@@ -1,7 +1,7 @@
 use crate::{ChangeDesc, Text, language_data::NativeLanguage};
 
 use super::{NodeTypes, ParseError, Parser, SyntaxTree, session::RecoveringSession};
-use crate::language::line_projection::{NormalizedInput, NormalizedOffsets, splits_crlf};
+use crate::language::line_projection::{NormalizedInput, NormalizedOffsets};
 
 /// Work and output for one call to an owned LR parse job.
 #[derive(Debug)]
@@ -41,7 +41,7 @@ pub(in crate::language) fn rebind_normalized_tail(
     offsets: &mut NormalizedOffsets,
     text: &Text,
     changes: &ChangeDesc,
-    normalize: impl FnOnce(&str) -> NormalizedInput<'_>,
+    normalize: impl FnOnce(&Text) -> NormalizedInput<'_>,
 ) -> bool {
     let Some((first, _)) = changes.changed_ranges().next() else {
         return false;
@@ -54,7 +54,7 @@ pub(in crate::language) fn rebind_normalized_tail(
     // cease to be) the first byte of CRLF.
     let end = start - usize::from(old.as_str()[..start].ends_with('\r'));
     let prefix = offsets.normalized_byte(end);
-    let next = normalize(text.as_str());
+    let next = normalize(text);
     if next.normalized_byte(end) != prefix
         || !session.rebind_unread_tail(next.text.into_owned(), prefix)
     {
@@ -174,7 +174,7 @@ impl LrParseJob {
         session: impl FnOnce(String) -> RecoveringSession,
     ) -> Self {
         let (input, offsets) = if let Some(lone_cr_breaks) = lone_cr_breaks {
-            let projected = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
+            let projected = NormalizedInput::for_text(&text, lone_cr_breaks);
             (projected.text.into_owned(), Some(projected.offsets))
         } else {
             (text.as_str().to_owned(), None)
@@ -206,7 +206,7 @@ impl LrParseJob {
             offsets,
             text,
             changes,
-            |source| NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks),
+            |source| NormalizedInput::for_text(source, lone_cr_breaks),
         )
     }
 
@@ -271,7 +271,7 @@ impl LrParseJob {
         while !self.text.is_char_boundary(cutoff) {
             cutoff += 1;
         }
-        if self.offsets.is_some() && splits_crlf(self.text.as_str(), cutoff) {
+        if self.offsets.is_some() && self.text.splits_raw_crlf(cutoff) {
             cutoff += 1;
         }
         cutoff
