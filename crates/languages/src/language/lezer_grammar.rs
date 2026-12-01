@@ -40,6 +40,7 @@ use crate::{
 use super::{
     BidiIsolateOptions, HighlightSpan, IndentContext, IndentOptions, LanguageData, StreamSettings,
     bidi::IsolateRanges,
+    fold::fold_on_line,
     lezer::{
         ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, NormalizedEdges,
         ParseError, ReuseStats, StyleTags, StyledNode, SyntaxTree, select_tags,
@@ -484,12 +485,17 @@ impl LezerDocument {
             })
     }
 
-    /// Find the outermost fold that starts on this line and continues past it.
+    /// Find a fold that starts within the given line bounds and continues
+    /// past them. Keep an inner fold if an ancestor starts before the query.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
-        self.path(line_end, true)
-            .filter_map(LezerNode::fold_range)
-            .find(|range| (line_start..=line_end).contains(&range.start) && line_end < range.end)
+        let inner = self.path(line_end, true).last()?;
+        fold_on_line(
+            std::iter::successors(Some(inner), |node| node.parent()),
+            line_start..line_end,
+            LezerNode::range,
+            LezerNode::fold_range,
+        )
     }
 
     /// Compute the indentation in columns, using detected braces, brackets,

@@ -164,16 +164,15 @@ fn lr_folds_use_current_state_and_mapped_nodes_in_pinned_candidate_order() {
 }
 
 #[test]
-fn unrelated_props_keep_the_legacy_stock_fold_choice() {
+fn unrelated_props_keep_the_pinned_stock_fold_choice() {
     let source = "@tokens { Word { \"😀\"\r\n    \"x\"\r  }\r}";
     let stock = lezer_language();
     let field = NodeProp::new();
     let configured = stock.with_node_props(&[field.add(|row| row.is_top().then_some(true))]);
     for parser in [stock.clone(), configured] {
         let state = EditorState::with_extensions(source, parser.extension()).unwrap();
-        // For these narrowed bounds the pin selects 16..35. Only the
-        // configured callback path uses that inside-out search.
-        assert_eq!(foldable_in_state(&state, 9, 23), Some(9..37));
+        // Match the nested token body in the pinned lezer_fold_query replay.
+        assert_eq!(foldable_in_state(&state, 9, 23), Some(16..35));
     }
 }
 
