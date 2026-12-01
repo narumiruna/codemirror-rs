@@ -9,11 +9,14 @@
 //! template expansion, whole-word checks, custom transforms or match tests,
 //! or regex search. It does not run editor commands or dispatch changes.
 
-use std::{iter::FusedIterator, ops::Range};
+use std::{
+    iter::{FusedIterator, Peekable},
+    ops::Range,
+};
 
 use codemirror_state::{
     EditError,
-    utf16::{Change, ChangeSet, Text, code_point_at, code_point_size},
+    utf16::{Change, ChangeSet, Text, Units},
 };
 
 use super::literal::{advance, fallback_table};
@@ -28,12 +31,11 @@ pub struct SearchMatch {
     pub precise: bool,
 }
 
-/// An iterator over non-overlapping literal matches. It copies the units in
-/// the scan window, then scans them without converting to UTF-8.
+/// An iterator over non-overlapping literal matches. It scans a shared text
+/// snapshot without copying the window or converting to UTF-8.
 /// An empty query yields no matches.
 pub struct SearchCursor<'q> {
-    units: Vec<u16>,
-    base: usize,
+    units: Peekable<Units>,
     pos: usize,
     query: &'q [u16],
     fallback: Vec<usize>,
@@ -52,16 +54,10 @@ impl<'q> SearchCursor<'q> {
     ///
     /// Return [`EditError::InvalidRange`] for a reversed or out-of-bounds range.
     pub fn in_range(text: &Text, query: &'q [u16], range: Range<usize>) -> Result<Self, EditError> {
-        let base = range.start;
-        let window = text.slice(range)?;
+        let pos = range.start;
         Ok(Self {
-            units: if query.is_empty() {
-                Vec::new()
-            } else {
-                window.to_units()
-            },
-            base,
-            pos: 0,
+            units: text.iter_units(range)?.peekable(),
+            pos,
             query,
             fallback: fallback_table(query),
         })
@@ -72,19 +68,26 @@ impl Iterator for SearchCursor<'_> {
     type Item = SearchMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.query.is_empty() {
+            return None;
+        }
         let mut matched = 0;
-        while let Some(&unit) = self.units.get(self.pos) {
+        while let Some(unit) = self.units.next() {
             self.pos += 1;
             matched = advance(self.query, &self.fallback, matched, unit);
             if matched == self.query.len() {
                 let start = self.pos - matched;
-                // With no transform, each start is exact, even at a low half.
-                // At the end, the reference cursor consumes the whole code point.
-                let ends_inside_pair = code_point_at(&self.units, self.pos - 1)
-                    .is_some_and(|point| code_point_size(point) == 2);
+                // Starts are exact even at a low half. The reference consumes
+                // the whole code point at the end. A pair can span storage
+                // leaves, but not a stored break (which the iterator emits as LF).
+                let ends_inside_pair = matches!(unit, 0xd800..=0xdbff)
+                    && self
+                        .units
+                        .next_if(|&next| matches!(next, 0xdc00..=0xdfff))
+                        .is_some();
                 self.pos += usize::from(ends_inside_pair);
                 return Some(SearchMatch {
-                    range: self.base + start..self.base + self.pos,
+                    range: start..self.pos,
                     precise: !ends_inside_pair,
                 });
             }

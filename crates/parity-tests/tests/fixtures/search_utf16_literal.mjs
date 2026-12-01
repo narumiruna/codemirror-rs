@@ -24,6 +24,8 @@ try {
         ['clipped low half', ['A' + pair + 'B'], low, 2, 3],
         ['pair does not fit the window', ['A' + pair + 'B'], pair, 1, 2],
         ['imprecise match consumes the rest of the pair', [low + pair + high], low + high],
+        ['stored break prevents pairing at the end of a match', ['A' + high, low + pair], high, 1],
+        ['stored break matches LF between unpaired halves', [high, low], high + '\n' + low],
         ['same LF unit for content and stored break', stored, '\n'],
         ['CR is separate from stored LF', stored, '\r'],
         ['match a content CR and a stored LF together', stored, 'B\r\nC'],

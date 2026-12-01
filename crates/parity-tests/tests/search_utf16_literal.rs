@@ -51,6 +51,44 @@ fn literal_cursor_matches_pinned_unit_ranges_and_precision() {
 }
 
 #[test]
+fn a_storage_leaf_edge_does_not_split_a_pair() {
+    let high = 0xd83d;
+    let low = 0xde00;
+    // State places offset 1024 in the second storage leaf of this line.
+    let mut line = vec![u16::from(b'x'); 1023];
+    line.extend([high, low, high]);
+    let input = Text::from_lines(&[&line]).unwrap();
+
+    let hits: Vec<_> = SearchCursor::new(&input, &[high])
+        .map(|hit| (hit.range, hit.precise))
+        .collect();
+    assert_eq!(hits, [(1023..1025, false), (1025..1026, true)]);
+    let hit = SearchCursor::in_range(&input, &[high], 1023..1024)
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!((hit.range, hit.precise), (1023..1024, true));
+    let hit = SearchCursor::new(&input, &[low, high]).next().unwrap();
+    assert_eq!((hit.range, hit.precise), (1024..1026, true));
+}
+
+#[test]
+fn first_hit_in_a_large_shared_line_does_not_materialize_the_window() {
+    let query = [u16::from(b'x')];
+    let mut input = Text::from_lines(&[&query]).unwrap();
+    // Doubling shares the tree, so this line is much larger than its storage.
+    for _ in 0..usize::BITS - 4 {
+        input = input.append(&input).unwrap();
+    }
+    let start = input.len() / 2 + 1;
+    let mut full = SearchCursor::new(&input, &query);
+    let mut clipped = SearchCursor::in_range(&input, &query, start..input.len() - 1).unwrap();
+    drop(input); // Cursors own the text snapshot and only borrow the query.
+    assert_eq!(full.next().unwrap().range, 0..1);
+    assert_eq!(clipped.next().unwrap().range, start..start + 1);
+}
+
+#[test]
 fn replace_all_matches_pinned_edits_and_retains_lossless_text() {
     for row in rows("replace") {
         let name = row["name"].as_str().unwrap();
