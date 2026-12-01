@@ -45,6 +45,63 @@ impl fmt::Display for SerializationError {
 
 impl std::error::Error for SerializationError {}
 
+enum WireLines {
+    SplitLf,
+    KeepCr,
+    Logical,
+}
+
+/// CodeMirror coordinates and line arrays for codecs backed by native text.
+#[doc(hidden)]
+pub struct LogicalUtf16<'a>(pub &'a Text);
+
+impl LogicalUtf16<'_> {
+    pub fn encode_changes(self, changes: &ChangeSet) -> Result<(Value, Text), SerializationError> {
+        let target = apply_logical_changes(changes, self.0)?;
+        let wire = changes.encode_json(self.0.len(), WireLines::Logical, |range| {
+            logical_utf16_width(self.0, range)
+        })?;
+        Ok((wire, target))
+    }
+
+    pub fn decode_changes(self, value: &Value) -> Result<(ChangeSet, Text), SerializationError> {
+        let changes = ChangeSet::decode_json(value, self.0, true, |start, length| {
+            utf16_end_with_lines(self.0, start, length, true)
+        })?;
+        let target = apply_logical_changes(&changes, self.0)?;
+        Ok((changes, target))
+    }
+
+    pub fn encode_selection(
+        self,
+        selection: &EditorSelection,
+    ) -> Result<Value, SerializationError> {
+        selection.encode_utf16_json(|range| logical_utf16_width(self.0, range))
+    }
+
+    pub fn decode_selection(self, value: &Value) -> Result<EditorSelection, SerializationError> {
+        EditorSelection::from_json(value)?.decode_utf16_positions(self.0, true)
+    }
+}
+
+fn apply_logical_changes(changes: &ChangeSet, source: &Text) -> Result<Text, SerializationError> {
+    let mut target = source.clone();
+    changes.apply_to(&mut target)?;
+    // A native splice can join a content CR and raw LF across sections. The
+    // wire concatenates them without merging. New joins can only be at edit
+    // boundaries; all other section boundaries stay as they were in the source.
+    let (mut old, mut new) = (0, 0);
+    for (range, insert) in changes.text_changes() {
+        new += range.start - old;
+        if target.splits_raw_crlf(new) || target.splits_raw_crlf(new + insert.len()) {
+            return Err(EditError::InvalidRange.into());
+        }
+        old = range.end;
+        new += insert.len();
+    }
+    Ok(target)
+}
+
 impl ChangeSet {
     /// Encode a set for an original document of `length` bytes.
     ///
@@ -54,7 +111,7 @@ impl ChangeSet {
     /// are checked on decode. The byte codec splits on all LF bytes. Use
     /// [`Self::to_utf16_json`] to record explicit line boundaries.
     pub fn to_json(&self, length: usize) -> Result<Value, SerializationError> {
-        self.encode_json(length, false, |range| Ok(range.len()))
+        self.encode_json(length, WireLines::SplitLf, |range| Ok(range.len()))
     }
 
     /// Encode with CodeMirror's UTF-16 lengths. `source` must hold the exact
@@ -62,13 +119,15 @@ impl ChangeSet {
     /// line. A content LF or CR stays in its line string.
     pub fn to_utf16_json(&self, source: &Text) -> Result<Value, SerializationError> {
         self.check(source)?;
-        self.encode_json(source.len(), true, |range| utf16_width(source, range))
+        self.encode_json(source.len(), WireLines::KeepCr, |range| {
+            utf16_width(source, range)
+        })
     }
 
     fn encode_json(
         &self,
         length: usize,
-        logical_lines: bool,
+        lines: WireLines,
         width: impl Fn(Range<usize>) -> Result<usize, SerializationError>,
     ) -> Result<Value, SerializationError> {
         let desc = self.desc(length)?;
@@ -85,10 +144,14 @@ impl ChangeSet {
                 let (_, insert) = changes.next().expect("section matches an edit");
                 let mut part = vec![Value::from(old)];
                 if new > 0 {
-                    if logical_lines {
-                        part.extend(insert.change_wire_lines().map(Value::from));
-                    } else {
-                        part.extend(insert.as_str().split('\n').map(Value::from));
+                    match lines {
+                        WireLines::SplitLf => {
+                            part.extend(insert.as_str().split('\n').map(Value::from))
+                        }
+                        WireLines::KeepCr => {
+                            part.extend(insert.change_wire_lines().map(Value::from))
+                        }
+                        WireLines::Logical => part.extend(insert.iter_lines().map(Value::from)),
                     }
                 }
                 Ok(Value::Array(part))
@@ -284,9 +347,16 @@ impl EditorSelection {
     /// Encode the selection in UTF-16 coordinates against the exact text.
     /// Keep selection direction and omit metadata, as in the default codec.
     pub fn to_utf16_json(&self, text: &Text) -> Result<Value, SerializationError> {
+        self.encode_utf16_json(|range| utf16_width(text, range))
+    }
+
+    fn encode_utf16_json(
+        &self,
+        width: impl Fn(Range<usize>) -> Result<usize, SerializationError>,
+    ) -> Result<Value, SerializationError> {
         let (mut byte, mut units) = (0, 0);
         let converted = self.map_wire_positions(|position| {
-            units += utf16_width(text, byte..position)?;
+            units += width(byte..position)?;
             byte = position;
             Ok(units)
         })?;
@@ -296,9 +366,17 @@ impl EditorSelection {
     /// Decode ordered, normalized UTF-16 ranges against the exact text. Do
     /// not accept a position inside a surrogate pair or beyond the buffer.
     pub fn from_utf16_json(value: &Value, text: &Text) -> Result<Self, SerializationError> {
+        Self::from_json(value)?.decode_utf16_positions(text, false)
+    }
+
+    fn decode_utf16_positions(
+        &self,
+        text: &Text,
+        logical_lines: bool,
+    ) -> Result<Self, SerializationError> {
         let (mut byte, mut units) = (0, 0);
-        Self::from_json(value)?.map_wire_positions(|position| {
-            byte = utf16_end(text, byte, position - units)?;
+        self.map_wire_positions(|position| {
+            byte = utf16_end_with_lines(text, byte, position - units, logical_lines)?;
             units = position;
             Ok(byte)
         })
@@ -432,27 +510,10 @@ impl EditorState {
     /// line break as one unit in selection positions, independent of its
     /// serialized width. Reject a selection endpoint inside a CRLF pair.
     pub fn to_utf16_json(&self) -> Result<Value, SerializationError> {
-        let (mut byte, mut units) = (0, 0);
         let text = self.text();
-        let selection = self.selection().map_wire_positions(|position| {
-            if text.splits_raw_crlf(position) {
-                return Err(EditError::InvalidRange.into());
-            }
-            let mut cursor = text
-                .cursor_range(byte, position)
-                .ok_or(EditError::InvalidRange)?;
-            while let Some(part) = cursor.next() {
-                units += if cursor.line_break() {
-                    1
-                } else {
-                    part.encode_utf16().count()
-                };
-            }
-            byte = position;
-            Ok(units)
-        })?;
+        let selection = LogicalUtf16(text).encode_selection(self.selection())?;
         let doc = self.slice_doc(0..text.len()).expect("whole document range");
-        Ok(json!({"doc": doc, "selection": selection.to_json()}))
+        Ok(json!({"doc": doc, "selection": selection}))
     }
 
     /// Restore CodeMirror JSON with the default input line and selection rules.
@@ -529,12 +590,7 @@ impl EditorState {
             .map_err(EditError::from)?;
         let separator = separator.as_deref().unwrap_or("");
         let text = parse_lines(source, separator);
-        let (mut byte, mut units) = (0, 0);
-        let selection = selection.map_wire_positions(|position| {
-            byte = utf16_end_with_lines(&text, byte, position - units, true)?;
-            units = position;
-            Ok(byte)
-        })?;
+        let selection = selection.decode_utf16_positions(&text, true)?;
         Ok(Self::finish_create(text, Some(selection), configuration)?)
     }
 }
@@ -586,6 +642,24 @@ fn utf16_width(text: &Text, range: Range<usize>) -> Result<usize, SerializationE
         .ok_or(EditError::InvalidRange)?
         .encode_utf16()
         .count())
+}
+
+fn logical_utf16_width(text: &Text, range: Range<usize>) -> Result<usize, SerializationError> {
+    if text.splits_raw_crlf(range.start) || text.splits_raw_crlf(range.end) {
+        return Err(EditError::InvalidRange.into());
+    }
+    let mut cursor = text
+        .cursor_range(range.start, range.end)
+        .ok_or(EditError::InvalidRange)?;
+    let mut width = 0;
+    while let Some(part) = cursor.next() {
+        width += if cursor.line_break() {
+            1
+        } else {
+            part.encode_utf16().count()
+        };
+    }
+    Ok(width)
 }
 
 fn utf16_end(text: &Text, start: usize, units: usize) -> Result<usize, SerializationError> {

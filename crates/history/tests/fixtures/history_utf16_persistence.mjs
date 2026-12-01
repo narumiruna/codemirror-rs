@@ -24,10 +24,9 @@ try {
     const at = anchor => selection([anchor]);
     const edit = (from, to, insert, anchor) => ({changes: [{from, to, insert}], selection: at(anchor)});
 
-    function scenario({name, lines, start, prepare, replay, unsupported}) {
-        const separator = '|';
+    function scenario({name, lines, raw, separator = '|', start, prepare, replay, unsupported}) {
         const extensions = [history(), EditorState.lineSeparator.of(separator), EditorState.allowMultipleSelections.of(true)];
-        let state = EditorState.create({doc: Text.of(lines), selection: EditorSelection.fromJSON(start), extensions});
+        let state = EditorState.create({doc: raw ?? Text.of(lines), selection: EditorSelection.fromJSON(start), extensions});
         const run = command => {
             let changes = null, proposed = null;
             const handled = commands[command]({state, dispatch(tr) {
@@ -43,7 +42,8 @@ try {
                 continue;
             }
             state = state.update({
-                changes: step.changes?.map(({from, to, insert}) => ({from, to, insert: Text.of(insert)})),
+                changes: step.changes?.map(({from, to, insert}) => ({from, to,
+                    insert: typeof insert === 'string' ? insert : Text.of(insert)})),
                 selection: step.selection && EditorSelection.fromJSON(step.selection),
                 annotations: [isolateHistory.of('full'), Transaction.time.of(1000 + i),
                     Transaction.addToHistory.of(step.record !== false)],
@@ -57,7 +57,7 @@ try {
         assert.deepEqual(JSON.parse(JSON.stringify(state.toJSON(fields))), persisted);
         const restored = replay.map(run);
         assert.deepEqual(restored, live);
-        console.log(JSON.stringify({name, lines, separator, start, prepare, unsupported, saved, persisted, restored}));
+        console.log(JSON.stringify({name, lines, raw, separator, start, prepare, unsupported, saved, persisted, restored}));
     }
 
     scenario({name: 'marker-only change', lines: ['a\nb', 'c'], start: at(2),
@@ -80,6 +80,19 @@ try {
     scenario({name: 'selection-only branches', lines: ['😀é\r\na', 'b'], start: at(2),
         prepare: [{selection: at(7)}, {command: 'undoSelection'}],
         replay: ['undo', 'redo', 'redoSelection', 'undoSelection']});
+
+    // Pass strings to the pinned parser when the native fixture keeps raw CRLF.
+    // Explicit line arrays are used only where CR and LF are actual content.
+    scenario({name: 'raw CRLF in both branches', raw: '😀é\r\n猫\r\nβ\r\n🦀', separator: '\r\n',
+        start: selection([4, 2], [8]), prepare: [
+            {selection: selection([5, 3], [10])},
+            edit(4, 7, 'λ\r\n界', 7),
+            edit(4, 7, '🦊\r\nη', 8),
+            {command: 'undo'},
+        ], replay: ['redo', 'undo', 'undo', 'redo', 'redo']});
+    scenario({name: 'content CR next to a stored LF', raw: 'a😀\r\né\r\nz', separator: '\r\n', start: at(4),
+        prepare: [edit(4, 5, ['α\n🦀\r', 'Ω'], 9), {selection: at(10)}, {command: 'undo'}],
+        replay: ['redo', 'undo', 'redo']});
 
     // The removed text (one supplementary scalar or four ASCII scalars) has
     // the same byte width but different UTF-16 widths. Neither survives save.

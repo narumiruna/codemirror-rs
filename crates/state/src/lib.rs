@@ -47,6 +47,8 @@ pub use range_set::{
     SpanIterator,
 };
 pub use selection::{EditorSelection, SelectionRange};
+#[doc(hidden)]
+pub use serialization::LogicalUtf16;
 pub use serialization::{JsonField, SerializationError};
 pub use state_config::{
     ALLOW_MULTIPLE_SELECTIONS, HISTORY_INFER_SELECTION, LINE_SEPARATOR, PHRASES,

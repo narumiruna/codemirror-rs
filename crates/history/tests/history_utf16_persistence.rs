@@ -4,8 +4,8 @@
 use codemirror_history::History;
 use codemirror_state::{
     ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditError, EditorSelection, EditorState,
-    Extension, HISTORY_INFER_SELECTION, HistoryIsolation, LINE_SEPARATOR, SerializationError, Text,
-    Transaction,
+    Extension, HISTORY_INFER_SELECTION, HistoryIsolation, LINE_SEPARATOR, LogicalUtf16,
+    SerializationError, Text, Transaction,
 };
 use serde_json::{Value, json};
 
@@ -25,6 +25,9 @@ fn config(case: &Value) -> Extension {
 }
 
 fn text(lines: &Value) -> Text {
+    if let Some(raw) = lines.as_str() {
+        return Text::new(raw);
+    }
     Text::from_lines(
         &lines
             .as_array()
@@ -39,7 +42,7 @@ fn snapshot(history: &History<()>) -> Value {
     let state = history.state();
     json!({
         "lines": state.text().to_lines(),
-        "selection": state.selection().to_utf16_json(state.text()).unwrap(),
+        "selection": LogicalUtf16(state.text()).encode_selection(state.selection()).unwrap(),
         "depth": [history.undo_depth(), history.redo_depth()],
         "canSelect": [history.can_undo_selection(), history.can_redo_selection()],
     })
@@ -61,16 +64,21 @@ fn replay(history: &mut History<()>, command: &str) -> Value {
     let mut proposed = Value::Null;
     if let Some(((), report)) = report {
         let proposal = report.replayed_transaction.unwrap();
-        changes = proposal.changes().to_utf16_json(&before).unwrap();
+        let (wire, target) = LogicalUtf16(&before)
+            .encode_changes(proposal.changes())
+            .unwrap();
+        changes = wire;
         if let Some(applied) = report.changes {
-            assert_eq!(changes, applied.to_utf16_json(&before).unwrap());
+            assert_eq!(
+                changes,
+                LogicalUtf16(&before).encode_changes(&applied).unwrap().0
+            );
         } else {
             assert!(proposal.changes().is_empty());
         }
-        proposed = proposal
-            .selection()
-            .unwrap()
-            .to_utf16_json(history.state().text())
+        assert_eq!(&target, history.state().text());
+        proposed = LogicalUtf16(&target)
+            .encode_selection(proposal.selection().unwrap())
             .unwrap();
     }
     result["changes"] = changes;
@@ -79,8 +87,10 @@ fn replay(history: &mut History<()>, command: &str) -> Value {
 }
 
 fn prepare(case: &Value) -> History<()> {
-    let initial = text(&case["lines"]);
-    let start = EditorSelection::from_utf16_json(&case["start"], &initial).unwrap();
+    let initial = text(case.get("raw").unwrap_or(&case["lines"]));
+    let start = LogicalUtf16(&initial)
+        .decode_selection(&case["start"])
+        .unwrap();
     let state = EditorState::create_from_text(initial, Some(start), config(case)).unwrap();
     let mut history = History::new(state);
     for (i, step) in case["prepare"].as_array().unwrap().iter().enumerate() {
@@ -95,9 +105,8 @@ fn prepare(case: &Value) -> History<()> {
                 .into_iter()
                 .flatten()
                 .map(|change| {
-                    let range = EditorSelection::from_utf16_json(
+                    let range = LogicalUtf16(source).decode_selection(
                         &json!({"ranges": [{"anchor": change["from"], "head": change["to"]}], "main": 0}),
-                        source,
                     )
                     .unwrap()
                     .main()
@@ -115,7 +124,7 @@ fn prepare(case: &Value) -> History<()> {
             .with_add_to_history(step["record"] != false);
         if let Some(selection) = step.get("selection") {
             transaction = transaction
-                .with_selection(EditorSelection::from_utf16_json(selection, &target).unwrap());
+                .with_selection(LogicalUtf16(&target).decode_selection(selection).unwrap());
         }
         history.update(transaction, (), |_| (None, ())).unwrap();
     }
@@ -125,7 +134,9 @@ fn prepare(case: &Value) -> History<()> {
 
 #[test]
 fn utf16_history_field_matches_upstream_save_restore_and_replay() {
-    for case in cases().filter(|case| case.get("unsupported").is_none()) {
+    for case in
+        cases().filter(|case| case.get("unsupported").is_none() && case.get("raw").is_none())
+    {
         let mut live = prepare(&case);
         let persisted = &case["persisted"];
         let field = live.to_utf16_json().unwrap();
@@ -160,9 +171,61 @@ fn utf16_history_field_matches_upstream_save_restore_and_replay() {
 }
 
 #[test]
+fn utf16_history_projects_raw_crlf_without_rewriting_unchanged_bytes() {
+    for case in cases().filter(|case| case.get("raw").is_some()) {
+        let mut live = prepare(&case);
+        let persisted = &case["persisted"];
+        let field = live.to_utf16_json().unwrap();
+        assert_eq!(field, persisted["history"], "{}", case["name"]);
+        let mut state = live.state().to_utf16_json().unwrap();
+        state["history"] = field;
+        assert_eq!(&state, persisted, "{}", case["name"]);
+
+        let mut restored =
+            History::from_utf16_json(live.state().clone(), &state["history"], ()).unwrap();
+        assert_eq!(restored.to_utf16_json().unwrap(), state["history"]);
+        assert_eq!(restored.state().text(), live.state().text());
+        let bytes: &[(&str, &str)] = match case["name"].as_str().unwrap() {
+            "raw CRLF in both branches" => &[
+                ("😀é\r\n🦊\r\nη\r\n🦀", "😀é\r\n🦊\nη\r\n🦀"),
+                ("😀é\r\nλ\r\n界\r\n🦀", "😀é\r\nλ\r\n界\r\n🦀"),
+                ("😀é\r\n猫\r\nβ\r\n🦀", "😀é\r\n猫\nβ\r\n🦀"),
+                ("😀é\r\nλ\r\n界\r\n🦀", "😀é\r\nλ\r\n界\r\n🦀"),
+                ("😀é\r\n🦊\r\nη\r\n🦀", "😀é\r\n🦊\nη\r\n🦀"),
+            ],
+            "content CR next to a stored LF" => &[
+                ("a😀\r\nα\n🦀\r\nΩ\r\nz", "a😀\r\nα\n🦀\r\nΩ\r\nz"),
+                ("a😀\r\né\r\nz", "a😀\r\né\r\nz"),
+                ("a😀\r\nα\n🦀\r\nΩ\r\nz", "a😀\r\nα\n🦀\r\nΩ\r\nz"),
+            ],
+            name => panic!("no native byte expectations for {name}"),
+        };
+        let steps = case["restored"].as_array().unwrap();
+        assert_eq!(steps.len(), bytes.len());
+        for (expected, &(live_bytes, restored_bytes)) in steps.iter().zip(bytes) {
+            let command = expected["command"].as_str().unwrap();
+            assert_eq!(&replay(&mut live, command), expected, "{}", case["name"]);
+            assert_eq!(
+                &replay(&mut restored, command),
+                expected,
+                "{}",
+                case["name"]
+            );
+            assert_eq!(live.state().text().as_str(), live_bytes);
+            assert_eq!(restored.state().text().as_str(), restored_bytes);
+            assert_eq!(
+                live.to_utf16_json().unwrap(),
+                restored.to_utf16_json().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn byte_history_codec_does_not_preserve_the_upstream_wire_or_markers() {
     for case in cases().filter(|case| {
         case.get("unsupported").is_none()
+            && case.get("raw").is_none()
             && case["persisted"]["history"]["done"]
                 .as_array()
                 .unwrap()
@@ -222,35 +285,145 @@ fn deferred_mapping_is_rejected_on_both_sides_of_the_wire() {
     );
 }
 
+fn event(changes: Value) -> Value {
+    json!({"changes": changes, "startSelection": EditorSelection::single(0, 0).to_json(),
+        "selectionsAfter": []})
+}
+
 #[test]
-fn raw_crlf_is_rejected_in_the_current_or_reconstructed_text() {
-    let state = EditorState::new("x\r\nz");
-    let mut history = History::new(state.clone());
-    let error = history.to_utf16_json().unwrap_err();
-    assert!(error.to_string().contains("raw CRLF"));
+fn raw_crlf_counts_once_in_exact_wire_sections() {
+    let state = EditorState::new("😀\r\nz");
+    let changes = json!([2, 1, [0], [0, "", ""], 1]);
+    let wire = json!({"done": [event(changes)], "undone": []});
+    let mut history = History::from_utf16_json(state.clone(), &wire, ()).unwrap();
+    assert_eq!(history.to_utf16_json().unwrap(), wire);
+    assert!(history.undo().is_some());
+    assert_eq!(history.state().text().as_str(), "😀\r\n\nz");
+    assert!(history.redo().is_some());
+    assert_eq!(history.state().text(), state.text());
+
+    for (changes, error) in [
+        (json!([5]), EditError::MismatchedLength), // Native UTF-16 length.
+        (json!([3]), EditError::MismatchedLength), // Missing the last scalar.
+        (json!([1, 3]), EditError::InvalidRange),  // Inside the emoji.
+    ] {
+        let wire = json!({"done": [event(changes)], "undone": []});
+        assert_eq!(
+            History::from_utf16_json(state.clone(), &wire, ()).unwrap_err(),
+            error.into()
+        );
+    }
+}
+
+#[test]
+fn standalone_utf16_and_byte_codecs_keep_raw_crlf_contracts() {
+    let state = EditorState::new("😀\r\nz");
+    let source = state.text();
+    let between_cr_and_lf = EditorSelection::single(5, 5);
+    let standalone_selection = EditorSelection::single(3, 3).to_json();
     assert_eq!(
-        History::from_utf16_json(state, &json!({"done": [], "undone": []}), ()).unwrap_err(),
-        error,
+        between_cr_and_lf.to_utf16_json(source).unwrap(),
+        standalone_selection
+    );
+    assert_eq!(
+        EditorSelection::from_utf16_json(&standalone_selection, source).unwrap(),
+        between_cr_and_lf
     );
 
-    // Remove only CR. The current text and inverse payload contain no CRLF.
-    // The raw ending reappears only when replay joins the payload to the source.
-    let change = ChangeSet::single(Change::new(1..2, "")).unwrap();
+    let change = ChangeSet::single(Change::new(6..7, "λ\r\n")).unwrap();
+    let standalone_changes = json!([4, [1, "λ\r", ""]]);
+    assert_eq!(change.to_utf16_json(source).unwrap(), standalone_changes);
+    assert_eq!(
+        ChangeSet::from_utf16_json(&standalone_changes, source)
+            .unwrap()
+            .to_utf16_json(source)
+            .unwrap(),
+        standalone_changes
+    );
+    assert_eq!(
+        change.to_json(source.len()).unwrap(),
+        json!([6, [1, "λ\r", ""]])
+    );
+
+    let mut history = History::new(state);
+    let remove = ChangeSet::single(Change::new(4..6, "")).unwrap();
     history
-        .update(Transaction::new(change), (), |_| (None, ()))
+        .update(Transaction::new(remove), (), |_| (None, ()))
         .unwrap();
-    assert_eq!(history.state().text().as_str(), "x\nz");
-    assert_eq!(history.to_utf16_json().unwrap_err(), error);
-    assert!(history.to_json().is_ok());
+    let wire = history.to_state_json().unwrap();
+    let mut byte_event = event(json!([4, [0, "\r", ""], 1]));
+    byte_event["oppositeSelection"] = EditorSelection::single(0, 0).to_json();
+    assert_eq!(wire["history"], json!({"done": [byte_event], "undone": []}));
+    let mut restored = History::from_state_json(&wire, Extension::default(), ()).unwrap();
+    assert!(restored.undo().is_some());
+    assert_eq!(restored.state().to_json()["doc"], "😀\r\nz");
+}
 
-    // Also reject a raw LF in the supplied state if applying an explicit
-    // content CR to it would produce a raw CRLF seam during replay.
-    let wire = json!({"done": [{"changes": [1, [0, "\r"], 2],
-        "startSelection": EditorSelection::single(0, 0).to_json(), "selectionsAfter": []}], "undone": []});
-    assert_eq!(
-        History::from_utf16_json(history.state().clone(), &wire, ()).unwrap_err(),
-        error
-    );
+#[test]
+fn raw_crlf_rejects_split_byte_endpoints_and_ambiguous_joins_on_export() {
+    let error = SerializationError::Edit(EditError::InvalidRange);
+    for (source, range, insert, target) in [
+        // The inverse starts inside a raw CRLF in its source.
+        ("x\nz", 1..1, "\r", "x\r\nz"),
+        // The inverse joins its insertion to unchanged raw LF in its target.
+        ("x\r\nz", 1..2, "", "x\nz"),
+    ] {
+        let mut history = History::new(EditorState::new(source));
+        let changes = ChangeSet::single(Change::new(range, insert)).unwrap();
+        history
+            .update(Transaction::new(changes), (), |_| (None, ()))
+            .unwrap();
+        assert_eq!(history.state().text().as_str(), target);
+        assert_eq!(history.to_utf16_json().unwrap_err(), error);
+        assert!(history.to_json().is_ok());
+    }
+
+    for changes in [
+        ChangeSet::default(),
+        ChangeSet::single(Change::new(3..4, "!")).unwrap(),
+    ] {
+        let mut history = History::new(EditorState::new("x\r\nz"));
+        history
+            .set_selection(EditorSelection::single(2, 2))
+            .unwrap();
+        history
+            .update(
+                Transaction::new(changes).with_selection(EditorSelection::single(0, 0)),
+                (),
+                |_| (None, ()),
+            )
+            .unwrap();
+        assert_eq!(history.to_utf16_json().unwrap_err(), error);
+        assert!(history.to_json().is_ok());
+    }
+}
+
+#[test]
+fn raw_lf_cannot_absorb_content_cr_during_import() {
+    for (source, changes) in [
+        ("x\nz", json!([1, [0, "\r"], 2])),
+        ("\rx\nz", json!([1, [1], 2])), // Removing intervening content joins two gaps.
+    ] {
+        let state = EditorState::new(source);
+        for branch in ["done", "undone"] {
+            let mut wire = json!({"done": [], "undone": []});
+            wire[branch] = json!([event(changes.clone())]);
+            assert_eq!(
+                History::from_utf16_json(state.clone(), &wire, ()).unwrap_err(),
+                SerializationError::Edit(EditError::InvalidRange)
+            );
+        }
+    }
+
+    // The same bytes are not ambiguous when the LF is an explicit separator.
+    let state =
+        EditorState::create_from_text(Text::from_lines(&["x", "z"]), None, Extension::default())
+            .unwrap();
+    let wire = json!({"done": [event(json!([1, [0, "\r"], 2]))], "undone": []});
+    let mut history = History::from_utf16_json(state, &wire, ()).unwrap();
+    assert!(history.undo().is_some());
+    assert_eq!(history.state().text().as_str(), "x\r\nz");
+    assert_eq!(history.state().text().to_lines(), ["x\r", "z"]);
 }
 
 #[test]

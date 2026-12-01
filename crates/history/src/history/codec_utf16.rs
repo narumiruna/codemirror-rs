@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::{ChangeSet, EditorSelection, EditorState, SerializationError, Text};
+use crate::{EditorSelection, EditorState, LogicalUtf16, SerializationError, Text};
 
 use super::{
     History,
@@ -10,20 +10,19 @@ use super::{
 const INVALID: SerializationError = SerializationError::InvalidFormat("UTF-16 history");
 const MAPPED: SerializationError =
     SerializationError::InvalidFormat("UTF-16 history: deferred mappings are not supported");
-const RAW_CRLF: SerializationError =
-    SerializationError::InvalidFormat("UTF-16 history: raw CRLF line endings are not supported");
 
 impl<M: Clone> History<M> {
     /// Encode only CodeMirror's history field, with UTF-16 coordinates and
     /// explicit line arrays. This is separate from the byte format of [`Self::to_json`].
     ///
-    /// Reject deferred mappings and raw CRLF line endings in either branch
-    /// or the current text. A CR that is content, not part of an ending, is
-    /// supported. Like CodeMirror, this omits runtime effects, host metadata,
-    /// group timing, and the native `oppositeSelection` property.
+    /// Count each recorded CRLF ending as one unit. Keep CR and LF that are
+    /// line content. Reject deferred mappings and any change section or
+    /// stored selection endpoint that splits a raw ending. Also reject edits
+    /// that create a raw CRLF across a change boundary. Like CodeMirror,
+    /// this omits runtime effects, host metadata, group timing, and the
+    /// native `oppositeSelection` property.
     pub fn to_utf16_json(&self) -> Result<Value, SerializationError> {
         let text = self.state.text();
-        check_text(text)?;
         Ok(json!({
             "done": encode(&self.undo, text)?,
             "undone": encode(&self.redo, text)?,
@@ -36,8 +35,10 @@ impl<M: Clone> History<M> {
     /// [`EditorState::from_utf16_json_with_fields`] with the original line
     /// separator when the saved document string is unambiguous.
     ///
-    /// Reject deferred mappings, raw CRLF endings, and positions that split
-    /// a surrogate pair. Inserted lines must contain valid Unicode scalars.
+    /// Preserve unchanged bytes and use LF for breaks stored in the history
+    /// field. Reject deferred mappings, changes that join bytes into a raw
+    /// CRLF across a section boundary, and positions that split a surrogate
+    /// pair. Inserted lines must contain valid Unicode scalars.
     /// Use `metadata` for both directions of replay. Replay infers the
     /// opposite selection as CodeMirror does and does not restore effects.
     pub fn from_utf16_json(
@@ -46,7 +47,6 @@ impl<M: Clone> History<M> {
         metadata: M,
     ) -> Result<Self, SerializationError> {
         let text = state.text();
-        check_text(text)?;
         let undo = decode(value.get("done").ok_or(INVALID)?, text, &metadata)?;
         let redo = decode(value.get("undone").ok_or(INVALID)?, text, &metadata)?;
         let mut history = Self::new(state);
@@ -56,6 +56,8 @@ impl<M: Clone> History<M> {
     }
 }
 
+// Each branch walks away from the current state. The selectionsAfter use the
+// source of the replay change, and the startSelection uses its result.
 fn encode<M>(branch: &Branch<M>, text: &Text) -> Result<Vec<Value>, SerializationError> {
     let mut values = Vec::new();
     let mut source = text.clone();
@@ -63,17 +65,13 @@ fn encode<M>(branch: &Branch<M>, text: &Text) -> Result<Vec<Value>, Serializatio
         if entry.mapped.is_some() {
             return Err(MAPPED);
         }
-        for (_, insert) in entry.changes.text_changes() {
-            check_text(insert)?;
-        }
-        let changes = entry.changes.to_utf16_json(&source)?;
-        let selections = encode_selections(&entry.selections_after, &source)?;
-        step(&entry.changes, &mut source)?;
+        let (changes, target) = LogicalUtf16(&source).encode_changes(&entry.changes)?;
         values.push(json!({
             "changes": changes,
-            "startSelection": entry.selection.to_utf16_json(&source)?,
-            "selectionsAfter": selections,
+            "startSelection": LogicalUtf16(&target).encode_selection(&entry.selection)?,
+            "selectionsAfter": encode_selections(&entry.selections_after, &source)?,
         }));
+        source = target;
     }
     if let Some(selections) = &branch.base_selections {
         values.push(json!({"selectionsAfter": encode_selections(selections, &source)?}));
@@ -98,7 +96,7 @@ fn decode<M: Clone>(
             .and_then(Value::as_array)
             .ok_or(INVALID)?
             .iter()
-            .map(|selection| EditorSelection::from_utf16_json(selection, &source))
+            .map(|selection| LogicalUtf16(&source).decode_selection(selection))
             .collect::<Result<Vec<_>, _>>()?;
         let Some(changes) = value.get("changes") else {
             if index != 0 || value.get("startSelection").is_some() {
@@ -107,21 +105,19 @@ fn decode<M: Clone>(
             branch.base_selections = Some(selections);
             break;
         };
-        let changes = ChangeSet::from_utf16_json(changes, &source)?;
-        step(&changes, &mut source)?;
+        let (changes, target) = LogicalUtf16(&source).decode_changes(changes)?;
         branch.entries.push_front(Entry {
             changes,
             effects: Vec::new(),
-            selection: EditorSelection::from_utf16_json(
-                value.get("startSelection").ok_or(INVALID)?,
-                &source,
-            )?,
+            selection: LogicalUtf16(&target)
+                .decode_selection(value.get("startSelection").ok_or(INVALID)?)?,
             opposite_selection: None,
             before: metadata.clone(),
             after: metadata.clone(),
             selections_after: selections,
             mapped: None,
         });
+        source = target;
     }
     Ok(branch)
 }
@@ -130,24 +126,8 @@ fn encode_selections(
     selections: &[EditorSelection],
     text: &Text,
 ) -> Result<Vec<Value>, SerializationError> {
-    selections.iter().map(|s| s.to_utf16_json(text)).collect()
-}
-
-// Each branch walks away from the current state. The selectionsAfter use the
-// source of the replay change, and the startSelection uses its result.
-fn step(changes: &ChangeSet, source: &mut Text) -> Result<(), SerializationError> {
-    changes.apply_to(source)?;
-    check_text(source)
-}
-
-fn check_text(text: &Text) -> Result<(), SerializationError> {
-    // Shared change and selection codecs count both raw CRLF bytes. Upstream
-    // counts one logical break. A content CR adjacent to LF is not a CRLF ending.
-    let mut cursor = text.cursor();
-    while let Some(part) = cursor.next() {
-        if cursor.line_break() && part == "\r\n" {
-            return Err(RAW_CRLF);
-        }
-    }
-    Ok(())
+    selections
+        .iter()
+        .map(|s| LogicalUtf16(text).encode_selection(s))
+        .collect()
 }
