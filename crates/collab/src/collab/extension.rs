@@ -219,7 +219,8 @@ pub fn collab(config: CollabConfig) -> Extension {
     let random = std::hash::RandomState::new().hash_one(());
     let input = ConfigInput {
         config,
-        generated_id: format!("{random:016x}"),
+        // The 6.1.1 pin writes a number below one billion in base 36.
+        generated_id: base36(random % 1_000_000_000),
     };
     Extension::group([
         COLLAB_STATE.extension(),
@@ -229,6 +230,20 @@ pub fn collab(config: CollabConfig) -> Extension {
         TRANSACTION_DRAFT_SCOPES.of(()),
         TRANSACTION_TIMESTAMPS.of(()),
     ])
+}
+
+fn base36(mut value: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut digits = Vec::with_capacity(6);
+    loop {
+        digits.push(DIGITS[(value % 36) as usize]);
+        value /= 36;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.reverse();
+    String::from_utf8(digits).expect("base-36 digits are ASCII")
 }
 
 fn capture_origin_states(
@@ -471,4 +486,16 @@ fn session_receipt(
         changes,
         includes_peer_updates,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base36;
+
+    #[test]
+    fn formats_pinned_client_id_edge_values() {
+        for (value, id) in [(0, "0"), (35, "z"), (36, "10"), (999_999_999, "gjdgxr")] {
+            assert_eq!(base36(value), id);
+        }
+    }
 }

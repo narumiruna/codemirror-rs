@@ -212,6 +212,7 @@ fn migration_totals_count_each_pinned_package_once() {
         serde_json::from_str(include_str!("../../../docs/codemirror-upstream.json")).unwrap();
     let packages = pins["packages"].as_array().unwrap();
     let mut core = [0; 3];
+    let mut non_core = [0; 3];
     let mut all = [0; 3];
     for pin in packages {
         let name = pin["name"].as_str().unwrap().rsplit('/').next().unwrap();
@@ -224,13 +225,19 @@ fn migration_totals_count_each_pinned_package_once() {
             Coverage::Missing => 2,
         };
         all[index] += 1;
-        if pin["group"] == "core" {
-            core[index] += 1;
+        match pin["group"].as_str().unwrap() {
+            "core" => core[index] += 1,
+            "non-core" => non_core[index] += 1,
+            group => panic!("unknown group for {name}: {group}"),
         }
     }
     assert!(coverage.is_empty(), "unlisted package in report");
 
-    for (label, expected) in [("Core packages", core), ("All listed packages", all)] {
+    for (label, expected) in [
+        ("Core packages", core),
+        ("Non-core packages", non_core),
+        ("All listed packages", all),
+    ] {
         let prefix = format!("| {label} | ");
         let row = report
             .lines()
@@ -242,9 +249,8 @@ fn migration_totals_count_each_pinned_package_once() {
         for (cell, count) in cells.into_iter().zip(expected) {
             let (fraction, percentage) = cell.split_once(" (").unwrap();
             assert_eq!(fraction, format!("{count}/{denominator}"), "{label}");
-            let printed: f64 = percentage.strip_suffix("%)").unwrap().parse().unwrap();
             let exact = count as f64 * 100.0 / denominator as f64;
-            assert!((printed - exact).abs() <= 0.5, "{label}: {cell}");
+            assert_eq!(percentage, format!("{exact:.0}%)"), "{label}: {cell}");
         }
     }
 }
