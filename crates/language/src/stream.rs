@@ -3,6 +3,8 @@
 //! Positions are original UTF-8 byte offsets. Explicitly indexed text keeps
 //! its stored line boundaries. For raw text, LF, CRLF, and lone CR each end a
 //! logical line by default. Display wrapping does not affect these lines.
+//! A content chunk equal to LF is parsed as blank without changing the
+//! stored line boundaries.
 
 use std::{collections::HashMap, fmt, num::NonZeroUsize, ops::Range, sync::Arc};
 
@@ -116,7 +118,7 @@ impl<M: StreamParser> StreamLanguage<M> {
         let state = self.mode.start_state(settings.indent_unit);
         let projected_lines = project_lines(&text, lone_cr_breaks);
         let lines = projected_lines.as_ref().unwrap_or(&text);
-        let parsed = self.parse_suffix(lines, 0, state, settings)?;
+        let parsed = self.parse_suffix(lines, 0, state, settings, ChunkProgress::default())?;
         Ok(StreamDocument {
             language: self,
             text,
@@ -133,30 +135,49 @@ impl<M: StreamParser> StreamLanguage<M> {
         start: usize,
         mut state: M::State,
         settings: StreamSettings,
+        mut chunk: ChunkProgress,
     ) -> Result<Parsed<M::State>, TokenizeError> {
         let mut parsed = Parsed {
-            lines: Vec::new(),
+            checkpoints: Vec::new(),
             tokens: Vec::new(),
+            first_single_lf: None,
         };
         let mut styles = HashMap::new();
         let mut from = start;
+        let mut after_single_lf = false;
         let mut cursor = text.cursor_range(start, text.len()).unwrap();
         while let Some(segment) = cursor.next() {
+            let is_break = cursor.line_break();
+            let single_lf = !is_break && segment == "\n";
+            // The pin treats a chunk equal to LF as empty, even if it is
+            // content. Leave any recorded break after it for the next step.
+            if single_lf {
+                parsed.first_single_lf.get_or_insert(from);
+            }
             let mut next = from + segment.len();
-            let line = if cursor.line_break() {
-                ""
+            let (line, units) = if is_break || single_lf {
+                ("", 1)
             } else {
-                if let Some(ending) = cursor.next() {
+                let ending = cursor.next();
+                if let Some(ending) = ending {
                     debug_assert!(cursor.line_break());
                     next += ending.len();
                 }
-                segment
+                let remaining = STREAM_CHUNK_SIZE - chunk.units;
+                let units = segment.encode_utf16().take(remaining).count();
+                (segment, units + usize::from(ending.is_some()))
             };
-            parsed.lines.push(Checkpoint {
-                start: from,
-                token_index: parsed.tokens.len(),
-                state: self.mode.copy_state(&state),
-            });
+            // Keep the logical line checkpoint. Only save state between the
+            // content LF and its break if a pinned chunk ends there.
+            if !after_single_lf || chunk.start == from {
+                parsed.checkpoints.push(Checkpoint {
+                    start: from,
+                    token_index: parsed.tokens.len(),
+                    state: self.mode.copy_state(&state),
+                    chunk,
+                });
+            }
+            after_single_lf = single_lf;
             if line.is_empty() {
                 self.mode.blank_line(&mut state, settings.indent_unit);
             } else {
@@ -189,29 +210,55 @@ impl<M: StreamParser> StreamLanguage<M> {
                     units += token.text.encode_utf16().count();
                 }
             }
+            chunk.advance(next, units);
             from = next;
         }
         // Do not call blank_line for an empty document or a final empty line.
         // Indentation at EOF can reuse the final state, including the state
         // of a last line whose tokenization stopped at the line limit.
-        parsed.lines.push(Checkpoint {
+        parsed.checkpoints.push(Checkpoint {
             start: from,
             token_index: parsed.tokens.len(),
             state,
+            chunk,
         });
         Ok(parsed)
     }
 }
 
+const STREAM_CHUNK_SIZE: usize = 512;
+
+// Full-document chunk boundaries for indentation replay. The pin ends each
+// chunk after the first parsing step that reaches 512 UTF-16 units.
+#[derive(Clone, Copy, Default)]
+struct ChunkProgress {
+    start: usize,
+    units: usize,
+}
+
+impl ChunkProgress {
+    fn advance(&mut self, next: usize, units: usize) {
+        self.units += units;
+        if self.units >= STREAM_CHUNK_SIZE {
+            *self = Self {
+                start: next,
+                units: 0,
+            };
+        }
+    }
+}
+
 struct Parsed<S> {
-    lines: Vec<Checkpoint<S>>,
+    checkpoints: Vec<Checkpoint<S>>,
     tokens: Vec<CachedToken>,
+    first_single_lf: Option<usize>,
 }
 
 struct Checkpoint<S> {
     start: usize,
     token_index: usize,
     state: S,
+    chunk: ChunkProgress,
 }
 
 struct CachedToken {
@@ -310,8 +357,9 @@ impl<M: StreamParser> StreamDocument<'_, M> {
 
     /// Get the mode's indentation at a byte position, or `None` if the mode
     /// gives no indentation, the position is invalid, or the query is too far
-    /// into a logical line to replay. With no indentation override, a query at
-    /// EOF uses the saved final parse state.
+    /// from the resume position to replay. With no indentation override,
+    /// a query at EOF uses the saved final parse state. An interior query can
+    /// replay a content LF as part of its stored line.
     pub fn indentation(
         &self,
         position: usize,
@@ -323,49 +371,68 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         let lines = self.syntax_lines();
         let context = context.with_lines(lines);
         let mode = &self.language.mode;
-        let line_index = self.line_index(position);
-        let line_start = self.parsed.lines[line_index].start;
-        // CodeMirror limits the distance from its resume position to 10,000
-        // UTF-16 units. A previous chunk can resume one unit past a later line's
-        // start. Use that upper bound with our per-line checkpoints.
-        const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
-        let limit = MAX_INDENT_SCAN_DISTANCE + usize::from(line_start != 0);
-        if position - line_start > limit {
-            let end = position - usize::from(lines.splits_raw_crlf(position));
-            if lines.as_str()[line_start..end]
-                .encode_utf16()
-                .nth(limit)
-                .is_some()
-            {
-                return Ok(None);
-            }
-        }
-        // An override can affect state on any earlier line. Do not reuse
-        // checkpoints made with the document's original indentation.
-        let first = if options.override_indentation.is_some() {
-            0
+        let checkpoint = self.checkpoint_at(position);
+        let override_indentation = options.override_indentation;
+        // Parse checkpoints after a content LF can contain blank-line state
+        // where indentation would have replayed the LF as ordinary content.
+        // Use the containing full-document chunk's state for those queries.
+        let chunk_replay = override_indentation.is_none()
+            && position != lines.len()
+            && self.parsed.first_single_lf.is_some_and(|at| position >= at);
+        let scan_start = if chunk_replay {
+            checkpoint.chunk.start
         } else {
-            line_index
+            checkpoint.start
         };
-        let mut state = mode.copy_state(&self.parsed.lines[first].state);
-        for (index, checkpoint) in self.parsed.lines[first..=line_index].iter().enumerate() {
-            let start = checkpoint.start;
-            if start == position {
-                break;
-            }
-            let line = lines.line(first + index + 1).unwrap().text;
-            if line.is_empty() {
-                mode.blank_line(&mut state, self.settings.indent_unit);
+        // The pin resumes one UTF-16 unit after a saved chunk. Use that same
+        // upper bound for the normal per-line scan limit.
+        const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
+        if indent_distance_exceeds(
+            lines,
+            scan_start,
+            position,
+            MAX_INDENT_SCAN_DISTANCE + usize::from(scan_start != 0),
+        ) {
+            return Ok(None);
+        }
+        let (checkpoint, start) = if override_indentation.is_some() {
+            // An override can affect state on any earlier line.
+            (&self.parsed.checkpoints[0], 0)
+        } else if chunk_replay {
+            let start = if scan_start == 0 {
+                0
             } else {
-                let mut stream =
-                    StringStream::new(line, self.settings.tab_size, self.settings.indent_unit);
-                if let Some(column) = options.override_indentation.and_then(|get| get(start)) {
-                    stream = stream.with_indentation_override(column);
+                resume_after_chunk(lines, scan_start)
+            };
+            (self.checkpoint_at(scan_start), start)
+        } else {
+            (checkpoint, checkpoint.start)
+        };
+        let mut state = mode.copy_state(&checkpoint.state);
+        if start < position {
+            let mut line = lines.line_at(start).unwrap();
+            while line.range.start < position {
+                let from = line.range.start;
+                if line.text.is_empty() {
+                    mode.blank_line(&mut state, self.settings.indent_unit);
+                } else {
+                    let mut stream = StringStream::new(
+                        line.text,
+                        self.settings.tab_size,
+                        self.settings.indent_unit,
+                    );
+                    if let Some(column) = override_indentation.and_then(|get| get(from)) {
+                        stream = stream.with_indentation_override(column);
+                    }
+                    let limit = position.min(line.range.end) - from;
+                    while stream.pos() < limit {
+                        read_token(mode, &mut state, from, &mut stream)?;
+                    }
                 }
-                let limit = (position - start).min(line.len());
-                while stream.pos() < limit {
-                    read_token(mode, &mut state, start, &mut stream)?;
+                if position <= line.range.end {
+                    break;
                 }
+                line = lines.line(line.number + 1).unwrap();
             }
         }
         let text = indent_text(context.line_at(position, Assoc::After).unwrap().text);
@@ -400,34 +467,81 @@ impl<M: StreamParser> StreamDocument<'_, M> {
             // An edit after a lone CR can put the old line start inside CRLF.
             let start = old.start - usize::from(lines.splits_raw_crlf(old.start));
             // At EOF, use the last line's start, not the saved final state.
-            self.line_index(self.syntax_lines().line_at(start).unwrap().range.start)
+            self.checkpoint_index(self.syntax_lines().line_at(start).unwrap().range.start)
         };
-        let checkpoint = &self.parsed.lines[index];
+        let checkpoint = &self.parsed.checkpoints[index];
         let state = self.language.mode.copy_state(&checkpoint.state);
         let new = self
             .language
-            .parse_suffix(lines, checkpoint.start, state, self.settings)
+            .parse_suffix(
+                lines,
+                checkpoint.start,
+                state,
+                self.settings,
+                checkpoint.chunk,
+            )
             .map_err(StreamUpdateError::Tokenize)?;
+        self.parsed.first_single_lf = self
+            .parsed
+            .first_single_lf
+            .filter(|&at| at < checkpoint.start)
+            .or(new.first_single_lf);
         let token_index = checkpoint.token_index;
         self.parsed.tokens.truncate(token_index);
         self.parsed.tokens.extend(new.tokens);
-        self.parsed.lines.truncate(index);
+        self.parsed.checkpoints.truncate(index);
         self.parsed
-            .lines
-            .extend(new.lines.into_iter().map(|mut line| {
-                line.token_index += token_index;
-                line
+            .checkpoints
+            .extend(new.checkpoints.into_iter().map(|mut point| {
+                point.token_index += token_index;
+                point
             }));
         self.text = text;
         self.projected_lines = projected_lines;
         Ok(())
     }
 
-    fn line_index(&self, position: usize) -> usize {
+    fn checkpoint_at(&self, position: usize) -> &Checkpoint<M::State> {
+        &self.parsed.checkpoints[self.checkpoint_index(position)]
+    }
+
+    fn checkpoint_index(&self, position: usize) -> usize {
         self.parsed
-            .lines
-            .partition_point(|line| line.start <= position)
+            .checkpoints
+            .partition_point(|point| point.start <= position)
             - 1
+    }
+}
+
+fn indent_distance_exceeds(text: &Text, start: usize, end: usize, mut limit: usize) -> bool {
+    if end - start <= limit {
+        return false;
+    }
+    let end = end - usize::from(text.splits_raw_crlf(end));
+    let mut cursor = text.cursor_range(start, end).unwrap();
+    while let Some(segment) = cursor.next() {
+        let units = if cursor.line_break() {
+            1
+        } else {
+            segment.encode_utf16().take(limit + 1).count()
+        };
+        let Some(remaining) = limit.checked_sub(units) else {
+            return true;
+        };
+        limit = remaining;
+    }
+    false
+}
+
+// The pin starts replay one UTF-16 unit after the chunk boundary. If that
+// lands inside a supplementary scalar, all representable probes after the
+// boundary still replay its whole line.
+fn resume_after_chunk(text: &Text, start: usize) -> usize {
+    let line = text.line_at(start).unwrap();
+    match line.text[start - line.range.start..].chars().next() {
+        Some(ch) if ch.len_utf16() == 1 => start + ch.len_utf8(),
+        Some(_) => start,
+        None => text.line(line.number + 1).unwrap().range.start,
     }
 }
 

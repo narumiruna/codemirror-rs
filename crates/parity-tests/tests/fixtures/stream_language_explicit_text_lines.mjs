@@ -11,13 +11,16 @@ try {
     const {load} = pinnedModules(resolve(process.argv[2]), scratch);
     const {EditorState, Text} = await load('@codemirror/state');
     const {StreamLanguage, getIndentation, syntaxTree} = await load('@codemirror/language');
+    let calls;
     const language = StreamLanguage.define({
         mergeTokens: false,
         startState: () => ({n: 0}),
-        blankLine(state) { state.n += 100; },
+        blankLine(state) { calls += 'b'; state.n += 100; },
         token(stream, state) {
+            calls += 't';
             const first = stream.sol();
-            stream.match(/[\s\S]/u);
+            if (stream.peek() === '#') stream.skipToEnd();
+            else stream.match(/[\s\S]/u);
             state.n++;
             return first ? 'keyword' : state.n % 2 ? 'string' : 'number';
         },
@@ -26,7 +29,7 @@ try {
 
     // Measure each line model in a fresh editor. Native edits may change the
     // stored line markers without changing bytes or disable raw CR projection.
-    function snapshot(doc, edit, loneCrBreaks = true) {
+    function snapshot(doc, edit, loneCrBreaks = true, indentFrom = 0) {
         const raw = typeof doc === 'string';
         const extensions = [language.extension];
         let upstream, source;
@@ -41,6 +44,7 @@ try {
             source = doc.input.split(doc.separator).join('\n');
             extensions.push(EditorState.lineSeparator.of(doc.separator));
         }
+        calls = '';
         const state = EditorState.create({doc: upstream, extensions});
         const offsets = new Map([[0, 0]]);
         let unit = 0, byte = 0;
@@ -57,8 +61,12 @@ try {
             assert(offsets.has(from) && offsets.has(to));
             tokens.push([name, offsets.get(from), offsets.get(to)]);
         }});
-        const indentation = Array.from(offsets, ([pos, byte]) => [byte, getIndentation(state, pos)]);
-        return {doc, source, edit, tokens, indentation};
+        const parseCalls = calls;
+        const indentation = [];
+        for (const [pos, byte] of offsets) {
+            if (pos >= indentFrom) indentation.push([byte, getIndentation(state, pos)]);
+        }
+        return {doc, source, edit, tokens, parseCalls, indentation};
     }
 
     function record(name, snapshots) {
@@ -83,6 +91,34 @@ try {
     ]);
     console.log(JSON.stringify({name: 'raw text with lone CR projection disabled', loneCrBreaks: false,
         snapshots: [snapshot('α\rβ\r\n😀', undefined, false)]}));
+
+    record('only singleton content LF', [snapshot(['\n'])]);
+    record('raw LF is a break, not content', [snapshot('\n')]);
+    record('final singleton gains a recorded break, then becomes larger content', [
+        snapshot(['α', '\n']),
+        snapshot(['α', '\n', 'ωx'], [4, 4, ['', 'ωx']]),
+        snapshot(['α', '\n\nx', 'ωx'], [4, 4, ['\nx']]),
+        snapshot(['α', '\n', 'ωx'], [4, 6, ['']]),
+        snapshot(['α', '\n', 'ωxy'], [8, 8, ['y']]),
+    ]);
+    record('toggle the marker on an LF between two real breaks without changing bytes', [
+        snapshot(['α', '', '', 'ωx']),
+        snapshot(['α', '\n', 'ωx'], [3, 4, ['\n']]),
+        snapshot(['α', '', '', 'ωx'], [3, 4, ['', '']]),
+    ]);
+    record('raw control with the same bytes', [snapshot('α\n\n\nωx')]);
+
+    for (const prefix of [
+        '#' + '😀'.repeat(255),
+        '#' + '😀'.repeat(254) + 'x',
+        '#' + '😀'.repeat(254),
+    ]) {
+        // The 512-unit checkpoint can land before the content LF, before the
+        // following break, or after both. Probe both sides of that checkpoint.
+        record(`singleton LF after ${prefix.length + 1} UTF-16 units`, [
+            snapshot([prefix, '\n', 'ωx'], undefined, true, prefix.length),
+        ]);
+    }
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

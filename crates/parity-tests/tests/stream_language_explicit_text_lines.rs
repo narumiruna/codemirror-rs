@@ -1,6 +1,6 @@
 //! Compare stored stream line boundaries with the pinned editor.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::RefCell};
 
 use codemirror_rs::{
     Change, ChangeSet, EditorState, LINE_SEPARATOR, Text,
@@ -9,9 +9,9 @@ use codemirror_rs::{
 };
 use serde_json::{Value, json};
 
-struct Counter;
+struct Counter<'a>(&'a RefCell<String>);
 
-impl StreamParser for Counter {
+impl StreamParser for Counter<'_> {
     type State = usize;
 
     fn start_state(&self, _: usize) -> usize {
@@ -19,12 +19,18 @@ impl StreamParser for Counter {
     }
 
     fn blank_line(&self, state: &mut usize, _: usize) {
+        self.0.borrow_mut().push('b');
         *state += 100;
     }
 
     fn token(&self, stream: &mut StringStream<'_>, state: &mut usize) -> Option<Cow<'_, str>> {
+        self.0.borrow_mut().push('t');
         let first = stream.sol();
-        stream.next();
+        if stream.peek() == Some('#') {
+            stream.skip_to_end();
+        } else {
+            stream.next();
+        }
         *state += 1;
         Some(
             if first {
@@ -69,7 +75,12 @@ fn byte(value: &Value) -> usize {
     usize::try_from(value.as_u64().unwrap()).unwrap()
 }
 
-fn check(doc: &StreamDocument<'_, Counter>, snapshot: &Value, label: &str) {
+fn check(
+    doc: &StreamDocument<'_, Counter<'_>>,
+    snapshot: &Value,
+    label: &str,
+    calls: &RefCell<String>,
+) {
     assert_eq!(doc.text(), &text(&snapshot["doc"]), "{label}: line markers");
     assert_eq!(doc.text().as_str(), snapshot["source"].as_str().unwrap());
     let tokens: Vec<_> = doc
@@ -84,14 +95,23 @@ fn check(doc: &StreamDocument<'_, Counter>, snapshot: &Value, label: &str) {
     );
     for query in snapshot["indentation"].as_array().unwrap() {
         let at = byte(&query[0]);
+        let before = calls.borrow().len();
         let indent = doc.indentation(at, IndentOptions::default()).unwrap();
         assert_eq!(json!(indent), query[1], "{label}: indentation at byte {at}");
+        if at == doc.text().len() {
+            assert_eq!(
+                calls.borrow().len(),
+                before,
+                "{label}: no mode replay at EOF"
+            );
+        }
     }
 }
 
 #[test]
 fn stream_tokens_and_indent_use_stored_line_boundaries() {
-    let language = StreamLanguage::new(Counter);
+    let calls = RefCell::default();
+    let language = StreamLanguage::new(Counter(&calls));
     for row in include_str!("fixtures/stream_language_explicit_text_lines.jsonl").lines() {
         let row: Value = serde_json::from_str(row).unwrap();
         let name = row["name"].as_str().unwrap();
@@ -106,14 +126,26 @@ fn stream_tokens_and_indent_use_stored_line_boundaries() {
         let snapshots = row["snapshots"].as_array().unwrap();
         let mut incremental = parse(text(&snapshots[0]["doc"]));
         for (step, snapshot) in snapshots.iter().enumerate() {
+            calls.borrow_mut().clear();
             let cold = parse(text(&snapshot["doc"]));
-            check(&cold, snapshot, &format!("{name}, cold step {step}"));
+            let label = format!("{name}, cold step {step}");
+            assert_eq!(
+                json!(&*calls.borrow()),
+                snapshot["parseCalls"],
+                "{label}: token and blank callbacks"
+            );
+            check(&cold, snapshot, &label, &calls);
             if let Some(edit) = snapshot["edit"].as_array() {
                 let change = Change::from_text(byte(&edit[0])..byte(&edit[1]), text(&edit[2]));
                 incremental
                     .apply_changes(&ChangeSet::single(change).unwrap())
                     .unwrap();
-                check(&incremental, snapshot, &format!("{name}, edit step {step}"));
+                check(
+                    &incremental,
+                    snapshot,
+                    &format!("{name}, edit step {step}"),
+                    &calls,
+                );
             }
         }
     }
