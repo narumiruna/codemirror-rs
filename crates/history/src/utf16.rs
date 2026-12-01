@@ -1,8 +1,9 @@
 //! Headless undo and redo in UTF-16 code units, including positions between
-//! surrogate halves. This path supports history field JSON but has no timed
-//! or explicit groups or extension hooks.
+//! surrogate halves. Use [`History::update_with_metadata`] for optional timed
+//! grouping. This headless path has no extension hooks, inverted effects,
+//! explicit group API, or custom join callback.
 //!
-//! Replay and deferred mapping follow CodeMirror commands 6.11.2.
+//! Grouping, replay, and deferred mapping follow CodeMirror Commands 6.11.2.
 //! See `docs/licenses/codemirror-commands.txt` for the upstream MIT notice.
 
 use std::collections::VecDeque;
@@ -12,7 +13,11 @@ use codemirror_state::{
     utf16::{ChangeDesc, ChangeSet, EditorSelection, EditorState},
 };
 
+mod grouping;
 mod wire;
+
+use grouping::Grouping;
+pub use grouping::UpdateMetadata;
 
 const MIN_DEPTH: usize = 100;
 const PRUNE_MARGIN: usize = 20;
@@ -25,7 +30,10 @@ struct Branch {
 }
 
 impl Branch {
-    fn store(&mut self, entry: Entry) {
+    fn store(&mut self, entry: Entry, replace: bool) {
+        if replace {
+            self.entries.pop_back();
+        }
         let len = self.entries.len() + usize::from(self.base_selections.is_some());
         if len >= MIN_DEPTH + PRUNE_MARGIN {
             let base = usize::from(self.base_selections.take().is_some());
@@ -68,6 +76,7 @@ pub struct History {
     state: EditorState,
     undo: Branch,
     redo: Branch,
+    grouping: Grouping,
 }
 
 impl History {
@@ -76,6 +85,7 @@ impl History {
             state,
             undo: Branch::default(),
             redo: Branch::default(),
+            grouping: Grouping::default(),
         }
     }
 
@@ -104,33 +114,85 @@ impl History {
         selection: Option<EditorSelection>,
         add_to_history: bool,
     ) -> Result<(), EditError> {
+        self.update_with_metadata(
+            changes,
+            selection,
+            add_to_history,
+            UpdateMetadata::default(),
+        )
+    }
+
+    /// Set the maximum elapsed time (in milliseconds, exclusive) for a timed
+    /// join. The default is 500. This setting is not stored in history JSON.
+    pub fn set_new_group_delay(&mut self, milliseconds: u64) {
+        self.grouping.delay = milliseconds;
+    }
+
+    /// Apply an update with caller-supplied grouping metadata. Within the
+    /// delay, eligible edits can join if their changes touch in the shared
+    /// document and no selection steps follow the previous edit. A selection
+    /// step can join if its `select` event name and start-selection shape
+    /// match the previous step. An `input.type.compose` continuation can join
+    /// without either adjacency or the delay check, even after a selection
+    /// step. Successful replay resets the grouping clock to zero.
+    /// An error leaves the state, both branches, and grouping unchanged.
+    pub fn update_with_metadata(
+        &mut self,
+        changes: &ChangeSet,
+        selection: Option<EditorSelection>,
+        add_to_history: bool,
+        metadata: UpdateMetadata<'_>,
+    ) -> Result<(), EditError> {
         let has_selection = selection.is_some();
         let tr = self.state.update(changes, selection)?;
-        if !changes.is_empty() {
-            if add_to_history {
-                let entry = Entry::new(tr.inverse, self.state.selection().clone());
-                self.undo.store(entry);
+        let mut grouping = self.grouping.clone();
+        if metadata.isolate_before() {
+            grouping.isolate();
+        }
+        let before = self.state.selection();
+        if add_to_history {
+            if !changes.is_empty() {
+                let mut entry = Entry::new(tr.inverse, before.clone());
+                let mut replace = false;
+                if let Some(previous) = self.undo.entries.back()
+                    && grouping.joins_edit(previous, &entry.changes, metadata)
+                {
+                    entry.changes = entry.changes.compose(&previous.changes)?;
+                    entry.selection.clone_from(&previous.selection);
+                    entry.older_mapping.clone_from(&previous.older_mapping);
+                    replace = true;
+                }
+                self.undo.store(entry, replace);
                 self.redo = Branch::default();
-            } else {
-                let undo = BranchMapping::prepare(&self.undo, 0, changes.desc().clone())?;
-                let redo = BranchMapping::prepare(&self.redo, 0, changes.desc().clone())?;
-                undo.apply(&mut self.undo);
-                redo.apply(&mut self.redo);
+                grouping.record(metadata);
+            } else if has_selection
+                && !grouping.joins_selection(self.undo.selections_after().last(), before, metadata)
+            {
+                self.undo.add_selection(before);
+                grouping.record(metadata);
             }
-        } else if add_to_history && has_selection {
-            self.undo.add_selection(self.state.selection());
+            if metadata.isolate_after() {
+                grouping.isolate();
+            }
+        } else if !changes.is_empty() {
+            let undo = BranchMapping::prepare(&self.undo, 0, changes.desc().clone())?;
+            let redo = BranchMapping::prepare(&self.redo, 0, changes.desc().clone())?;
+            undo.apply(&mut self.undo);
+            redo.apply(&mut self.redo);
         }
         self.state = tr.state;
+        self.grouping = grouping;
         Ok(())
     }
 
-    /// Undo one edit and return the applied changes for mapping markers.
+    /// Undo one edit group and return the applied changes for mapping markers.
+    /// A group whose edits canceled can return an empty change set.
     /// `Ok(None)` means there is no edit to undo.
     pub fn undo(&mut self) -> Result<Option<ChangeSet>, EditError> {
         self.replay(false)
     }
 
-    /// Redo one edit and return the applied changes for mapping markers.
+    /// Redo one edit group and return the applied changes for mapping markers.
     /// Without a saved selection-only step, infer the caret from the selection
     /// before the edit, with association to the right of insertions.
     /// `Ok(None)` means there is no edit to redo.
@@ -149,14 +211,14 @@ impl History {
     }
 
     /// Undo a selection-only step, or an edit if none is available on top.
-    /// An empty returned change set means that only the selection changed.
+    /// An empty returned change set means that no text changed.
     /// `Ok(None)` means there was no selection or edit to undo.
     pub fn undo_selection(&mut self) -> Result<Option<ChangeSet>, EditError> {
         self.replay_selection(false)
     }
 
     /// Redo a selection-only step, or an edit if none is available on top.
-    /// An empty returned change set means that only the selection changed.
+    /// An empty returned change set means that no text changed.
     /// `Ok(None)` means there was no selection or edit to redo.
     pub fn redo_selection(&mut self) -> Result<Option<ChangeSet>, EditError> {
         self.replay_selection(true)
@@ -176,6 +238,7 @@ impl History {
         source.selections_after_mut().pop();
         target.add_selection(self.state.selection());
         self.state = next.state;
+        self.grouping.reset();
         Ok(Some(changes))
     }
 
@@ -205,8 +268,15 @@ impl History {
         if let Some(rest) = rest {
             rest.apply(source);
         }
-        target.store(Entry::new(tr.inverse, reverse_selection));
+        if applied.is_empty() {
+            // A canceled group still replays its start selection. Commands
+            // records that replay as a selection-only step on the other side.
+            target.add_selection(self.state.selection());
+        } else {
+            target.store(Entry::new(tr.inverse, reverse_selection), false);
+        }
         self.state = tr.state;
+        self.grouping.reset();
         Ok(Some(applied))
     }
 }

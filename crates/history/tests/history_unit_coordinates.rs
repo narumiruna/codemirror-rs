@@ -1,9 +1,12 @@
 //! Regenerate with `node crates/history/tests/fixtures/history_unit_coordinates.mjs <archives>`.
 
-use codemirror_history::utf16::History;
+use codemirror_history::{
+    HistoryIsolation,
+    utf16::{History, UpdateMetadata},
+};
 use codemirror_state::{
     Assoc, EditError, MapMode, SerializationError,
-    utf16::{Change, ChangeSet, EditorSelection, EditorState, Text},
+    utf16::{Change, ChangeSet, EditorSelection, EditorState, StateConfig, Text, TextInput},
 };
 use serde_json::{Value, json};
 
@@ -17,8 +20,12 @@ fn number(value: &Value) -> usize {
 }
 
 fn selection(value: &Value) -> EditorSelection {
-    let [anchor, head]: [usize; 2] = serde_json::from_value(value.clone()).unwrap();
-    EditorSelection::single(anchor, head)
+    if value.is_object() {
+        EditorSelection::from_json(&value.to_string()).unwrap()
+    } else {
+        let [anchor, head]: [usize; 2] = serde_json::from_value(value.clone()).unwrap();
+        EditorSelection::single(anchor, head)
+    }
 }
 
 fn geometry(changes: &ChangeSet) -> Value {
@@ -51,20 +58,38 @@ fn geometry(changes: &ChangeSet) -> Value {
 
 #[test]
 fn unit_history_matches_pinned_replay_and_history_field() {
-    check_pinned_history(false);
+    check_pinned_history(false, false);
 }
 
 #[test]
 fn restored_pinned_unit_history_matches_later_replay_and_unrecorded_maps() {
-    check_pinned_history(true);
+    check_pinned_history(false, true);
 }
 
-fn check_pinned_history(restore: bool) {
+#[test]
+fn unit_grouping_matches_pinned_commands_6_11_2() {
+    check_pinned_history(true, false);
+}
+
+fn check_pinned_history(timed: bool, restore_every_step: bool) {
     for row in include_str!("fixtures/history_unit_coordinates.jsonl").lines() {
         let row: Value = serde_json::from_str(row).unwrap();
+        if timed != row.get("delay").is_some() {
+            continue;
+        }
         let name = row["name"].as_str().unwrap();
-        let state = EditorState::new(lines(&row["lines"]), selection(&row["initial"])).unwrap();
+        let delay = row["delay"].as_u64();
+        let multiple = row["initial"].is_object();
+        let state = EditorState::new_with_config(
+            TextInput::Text(&lines(&row["lines"])),
+            selection(&row["initial"]),
+            StateConfig::new(&[], multiple),
+        )
+        .unwrap();
         let mut history = History::new(state);
+        if let Some(delay) = delay {
+            history.set_new_group_delay(delay);
+        }
         for (index, step) in row["steps"].as_array().unwrap().iter().enumerate() {
             let op = &step["op"];
             let replay = match op.as_str() {
@@ -72,6 +97,14 @@ fn check_pinned_history(restore: bool) {
                 Some("redo") => history.redo().unwrap(),
                 Some("undoSelection") => history.undo_selection().unwrap(),
                 Some("redoSelection") => history.redo_selection().unwrap(),
+                Some("restore") => {
+                    history =
+                        History::from_json(history.state().clone(), &history.to_json()).unwrap();
+                    if let Some(delay) = delay {
+                        history.set_new_group_delay(delay);
+                    }
+                    None
+                }
                 Some(other) => panic!("unexpected command {other}"),
                 None => {
                     let edits = op["edits"].as_array().unwrap().iter().map(|edit| {
@@ -82,18 +115,36 @@ fn check_pinned_history(restore: bool) {
                     });
                     let changes = ChangeSet::of(history.state().text().len(), edits).unwrap();
                     let target = &op["selection"];
-                    history
-                        .update(
-                            &changes,
-                            (!target.is_null()).then(|| selection(target)),
-                            op["record"].as_bool().unwrap(),
-                        )
-                        .unwrap();
+                    let selection = (!target.is_null()).then(|| selection(target));
+                    let record = op["record"].as_bool().unwrap();
+                    if timed {
+                        let isolation = match op["isolation"].as_str() {
+                            Some("before") => Some(HistoryIsolation::Before),
+                            Some("after") => Some(HistoryIsolation::After),
+                            Some("full") => Some(HistoryIsolation::Full),
+                            Some(other) => panic!("unexpected isolation {other}"),
+                            None => None,
+                        };
+                        history
+                            .update_with_metadata(
+                                &changes,
+                                selection,
+                                record,
+                                UpdateMetadata {
+                                    time: Some(op["time"].as_u64().unwrap()),
+                                    user_event: op["event"].as_str(),
+                                    isolation,
+                                },
+                            )
+                            .unwrap();
+                    } else {
+                        history.update(&changes, selection, record).unwrap();
+                    }
                     None
                 }
             };
             let range = history.state().selection().main();
-            let actual = json!({
+            let mut actual = json!({
                 "op": op,
                 "replay": replay.as_ref().map(geometry),
                 "lines": history.state().text().to_lines(),
@@ -102,8 +153,12 @@ fn check_pinned_history(restore: bool) {
                 "canSelect": [history.can_undo_selection(), history.can_redo_selection()],
                 "history": history.to_json(),
             });
+            if multiple {
+                actual["ranges"] =
+                    serde_json::from_str(&history.state().selection().to_json()).unwrap();
+            }
             assert_eq!(&actual, step, "{name}: step {}", index + 1);
-            if restore {
+            if restore_every_step {
                 let field = step["history"].as_str().unwrap();
                 history =
                     History::from_json(history.state().clone(), field).unwrap_or_else(|error| {
@@ -118,6 +173,76 @@ fn check_pinned_history(restore: bool) {
             }
         }
     }
+}
+
+#[test]
+fn an_untimed_recorded_edit_breaks_a_timed_run() {
+    let state = EditorState::new(Text::default(), EditorSelection::single(0, 0)).unwrap();
+    let mut history = History::new(state);
+    let unit = Text::from_lines(&[&[0xd83d]]).unwrap();
+    let append = |len| ChangeSet::of(len, [Change::new(len..len, unit.clone())]).unwrap();
+    let timed = UpdateMetadata {
+        time: Some(1000),
+        ..UpdateMetadata::default()
+    };
+    history
+        .update_with_metadata(&append(0), None, true, timed)
+        .unwrap();
+    history.update(&append(1), None, true).unwrap();
+    history
+        .update_with_metadata(
+            &append(2),
+            None,
+            true,
+            UpdateMetadata {
+                user_event: Some("input.type.compose"),
+                ..timed
+            },
+        )
+        .unwrap();
+    assert_eq!(history.undo_depth(), 3);
+    history
+        .update_with_metadata(&append(3), None, true, timed)
+        .unwrap();
+    assert_eq!(history.undo_depth(), 3);
+    history.undo().unwrap().unwrap();
+    assert_eq!(history.state().text().to_units(), [0xd83d, 0xd83d]);
+}
+
+#[test]
+fn invalid_timed_update_does_not_reset_grouping() {
+    let state = EditorState::new(Text::default(), EditorSelection::single(0, 0)).unwrap();
+    let mut history = History::new(state.clone());
+    let unit = Text::from_lines(&[&[0xde00]]).unwrap();
+    let append = |len| ChangeSet::of(len, [Change::new(len..len, unit.clone())]).unwrap();
+    let timed = UpdateMetadata {
+        time: Some(1000),
+        ..UpdateMetadata::default()
+    };
+    history
+        .update_with_metadata(&append(0), None, true, timed)
+        .unwrap();
+    let field = history.to_json();
+    let next = append(1);
+    assert_eq!(
+        history.update_with_metadata(
+            &next,
+            Some(EditorSelection::single(3, 3)),
+            true,
+            UpdateMetadata {
+                isolation: Some(HistoryIsolation::Full),
+                ..timed
+            }
+        ),
+        Err(EditError::InvalidSelection)
+    );
+    assert_eq!(history.to_json(), field);
+    history
+        .update_with_metadata(&next, None, true, timed)
+        .unwrap();
+    assert_eq!(history.undo_depth(), 1);
+    history.undo().unwrap().unwrap();
+    assert_eq!(history.state(), &state);
 }
 
 #[test]
@@ -195,7 +320,10 @@ fn invalid_unit_history_fields_fail_without_affecting_live_branches() {
             invalid,
         ),
         (decode_field(&format!("{valid},{base}"), ""), invalid),
-        (decode_field(&entry("[1]", "", caret, "[]"), ""), invalid),
+        (
+            decode_field(r#"{"changes":[1],"selectionsAfter":[]}"#, ""),
+            invalid,
+        ),
         (
             decode_field(&entry(r#"[[1,"\uD80Q"]]"#, "", caret, "[]"), ""),
             invalid,

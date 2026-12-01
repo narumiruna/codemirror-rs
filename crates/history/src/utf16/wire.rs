@@ -28,17 +28,23 @@ impl History {
     /// same text and line boundaries as when the history was saved. The
     /// field contains no document snapshot; only unit lengths can be checked.
     ///
-    /// Restore edit events and selection steps, but not effects or grouping
-    /// metadata. A change-less entry is
-    /// supported only at the base of a branch. Effect-only events with an
-    /// empty change set and selections that need normalization are rejected.
-    /// Deferred mappings stay lazy.
+    /// Restore edit events and selection steps. The grouping clock resets to
+    /// zero, and the delay uses its default. Deferred mappings stay lazy.
+    ///
+    /// An entry without a `changes` field is allowed only at a branch base.
+    /// A present but empty change set replays as a canceled edit group. The
+    /// wire cannot distinguish it from an effect-only event; no effects are
+    /// restored. Selections that need normalization are rejected.
     pub fn from_json(state: EditorState, json: &str) -> Result<Self, SerializationError> {
         let fields: Fields<'_> = serde_json::from_str(json).map_err(|_| INVALID)?;
         let length = state.text().len();
         let undo = decode_branch(required(&fields, "done")?, length)?;
         let redo = decode_branch(required(&fields, "undone")?, length)?;
-        Ok(Self { state, undo, redo })
+        Ok(Self {
+            undo,
+            redo,
+            ..Self::new(state)
+        })
     }
 }
 
@@ -99,9 +105,6 @@ fn decode_branch(value: &RawValue, mut source: usize) -> Result<Branch, Serializ
             break;
         };
         let changes = ChangeSet::from_json(changes.get())?;
-        if changes.is_empty() {
-            return Err(INVALID);
-        }
         if changes.length() != source {
             return Err(EditError::MismatchedLength.into());
         }
