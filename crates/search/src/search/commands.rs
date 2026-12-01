@@ -79,7 +79,8 @@ fn select_match(state: &EditorState, range: Range<usize>) -> Transaction {
 
 /// Replace the selected, precise match and move to the next one. If the
 /// current selection is not a match, select the match without changing text.
-/// A read-only state returns no transaction.
+/// For explicitly indexed text, keep replacements even if the inserted text
+/// and line boundaries match the original. A read-only state returns no transaction.
 pub fn replace_next(state: &EditorState) -> Option<Transaction> {
     if state.read_only() {
         return None;
@@ -100,7 +101,7 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
         let found = bound.find_next(next.range).ok()?;
         let Some(following) = found else {
             return Some(
-                Transaction::new(changes)
+                replacement_transaction(state, changes)
                     .with_user_event("input.replace")
                     .with_effects(effects),
             );
@@ -111,14 +112,15 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
     let selected = EditorSelection::single(next.range.start, next.range.end).map(&changes);
     effects.push(match_scroll_effect(state, selected.main()));
     Some(
-        Transaction::new(changes)
+        replacement_transaction(state, changes)
             .with_selection(selected)
             .with_effects(effects)
             .with_user_event("input.replace"),
     )
 }
 
-/// Replace all precise, non-overlapping matches in one transaction. A
+/// Replace all precise, non-overlapping matches in one transaction. Keep
+/// same-text edits for explicitly indexed text, as in [`replace_next`]. A
 /// read-only state or missing precise matches yield no transaction.
 pub fn replace_all(state: &EditorState) -> Option<Transaction> {
     if state.read_only() {
@@ -133,10 +135,22 @@ pub fn replace_all(state: &EditorState) -> Option<Transaction> {
         return None;
     }
     Some(
-        Transaction::new(changes)
+        replacement_transaction(state, changes)
             .with_effects([replacements_announcement(state, count)])
             .with_user_event("input.replace.all"),
     )
+}
+
+fn replacement_transaction(state: &EditorState, changes: ChangeSet) -> Transaction {
+    // CodeMirror keeps the edit even when capture expansion and separator parsing
+    // reconstruct the same bytes and line boundaries. Keep native raw behavior.
+    let preserve = state.text().has_explicit_lines() && !changes.is_empty();
+    let tx = Transaction::new(changes);
+    if preserve {
+        tx.with_preserved_replacements()
+    } else {
+        tx
+    }
 }
 
 /// Announce a replacement on the line containing `at` in the start state.
