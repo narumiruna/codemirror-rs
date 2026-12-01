@@ -1,0 +1,33 @@
+{"kind":"cursor","name":"composed query and both source forms","lines":[[233,32,101,769,32,201,32,69,769]],"query":[233],"ignoreCase":false,"range":[0,9],"matches":[[0,1,true],[2,4,true]]}
+{"kind":"cursor","name":"decomposed query with ignore case","lines":[[233,32,101,769,32,201,32,69,769]],"query":[69,769],"ignoreCase":true,"range":[0,9],"matches":[[0,1,true],[2,4,true],[5,6,true],[7,9,true]]}
+{"kind":"cursor","name":"partial accents end imprecisely only in composed text","lines":[[233,32,101,769,32,201,32,69,769]],"query":[101],"ignoreCase":false,"range":[0,9],"matches":[[0,1,false],[2,3,true]]}
+{"kind":"cursor","name":"partial accents start imprecisely only in composed text","lines":[[233,32,101,769,32,201,32,69,769]],"query":[769],"ignoreCase":false,"range":[0,9],"matches":[[0,1,false],[3,4,true],[5,6,false],[8,9,true]]}
+{"kind":"cursor","name":"whole query reorders marks but source does not","lines":[[97,789,768,32,97,768,789]],"query":[97,789,768],"ignoreCase":false,"range":[0,7],"matches":[[4,7,true]]}
+{"kind":"cursor","name":"full ligature","lines":[[64259,32,102,102,105]],"query":[102,102,105],"ignoreCase":false,"range":[0,5],"matches":[[0,1,true],[2,5,true]]}
+{"kind":"cursor","name":"first partial hit consumes the rest of a ligature","lines":[[64259,102,102]],"query":[102],"ignoreCase":false,"range":[0,3],"matches":[[0,1,false],[1,2,true],[2,3,true]]}
+{"kind":"cursor","name":"fallback inside a ligature has an imprecise start","lines":[[64259,102,105]],"query":[102,105],"ignoreCase":false,"range":[0,3],"matches":[[0,1,false],[1,3,true]]}
+{"kind":"cursor","name":"normalization across a stored LF with a content CR","lines":[[233,13],[64259]],"query":[101,769,13,10,102,102,105],"ignoreCase":false,"range":[0,4],"matches":[[0,4,true]]}
+{"kind":"cursor","name":"supplementary scalar decomposes to one unit","lines":[[120,55349,56320,65]],"query":[65],"ignoreCase":false,"range":[0,4],"matches":[[1,3,true],[3,4,true]]}
+{"kind":"cursor","name":"supplementary query also decomposes to one unit","lines":[[120,55349,56320,65]],"query":[55349,56320],"ignoreCase":false,"range":[0,4],"matches":[[1,3,true],[3,4,true]]}
+{"kind":"cursor","name":"compatibility decomposition precedes lowercasing","lines":[[120,55349,56320,65]],"query":[97],"ignoreCase":true,"range":[0,4],"matches":[[1,3,true],[3,4,true]]}
+{"kind":"cursor","name":"dotted I matches an imprecise prefix","lines":[[304,32,105,32,73,32,305]],"query":[105],"ignoreCase":true,"range":[0,7],"matches":[[0,1,false],[2,3,true],[4,5,true]]}
+{"kind":"cursor","name":"dotted I matches its complete expansion","lines":[[304,32,105,775,32,73]],"query":[105,775],"ignoreCase":true,"range":[0,6],"matches":[[0,1,true],[2,4,true]]}
+{"kind":"cursor","name":"lowercase is not full case folding","lines":[[223,32,83,83,32,115,115]],"query":[115,115],"ignoreCase":true,"range":[0,7],"matches":[[2,4,true],[5,7,true]]}
+{"kind":"cursor","name":"whole-query lowercase uses final sigma but source lowercase is per scalar","lines":[[927,931,32,927,962,32,959,963,32,959,962]],"query":[927,931],"ignoreCase":true,"range":[0,11],"matches":[[3,5,true],[9,11,true]]}
+{"kind":"cursor","name":"lone surrogates split query casing context","lines":[[927,963,55349,913,32,927,962,55349,913]],"query":[927,931,55349,913],"ignoreCase":true,"range":[0,9],"matches":[[5,9,true]]}
+{"kind":"cursor","name":"lone surrogates are not replacement characters","lines":[[55349,65533,56320]],"query":[65533],"ignoreCase":false,"range":[0,3],"matches":[[1,2,true]]}
+{"kind":"cursor","name":"lone surrogates survive alongside a decomposed query","lines":[[56320,233,55349]],"query":[56320,101,769,55349],"ignoreCase":false,"range":[0,3],"matches":[[0,3,true]]}
+{"kind":"cursor","name":"case mapping retains a precise low-half start","lines":[[55297,56320,55297,56360]],"query":[56360],"ignoreCase":true,"range":[0,4],"matches":[[1,2,true],[3,4,true]]}
+{"kind":"cursor","name":"imprecise high-half match includes the original low half","lines":[[55297,56320,55297]],"query":[55297],"ignoreCase":true,"range":[0,3],"matches":[[0,2,false],[2,3,true]]}
+{"kind":"cursor","name":"same low half without ignore case","lines":[[55297,56320,55297,56360]],"query":[56360],"ignoreCase":false,"range":[0,4],"matches":[[3,4,true]]}
+{"kind":"cursor","name":"window ending after a decomposed base cannot see the mark","lines":[[233,101,769]],"query":[233],"ignoreCase":false,"range":[0,2],"matches":[[0,1,true]]}
+{"kind":"cursor","name":"full scalar cannot normalize at a right clip","lines":[[120,55349,56320,65]],"query":[65],"ignoreCase":false,"range":[1,2],"matches":[]}
+{"kind":"cursor","name":"right clip exposes a precise high half","lines":[[120,55349,56320,65]],"query":[55349],"ignoreCase":false,"range":[1,2],"matches":[[1,2,true]]}
+{"kind":"cursor","name":"left clip exposes a precise low half","lines":[[120,55349,56320,65]],"query":[56320],"ignoreCase":false,"range":[2,3],"matches":[[2,3,true]]}
+{"kind":"cursor","name":"left clip prevents the case mapping of a pair","lines":[[55297,56320]],"query":[56360],"ignoreCase":true,"range":[1,2],"matches":[]}
+{"kind":"replace","name":"replace standalone bases but not partial accent expansions","lines":[[233,32,101,769,32,201,32,69,769]],"query":[101],"ignoreCase":false,"insert":[[88]],"wire":[2,[1,[88]],6],"result":[[233,32,88,769,32,201,32,69,769]]}
+{"kind":"replace","name":"skip every imprecise hit","lines":[[64259,64259]],"query":[102,105],"ignoreCase":false,"insert":[[88]],"wire":[2],"result":[[64259,64259]]}
+{"kind":"replace","name":"do not retry an overlapping precise hit after skipping an imprecise one","lines":[[102,64256,32,102,102]],"query":[102,102],"ignoreCase":false,"insert":[[88]],"wire":[3,[2,[88]]],"result":[[102,64256,32,88]]}
+{"kind":"replace","name":"replace complete expansions and keep replacement units lossless","lines":[[64259,32,102,102,105]],"query":[102,102,105],"ignoreCase":false,"insert":[[55349,10],[56320]],"wire":[[1,[55349,10],[56320]],1,[3,[55349,10],[56320]]],"result":[[55349,10],[56320,32,55349,10],[56320]]}
+{"kind":"replace","name":"skip lowercased dotted I and replace precise bases","lines":[[304,32,105,32,73,32,305]],"query":[105],"ignoreCase":true,"insert":[[88]],"wire":[2,[1,[88]],1,[1,[88]],2],"result":[[304,32,88,32,88,32,305]]}
+{"kind":"replace","name":"do not round precise low-half replacements","lines":[[55297,56320,55297,56360]],"query":[56360],"ignoreCase":true,"insert":[[88]],"wire":[1,[1,[88]],1,[1,[88]]],"result":[[55297,88,55297,88]]}
