@@ -639,6 +639,23 @@ impl SupportedDocument {
                 return run(mount);
             }
         }
+        if let NativeSyntax::Markdown(markdown) = &self.syntax
+            && let Some(mount) = self.markdown_mounts().find(|mount| {
+                if mount.language() != NativeLanguage::Json {
+                    return false;
+                }
+                let map = mount.source_map();
+                let bounds = map.bounds();
+                // The left-biased walk can reach an unfinished JSON node
+                // even at the final segment end. Starting in an overlay gap
+                // instead requires the host's resolveStack fallback.
+                !map.is_contiguous()
+                    && (map.segment_at(position, Assoc::Before).is_some()
+                        || (position < bounds.end && markdown.indent_overlay_at(position, bounds)))
+            })
+        {
+            return mount.code_indentation(state, lines);
+        }
         // Some mounted indentation rules also see the host's blockquote prefix.
         let end = lines.text().line_at(position)?.range.end;
         let mount = at(end, Assoc::Before)?;
