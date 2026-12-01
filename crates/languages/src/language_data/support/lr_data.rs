@@ -5,9 +5,7 @@ use crate::{
     language::{
         cpp, go, java, json,
         lezer::{NodeType, NodeTypes},
-        lezer_grammar,
-        line_projection::splits_crlf,
-        rust, xml, yaml,
+        lezer_grammar, rust, xml, yaml,
     },
 };
 
@@ -97,7 +95,7 @@ impl SupportedDocument {
     pub(crate) fn root_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
         let site = self.markdown_presence_site(position, side)?;
         if let Some(facet) = site.language.stylesheet_data_facet() {
-            return (!splits_crlf(self.text().as_str(), position)).then_some(facet);
+            return (!self.text().splits_raw_crlf(position)).then_some(facet);
         }
         if matches!(
             site.language,
@@ -106,7 +104,7 @@ impl SupportedDocument {
                 | NativeLanguage::Rust
                 | NativeLanguage::Xml
                 | NativeLanguage::Yaml
-        ) && splits_crlf(self.text().as_str(), position)
+        ) && self.text().splits_raw_crlf(position)
         {
             return None;
         }
