@@ -77,13 +77,14 @@ pub fn completion_valid_for(predicate: impl Fn(&str) -> bool + Send + Sync + 'st
     COMPLETION_VALIDITY.of(Arc::new(predicate))
 }
 
-/// Prepare a completion request for a synchronized document. Rebase untouched
-/// ranges in the reply onto the current draft. For a nonempty list with no
-/// default or first-item range, use the request snapshot's word at the cursor.
-/// An attached editor supplies its word and [`completion_valid_for`] rules at
-/// request time. A file opened without an editor uses default rules. If there
-/// is no word or the list is empty, use an empty range at the cursor. A touched
-/// filter range makes the reply stale.
+/// Prepare a completion request for a synchronized document. Use stored line
+/// boundaries for an attached editor with explicit text lines. Otherwise use
+/// protocol line endings. Rebase untouched reply ranges onto the current draft.
+/// For a nonempty list with no default or first-item range, use the request
+/// snapshot's word at the cursor. An attached editor supplies its word and
+/// [`completion_valid_for`] rules at request time. A file opened without an
+/// editor uses default rules. If there is no word or the list is empty, use
+/// an empty range at the cursor. A touched filter range makes the reply stale.
 pub fn completion_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -96,7 +97,7 @@ pub fn completion_request(
         byte_offset,
         "textDocument/completion",
         "completionProvider",
-        PositionLines::Protocol,
+        PositionLines::AttachedText,
         decode_completion,
     )?;
     let file = workspace.file(uri).expect("the request file is open");
@@ -369,8 +370,9 @@ impl CompletionList {
             .file(&doc.uri)
             .ok_or_else(|| doc.stale(workspace))?
             .draft();
+        let index = doc.position_lines.index(draft);
         let range = self
-            .primary_range(item, &changes, draft, &PositionIndex::new(draft), primary)
+            .primary_range(item, &changes, draft, &index, primary)
             .ok_or_else(|| doc.stale(workspace))?;
         Ok(Some(CompletionSnippetPlan {
             range,
@@ -416,7 +418,7 @@ impl CompletionList {
             .file(&doc.uri)
             .ok_or_else(|| doc.stale(workspace))?
             .draft();
-        let index = PositionIndex::new(draft);
+        let index = doc.position_lines.index(draft);
         let primary = self
             .primary_range(item, &changes, draft, &index, primary)
             .ok_or_else(|| doc.stale(workspace))?;
@@ -546,7 +548,7 @@ fn decode_completion(
         }
         (items, is_incomplete, defaults)
     };
-    let index = PositionIndex::new(&doc.text);
+    let index = doc.position_lines.index(&doc.text);
     let default_ranges = defaults
         .and_then(|defaults| defaults.get("editRange"))
         .map(|range| EditRanges::parse(range, &index, doc.cursor))
