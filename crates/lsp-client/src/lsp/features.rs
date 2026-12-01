@@ -87,7 +87,7 @@ pub(super) enum PositionLines {
 }
 
 impl PositionLines {
-    fn for_file(self, file: &WorkspaceFile) -> Self {
+    pub(super) fn for_file(self, file: &WorkspaceFile) -> Self {
         if file.editor_state().is_some() && file.synced().has_explicit_lines() {
             self
         } else {
@@ -95,7 +95,7 @@ impl PositionLines {
         }
     }
 
-    fn index(self, text: &Text) -> PositionIndex<'_> {
+    pub(super) fn index(self, text: &Text) -> PositionIndex<'_> {
         match self {
             Self::Protocol => PositionIndex::new(text),
             Self::AttachedText => PositionIndex::from_logical_lines(text),
