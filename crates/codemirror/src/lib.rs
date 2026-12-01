@@ -32,6 +32,12 @@ pub mod view {
     pub use codemirror_view::view::*;
 }
 
+/// Lossless text, edits, and edit history measured in UTF-16 units.
+pub mod utf16 {
+    pub use codemirror_history::utf16::History;
+    pub use codemirror_state::utf16::*;
+}
+
 pub use codemirror_history::{History, HistoryIsolation, history, inverted_effects};
 pub use codemirror_state::*;
 pub use codemirror_stream_parser::stream_parser;
