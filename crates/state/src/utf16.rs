@@ -1,4 +1,73 @@
-//! Code point operations on UTF-16 input, separate from native byte positions.
+//! Lossless UTF-16 text and headless edits, separate from native byte positions.
+//!
+//! Use this path when an input can contain lone surrogates or a position can
+//! split a surrogate pair. Do not pass its offsets to the UTF-8 byte APIs.
+//! This state supports basic transactions and their inverses. It does not
+//! install extensions, record history, or provide a JSON string codec.
+
+use crate::{Assoc, EditError};
+
+mod selection;
+mod text;
+
+pub use crate::change::utf16_changes::{Change, ChangeSet};
+pub use selection::{EditorSelection, SelectionRange};
+pub use text::Text;
+
+/// A lossless document with a selection, measured in UTF-16 units.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EditorState {
+    text: Text,
+    selection: EditorSelection,
+}
+
+impl EditorState {
+    /// Create one headless state. Like an editor without extensions, retain
+    /// only the main selection after validating its bounds.
+    pub fn new(text: Text, selection: EditorSelection) -> Result<Self, EditError> {
+        selection.check(text.len())?;
+        Ok(Self {
+            text,
+            selection: selection.into_single(),
+        })
+    }
+
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    pub fn selection(&self) -> &EditorSelection {
+        &self.selection
+    }
+
+    /// Prepare an edit and its inverse without changing this snapshot. An
+    /// explicit selection is measured in the new document. Otherwise map
+    /// the saved selection through the changes with the default association.
+    pub fn update(
+        &self,
+        changes: &ChangeSet,
+        selection: Option<EditorSelection>,
+    ) -> Result<Transaction, EditError> {
+        let text = changes.apply(&self.text)?;
+        let selection = match selection {
+            Some(selection) => selection,
+            None => self.selection.map(changes, Assoc::Before)?,
+        };
+        let state = Self::new(text, selection)?;
+        Ok(Transaction {
+            state,
+            inverse: changes.invert(&self.text)?,
+        })
+    }
+}
+
+/// A new snapshot and the edit that restores the original text. To restore a
+/// previous selection, supply it when applying the inverse.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Transaction {
+    pub state: EditorState,
+    pub inverse: ChangeSet,
+}
 
 /// Read at a UTF-16 code unit index. A valid pair returns one supplementary
 /// code point. An unpaired surrogate, or a position on a low surrogate,

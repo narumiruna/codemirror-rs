@@ -1,6 +1,7 @@
 //! Text, selections, transactions, and undo history for a native editor.
 //!
-//! All positions are UTF-8 byte offsets. Text retains its original line endings.
+//! The main editor APIs use UTF-8 byte offsets and keep original line endings.
+//! The separate [`utf16`] module supports lossless unit-coordinate edits.
 
 use std::sync::Arc;
 

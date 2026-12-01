@@ -4,6 +4,7 @@ use crate::{EditError, Text};
 
 mod filter;
 mod transform;
+pub(crate) use transform::utf16 as utf16_changes;
 pub use transform::{ChangeDesc, RangeTouch};
 
 /// The side to which a position sticks when text is inserted or replaced.

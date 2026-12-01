@@ -1,0 +1,186 @@
+use std::ops::Range;
+
+use crate::{Assoc, EditError, MapMode, utf16::Text};
+
+use super::{ChangeDesc, Payload, Section, compose, flush_specs, push, rebase};
+
+/// Replace a range of UTF-16 code units with indexed text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Change {
+    pub range: Range<usize>,
+    pub insert: Text,
+}
+
+impl Change {
+    pub fn new(range: Range<usize>, insert: Text) -> Self {
+        Self { range, insert }
+    }
+}
+
+/// A length-bound UTF-16 edit. Unlike byte changes, its payload can start or
+/// end between the units of a surrogate pair.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeSet {
+    sections: Vec<Section<Text>>,
+    desc: ChangeDesc,
+}
+
+impl ChangeSet {
+    /// Combine edits expressed against the same original length. Apply later
+    /// overlapping specifications after mapping them through earlier edits.
+    pub fn of(length: usize, changes: impl IntoIterator<Item = Change>) -> Result<Self, EditError> {
+        let (mut total, mut group, mut end) = (Vec::new(), Vec::new(), 0);
+        for Change { range, insert } in changes {
+            if range.start > range.end || range.end > length {
+                return Err(EditError::InvalidRange);
+            }
+            if range.is_empty() && insert.is_empty() {
+                continue;
+            }
+            if range.start < end {
+                flush_specs(length, &mut total, &mut group, end)?;
+                end = 0;
+            }
+            push(&mut group, range.start - end, None, false)?;
+            push(&mut group, range.len(), Some(insert), false)?;
+            end = range.end;
+        }
+        flush_specs(length, &mut total, &mut group, end)?;
+        if total.is_empty() {
+            push(&mut total, length, None, false)?;
+        }
+        Self::from_sections(total)
+    }
+
+    fn from_sections(sections: Vec<Section<Text>>) -> Result<Self, EditError> {
+        let desc = ChangeDesc::from_section_lengths(
+            sections
+                .iter()
+                .map(|s| (s.old, s.insert.as_ref().map(Text::len)))
+                .collect(),
+        )?;
+        let limit = isize::MAX as usize / size_of::<u16>();
+        if desc.length().max(desc.new_length()) > limit {
+            return Err(EditError::LengthOverflow);
+        }
+        Ok(Self { sections, desc })
+    }
+
+    /// Length of the document before this edit, in UTF-16 units.
+    pub fn length(&self) -> usize {
+        self.desc.length()
+    }
+
+    /// Length of the resulting document, in UTF-16 units.
+    pub fn new_length(&self) -> usize {
+        self.desc.new_length()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.desc.is_empty()
+    }
+
+    /// Old unit counts and optional inserted text, in document order.
+    /// `None` indicates an unchanged section.
+    pub fn sections(&self) -> impl ExactSizeIterator<Item = (usize, Option<&Text>)> + '_ {
+        self.sections
+            .iter()
+            .map(|section| (section.old, section.insert.as_ref()))
+    }
+
+    /// Map a position into the result. Return `None` for an invalid position or
+    /// a position removed under the requested tracking mode.
+    pub fn map_pos(&self, position: usize, assoc: Assoc, mode: MapMode) -> Option<usize> {
+        self.desc.map_pos(position, assoc, mode)
+    }
+
+    /// Apply the edit without changing the input document.
+    pub fn apply(&self, before: &Text) -> Result<Text, EditError> {
+        self.check_length(before.len())?;
+        if self.is_empty() {
+            return Ok(before.clone());
+        }
+        let mut output = Text::default();
+        let mut from = 0;
+        for (size, insert) in self.sections() {
+            let end = from + size;
+            output = match insert {
+                Some(insert) => output.append(insert)?,
+                None => output.append(&before.slice(from..end)?)?,
+            };
+            from = end;
+        }
+        Ok(output)
+    }
+
+    /// Create the reverse edit from the original text, preserving removed units
+    /// and line breaks even when they split a surrogate pair.
+    pub fn invert(&self, before: &Text) -> Result<Self, EditError> {
+        self.check_length(before.len())?;
+        let mut from = 0;
+        let sections = self
+            .sections()
+            .map(|(size, insert)| {
+                let end = from + size;
+                let section = match insert {
+                    Some(insert) => Section {
+                        old: insert.len(),
+                        insert: Some(before.slice(from..end)?),
+                    },
+                    None => Section {
+                        old: size,
+                        insert: None,
+                    },
+                };
+                from = end;
+                Ok(section)
+            })
+            .collect::<Result<Vec<_>, EditError>>()?;
+        Self::from_sections(sections)
+    }
+
+    /// Combine this edit with an edit measured in its result.
+    pub fn compose(&self, after: &Self) -> Result<Self, EditError> {
+        after.check_length(self.new_length())?;
+        if self.is_empty() {
+            return Ok(after.clone());
+        }
+        if after.is_empty() {
+            return Ok(self.clone());
+        }
+        Self::from_sections(compose(&self.sections, &after.sections)?)
+    }
+
+    /// Rebase this edit over a concurrent edit on the same original text.
+    /// Use `before` to give this set priority at equal insertion positions.
+    pub fn map(&self, over: &Self, before: bool) -> Result<Self, EditError> {
+        self.check_length(over.length())?;
+        if over.is_empty() {
+            return Ok(self.clone());
+        }
+        Self::from_sections(rebase(&self.sections, &over.desc.sections, before)?)
+    }
+
+    fn check_length(&self, length: usize) -> Result<(), EditError> {
+        if self.length() == length {
+            Ok(())
+        } else {
+            Err(EditError::MismatchedLength)
+        }
+    }
+}
+
+impl Payload for Text {
+    fn size(&self) -> usize {
+        self.len()
+    }
+
+    fn part(&self, range: Range<usize>) -> Result<Self, EditError> {
+        self.slice(range)
+    }
+
+    fn append(&mut self, other: Self) -> Result<(), EditError> {
+        *self = Text::append(self, &other)?;
+        Ok(())
+    }
+}

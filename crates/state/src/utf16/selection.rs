@@ -1,0 +1,167 @@
+use crate::{Assoc, EditError, MapMode};
+
+use super::ChangeSet;
+
+/// The endpoints and direction of one selection, in UTF-16 units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SelectionRange {
+    from: usize,
+    to: usize,
+    inverted: bool,
+}
+
+impl SelectionRange {
+    pub fn new(anchor: usize, head: usize) -> Self {
+        Self {
+            from: anchor.min(head),
+            to: anchor.max(head),
+            inverted: head < anchor,
+        }
+    }
+
+    pub fn anchor(&self) -> usize {
+        if self.inverted { self.to } else { self.from }
+    }
+
+    pub fn head(&self) -> usize {
+        if self.inverted { self.from } else { self.to }
+    }
+
+    /// The start endpoint before applying direction. It can exceed the end
+    /// endpoint when a replacement strictly covers both endpoints.
+    pub fn from(&self) -> usize {
+        self.from
+    }
+
+    pub fn to(&self) -> usize {
+        self.to
+    }
+
+    fn is_empty(&self) -> bool {
+        self.from == self.to
+    }
+
+    fn map(self, changes: &ChangeSet, assoc: Assoc) -> Result<Self, EditError> {
+        let map = |pos, assoc| {
+            changes
+                .map_pos(pos, assoc, MapMode::Simple)
+                .ok_or(EditError::InvalidSelection)
+        };
+        let (from, to) = if self.is_empty() {
+            let pos = map(self.from, assoc)?;
+            (pos, pos)
+        } else {
+            (map(self.from, Assoc::After)?, map(self.to, Assoc::Before)?)
+        };
+        Ok(Self { from, to, ..self })
+    }
+}
+
+/// A selection with one or more ranges and a primary range index.
+/// Stores endpoints and direction, not bidi or goal-column metadata.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EditorSelection {
+    ranges: Vec<SelectionRange>,
+    main: usize,
+}
+
+impl EditorSelection {
+    pub fn single(anchor: usize, head: usize) -> Self {
+        Self {
+            ranges: vec![SelectionRange::new(anchor, head)],
+            main: 0,
+        }
+    }
+
+    /// Sort and merge overlapping ranges as CodeMirror does. A caret at the
+    /// end of a previous range merges with that range.
+    pub fn new(ranges: Vec<SelectionRange>, main: usize) -> Result<Self, EditError> {
+        if main >= ranges.len() {
+            return Err(EditError::InvalidSelection);
+        }
+        let mut previous_end = 0;
+        if ranges.iter().all(|range| {
+            let disjoint =
+                range.from > previous_end || (range.from == previous_end && !range.is_empty());
+            previous_end = range.to;
+            disjoint
+        }) {
+            return Ok(Self { ranges, main });
+        }
+        let mut ordered = ranges.into_iter().enumerate().collect::<Vec<_>>();
+        ordered.sort_by_key(|(_, range)| range.from);
+        let mut ranges: Vec<SelectionRange> = Vec::with_capacity(ordered.len());
+        let mut primary = 0;
+        for (index, range) in ordered {
+            // If this range merges with the previous one, both use that index.
+            if let Some(previous) = ranges.last_mut()
+                && (range.from < previous.to || (range.is_empty() && range.from == previous.to))
+            {
+                let (from, to) = (previous.from, previous.to.max(range.to));
+                *previous = if range.anchor() > range.head() {
+                    SelectionRange::new(to, from)
+                } else {
+                    SelectionRange::new(from, to)
+                };
+            } else {
+                ranges.push(range);
+            }
+            if index == main {
+                primary = ranges.len() - 1;
+            }
+        }
+        Ok(Self {
+            ranges,
+            main: primary,
+        })
+    }
+
+    pub fn ranges(&self) -> &[SelectionRange] {
+        &self.ranges
+    }
+
+    pub fn main_index(&self) -> usize {
+        self.main
+    }
+
+    pub fn main(&self) -> SelectionRange {
+        self.ranges[self.main]
+    }
+
+    /// Map through the edit. `assoc` sets the side of insertions for carets.
+    /// Keep the pinned endpoint order when mapped endpoints cross.
+    pub fn map(&self, changes: &ChangeSet, assoc: Assoc) -> Result<Self, EditError> {
+        self.check(changes.length())?;
+        if changes.is_empty() {
+            return Ok(self.clone());
+        }
+        Self::new(
+            self.ranges
+                .iter()
+                .map(|range| range.map(changes, assoc))
+                .collect::<Result<_, _>>()?,
+            self.main,
+        )
+    }
+
+    pub(super) fn check(&self, length: usize) -> Result<(), EditError> {
+        if self
+            .ranges
+            .iter()
+            .any(|range| range.from.max(range.to) > length)
+        {
+            Err(EditError::InvalidSelection)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn into_single(mut self) -> Self {
+        if self.ranges.len() > 1 {
+            self.ranges[0] = self.ranges[self.main];
+            self.ranges.truncate(1);
+            self.main = 0;
+        }
+        self
+    }
+}

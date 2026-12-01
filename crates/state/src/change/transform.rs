@@ -5,6 +5,9 @@ use std::{ops::Range, sync::Arc};
 
 use super::{Assoc, Change, ChangeScope, ChangeSet, EditError, MapMode, ResolvedSpec, Text};
 
+#[path = "../utf16/changes.rs"]
+pub(crate) mod utf16;
+
 /// How a change touches an old-document range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RangeTouch {
@@ -405,10 +408,10 @@ fn append_gaps<T>(
     }
 }
 
-fn flush_specs(
+fn flush_specs<T: Payload>(
     length: usize,
-    total: &mut Vec<Section<Text>>,
-    group: &mut Vec<Section<Text>>,
+    total: &mut Vec<Section<T>>,
+    group: &mut Vec<Section<T>>,
     end: usize,
 ) -> Result<(), EditError> {
     if group.is_empty() {
@@ -418,7 +421,10 @@ fn flush_specs(
     append_specs(total, std::mem::take(group))
 }
 
-fn append_specs(total: &mut Vec<Section<Text>>, next: Vec<Section<Text>>) -> Result<(), EditError> {
+fn append_specs<T: Payload>(
+    total: &mut Vec<Section<T>>,
+    next: Vec<Section<T>>,
+) -> Result<(), EditError> {
     if sections_are_empty(total) {
         *total = next;
     } else {
