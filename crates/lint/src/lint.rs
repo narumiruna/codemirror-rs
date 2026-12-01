@@ -325,6 +325,9 @@ fn lint_lines<'a>(state: &'a StateContext<'_>) -> Result<Cow<'a, Text>, Configur
 }
 
 fn lint_line_at(text: &Text, separator: Option<&str>, position: usize) -> Option<Range<usize>> {
+    if text.has_explicit_lines() {
+        return Some(text.line_at(position)?.range);
+    }
     if let Some(separator @ ("\r" | "\r\n")) = separator {
         let source = text.as_str();
         if !source.is_char_boundary(position) {
