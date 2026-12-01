@@ -8,6 +8,7 @@
 
 use crate::{Assoc, EditError};
 
+mod cluster;
 mod cursor;
 mod input;
 mod range_edit;
@@ -17,6 +18,7 @@ mod text;
 mod wire;
 
 pub use crate::change::utf16_changes::{Change, ChangeDesc, ChangeSet};
+pub use cluster::find_cluster_break;
 pub use cursor::{Direction, LineCursor, TextCursor};
 pub use input::{ChangeSpec, StateConfig, TextInput};
 pub use range_edit::{RangeEdit, SelectionEdit};
