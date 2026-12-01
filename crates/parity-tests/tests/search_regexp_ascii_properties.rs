@@ -74,13 +74,13 @@ fn bounded_ascii_properties_match_pinned_cursors() {
 }
 
 #[test]
-fn other_properties_and_unbounded_work_still_use_the_existing_limits() {
+fn ascii_properties_still_use_the_existing_limits() {
     let text = Text::new("🦀ASCIIα");
     for pattern in [
         r"(?=\p{ASCII}+)",
         r"(?=[\p{AHex}]{17})",
         r"(?=(\p{ASCII})*)",
-        r"(?=\p{Script=Greek})",
+        r"(?=(\p{ASCII}{10}))",
         r"(?=\p{Ascii})",
         r"(?=[\p{AHex}]){2}",
         r"(?=[\p{ASCII}-z])",

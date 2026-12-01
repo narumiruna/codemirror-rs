@@ -2,13 +2,22 @@ use std::{collections::HashMap, fmt::Write, iter::Peekable, ops::Range, str::Cha
 
 use crate::search::SearchError;
 
-use super::translate::{CaptureNames, capture_name, hex, scoped_modifiers};
+use super::translate::{
+    CaptureNames, canonicalize_property_aliases, capture_name, hex, scoped_modifiers,
+};
 
 const MAX_PATTERN_BYTES: usize = 384;
 const MAX_DEPTH: usize = 12;
 const MAX_REPEAT: u32 = 16;
 const MAX_WORK: u32 = 768;
 const MAX_CAPTURE_WORK: u32 = 96;
+
+// regress 0.12.0 computes complements, unions and case folds at compile time.
+// At match time a class reads one code point and searches a CodePointSet of
+// disjoint, non-adjacent intervals. There are at most (0x110000 / 2) intervals,
+// so slice::binary_search_by needs at most 21 probes (20 halvings and one
+// final probe). Charge one more step for reading the code point and inversion.
+const PROPERTY_WORK: u32 = 22;
 
 type Input<'a> = Peekable<Chars<'a>>;
 
@@ -47,11 +56,9 @@ pub(super) fn compile(
         // each numbered reference can use the bound for its specific capture.
         check(source, &syntax.capture_work)?;
     }
-    let regex = regress::Regex::with_flags(
-        lowered.as_deref().unwrap_or(pattern),
-        if ignore_case { "miu" } else { "mu" },
-    )
-    .map_err(|error| SearchError::InvalidRegExp(error.to_string()))?;
+    let source = canonicalize_property_aliases(lowered.as_deref().unwrap_or(pattern));
+    let regex = regress::Regex::with_flags(&source, if ignore_case { "miu" } else { "mu" })
+        .map_err(|error| SearchError::InvalidRegExp(error.to_string()))?;
     Ok(CheckedRegex {
         regex,
         anchors_only,
@@ -283,7 +290,7 @@ fn branch(
                     }
                     size += if ch == '\\' {
                         match rest.next() {
-                            Some('p' | 'P') => ascii_property_work(rest)?,
+                            Some('p' | 'P') => property_work(rest)?,
                             Some('1'..='9') => return Err(invalid()),
                             Some('0') if rest.peek().is_some_and(char::is_ascii_digit) => {
                                 return Err(invalid());
@@ -354,7 +361,7 @@ fn branch(
                         .ok_or_else(invalid)?;
                     Work::atom(2)?
                 }
-                'p' | 'P' => Work::atom(ascii_property_work(rest)?)?,
+                'p' | 'P' => Work::atom(property_work(rest)?)?,
                 '0' if rest.peek().is_some_and(char::is_ascii_digit) => return Err(invalid()),
                 'b' | 'B' => {
                     syntax.word_boundary = true;
@@ -417,19 +424,20 @@ fn branch(
     Ok((work, names))
 }
 
-fn ascii_property_work(rest: &mut Input<'_>) -> Result<u32, SearchError> {
+fn property_work(rest: &mut Input<'_>) -> Result<u32, SearchError> {
     rest.next_if_eq(&'{').ok_or_else(invalid)?;
     let mut name = String::new();
-    while let Some(ch) = rest.next_if(|ch| ch.is_ascii_alphanumeric() || *ch == '_') {
+    while let Some(ch) = rest.next_if(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '=')) {
         name.push(ch);
     }
     rest.next_if_eq(&'}').ok_or_else(invalid)?;
-    match name.as_str() {
-        // Charge for the single-code-point test and all possible ranges,
-        // including the case-folded complement in ECMAScript Unicode mode.
-        "ASCII" | "ASCII_Hex_Digit" | "AHex" => Ok(8),
-        _ => Err(too_complex()),
-    }
+    // Keep the existing charge for the tiny ASCII sets. In all other cases
+    // this charge covers even the whole enclosing class after folding. The
+    // backend validates names and accepts only code point sets in `u` mode.
+    Ok(match name.as_str() {
+        "ASCII" | "ASCII_Hex_Digit" | "AHex" => 8,
+        _ => PROPERTY_WORK,
+    })
 }
 
 fn unicode_atom(rest: &mut Input<'_>) -> Result<Work, SearchError> {

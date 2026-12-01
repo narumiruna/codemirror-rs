@@ -66,7 +66,7 @@ try {
     const patterns = ['(?s-s:x)', '(?mm:x)', '(?-:x)', '(?m--s:x)', '(?s)', '(?s:x', '(?R:x)', '(?ii:x)', '(?i-i:x)'];
     for (const pattern of patterns) assert.equal(new SearchQuery({search: pattern, regexp: true}).valid, false);
     console.log(JSON.stringify({kind: 'invalid', patterns}));
-    const boundedOut = ['(?i:(?=a+))', '(?i:\\b[a-z]+\\b)(?-i:A)', '(?s:(?=.{1,17}))', '(?i:(?=\\p{Letter}))'];
+    const boundedOut = ['(?i:(?=a+))', '(?i:\\b[a-z]+\\b)(?-i:A)', '(?s:(?=.{1,17}))', '(?i:(?=\\p{Letter}{16}\\P{Letter}{16}))'];
     for (const pattern of boundedOut) assert.ok(new SearchQuery({search: pattern, regexp: true}).valid);
     console.log(JSON.stringify({kind: 'nativeBound', patterns: boundedOut}));
 

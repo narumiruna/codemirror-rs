@@ -205,9 +205,8 @@ type CandidateTest<'a> = dyn FnMut(&SearchMatch<'a>, &'a str, usize) -> bool + S
 /// Iterate over non-overlapping ECMAScript matches and captures in UTF-8 bytes.
 /// Use [`Self::with_candidate_test`] to accept or reject individual candidates.
 /// Lookaround, backreferences, and word boundaries in mixed case scopes
-/// require a small static work bound. Bounded patterns can use `ASCII` and
-/// `ASCII_Hex_Digit` (`AHex`) property escapes, including complements and
-/// bracket classes. Other Unicode properties still require the linear matcher.
+/// require a small static work bound. Unicode property escapes, including
+/// complements and bracket classes, count toward the same work bound.
 /// Inside a capture, numbered and named
 /// backreferences can refer only to groups whose closing parentheses precede
 /// the reference. For a duplicate name, all of its slots must already be closed.
@@ -743,7 +742,7 @@ mod tests {
             r"é{17}",
             r"(é?){16}",
             r"([a-z]{1,5})",
-            r"\p{Letter}",
+            r"\p{Letter}{16}\P{Letter}{16}",
         ] {
             let matcher = RegExpPattern::new(pattern, false).unwrap().matcher;
             assert!(matches!(matcher, Matcher::Linear { .. }), "{pattern}");
