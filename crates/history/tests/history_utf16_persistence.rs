@@ -510,19 +510,26 @@ fn deferred_import_checks_lengths_and_known_boundaries_in_both_branches() {
 }
 
 #[test]
-fn deferred_split_unchanged_sections_require_known_geometry() {
-    let state = EditorState::new("😀x");
-    let top = || mapped_event(json!([3]), json!([2, -1, 3, 0, 1, -1]));
-    let wire = json!({"done": [event(json!([2, 4])), top()], "undone": []});
-    let err = History::from_utf16_json(state.clone(), &wire, ()).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("split unchanged sections in opaque geometry")
-    );
-
-    let wire = json!({"done": [event(json!([2, 1]))], "undone": []});
-    let history = History::from_utf16_json(state, &wire, ()).unwrap();
-    assert_eq!(history.to_utf16_json().unwrap(), wire);
+fn preserves_split_unchanged_sections_in_opaque_geometry() {
+    for line in include_str!("fixtures/history_utf16_mapped_sections.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let state = EditorState::new(row["doc"].as_str().unwrap());
+        let mut history = History::from_utf16_json(state, &row["wire"], ()).unwrap();
+        assert_eq!(history.to_utf16_json().unwrap(), row["wire"]);
+        assert!(history.to_json().is_err());
+        for step in row["steps"].as_array().unwrap() {
+            let replayed = if row["side"] == "done" {
+                history.undo()
+            } else {
+                history.redo()
+            };
+            assert_eq!(replayed, Some(()));
+            assert_eq!(history.state().text().as_str(), step["doc"]);
+            assert_eq!(history.state().selection().to_json(), step["selection"]);
+            assert_eq!(history.to_utf16_json().unwrap(), step["history"]);
+        }
+        assert!(history.to_json().is_ok());
+    }
 }
 
 #[test]

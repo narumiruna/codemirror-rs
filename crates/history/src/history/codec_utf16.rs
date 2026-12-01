@@ -3,8 +3,8 @@ use std::ops::Range;
 use serde_json::{Value, json};
 
 use crate::{
-    Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, LogicalUtf16,
-    SelectionRange, SerializationError, Text,
+    ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, LogicalUtf16, SelectionRange,
+    SerializationError, Text,
 };
 
 use super::{
@@ -15,9 +15,6 @@ use super::{
 };
 
 const INVALID: SerializationError = SerializationError::InvalidFormat("UTF-16 history");
-const SPLIT_VIRTUAL_GAP: SerializationError = SerializationError::InvalidFormat(
-    "UTF-16 history: split unchanged sections in opaque geometry",
-);
 
 impl<M: Clone> History<M> {
     /// Encode only CodeMirror's history field, with UTF-16 coordinates and
@@ -46,9 +43,9 @@ impl<M: Clone> History<M> {
     ///
     /// Preserve unchanged bytes and use LF for breaks stored in the history
     /// field. Retain deferred mappings without inventing bytes for spans that
-    /// the mappings removed. Reject split unchanged sections in documents with
-    /// opaque spans, changes that join bytes into a raw CRLF across a section
-    /// boundary, and positions that split a known surrogate pair. Inserted lines
+    /// the mappings removed. Reject changes that join bytes into a raw CRLF
+    /// across a section boundary and positions that split a known surrogate pair.
+    /// Inserted lines
     /// must contain valid Unicode scalars.
     /// Use `metadata` for both directions of replay. Replay infers the
     /// opposite selection as CodeMirror does and does not restore effects.
@@ -265,42 +262,8 @@ fn decode_changes(
         let (changes, target) = LogicalUtf16(text).decode_changes(value)?;
         return Ok((changes, Geometry::Known(target)));
     }
-    let mut changes = Vec::new();
-    let mut pos = 0;
-    let mut previous_gap = false;
-    for part in value.as_array().ok_or(INVALID)? {
-        let (size, lines) = if let Some(parts) = part.as_array() {
-            let (size, lines) = parts.split_first().ok_or(INVALID)?;
-            (size, Some(lines))
-        } else {
-            (part, None)
-        };
-        let size = usize::try_from(size.as_u64().ok_or(INVALID)?)
-            .map_err(|_| SerializationError::LengthOverflow)?;
-        let end = source.end_at(pos, size)?;
-        if let Some(lines) = lines {
-            let lines = lines
-                .iter()
-                .map(|line| line.as_str().ok_or(INVALID))
-                .collect::<Result<Vec<_>, _>>()?;
-            changes.push(Change::from_text(pos..end, Text::from_lines(&lines)));
-        } else {
-            if size == 0 {
-                return Err(INVALID);
-            }
-            // The public constructor cannot preserve a split unchanged section
-            // without a concrete document. Do not silently normalize the wire.
-            if previous_gap {
-                return Err(SPLIT_VIRTUAL_GAP);
-            }
-        }
-        previous_gap = lines.is_none();
-        pos = end;
-    }
-    if pos != source.len() {
-        return Err(EditError::MismatchedLength.into());
-    }
-    let (changes, _) = ChangeSet::from_ordered_changes(changes).into_scoped(pos)?;
+    let changes =
+        LogicalUtf16::decode_change_set(value, source.len(), |at, width| source.end_at(at, width))?;
     let target = source.apply(&changes)?;
     check_sections(&changes, source, &target)?;
     Ok((changes, target))

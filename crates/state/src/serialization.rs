@@ -65,11 +65,22 @@ impl LogicalUtf16<'_> {
     }
 
     pub fn decode_changes(self, value: &Value) -> Result<(ChangeSet, Text), SerializationError> {
-        let changes = ChangeSet::decode_json(value, self.0, true, |start, length| {
+        let changes = Self::decode_change_set(value, self.0.len(), |start, length| {
             utf16_end_with_lines(self.0, start, length, true)
         })?;
         let target = apply_logical_changes(&changes, self.0)?;
         Ok((changes, target))
+    }
+
+    /// Decode a wire change set using an external logical position map.
+    /// `end_at` advances from an offset by a section's logical UTF-16 width.
+    /// The caller must check character boundaries in any known text.
+    pub fn decode_change_set(
+        value: &Value,
+        source_len: usize,
+        end_at: impl Fn(usize, usize) -> Result<usize, SerializationError>,
+    ) -> Result<ChangeSet, SerializationError> {
+        ChangeSet::decode_json(value, source_len, true, end_at)
     }
 
     pub fn encode_selection(
@@ -166,7 +177,7 @@ impl ChangeSet {
     /// zero-length unchanged sections, but keep explicit empty replacements.
     /// Inserted lines must not contain LF.
     pub fn from_json(value: &Value, source: &Text) -> Result<Self, SerializationError> {
-        Self::decode_json(value, source, false, |start, length| {
+        Self::decode_json(value, source.len(), false, |start, length| {
             let end = add_length(start, length)?;
             if end > source.len() {
                 return Err(EditError::MismatchedLength.into());
@@ -182,14 +193,14 @@ impl ChangeSet {
     /// inside a surrogate pair. Input strings must contain only Unicode scalars.
     /// Each array entry is one line, even if it contains LF or CR.
     pub fn from_utf16_json(value: &Value, source: &Text) -> Result<Self, SerializationError> {
-        Self::decode_json(value, source, true, |start, length| {
+        Self::decode_json(value, source.len(), true, |start, length| {
             utf16_end(source, start, length)
         })
     }
 
     fn decode_json(
         value: &Value,
-        source: &Text,
+        source_len: usize,
         logical_lines: bool,
         end_at: impl Fn(usize, usize) -> Result<usize, SerializationError>,
     ) -> Result<Self, SerializationError> {
@@ -206,7 +217,10 @@ impl ChangeSet {
                 (byte_count(part, invalid)?, None)
             };
             let end = end_at(old, length)?;
-            let length = end - old;
+            if end > source_len {
+                return Err(EditError::MismatchedLength.into());
+            }
+            let length = end.checked_sub(old).ok_or(EditError::InvalidRange)?;
             if let Some(lines) = lines {
                 let lines = lines
                     .iter()
@@ -232,7 +246,7 @@ impl ChangeSet {
             }
             old = end;
         }
-        if old != source.len() {
+        if old != source_len {
             return Err(EditError::MismatchedLength.into());
         }
         Ok(Self::from_wire_sections(sections)?)
