@@ -1,5 +1,5 @@
 // Capture with capture_browser_fixture.mjs and @codemirror/view.
-import {EditorSelection, EditorState, RangeSet, RangeValue, Transaction} from '@codemirror/state';
+import {EditorSelection, EditorState, RangeSet, RangeValue, Text, Transaction} from '@codemirror/state';
 import {EditorView} from '@codemirror/view';
 
 const doc = 'a😀bcde\r\nfghij';
@@ -22,6 +22,9 @@ const cases = [
     {name: 'read-only still selects', readOnly: true, next: [3, 3]},
     {name: 'ordinary observation replaces multiple ranges', old: [[1, 1], [9, 9]], main: 1, next: [10, 10]},
     {name: 'composition observation retains secondary ranges', composing: true, old: [[1, 1], [9, 9]], main: 1, next: [10, 10]},
+    {name: 'keyboard caret at a stored LF after content CR', lines: ['🐙\r', 'tail'], separator: '||', origin: 'keyboard', age: 0, next: [3, 3]},
+    {name: 'pointer selection inside a content CRLF', lines: ['a\r\n🐙b', 'tail'], origin: 'pointer', age: 0, next: [2, 5]},
+    {name: 'composition keeps a secondary caret at a stored LF after CR', lines: ['🐙\r', 'tail'], composing: true, old: [[3, 3], [5, 5]], main: 1, next: [6, 6]},
 ];
 
 function run(spec) {
@@ -29,10 +32,11 @@ function run(spec) {
     const selection = EditorSelection.create(old.map(([a, h]) => EditorSelection.range(a, h)), main);
     const atomSet = RangeSet.of((spec.atoms ?? []).map(([from, to]) => new RangeValue().range(from, to)));
     let atomCalls = 0, inputCalls = 0;
-    const transactions = [];
+    const transactions = [], source = spec.lines ? Text.of(spec.lines) : doc;
     const view = new EditorView({
-        doc, selection, parent: document.body,
+        doc: source, selection, parent: document.body,
         extensions: [EditorState.allowMultipleSelections.of(true), EditorState.readOnly.of(!!spec.readOnly),
+            spec.separator ? EditorState.lineSeparator.of(spec.separator) : [],
             EditorView.editable.of(!spec.noneditable), EditorView.atomicRanges.of(() => { atomCalls++; return atomSet; }),
             EditorView.inputHandler.of(() => { inputCalls++; return false; })],
         dispatchTransactions(trs, target) {
@@ -68,7 +72,7 @@ function run(spec) {
             Date.now = now;
         }
         if (inputCalls || transactions.length !== Number(handled)) throw Error(`unexpected dispatch: ${spec.name}`);
-        return {...spec, doc, old, main, atomCalls, result: transactions[0] ?? null};
+        return {...spec, doc: source.toString(), old, main, atomCalls, result: transactions[0] ?? null};
     } finally {
         view.destroy();
     }
