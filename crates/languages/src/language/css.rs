@@ -241,14 +241,22 @@ impl CssDocument {
             input::Input::new(source, false)
         };
         let (nodes, strict) = lr::parse_incremental(&input, mode, prefix).unwrap_or_else(|error| {
+            let split_string = if stored_lines || lines.is_some() {
+                recovery::split_string(
+                    text.as_str(),
+                    lines.as_ref().map(Text::as_str),
+                    &input,
+                    mode,
+                    error,
+                )
+            } else {
+                None
+            };
             // Local recovery still uses byte slices and its existing fragment rules.
-            let nodes = lines
-                .as_ref()
-                .and_then(|_| recovery::projected_string(text.as_str(), source, mode, error))
-                .unwrap_or_else(|| match mode {
-                    lr::Mode::Sheet => recovery::parse(source),
-                    lr::Mode::Styles => recovery::parse_inline(source),
-                });
+            let nodes = split_string.unwrap_or_else(|| match mode {
+                lr::Mode::Sheet => recovery::parse(source),
+                lr::Mode::Styles => recovery::parse_inline(source),
+            });
             (nodes, None)
         });
         let highlights = highlight::collect(&nodes);

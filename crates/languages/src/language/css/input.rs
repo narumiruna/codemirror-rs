@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 use crate::{
     Text,
@@ -37,6 +37,10 @@ impl<'a> Input<'a> {
 
     pub(in crate::language) fn byte(&self, at: usize) -> usize {
         self.offsets.original_byte(at)
+    }
+
+    pub(super) fn logical_range(&self, range: Range<usize>) -> Range<usize> {
+        self.offsets.normalized_byte(range.start)..self.offsets.normalized_byte(range.end)
     }
 
     pub(in crate::language) fn fragment<'t>(

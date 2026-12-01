@@ -132,14 +132,20 @@ pub(super) fn parse_styles(source: &str) -> Result<Vec<Node>, ParseError> {
 }
 
 pub(super) fn recover(source: &str, mode: Mode) -> Result<Vec<Node>, ParseError> {
-    let input = Input::new(source, false);
+    recover_input(&Input::new(source, false), mode)
+}
+
+pub(super) fn recover_input(input: &Input<'_>, mode: Mode) -> Result<Vec<Node>, ParseError> {
     let tree = mode.fragment_parser().parse_recovering(&input.text)?;
-    Ok(flatten(&tree, &input))
+    Ok(flatten(&tree, input))
 }
 
 pub(super) fn accepts_strict(source: &str, mode: Mode) -> bool {
-    let input = Input::new(source, false);
-    parse_strict(mode.fragment_parser(), &input.text).is_ok()
+    accepts_strict_logical(&Input::new(source, false).text, mode)
+}
+
+pub(super) fn accepts_strict_logical(logical: &str, mode: Mode) -> bool {
+    parse_strict(mode.fragment_parser(), logical).is_ok()
 }
 
 fn color_callback() -> Specializer {

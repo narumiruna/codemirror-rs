@@ -10,6 +10,7 @@ use super::{
     CssNodeKind,
     CssNodeKind::*,
     Node,
+    input::Input,
     lexer::{self, Kind, Token},
     lr, tokens,
 };
@@ -20,6 +21,7 @@ mod tests;
 const MAX_DEPTH: usize = 128;
 const MAX_ATTRIBUTE_HEADER_BYTES: usize = 4096;
 const MAX_OPERAND_FRAGMENT_BYTES: usize = 4096;
+const MAX_SPLIT_STRING_BYTES: usize = 64 * 1024;
 const DECLARATION_PROPERTY_NAME: u16 = 99;
 const DECLARATION_PREFIX: &str = "--p:";
 
@@ -31,23 +33,29 @@ pub(super) fn parse_inline(source: &str) -> Vec<Node> {
     with_root(source, lr::Mode::Styles)
 }
 
-// Keep grammar recovery for one otherwise valid string split by a projected
-// line break. Leave other malformed inputs on the existing recovery path.
-pub(super) fn projected_string(
+// Keep grammar recovery only for one otherwise valid string. Leave other
+// malformed inputs on the existing recovery path. With no projected source,
+// the parser input comes from stored lines, not raw byte slices.
+pub(super) fn split_string(
     original: &str,
-    projected: &str,
+    projected: Option<&str>,
+    input: &Input<'_>,
     mode: lr::Mode,
     error: ParseError,
 ) -> Option<Vec<Node>> {
-    const MAX_BYTES: usize = 64 * 1024;
     let ParseError::UnexpectedToken { offset, .. } = error else {
         return None;
     };
     let quote = *original.as_bytes().get(offset)?;
-    if original.len() > MAX_BYTES || !matches!(quote, b'\'' | b'"') {
+    if original.len() > MAX_SPLIT_STRING_BYTES
+        || !matches!(quote, b'\'' | b'"')
+        || (projected.is_none() && !input.text.contains("\\\r\n"))
+    {
         return None;
     }
-    let nodes = lr::recover(projected, mode).ok()?;
+    // In stored input the backslash escapes content CR, not the LF after it.
+    // The raw fragment path would join the two into one escaped line break.
+    let nodes = lr::recover_input(input, mode).ok()?;
     let mut errors = nodes.iter().filter(|node| node.kind == Error);
     let opener = errors.next()?;
     let closer = errors.next()?;
@@ -59,17 +67,31 @@ pub(super) fn projected_string(
         || closer.parent != Some(parent)
         || nodes[parent].kind != Declaration
         || original.as_bytes().get(end) != Some(&quote)
-        || !original
-            .as_bytes()
-            .get(offset + 1..end)?
-            .iter()
-            .zip(projected.as_bytes().get(offset + 1..end)?)
-            .any(|(&raw, &line)| raw == b'\r' && line == b'\n')
-        || !lr::accepts_strict(original, mode)
     {
         return None;
     }
-    Some(nodes)
+    let contents = offset + 1..end;
+    let verified = if let Some(projected) = projected {
+        original
+            .as_bytes()
+            .get(contents.clone())?
+            .iter()
+            .zip(projected.as_bytes().get(contents)?)
+            .any(|(&raw, &line)| raw == b'\r' && line == b'\n')
+            && lr::accepts_strict(original, mode)
+    } else {
+        let range = input.logical_range(contents);
+        let value = input.text.get(range.clone())?;
+        if !value.contains("\\\r\n") {
+            return None;
+        }
+        // Check the repair without changing line content outside the quotes.
+        let mut repaired = input.text[..range.start].to_owned();
+        repaired.push_str(&value.replace("\\\r\n", "\\\n"));
+        repaired.push_str(&input.text[range.end..]);
+        lr::accepts_strict_logical(&repaired, mode)
+    };
+    verified.then_some(nodes)
 }
 
 fn with_root(source: &str, mode: lr::Mode) -> Vec<Node> {
