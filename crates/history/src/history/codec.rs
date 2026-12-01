@@ -8,6 +8,7 @@ use crate::{
 use super::{
     History,
     branch::{Branch, Entry, map_selections},
+    mapping::{DeferredMapping, MISSING_GEOMETRY},
 };
 
 const INVALID: SerializationError = SerializationError::InvalidFormat("history");
@@ -91,12 +92,12 @@ fn encode<M: Clone>(
             "selectionsAfter": selection_values(&entry.selections_after),
         });
         if let Some(mapping) = &entry.mapped {
-            value["mapped"] = mapping.to_json();
+            value["mapped"] = mapping.desc.to_json();
         }
         if let Some(selection) = &entry.opposite_selection {
             value["oppositeSelection"] = selection.to_json();
         }
-        length = older_length(&changes, entry.mapped.as_ref())?;
+        length = older_length(&changes, entry.mapped.as_ref().map(|mapping| &mapping.desc))?;
         values.push(value);
     }
     if let Some(selections) = &branch.base_selections
@@ -165,7 +166,7 @@ fn decode<M: Clone>(
             before: metadata.clone(),
             after: metadata.clone(),
             selections_after: selections,
-            mapped,
+            mapped: mapped.map(DeferredMapping::byte_only),
         };
 
         // Validate the changes that can actually be replayed. Older events can
@@ -173,8 +174,9 @@ fn decode<M: Clone>(
         // checking their offsets against actual UTF-8 text.
         let mapped_entry = pending
             .as_ref()
-            .map(|mapping| entry.map(mapping))
-            .transpose()?;
+            .map(|mapping| entry.map(mapping, Err(MISSING_GEOMETRY)))
+            .transpose()?
+            .map(|(entry, _)| entry);
         let replay = mapped_entry.as_ref().unwrap_or(&entry);
         for selection in replay
             .selections_after
@@ -185,7 +187,7 @@ fn decode<M: Clone>(
         }
         replay.changes.apply_to(&mut source)?;
         replay.selection.check(|pos| source.is_char_boundary(pos))?;
-        pending = replay.mapped.clone();
+        pending = replay.mapped.as_ref().map(|mapping| mapping.desc.clone());
         branch.entries.push_front(entry);
     }
     Ok(branch)

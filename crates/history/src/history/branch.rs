@@ -1,6 +1,10 @@
 use std::collections::VecDeque;
 
-use crate::{Assoc, ChangeDesc, ChangeSet, EditError, EditorSelection, StateEffect};
+use crate::{
+    Assoc, ChangeDesc, ChangeSet, EditError, EditorSelection, SerializationError, StateEffect, Text,
+};
+
+use super::mapping::DeferredMapping;
 
 const NATIVE_LIMIT: usize = 100;
 const PRUNE_MARGIN: usize = 20;
@@ -95,7 +99,7 @@ pub(super) struct Entry<M> {
     /// Selection changes after this event, in the document before replay.
     pub selections_after: Vec<EditorSelection>,
     /// Deferred mapping for the older events, in the document after replay.
-    pub mapped: Option<ChangeDesc>,
+    pub mapped: Option<DeferredMapping>,
 }
 
 impl<M: Clone> Entry<M> {
@@ -141,15 +145,29 @@ impl<M: Clone> Entry<M> {
         Ok(next)
     }
 
-    pub fn map(&self, mapping: &ChangeDesc) -> Result<Self, EditError> {
+    pub fn map(
+        &self,
+        mapping: &ChangeDesc,
+        source: Result<Text, SerializationError>,
+    ) -> Result<(Self, Result<Text, SerializationError>), EditError> {
         let changes = self.changes.map(mapping, false)?;
         let after_replay = mapping.map(&self.changes.desc(mapping.length())?, true)?;
         let selection = self.selection.map_desc(&after_replay)?;
-        let mapped = match &self.mapped {
-            Some(previous) => previous.compose(&after_replay)?,
+        let desc = match &self.mapped {
+            Some(previous) => previous.desc.compose(&after_replay)?,
             None => after_replay,
         };
-        Ok(Self {
+        // The composed map starts before any prior map on this event. Keep
+        // that source, not the intermediate text before the newest map.
+        let older = source.and_then(|mut source| match &self.mapped {
+            Some(previous) => previous.source_after(&self.changes, &source),
+            None => {
+                self.changes.apply_to(&mut source)?;
+                Ok(source)
+            }
+        });
+        let mapped = DeferredMapping::new(desc, older.as_ref().map_err(|&error| error));
+        let entry = Self {
             changes,
             effects: map_effects(&self.effects, mapping),
             selection,
@@ -162,7 +180,8 @@ impl<M: Clone> Entry<M> {
             after: self.after.clone(),
             selections_after: map_selections(&self.selections_after, mapping)?,
             mapped: Some(mapped),
-        })
+        };
+        Ok((entry, older))
     }
 }
 
@@ -197,10 +216,11 @@ impl<M: Clone> BranchMapping<M> {
         branch: &Branch<M>,
         skip: usize,
         mut mapping: ChangeDesc,
+        mut source: Result<Text, SerializationError>,
     ) -> Result<Self, EditError> {
         let mut carried = Vec::new();
         for (removed, entry) in branch.entries.iter().rev().skip(skip).enumerate() {
-            let mut entry = entry.map(&mapping)?;
+            let (mut entry, older) = entry.map(&mapping, source)?;
             entry.selections_after.append(&mut carried);
             if !entry.is_empty() {
                 return Ok(Self {
@@ -213,7 +233,9 @@ impl<M: Clone> BranchMapping<M> {
             mapping = entry
                 .mapped
                 .take()
-                .expect("mapped edit carries a deferred mapping");
+                .expect("mapped edit carries a deferred mapping")
+                .desc;
+            source = older;
             carried = entry.selections_after;
         }
         let mut base = map_selections(

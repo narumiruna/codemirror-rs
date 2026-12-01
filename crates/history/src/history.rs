@@ -3,7 +3,7 @@
 
 use crate::{
     ChangeSet, EditError, EditorSelection, EditorState, HISTORY_INFER_SELECTION, HistoryIsolation,
-    StateEffect, Transaction,
+    StateEffect, Text, Transaction,
 };
 
 mod branch;
@@ -11,12 +11,14 @@ mod codec;
 mod codec_utf16;
 mod config;
 mod effects;
+mod mapping;
 
 use crate::HistoryPolicy as Config;
 use branch::{Branch, BranchMapping, Entry};
 use config::Clock;
 use effects::ApplyMode;
 pub use effects::inverted_effects;
+use mapping::MISSING_GEOMETRY;
 
 enum ReplaySelection {
     Saved,
@@ -295,6 +297,7 @@ impl<M: Clone> History<M> {
             input.accepted = Some(transaction.clone());
         }
         let length = self.state.text().len();
+        let before_text = (!record).then(|| self.state.text().clone());
         let before_selection = self.state.selection().clone();
         let checkpoint = self.state.checkpoint();
         let (edit, effects) =
@@ -333,7 +336,7 @@ impl<M: Clone> History<M> {
             } else {
                 self.map_branches(
                     edit.as_ref().map(|edit| &edit.forward),
-                    length,
+                    before_text.expect("non-recorded transaction has a start document"),
                     input,
                     config,
                 )
@@ -478,14 +481,14 @@ impl<M: Clone> History<M> {
     fn map_branches(
         &mut self,
         changes: Option<&ChangeSet>,
-        length: usize,
+        before: Text,
         input: Input,
         config: Option<&Config>,
     ) -> Result<(), EditError> {
         if let Some(changes) = changes {
-            let mapping = changes.desc(length)?;
-            let undo = BranchMapping::new(&self.undo, 0, mapping.clone())?;
-            let redo = BranchMapping::new(&self.redo, 0, mapping)?;
+            let mapping = changes.desc(before.len())?;
+            let undo = BranchMapping::new(&self.undo, 0, mapping.clone(), Ok(before.clone()))?;
+            let redo = BranchMapping::new(&self.redo, 0, mapping, Ok(before))?;
             if undo.apply(&mut self.undo) && matches!(self.group, Group::Recorded) {
                 self.group = Group::Open;
             }
@@ -598,8 +601,15 @@ impl<M: Clone> History<M> {
         let reverse_selection = entry.reverse_selection(length).ok()?;
         let rest = entry
             .mapped
-            .clone()
-            .map(|mapping| BranchMapping::new(source, 1, mapping))
+            .as_ref()
+            .map(|mapping| {
+                let older = if source.entries.len() > 1 {
+                    mapping.source_after(&entry.changes, self.state.text())
+                } else {
+                    Err(MISSING_GEOMETRY) // Mapping base selections needs no text.
+                };
+                BranchMapping::new(source, 1, mapping.desc.clone(), older)
+            })
             .transpose()
             .ok()?;
         // Effect-only or restored entries can carry an unbound change set.

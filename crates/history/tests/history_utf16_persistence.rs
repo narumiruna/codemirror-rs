@@ -87,6 +87,13 @@ fn replay(history: &mut History<()>, command: &str) -> Value {
 }
 
 fn prepare(case: &Value) -> History<()> {
+    prepare_with_checkpoints(case, |_, _| {})
+}
+
+fn prepare_with_checkpoints(
+    case: &Value,
+    mut check: impl FnMut(usize, &History<()>),
+) -> History<()> {
     let initial = text(case.get("raw").unwrap_or(&case["lines"]));
     let start = LogicalUtf16(&initial)
         .decode_selection(&case["start"])
@@ -127,6 +134,7 @@ fn prepare(case: &Value) -> History<()> {
                 .with_selection(LogicalUtf16(&target).decode_selection(selection).unwrap());
         }
         history.update(transaction, (), |_| (None, ())).unwrap();
+        check(i, &history);
     }
     assert_eq!(snapshot(&history), case["saved"], "{}", case["name"]);
     history
@@ -134,9 +142,9 @@ fn prepare(case: &Value) -> History<()> {
 
 #[test]
 fn utf16_history_field_matches_upstream_save_restore_and_replay() {
-    for case in
-        cases().filter(|case| case.get("unsupported").is_none() && case.get("raw").is_none())
-    {
+    for case in cases().filter(|case| {
+        case.get("unsupported").is_none() && case.get("raw").is_none() && case["deferred"] != true
+    }) {
         let mut live = prepare(&case);
         let persisted = &case["persisted"];
         let field = live.to_utf16_json().unwrap();
@@ -172,7 +180,7 @@ fn utf16_history_field_matches_upstream_save_restore_and_replay() {
 
 #[test]
 fn utf16_history_projects_raw_crlf_without_rewriting_unchanged_bytes() {
-    for case in cases().filter(|case| case.get("raw").is_some()) {
+    for case in cases().filter(|case| case.get("raw").is_some() && case["deferred"] != true) {
         let mut live = prepare(&case);
         let persisted = &case["persisted"];
         let field = live.to_utf16_json().unwrap();
@@ -226,6 +234,7 @@ fn byte_history_codec_does_not_preserve_the_upstream_wire_or_markers() {
     for case in cases().filter(|case| {
         case.get("unsupported").is_none()
             && case.get("raw").is_none()
+            && case["deferred"] != true
             && case["persisted"]["history"]["done"]
                 .as_array()
                 .unwrap()
@@ -255,24 +264,53 @@ fn byte_history_codec_does_not_preserve_the_upstream_wire_or_markers() {
 }
 
 #[test]
-fn deferred_mapping_is_rejected_on_both_sides_of_the_wire() {
+fn exports_exact_deferred_maps_and_preserves_live_replay() {
+    for case in cases().filter(|case| case["deferred"] == true) {
+        let name = case["name"].as_str().unwrap();
+        let mut checkpoints = case["checkpoints"].as_array().unwrap().iter().peekable();
+        let mut live = prepare_with_checkpoints(&case, |i, history| {
+            if let Some(expected) = checkpoints.next_if(|expected| expected["step"] == i) {
+                let field = history
+                    .to_utf16_json()
+                    .unwrap_or_else(|error| panic!("{name} map at step {i}: {error}"));
+                assert_eq!(field, expected["history"], "{name} map at step {i}");
+            }
+        });
+        assert!(checkpoints.next().is_none(), "{name}");
+        let mut saved = live.state().to_utf16_json().unwrap();
+        saved["history"] = live.to_utf16_json().unwrap();
+        assert_eq!(saved, case["persisted"], "{name}");
+
+        for (i, expected) in case["restored"].as_array().unwrap().iter().enumerate() {
+            let mut actual = replay(&mut live, expected["command"].as_str().unwrap());
+            actual["history"] = live.to_utf16_json().unwrap();
+            assert_eq!(&actual, expected, "{name} replay {i}");
+        }
+    }
+}
+
+#[test]
+fn deferred_import_and_export_without_runtime_geometry_are_rejected() {
     let mut ambiguous = Vec::new();
-    for case in cases().filter(|case| case["unsupported"] == "mapped") {
+    for case in cases().filter(|case| {
+        case["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("deferred mapping removed"))
+    }) {
         let history = prepare(&case);
         let persisted = &case["persisted"];
-        let state =
-            EditorState::from_utf16_json_with_fields(persisted, config(&case), &[]).unwrap();
-        let error = history.to_utf16_json().unwrap_err();
-        assert!(error.to_string().contains("deferred mappings"));
         for branch in ["done", "undone"] {
             let mut field = json!({"done": [], "undone": []});
             field[branch] = persisted["history"][branch].clone();
-            assert_eq!(
-                History::from_utf16_json(state.clone(), &field, ()).unwrap_err(),
-                error
-            );
+            let error = History::from_utf16_json(history.state().clone(), &field, ()).unwrap_err();
+            assert!(error.to_string().contains("deferred mappings"));
         }
-        ambiguous.push((history.to_state_json().unwrap(), persisted.clone()));
+        let native = history.to_state_json().unwrap();
+        let restored = History::from_state_json(&native, config(&case), ()).unwrap();
+        assert_eq!(restored.to_state_json().unwrap(), native);
+        let error = restored.to_utf16_json().unwrap_err();
+        assert!(error.to_string().contains("deferred mappings"));
+        ambiguous.push((native, persisted.clone()));
     }
     assert_eq!(ambiguous.len(), 2);
     assert_eq!(
@@ -282,6 +320,44 @@ fn deferred_mapping_is_rejected_on_both_sides_of_the_wire() {
     assert_ne!(
         ambiguous[0].1, ambiguous[1].1,
         "different upstream coordinates"
+    );
+}
+
+#[test]
+fn native_mapped_wire_still_replays_exactly_without_runtime_geometry() {
+    let case = cases()
+        .find(|case| case["name"] == "mapped raw CRLF with unequal replacement widths")
+        .unwrap();
+    let mut live = prepare(&case);
+    let wire = live.to_state_json().unwrap();
+    let mut restored = History::from_state_json(&wire, config(&case), ()).unwrap();
+    assert_eq!(restored.to_state_json().unwrap(), wire);
+
+    let changes = ChangeSet::single(Change::new(0..4, "é")).unwrap();
+    let transaction = Transaction::new(changes).with_add_to_history(false);
+    for history in [&mut live, &mut restored] {
+        history
+            .update(transaction.clone(), (), |_| (None, ()))
+            .unwrap();
+    }
+    assert!(live.to_utf16_json().is_ok());
+    assert!(restored.to_utf16_json().is_err());
+    assert_eq!(
+        restored.to_state_json().unwrap(),
+        live.to_state_json().unwrap()
+    );
+
+    for expected in case["restored"].as_array().unwrap() {
+        let command = expected["command"].as_str().unwrap();
+        assert_eq!(replay(&mut restored, command), replay(&mut live, command));
+        assert_eq!(
+            restored.to_state_json().unwrap(),
+            live.to_state_json().unwrap()
+        );
+    }
+    assert_eq!(
+        restored.to_utf16_json().unwrap(),
+        live.to_utf16_json().unwrap()
     );
 }
 
@@ -395,6 +471,40 @@ fn raw_crlf_rejects_split_byte_endpoints_and_ambiguous_joins_on_export() {
             .unwrap();
         assert_eq!(history.to_utf16_json().unwrap_err(), error);
         assert!(history.to_json().is_ok());
+    }
+}
+
+#[test]
+fn deferred_maps_reject_split_and_joined_raw_endings_only_on_export() {
+    for (source, range, insert, target) in [
+        ("x\r\nz", 1..2, "", "x\n!"),    // Splits the old ending.
+        ("x\nz", 1..1, "\r", "x\r\n!"),  // Joins inserted CR with unchanged LF.
+        ("x\rq\nz", 2..3, "", "x\r\n!"), // Joins two unchanged ranges.
+    ] {
+        let mut history = History::new(EditorState::new(source));
+        let end = source.len();
+        let recorded = ChangeSet::single(Change::new(end - 1..end, "!")).unwrap();
+        let remote = ChangeSet::single(Change::new(range, insert)).unwrap();
+        history
+            .update(Transaction::new(recorded), (), |_| (None, ()))
+            .unwrap();
+        history
+            .update(
+                Transaction::new(remote).with_add_to_history(false),
+                (),
+                |_| (None, ()),
+            )
+            .unwrap();
+        assert_eq!(history.state().text().as_str(), target);
+        assert_eq!(
+            history.to_utf16_json().unwrap_err(),
+            SerializationError::Edit(EditError::InvalidRange)
+        );
+        assert!(history.to_json().unwrap()["done"][0]["mapped"].is_array());
+        assert_eq!(history.undo(), Some(()));
+        assert_eq!(history.state().text().as_str(), target.replace('!', "z"));
+        assert_eq!(history.redo(), Some(()));
+        assert_eq!(history.state().text().as_str(), target);
     }
 }
 

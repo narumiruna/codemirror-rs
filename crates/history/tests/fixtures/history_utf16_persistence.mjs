@@ -24,9 +24,13 @@ try {
     const at = anchor => selection([anchor]);
     const edit = (from, to, insert, anchor) => ({changes: [{from, to, insert}], selection: at(anchor)});
 
-    function scenario({name, lines, raw, separator = '|', start, prepare, replay, unsupported}) {
+    const remote = (from, to, insert = ['']) => ({changes: [{from, to, insert}], record: false});
+
+    function scenario({name, lines, raw, separator = '|', start, prepare, replay, deferred}) {
         const extensions = [history(), EditorState.lineSeparator.of(separator), EditorState.allowMultipleSelections.of(true)];
         let state = EditorState.create({doc: raw ?? Text.of(lines), selection: EditorSelection.fromJSON(start), extensions});
+        const wire = () => JSON.parse(JSON.stringify(state.toJSON(fields)));
+        const checkpoints = deferred ? [] : undefined;
         const run = command => {
             let changes = null, proposed = null;
             const handled = commands[command]({state, dispatch(tr) {
@@ -34,7 +38,8 @@ try {
                 proposed = tr.selection.toJSON();
                 state = tr.state;
             }});
-            return {command, handled, changes, proposed, ...snapshot(state)};
+            return {command, handled, changes, proposed, ...snapshot(state),
+                history: deferred ? wire().history : undefined};
         };
         for (const [i, step] of prepare.entries()) {
             if (step.command) {
@@ -48,16 +53,17 @@ try {
                 annotations: [isolateHistory.of('full'), Transaction.time.of(1000 + i),
                     Transaction.addToHistory.of(step.record !== false)],
             }).state;
+            if (deferred && step.record === false) checkpoints.push({step: i, history: wire().history});
         }
         const saved = snapshot(state);
-        const persisted = JSON.parse(JSON.stringify(state.toJSON(fields)));
+        const persisted = wire();
         const live = replay.map(run);
         state = EditorState.fromJSON(persisted, {extensions}, fields);
         assert.deepEqual(snapshot(state), saved);
-        assert.deepEqual(JSON.parse(JSON.stringify(state.toJSON(fields))), persisted);
+        assert.deepEqual(wire(), persisted);
         const restored = replay.map(run);
         assert.deepEqual(restored, live);
-        console.log(JSON.stringify({name, lines, raw, separator, start, prepare, unsupported, saved, persisted, restored}));
+        console.log(JSON.stringify({name, lines, raw, separator, start, prepare, deferred, checkpoints, saved, persisted, restored}));
     }
 
     scenario({name: 'marker-only change', lines: ['a\nb', 'c'], start: at(2),
@@ -99,16 +105,42 @@ try {
     for (const removed of ['🐙', 'abcd']) {
         const end = 8 + removed.length;
         scenario({name: `deferred mapping removed ${removed}`, lines: ['😀a\nb', removed, 'z'],
-            start: selection([5, 2]), unsupported: 'mapped',
+            start: selection([5, 2]), deferred: true,
             prepare: [
                 edit(0, 5, ['😀a', 'b'], 5),
                 edit(end - 1, end, ['x'], end),
                 edit(end - 1, end, ['y\nY', 'Z\r'], end + 2),
                 {command: 'undo'},
-                {changes: [{from: 6, to: 6 + removed.length, insert: ['']}], record: false},
+                remote(6, 6 + removed.length),
             ],
             replay: ['redo', 'undo', 'undo', 'undo', 'redo', 'redo', 'redo']});
+
+        // Both branches have older events. Compare each mapping, then compare
+        // the whole wire after each replay moves it down one branch.
+        scenario({name: `repeated maps with ${removed}`, lines: ['😀a\nb', removed, 'z'],
+            start: selection([5, 2]), deferred: true,
+            prepare: [
+                edit(0, 5, ['😀a', 'b'], 5),
+                edit(end - 1, end, ['x'], end),
+                edit(end - 1, end, ['y\nY', 'Z\r'], end + 2),
+                edit(end + 5, end + 5, ['é'], end + 6),
+                {command: 'undo'}, {command: 'undo'},
+                remote(6, 6 + removed.length), remote(2, 2, ['🦀', 'q\nQ']), remote(2, 5),
+            ],
+            replay: ['redo', 'redo', 'undo', 'undo', 'undo', 'undo', 'undo', 'redo', 'redo', 'redo', 'redo']});
     }
+
+    scenario({name: 'maps pass through a dropped top event', lines: ['A', '🐙', 'z'],
+        start: at(0), deferred: true,
+        prepare: [edit(0, 1, ['ä'], 1), edit(5, 6, ['x'], 6), edit(6, 6, ['🦀'], 8),
+            {selection: at(6)}, remote(2, 4), remote(4, 6)],
+        replay: ['undoSelection', 'redoSelection', 'undo', 'undo', 'undo', 'redo', 'redo']});
+
+    scenario({name: 'mapped raw CRLF with unequal replacement widths', raw: '😀\r\n🐙\r\nz', separator: '\r\n',
+        start: at(3), deferred: true,
+        prepare: [edit(6, 7, 'é', 7), edit(6, 7, 'x', 7), edit(6, 7, 'y', 7), {command: 'undo'},
+            remote(2, 6, '\r\n🦀\r\nλ\r\n')],
+        replay: ['undo', 'undo', 'redo', 'redo', 'redo']});
 
     // Keep the raw history payload nested as a string so the fixture file
     // itself is readable by Rust's Unicode-scalar JSON parser.

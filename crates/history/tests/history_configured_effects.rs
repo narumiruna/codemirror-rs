@@ -1,7 +1,10 @@
 //! Replay against SHA-512-pinned CodeMirror commands 6.11.2 and state 6.7.6.
 //! Regenerate with `node crates/history/tests/fixtures/history_configured_effects.mjs <archives>`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use codemirror_history::{History, inverted_effects};
 use codemirror_state::{
@@ -120,4 +123,60 @@ fn join_predicate_reads_length_bound_accepted_changes() {
 #[test]
 fn inverter_reads_length_bound_accepted_changes() {
     replay_cases(true);
+}
+
+#[test]
+fn export_does_not_replay_inverters_or_force_deferred_effect_maps() {
+    let maps = Arc::new(AtomicUsize::new(0));
+    let inverts = Arc::new(AtomicUsize::new(0));
+    let effect = StateEffectType::with_mapping({
+        let maps = maps.clone();
+        move |pos, changes| {
+            maps.fetch_add(1, Ordering::Relaxed);
+            changes.map_pos(*pos, Assoc::After, MapMode::Simple)
+        }
+    });
+    let state = EditorState::with_extensions(
+        "🐙ab",
+        inverted_effects({
+            let inverts = inverts.clone();
+            move |_, tr, _| {
+                inverts.fetch_add(1, Ordering::Relaxed);
+                tr.effects().to_vec()
+            }
+        }),
+    )
+    .unwrap();
+    let mut history = History::new(state);
+    let counts = || {
+        (
+            maps.load(Ordering::Relaxed),
+            inverts.load(Ordering::Relaxed),
+        )
+    };
+    for (range, text) in [(4..5, "A"), (5..6, "B")] {
+        let changes = ChangeSet::single(Change::new(range, text)).unwrap();
+        history
+            .update(
+                Transaction::new(changes).with_effects([effect.of(5)]),
+                (),
+                |_| (None, ()),
+            )
+            .unwrap();
+    }
+    let changes = ChangeSet::single(Change::new(0..4, "")).unwrap();
+    history
+        .update(
+            Transaction::new(changes).with_add_to_history(false),
+            (),
+            |_| (None, ()),
+        )
+        .unwrap();
+    assert_eq!(counts(), (1, 2));
+    history.to_utf16_json().unwrap();
+    assert_eq!(counts(), (1, 2));
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(counts(), (2, 3));
+    history.to_utf16_json().unwrap();
+    assert_eq!(counts(), (2, 3));
 }

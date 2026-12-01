@@ -1,6 +1,10 @@
+use std::ops::Range;
+
 use serde_json::{Value, json};
 
-use crate::{EditorSelection, EditorState, LogicalUtf16, SerializationError, Text};
+use crate::{
+    ChangeDesc, EditError, EditorSelection, EditorState, LogicalUtf16, SerializationError, Text,
+};
 
 use super::{
     History,
@@ -8,7 +12,7 @@ use super::{
 };
 
 const INVALID: SerializationError = SerializationError::InvalidFormat("UTF-16 history");
-const MAPPED: SerializationError =
+const MAPPED_IMPORT: SerializationError =
     SerializationError::InvalidFormat("UTF-16 history: deferred mappings are not supported");
 
 impl<M: Clone> History<M> {
@@ -16,9 +20,10 @@ impl<M: Clone> History<M> {
     /// explicit line arrays. This is separate from the byte format of [`Self::to_json`].
     ///
     /// Count each recorded CRLF ending as one unit. Keep CR and LF that are
-    /// line content. Reject deferred mappings and any change section or
-    /// stored selection endpoint that splits a raw ending. Also reject edits
-    /// that create a raw CRLF across a change boundary. Like CodeMirror,
+    /// line content. Export runtime deferred mappings, but reject byte-only
+    /// mappings restored by [`Self::from_json`]. Reject any section or stored
+    /// selection endpoint that splits a raw ending, including edits that
+    /// create a raw CRLF across a section boundary. Like CodeMirror,
     /// this omits runtime effects, host metadata, group timing, and the
     /// native `oppositeSelection` property.
     pub fn to_utf16_json(&self) -> Result<Value, SerializationError> {
@@ -62,22 +67,75 @@ fn encode<M>(branch: &Branch<M>, text: &Text) -> Result<Vec<Value>, Serializatio
     let mut values = Vec::new();
     let mut source = text.clone();
     for entry in branch.entries.iter().rev() {
-        if entry.mapped.is_some() {
-            return Err(MAPPED);
-        }
         let (changes, target) = LogicalUtf16(&source).encode_changes(&entry.changes)?;
-        values.push(json!({
+        let mut value = json!({
             "changes": changes,
             "startSelection": LogicalUtf16(&target).encode_selection(&entry.selection)?,
             "selectionsAfter": encode_selections(&entry.selections_after, &source)?,
-        }));
-        source = target;
+        });
+        source = if let Some(mapping) = &entry.mapped {
+            let older = mapping.source(&target)?;
+            value["mapped"] = encode_mapping(&mapping.desc, &older, &target)?;
+            older
+        } else {
+            target
+        };
+        values.push(value);
     }
     if let Some(selections) = &branch.base_selections {
         values.push(json!({"selectionsAfter": encode_selections(selections, &source)?}));
     }
     values.reverse();
     Ok(values)
+}
+
+fn encode_mapping(
+    mapping: &ChangeDesc,
+    before: &Text,
+    after: &Text,
+) -> Result<Value, SerializationError> {
+    let mut parts = Vec::new();
+    let mut gaps = mapping.gaps().peekable();
+    let push_gap = |parts: &mut Vec<Value>, old, new| -> Result<(), SerializationError> {
+        let width = logical_width(before, old)?;
+        if width != logical_width(after, new)? {
+            return Err(EditError::InvalidRange.into());
+        }
+        parts.extend([Value::from(width), Value::from(-1)]);
+        Ok(())
+    };
+    for (old, new) in mapping.changed_ranges() {
+        while let Some((a, b)) = gaps.next_if(|(a, _)| a.end <= old.start) {
+            push_gap(&mut parts, a, b)?;
+        }
+        parts.extend([
+            Value::from(logical_width(before, old)?),
+            Value::from(logical_width(after, new)?),
+        ]);
+    }
+    for (old, new) in gaps {
+        push_gap(&mut parts, old, new)?;
+    }
+    Ok(Value::Array(parts))
+}
+
+// As in LogicalUtf16, use the indexed endings rather than the raw LF bytes.
+fn logical_width(text: &Text, range: Range<usize>) -> Result<usize, SerializationError> {
+    if text.splits_raw_crlf(range.start) || text.splits_raw_crlf(range.end) {
+        return Err(EditError::InvalidRange.into());
+    }
+    let mut cursor = text
+        .cursor_range(range.start, range.end)
+        .ok_or(EditError::InvalidRange)?;
+    let mut width = 0;
+    while let Some(part) = cursor.next() {
+        width += if cursor.line_break() {
+            1
+        } else {
+            part.encode_utf16().count()
+        };
+    }
+    Ok(width)
 }
 
 fn decode<M: Clone>(
@@ -89,7 +147,7 @@ fn decode<M: Clone>(
     let mut source = text.clone();
     for (index, value) in value.as_array().ok_or(INVALID)?.iter().enumerate().rev() {
         if value.get("mapped").is_some() {
-            return Err(MAPPED);
+            return Err(MAPPED_IMPORT);
         }
         let selections = value
             .get("selectionsAfter")
