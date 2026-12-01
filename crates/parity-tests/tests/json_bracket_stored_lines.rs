@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use codemirror_rs::{
     EditorSelection, EditorState, Extension, LINE_SEPARATOR, Text, Transaction,
     language::{
@@ -6,8 +8,10 @@ use codemirror_rs::{
             bracket_matching, state_bracket_matches,
         },
         json::select_json_parent_syntax,
+        markdown::{MarkdownCodeLanguages, MarkdownParserConfig, markdown_with_parser},
+        yaml::frontmatter_language::YamlFrontmatterLanguage,
     },
-    language_data::{NativeSyntax, attached_language_snapshot, json_language},
+    language_data::{NativeLanguage, NativeSyntax, attached_language_snapshot, json_language},
     view::{EditorView, LrViewportExt},
 };
 use serde_json::{Value, json};
@@ -32,6 +36,55 @@ fn marks(state: &EditorState) -> Vec<(usize, usize, bool)> {
         .collect::<Vec<_>>();
     marks.sort_unstable();
     marks
+}
+
+#[test]
+fn mounted_json_brackets_accept_real_line_endpoints() {
+    for row in include_str!("fixtures/json_mounted_bracket_stored_lines.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let mode = row["mode"].as_str().unwrap();
+        let support = match mode {
+            "markdown" => markdown_with_parser(
+                Default::default(),
+                MarkdownParserConfig {
+                    code_languages: Some(MarkdownCodeLanguages::Resolve(Arc::new(|name| {
+                        (name == "json").then_some(NativeLanguage::Json)
+                    }))),
+                    ..Default::default()
+                },
+            ),
+            "frontmatter" => YamlFrontmatterLanguage::new(NativeLanguage::Json)
+                .state_field(Extension::default())
+                .extension(),
+            _ => panic!("unknown JSON mount {mode}"),
+        };
+        let lines: Vec<_> = row["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        let mut state = EditorState::create_from_text(
+            Text::from_lines(&lines),
+            None,
+            Extension::group([
+                support,
+                LINE_SEPARATOR.of(row["separator"].as_str().unwrap().into()),
+                bracket_matching(BracketMatchingOptions {
+                    brackets: Some(row["brackets"].as_str().unwrap().into()),
+                    ..Default::default()
+                }),
+            ]),
+        )
+        .unwrap();
+        for check in row["checks"].as_array().unwrap() {
+            let at: usize = serde_json::from_value(check[0].clone()).unwrap();
+            state
+                .update(Transaction::default().with_selection(EditorSelection::single(at, at)))
+                .unwrap();
+            assert_eq!(json!(marks(&state)), check[1], "{mode} at {at}");
+        }
+    }
 }
 
 #[test]

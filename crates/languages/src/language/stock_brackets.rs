@@ -3,11 +3,10 @@ use crate::{
     language::{
         brackets::{
             BracketDirection, BracketMatch, BracketMatchContext, BracketMatchDecision,
-            BracketMates, bracket_match_provider, bracket_pairs, directional_bracket_near,
+            BracketMates, bracket_match_provider, bracket_pairs, directional_bracket_near_text,
             named_delimiter,
         },
         lezer::{CLOSED_BY, LrPublication, LrSyntaxNode, NodeType, OPENED_BY, match_lr_marked},
-        line_projection::splits_crlf,
         markdown::markdown_snapshot,
         wast::WastPublication,
         yaml::frontmatter_language::YamlFrontmatterDocument,
@@ -105,10 +104,10 @@ fn mounted_bracket_near<'a>(
     head: usize,
     node_at: impl Fn(usize, Assoc) -> Option<LrSyntaxNode<'a>>,
 ) -> Option<BracketMatch> {
-    let source = state.text().as_str();
+    let text = state.text();
     let config = context.config();
     let pairs = bracket_pairs(config);
-    directional_bracket_near(source, head, config.after_cursor, |pos, dir| {
+    directional_bracket_near_text(text, head, config.after_cursor, |pos, dir| {
         let side = if dir == BracketDirection::Forward {
             Assoc::After
         } else {
@@ -122,7 +121,7 @@ fn mounted_bracket_near<'a>(
         }
         context
             .scan(pos, dir, |at| {
-                if splits_crlf(source, at) {
+                if text.splits_raw_crlf(at) {
                     return false;
                 }
                 match (node, node_at(at, Assoc::After)) {
@@ -132,7 +131,7 @@ fn mounted_bracket_near<'a>(
                 }
             })
             .filter(|hit| {
-                !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end)
+                !text.splits_raw_crlf(hit.start.start) && !text.splits_raw_crlf(hit.start.end)
             })
     })
 }

@@ -287,7 +287,7 @@ impl YamlFrontmatterDocument {
         }
         if !enters(self.body_range(), at, side)
             || !self.text.is_char_boundary(at)
-            || splits_crlf(self.text.as_str(), at)
+            || self.text.splits_raw_crlf(at)
         {
             return None;
         }
