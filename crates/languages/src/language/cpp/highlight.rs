@@ -312,7 +312,7 @@ mod tests {
         let text = Text::new("int a; int b;");
         let range = 0..text.len();
         for kind in [parser::ParseKind::Fallback, parser::ParseKind::Recovered] {
-            let (mut nodes, parsed, _) = parser::parse(text.as_str(), None, true);
+            let (mut nodes, parsed, _) = parser::parse(&text, None, true);
             assert_eq!(parsed, parser::ParseKind::Complete);
             if kind == parser::ParseKind::Fallback {
                 // The local parser can add an error marker not produced by the grammar.

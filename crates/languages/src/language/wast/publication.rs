@@ -12,7 +12,7 @@ use crate::{
         bidi::IsolateRanges,
         brackets::{BracketConfig, BracketMatch},
         lezer::more_than_fifty_units,
-        line_projection::{editor_lines, splits_crlf},
+        line_projection::editor_lines,
     },
     language_data::active_wast_viewport,
 };
@@ -61,8 +61,7 @@ impl WastPublication {
         let config = active_wast_viewport(&state.context())?;
         let text = state.text();
         let lines = publication.indent_lines.get_or_init(|| {
-            config
-                .lone_cr_breaks()
+            (config.lone_cr_breaks() && !text.has_explicit_lines())
                 .then(|| editor_lines(text.as_str()))
                 .flatten()
         });
@@ -86,8 +85,8 @@ impl WastPublication {
         let covers = |at| self.output.covers(at, text.len());
         if !text.is_valid_range(line.clone())
             || !covers(line.end)
-            || splits_crlf(text.as_str(), line.start)
-            || splits_crlf(text.as_str(), line.end)
+            || text.splits_raw_crlf(line.start)
+            || text.splits_raw_crlf(line.end)
         {
             return None;
         }
@@ -107,8 +106,8 @@ impl WastPublication {
             let range = node.prop(&FOLD)?.as_ref()?(node, state)?;
             (text.is_valid_range(range.clone())
                 && covers(range.end)
-                && !splits_crlf(text.as_str(), range.start)
-                && !splits_crlf(text.as_str(), range.end))
+                && !text.splits_raw_crlf(range.start)
+                && !text.splits_raw_crlf(range.end))
             .then_some(range)
         })
     }

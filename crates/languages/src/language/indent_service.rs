@@ -14,7 +14,6 @@ use crate::{
 use super::{
     IndentContext, IndentOptions,
     lezer::{LrParseOutput, LrPublication, indent::rust_indentation},
-    line_projection::splits_crlf,
     markdown::markdown_snapshot,
     wast::WastPublication,
 };
@@ -135,7 +134,7 @@ impl IndentSource for StockIndent<'_> {
             return match self.wast_viewport {
                 Some((publication, _))
                     if publication.output.covers(position, state.text().len())
-                        && !splits_crlf(state.text().as_str(), position) =>
+                        && !state.text().splits_raw_crlf(position) =>
                 {
                     publication
                         .indentation(state, context)
@@ -163,7 +162,7 @@ impl IndentSource for StockIndent<'_> {
             }
             NativeSyntax::Rust(doc)
                 if (self.tracked.is_some() || self.lr_viewport.is_some())
-                    && !splits_crlf(doc.text().as_str(), position) =>
+                    && !doc.text().splits_raw_crlf(position) =>
             {
                 rust_indentation(doc, state, context)
             }

@@ -1,0 +1,1 @@
+{"source":"package p::func f() {\r::  // 🐈 content\r::  return::}","separator":"::","line":[10,21],"fold":[20,50],"lineComment":"//","cursor":32,"selection":[24,40]}

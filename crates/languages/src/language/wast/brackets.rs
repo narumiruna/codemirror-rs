@@ -3,15 +3,11 @@ use std::ops::Range;
 use crate::{Assoc, Text, autocomplete::brackets::CloseBracketSyntax};
 
 use super::{
-    super::{
-        brackets::{
-            BracketConfig, BracketDirection,
-            BracketDirection::{Backward, Forward},
-            BracketMatch, BracketMates, bracket_pairs, directional_bracket_near,
-            editor_bracket_index, match_configured_editor_text, match_editor_siblings,
-            match_editor_text, node_delimiter,
-        },
-        line_projection::splits_crlf,
+    super::brackets::{
+        BracketConfig, BracketDirection,
+        BracketDirection::{Backward, Forward},
+        BracketMatch, BracketMates, bracket_pairs, directional_bracket_near, editor_bracket_index,
+        match_configured_editor_text, match_editor_siblings, match_editor_text, node_delimiter,
     },
     BRACKET_MATCHING_HANDLE, CLOSED_BY, WastDocument, WastNode, WastNodeKind,
 };
@@ -108,7 +104,7 @@ pub(super) fn indentation_gap(
     at: usize,
     covers: impl Fn(usize) -> bool,
 ) -> Option<Range<usize>> {
-    if !covers(at) || !text.is_char_boundary(at) || splits_crlf(text.as_str(), at) {
+    if !covers(at) || !text.is_char_boundary(at) || text.splits_raw_crlf(at) {
         return None;
     }
     let node = root.resolve_at(at, None);
@@ -145,8 +141,7 @@ impl BracketSyntax<'_> {
         direction: BracketDirection,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        let source = self.text.as_str();
-        if !self.text.is_char_boundary(pos) || splits_crlf(source, pos) {
+        if !self.text.is_char_boundary(pos) || self.text.splits_raw_crlf(pos) {
             return None;
         }
         let forward = direction == Forward;
@@ -174,11 +169,13 @@ impl BracketSyntax<'_> {
         // The plain scan can see both bytes of CRLF. Neither byte alone is
         // a valid delimiter range, even if listed in the text options.
         match_configured_editor_text(self.lines, pos, direction, config, |at| {
-            !splits_crlf(source, at)
-                && !splits_crlf(source, at + 1)
+            !self.text.splits_raw_crlf(at)
+                && !self.text.splits_raw_crlf(at + 1)
                 && self.root.resolve_at(at, Some(Assoc::After)).kind() == node.kind()
         })
-        .filter(|hit| !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end))
+        .filter(|hit| {
+            !self.text.splits_raw_crlf(hit.start.start) && !self.text.splits_raw_crlf(hit.start.end)
+        })
     }
 
     fn bracket_handle(&self, token: WastNode<'_>) -> Option<Range<usize>> {
@@ -187,12 +184,11 @@ impl BracketSyntax<'_> {
             _ => token,
         };
         let range = handle.range();
-        let source = self.text.as_str();
         (std::ptr::eq(handle.nodes, self.root.nodes)
             && !range.is_empty()
             && self.text.is_valid_range(range.clone())
-            && !splits_crlf(source, range.start)
-            && !splits_crlf(source, range.end))
+            && !self.text.splits_raw_crlf(range.start)
+            && !self.text.splits_raw_crlf(range.end))
         .then_some(range)
     }
 
@@ -281,10 +277,7 @@ pub(super) struct QuoteSyntax<'a> {
 impl CloseBracketSyntax for QuoteSyntax<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        if at > self.through
-            || !self.text.is_char_boundary(at)
-            || splits_crlf(self.text.as_str(), at)
-        {
+        if at > self.through || !self.text.is_char_boundary(at) || self.text.splits_raw_crlf(at) {
             return None;
         }
         let node = self.root.resolve_at(at, side);

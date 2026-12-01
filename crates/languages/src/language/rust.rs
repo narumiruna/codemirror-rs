@@ -28,7 +28,6 @@ use super::{
         ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, ParseError, ReuseStats,
         StyledNode, SyntaxTree,
     },
-    line_projection::splits_crlf,
 };
 
 mod brackets;
@@ -107,7 +106,7 @@ struct Node {
 /// A borrowed Rust syntax node. An empty error range marks missing syntax.
 #[derive(Clone, Copy, Debug)]
 pub struct RustNode<'a> {
-    source: &'a str,
+    text: &'a Text,
     nodes: &'a [Node],
     node_types: &'a NodeTypes,
     id: usize,
@@ -159,10 +158,10 @@ impl<'a> RustNode<'a> {
             let mut end = range.end;
             let mut units = 2usize;
             while units != 0 {
-                let ch = self.source.get(range.start..end)?.chars().next_back()?;
+                let ch = self.text.slice(range.start..end)?.chars().next_back()?;
                 units = units.checked_sub(ch.len_utf16())?;
                 end -= ch.len_utf8();
-                if ch == '\n' && end > range.start && self.source.as_bytes()[end - 1] == b'\r' {
+                if ch == '\n' && end > range.start && self.text.splits_raw_crlf(end) {
                     end -= 1;
                 }
             }
@@ -258,7 +257,7 @@ impl RustDocument {
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
-        let parsed = lr::parse(text.as_str(), None, true, lone_cr_breaks)?;
+        let parsed = lr::parse(&text, None, true, lone_cr_breaks)?;
         Ok(Self::from_parse(text, parsed, false, lone_cr_breaks))
     }
 
@@ -282,12 +281,11 @@ impl RustDocument {
         prefix: Option<(&lr::Cache, usize)>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let source = text.as_str();
-        let (parsed, local) = match lr::parse(source, prefix, false, lone_cr_breaks) {
+        let (parsed, local) = match lr::parse(&text, prefix, false, lone_cr_breaks) {
             Ok(parsed) => (parsed, false),
             Err(_) => (
                 lr::Parsed {
-                    nodes: recovery::parse(source),
+                    nodes: recovery::parse(text.as_str()),
                     cache: None,
                     recovered: true,
                 },
@@ -300,7 +298,7 @@ impl RustDocument {
     fn from_parse(text: Text, parsed: lr::Parsed, local: bool, lone_cr_breaks: bool) -> Self {
         let highlights = highlight::collect(&parsed.nodes, local);
         Self {
-            editor_lines: lone_cr_breaks
+            editor_lines: (lone_cr_breaks && !text.has_explicit_lines())
                 .then(|| super::line_projection::editor_lines(text.as_str()))
                 .flatten(),
             lone_cr_breaks,
@@ -355,7 +353,7 @@ impl RustDocument {
     /// The root includes all document text, including skipped whitespace.
     pub fn root(&self) -> RustNode<'_> {
         RustNode {
-            source: self.text.as_str(),
+            text: &self.text,
             nodes: &self.nodes,
             node_types: &self.node_types,
             id: 0,
@@ -402,9 +400,7 @@ impl RustDocument {
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
-        if splits_crlf(self.text.as_str(), range.start)
-            || splits_crlf(self.text.as_str(), range.end)
-        {
+        if self.text.splits_raw_crlf(range.start) || self.text.splits_raw_crlf(range.end) {
             return None;
         }
         let configured = self.configured_highlights();

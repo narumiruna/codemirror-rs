@@ -261,7 +261,7 @@ impl GoDocument {
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
-        let nodes = parser::parse_editor_strict(text.as_str(), lone_cr_breaks)?;
+        let nodes = parser::parse_editor_strict(&text, lone_cr_breaks)?;
         Ok(Self::from_parse(
             text,
             parser::Parsed {
@@ -320,7 +320,7 @@ impl GoDocument {
         prefix: Option<(&parser::Cache, usize)>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let parsed = parser::parse(text.as_str(), prefix, lone_cr_breaks);
+        let parsed = parser::parse(&text, prefix, lone_cr_breaks);
         Self::from_parse(text, parsed, lone_cr_breaks)
     }
 
@@ -332,7 +332,7 @@ impl GoDocument {
             id: 0,
         });
         Self {
-            editor_lines: lone_cr_breaks
+            editor_lines: (lone_cr_breaks && !text.has_explicit_lines())
                 .then(|| super::line_projection::editor_lines(text.as_str()))
                 .flatten(),
             lone_cr_breaks,
@@ -380,8 +380,8 @@ impl GoDocument {
         &self.text
     }
 
-    /// Logical editor lines in original bytes. A default policy maps lone CR
-    /// to LF at the same byte offset; an explicit policy keeps it as content.
+    /// Logical editor lines in original bytes. Only raw text with the default
+    /// policy maps lone CR to LF at the same byte offset.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
@@ -532,7 +532,7 @@ impl GoDocument {
         context: &IndentContext<'_>,
     ) -> Option<usize> {
         let at = context.position();
-        if splits_crlf(self.text.as_str(), at) {
+        if self.text.splits_raw_crlf(at) {
             return None;
         }
         if self

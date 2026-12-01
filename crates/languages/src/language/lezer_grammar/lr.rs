@@ -1,5 +1,7 @@
 use std::sync::LazyLock;
 
+use crate::Text;
+
 use super::{
     super::{
         lezer::{
@@ -71,21 +73,23 @@ pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     }
 }
 
-pub(super) fn parse_strict(source: &str, lone_cr_breaks: bool) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+pub(super) fn parse_strict(text: &Text, lone_cr_breaks: bool) -> Result<Vec<Node>, ParseError> {
+    let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let tree = parse_raw(&input.text, true)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
     Ok(nodes(&tree, |at| input.original_byte(at)))
 }
 
 pub(super) fn parse(
-    source: &str,
+    text: &Text,
     reuse: Option<NormalizedEdges<'_>>,
     lone_cr_breaks: bool,
 ) -> (Vec<Node>, Option<Cache>) {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let fragments = reuse.map_or_else(Vec::new, |edges| {
-        edges.fragments(source, input.text.len(), |at| input.normalized_byte(at))
+        edges.fragments(text.as_str(), input.text.len(), |at| {
+            input.normalized_byte(at)
+        })
     });
     if let Ok(tree) = PARSER.parse_incremental_recovering(&input.text, &fragments) {
         let mut reuse = tree.reuse_stats();
@@ -132,7 +136,7 @@ mod tests {
     fn published_tables_parse_specialized_tokens() {
         use super::LezerNodeKind::*;
         let source = "// 😀\r\n@top Main { @digit+ }\r\n@external propSource p from 'src'";
-        let (nodes, cache) = super::parse(source, None, true);
+        let (nodes, cache) = super::parse(&crate::Text::new(source), None, true);
         assert!(cache.is_some());
         let leaves: Vec<_> = nodes
             .iter()

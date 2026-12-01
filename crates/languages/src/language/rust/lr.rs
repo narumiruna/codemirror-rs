@@ -1,5 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
+use crate::Text;
+
 use super::{
     super::{
         lezer::{
@@ -162,12 +164,13 @@ fn finish_strict(
 }
 
 pub(super) fn parse(
-    source: &str,
+    text: &Text,
     prefix: Option<(&Cache, usize)>,
     strict: bool,
     lone_cr_breaks: bool,
 ) -> Result<Parsed, ParseError> {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let source = text.as_str();
+    let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let fragment = prefix.map(|(cache, mut end)| {
         // The edit can join or split CRLF at the prefix boundary.
@@ -289,7 +292,7 @@ mod tests {
     #[test]
     fn glr_parses_an_unparenthesized_if_condition() {
         let source = "fn f() { if left && right { 1 } else { 0 } }";
-        let parsed = super::parse(source, None, false, true).unwrap();
+        let parsed = super::parse(&crate::Text::new(source), None, false, true).unwrap();
         assert!(!parsed.recovered);
         assert!(parsed.cache.is_none());
         let nodes = parsed.nodes;

@@ -308,7 +308,7 @@ impl LezerDocument {
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
         if strict {
-            let nodes = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+            let nodes = lr::parse_strict(&text, lone_cr_breaks)?;
             Ok(Self::from_nodes(text, nodes, None, lone_cr_breaks))
         } else {
             Ok(Self::parse_with_reuse(text, None, lone_cr_breaks))
@@ -320,7 +320,7 @@ impl LezerDocument {
         reuse: Option<NormalizedEdges<'_>>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let (nodes, published) = lr::parse(text.as_str(), reuse, lone_cr_breaks);
+        let (nodes, published) = lr::parse(&text, reuse, lone_cr_breaks);
         Self::from_nodes(text, nodes, published, lone_cr_breaks)
     }
 
@@ -332,7 +332,7 @@ impl LezerDocument {
     ) -> Self {
         let highlights = highlight::collect(&nodes);
         Self {
-            editor_lines: if lone_cr_breaks {
+            editor_lines: if lone_cr_breaks && !text.has_explicit_lines() {
                 editor_lines(text.as_str())
             } else {
                 None

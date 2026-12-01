@@ -6,7 +6,6 @@ use crate::{
         LanguageData, StreamSettings, cpp, go, java, json,
         lezer::{LrParseJob, NodePropSource, NodeType, NodeTypes, ParseError, SyntaxTree},
         lezer_grammar,
-        line_projection::splits_crlf,
         markdown::markdown_snapshot,
         rust, xml,
         yaml::{self, frontmatter_language::YamlFrontmatterDocument},
@@ -174,7 +173,7 @@ impl LrConfig {
         state: &EditorState,
         at: usize,
     ) -> Vec<Arc<LanguageData>> {
-        if !state.text().is_char_boundary(at) || splits_crlf(state.text().as_str(), at) {
+        if !state.text().is_char_boundary(at) || state.text().splits_raw_crlf(at) {
             return Vec::new();
         }
         self.root_data_facet()
@@ -363,7 +362,7 @@ impl LrLanguage {
         if let Some(config) = active_lr_viewport(&state.context()) {
             return config.language() == self.config.language()
                 && state.text().is_char_boundary(position)
-                && !splits_crlf(state.text().as_str(), position)
+                && !state.text().splits_raw_crlf(position)
                 && config.root_data_facet() == Some(self.data_facet());
         }
         if let Some(doc) = language_document(state) {

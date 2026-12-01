@@ -3,6 +3,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use crate::Text;
+
 use super::{
     super::{
         lezer::{
@@ -139,15 +141,15 @@ pub(super) enum ParseKind {
 }
 
 pub(super) fn parse(
-    source: &str,
+    source: &Text,
     prefix: Option<(&Cache, usize)>,
     lone_cr_breaks: bool,
 ) -> (Vec<Node>, ParseKind, Option<Cache>) {
-    let normalized = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let normalized = NormalizedInput::for_text(source, lone_cr_breaks);
     let byte = |at| normalized.original_byte(at);
     let fragment = prefix.map(|(cache, mut end)| {
         // The edit can join or split CRLF at the prefix boundary.
-        if end > 0 && source.as_bytes()[end - 1] == b'\r' {
+        if end > 0 && source.as_str().as_bytes()[end - 1] == b'\r' {
             end -= 1;
         }
         let end = normalized.normalized_byte(end);
@@ -218,10 +220,10 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
 }
 
 pub(super) fn parse_editor_strict(
-    source: &str,
+    source: &Text,
     lone_cr_breaks: bool,
 ) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let input = NormalizedInput::for_text(source, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let tree = parse_tree(&input.text).map_err(|error| error.map_offset(byte))?;
     Ok(project(&tree, input.text.len(), source.len(), None, byte))

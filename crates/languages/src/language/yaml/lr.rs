@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::language::line_projection::NormalizedInput;
+use crate::{Text, language::line_projection::NormalizedInput};
 
 use super::{
     super::lezer::{
@@ -117,19 +117,19 @@ pub(super) struct Parsed {
 }
 
 pub(super) fn parse(
-    source: &str,
+    text: &Text,
     prefix: Option<(&Cache, Option<usize>)>,
     lone_cr_breaks: bool,
 ) -> Parsed {
-    parse_pinned(source, prefix, false, lone_cr_breaks).unwrap_or_else(|_| Parsed {
-        root: parser::parse(source),
+    parse_pinned(text, prefix, false, lone_cr_breaks).unwrap_or_else(|_| Parsed {
+        root: parser::parse(text.as_str()),
         strict: None,
         recovered: true,
     })
 }
 
-pub(super) fn parse_strict(source: &str, lone_cr_breaks: bool) -> Result<Parsed, ParseError> {
-    parse_pinned(source, None, true, lone_cr_breaks)
+pub(super) fn parse_strict(text: &Text, lone_cr_breaks: bool) -> Result<Parsed, ParseError> {
+    parse_pinned(text, None, true, lone_cr_breaks)
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
@@ -179,13 +179,14 @@ pub(super) fn check_size(source: &str) -> Result<(), ParseError> {
 }
 
 fn parse_pinned(
-    original: &str,
+    text: &Text,
     prefix: Option<(&Cache, Option<usize>)>,
     strict: bool,
     lone_cr_breaks: bool,
 ) -> Result<Parsed, ParseError> {
+    let original = text.as_str();
     check_size(original)?;
-    let input = NormalizedInput::with_lone_cr_breaks(original, lone_cr_breaks);
+    let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let source = &input.text;
     let fragment = prefix.map(|(cache, first_edit)| {
         let end = first_edit.map_or(source.len(), |at| {

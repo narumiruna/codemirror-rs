@@ -14,7 +14,7 @@ use crate::language::{
     fold::fold_on_line,
     go::stock_node_types as stock_go_node_types,
     java::stock_node_types as stock_java_node_types,
-    line_projection::{logical_editor_line_view, splits_crlf},
+    line_projection::logical_editor_line_view,
     markdown::MarkdownSourceMap,
     rust::stock_node_types as stock_rust_node_types,
     xml::stock_node_types as stock_xml_node_types,
@@ -146,7 +146,7 @@ impl<'a> LrSyntaxNode<'a> {
         eligible: impl Fn(Self) -> bool,
     ) -> Option<Range<usize>> {
         let text = state.text();
-        let boundary = |at| text.is_char_boundary(at) && !splits_crlf(text.as_str(), at);
+        let boundary = |at| text.is_char_boundary(at) && !text.splits_raw_crlf(at);
         if line.start > line.end || !boundary(line.start) || !boundary(line.end) {
             return None;
         }
@@ -347,8 +347,8 @@ impl NativeSyntax {
                     map.source_offset(fold.start)..map.source_offset_with_side(fold.end, end_side);
                 return ((line.start..=line.end).contains(&fold.start)
                     && line.end < fold.end
-                    && !splits_crlf(state.text().as_str(), fold.start)
-                    && !splits_crlf(state.text().as_str(), fold.end))
+                    && !state.text().splits_raw_crlf(fold.start)
+                    && !state.text().splits_raw_crlf(fold.end))
                 .then_some(fold);
             }
             _ => self.lr_root()?,

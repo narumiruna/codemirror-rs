@@ -296,7 +296,7 @@ impl XmlDocument {
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
-        let nodes = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+        let nodes = lr::parse_strict(&text, lone_cr_breaks)?;
         Ok(Self::from_parse(text, nodes, None, Some(lone_cr_breaks)))
     }
 
@@ -328,7 +328,7 @@ impl XmlDocument {
         prefix: Option<(&lr::Cache, usize)>,
         editor_policy: Option<bool>,
     ) -> Self {
-        let (nodes, strict) = lr::parse(text.as_str(), prefix, editor_policy);
+        let (nodes, strict) = lr::parse(&text, prefix, editor_policy);
         Self::from_parse(text, nodes, strict, editor_policy)
     }
 
@@ -363,7 +363,7 @@ impl XmlDocument {
     }
 
     pub(crate) fn editor_lines(&self) -> &Text {
-        if !self.uses_lone_cr_breaks() {
+        if !self.uses_lone_cr_breaks() || self.text.has_explicit_lines() {
             return &self.text;
         }
         self.editor_lines
