@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::{ConfigurationError, EditorState, Text, line_projection::splits_crlf};
+use crate::{ConfigurationError, EditorState, Text};
 
 use super::{Chunk, Side, unified_merge_state};
 
@@ -51,7 +51,7 @@ pub(super) fn inline_chunk(a: &Text, b: &Text, chunk: &Chunk) -> Option<InlineMe
     if count >= 10 || last_b - first_b + 1 != count {
         return None;
     }
-    let size = logical_units(a.slice(ra.start..end_a)?);
+    let size = logical_units(a, ra.start..end_a)?;
     let budget = size.saturating_sub(count * 2);
     let mut used = 0;
     let mut deleted = Vec::new();
@@ -69,6 +69,7 @@ pub(super) fn inline_chunk(a: &Text, b: &Text, chunk: &Chunk) -> Option<InlineMe
             if text.contains('\n') {
                 return None;
             }
+            // With no LF in the slice, there is no line ending to project.
             used += text.encode_utf16().count();
             deleted.push(InlineMergeDeletion {
                 at: edit.b.start,
@@ -92,10 +93,20 @@ pub(super) fn inline_chunk(a: &Text, b: &Text, chunk: &Chunk) -> Option<InlineMe
     })
 }
 
-fn logical_units(text: &str) -> usize {
-    text.encode_utf16().count() - text.match_indices("\r\n").count()
+fn logical_units(text: &Text, range: Range<usize>) -> Option<usize> {
+    let mut cursor = text.cursor_range(range.start, range.end)?;
+    let mut units = 0;
+    while let Some(part) = cursor.next() {
+        // Count indexed line endings as one unit, but keep CR and LF content.
+        units += if cursor.line_break() {
+            1
+        } else {
+            part.encode_utf16().count()
+        };
+    }
+    Some(units)
 }
 
 fn line_endpoint(text: &Text, at: usize) -> bool {
-    text.is_char_boundary(at) && !splits_crlf(text.as_str(), at)
+    text.is_char_boundary(at) && !text.splits_raw_crlf(at)
 }

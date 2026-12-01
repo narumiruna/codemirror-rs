@@ -65,6 +65,8 @@ Use `view::decorations::BLOCK_WRAPPERS` to install wrapper sets. Put editable se
 
 If the host cannot lay out tab stops, use `view::special_char_fallback_decorations`. Draw `SpecialCharWidget::Tab` as blank space with the returned column count times the unscaled default character width. Continue to use `special_char_appearance` for `Character` widgets.
 
+Use `inline_merge_chunk` to plan a unified merge's inline ranges. Its UTF-16 budget counts recorded CRLF as one unit and keeps content CR and LF distinct.
+
 Use `theme_one_dark::snippet_field_background` to color existing non-empty snippet field ranges. Use `lint_active_range_background` for the selected Diagnostics panel range. The host places and composites both marks.
 
 For hosts that draw iOS-style selection handles, use `theme_one_dark::selection_handle_color` for the stem and knob. Pass the foreground inherited from the host. The query does not enable handles or set their geometry.
