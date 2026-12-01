@@ -36,6 +36,16 @@ pub struct TextCursor<'a> {
     done: bool,
 }
 
+/// A cursor over logical lines, including empty lines. It omits stored breaks.
+/// Its chunks share the original text snapshot.
+#[derive(Debug)]
+pub struct LineCursor<'a> {
+    inner: TextCursor<'a>,
+    after_break: bool,
+    value: Text,
+    done: bool,
+}
+
 #[derive(Debug)]
 struct RangeCursor {
     // CodeMirror tracks this separately from the raw cursor. In particular,
@@ -85,6 +95,28 @@ impl Text {
             upper: from.max(to) as i128,
         });
         Some(cursor)
+    }
+
+    /// Iterate over all logical lines, like CodeMirror's `Text.iterLines()`.
+    pub fn cursor_lines(&self) -> LineCursor<'_> {
+        LineCursor::new(self.cursor(Direction::Forward))
+    }
+
+    /// Iterate over the one-based line interval from `from` up to but not
+    /// including `to`. `to` may be one past the last line. Match the pin's
+    /// empty-interval behavior: yield one empty item if `to <= from`.
+    /// Return `None` for an invalid `from` or a `to` greater than the last
+    /// line number plus one.
+    pub fn cursor_line_range(&self, from: usize, to: usize) -> Option<LineCursor<'_>> {
+        let start = self.line(from)?.range.start;
+        let end = if to == self.line_count() + 1 {
+            self.len()
+        } else if to <= from {
+            start
+        } else {
+            self.line(to - 1)?.range.end
+        };
+        Some(LineCursor::new(self.cursor_range(start, end)?))
     }
 }
 
@@ -176,6 +208,63 @@ impl TextCursor<'_> {
 }
 
 impl Iterator for TextCursor<'_> {
+    type Item = Text;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_with_skip(0)
+    }
+}
+
+impl<'a> LineCursor<'a> {
+    fn new(inner: TextCursor<'a>) -> Self {
+        Self {
+            inner,
+            after_break: true,
+            value: Text::default(),
+            done: false,
+        }
+    }
+
+    /// The last line content, including the value of the underlying cursor
+    /// if a signed skip moved it after the line cursor reached `done`.
+    pub fn value(&self) -> &Text {
+        &self.value
+    }
+
+    /// Whether line iteration has ended. Once set, this flag stays set.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// Skip units on the underlying text cursor, then read a line. The skip
+    /// may leave the cursor partway through a line. Only the first step of
+    /// the underlying cursor uses `skip`; stored breaks are omitted.
+    pub fn next_with_skip(&mut self, skip: isize) -> Option<Text> {
+        let mut chunk = self.inner.next_with_skip(skip);
+        if self.inner.line_break() && !self.after_break {
+            self.after_break = true;
+            chunk = self.inner.next();
+        }
+        self.value = match chunk {
+            None if self.after_break => {
+                self.after_break = false;
+                Text::default()
+            }
+            None => {
+                self.done = true;
+                Text::default()
+            }
+            Some(_) if self.inner.line_break() => Text::default(),
+            Some(chunk) => {
+                self.after_break = false;
+                chunk
+            }
+        };
+        (!self.done).then(|| self.value.clone())
+    }
+}
+
+impl Iterator for LineCursor<'_> {
     type Item = Text;
 
     fn next(&mut self) -> Option<Self::Item> {

@@ -13,7 +13,7 @@ mod text;
 mod wire;
 
 pub use crate::change::utf16_changes::{Change, ChangeDesc, ChangeSet};
-pub use cursor::{Direction, TextCursor};
+pub use cursor::{Direction, LineCursor, TextCursor};
 pub use selection::{EditorSelection, SelectionRange};
 pub use text::{Line, Text, Units};
 
