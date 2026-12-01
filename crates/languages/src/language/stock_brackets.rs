@@ -90,6 +90,17 @@ pub(in crate::language) fn yaml_frontmatter_bracket_provider() -> Extension {
         let Some(document) = snapshot.as_ref().as_ref() else {
             return BracketMatchDecision::Defer;
         };
+        if let NativeSyntax::Python(python) = document.body() {
+            let body = document.body_range();
+            if !body.is_empty() && (body.start..=body.end).contains(&head) {
+                return BracketMatchDecision::Handled(python.bracket_near_in_body(
+                    state.text(),
+                    body.start,
+                    context,
+                    head,
+                ));
+            }
+        }
         let node_at = |at, side| document.bracket_node(at, side);
         if node_at(head, Assoc::Before).is_none() && node_at(head, Assoc::After).is_none() {
             return BracketMatchDecision::Defer;
