@@ -3,15 +3,15 @@ use std::{collections::BTreeMap, fmt, ops::Range as ByteRange};
 use serde_json::{Value, json};
 
 use crate::{
-    ChangeDesc, RangeTouch, Text,
+    Change, ChangeDesc, RangeTouch, Text,
     lsp::{
         DocumentWorkspace, PositionIndex, WorkspaceMapping,
-        features::{FeatureError, word_at},
+        features::{FeatureError, PositionLines, word_at},
     },
 };
 
 use super::{
-    DocumentChanges, LspError, TextEdit, WorkspaceEdit, decode_text_edits, text_edits,
+    DocumentChanges, LspError, TextEdit, WorkspaceEdit, decode_text_edits, text_edits_with,
     workspace::check_version,
 };
 
@@ -86,6 +86,8 @@ pub struct FormattingOptions {
 /// Prepare a whole-document format request. Send pending sync messages before
 /// this request. Convert reply positions against the request snapshot and map
 /// untouched ranges once. Reject the full result if any edit touches a change.
+/// In attached editors with explicitly indexed text, use stored positions
+/// and parse insertions with the current draft's line separator.
 pub fn formatting_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -120,7 +122,7 @@ pub fn formatting_request(
 /// Map versionless edits through changes that do not touch their ranges. For
 /// versioned edits, the request and current versions must match and the draft
 /// must be synchronized. A stale source word or invalid edit rejects the full
-/// batch.
+/// batch. Use the same attached line and insertion rules as [`formatting_request`].
 pub fn rename_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -138,9 +140,9 @@ fn prepare_rename(
     word: Option<ByteRange<usize>>,
 ) -> Result<EditRequest<Vec<DocumentChanges>>, FeatureError> {
     let mut snapshot = RequestSnapshot::new(workspace, uri, true)?;
-    let text = &snapshot.source().text;
-    let position = PositionIndex::new(text).position(byte_offset)?;
-    snapshot.query = Some(word.unwrap_or_else(|| word_at(text, byte_offset)));
+    let source = snapshot.source();
+    let position = source.index().position(byte_offset)?;
+    snapshot.query = Some(word.unwrap_or_else(|| word_at(&source.text, byte_offset)));
     Ok(EditRequest {
         method: "textDocument/rename",
         capability: "renameProvider",
@@ -157,6 +159,13 @@ fn prepare_rename(
 struct RequestFile {
     version: i32,
     text: Text,
+    position_lines: PositionLines,
+}
+
+impl RequestFile {
+    fn index(&self) -> PositionIndex<'_> {
+        self.position_lines.index(&self.text)
+    }
 }
 
 struct RequestSnapshot {
@@ -188,6 +197,7 @@ impl RequestSnapshot {
                     RequestFile {
                         version: file.version(),
                         text: file.synced().clone(),
+                        position_lines: PositionLines::AttachedText.for_file(file),
                     },
                 )
             })
@@ -238,7 +248,13 @@ impl RequestSnapshot {
             return Err(stale(uri, snapshot.version, workspace));
         }
         let mapping = self.mapping(uri, snapshot.version, workspace)?;
-        let changes = text_edits(&snapshot.text, edits)?;
+        let editor = file
+            .editor_state()
+            .filter(|state| state.text().has_explicit_lines());
+        let changes = text_edits_with(&snapshot.index(), edits, |range, text| match editor {
+            Some(editor) => Change::from_text(range, editor.to_text(text)),
+            None => Change::new(range, text),
+        })?;
         if changes
             .changes()
             .any(|(range, _)| mapping.touches_range(range.clone()) != RangeTouch::None)
