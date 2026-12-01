@@ -6,8 +6,8 @@ use std::sync::{
 };
 
 use codemirror_state::{
-    Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, MapMode, RangeEdit,
-    SelectionRange, Text, transaction_filter,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState,
+    MapMode, RangeEdit, SelectionRange, Text, transaction_filter,
 };
 use serde_json::{Value, json};
 
@@ -23,7 +23,8 @@ fn per_range_changes_match_pinned_source_length_bounds() {
         let id = row["id"].as_str().unwrap();
         let source = row["source"].as_str().unwrap();
         let length = source.len();
-        let mut state = EditorState::new(source);
+        let mut state =
+            EditorState::with_extensions(source, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
         let calls = row["calls"].as_array().unwrap();
         let selection = EditorSelection::new(
             calls

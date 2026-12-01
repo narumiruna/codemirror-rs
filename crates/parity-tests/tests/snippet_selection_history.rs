@@ -1,7 +1,7 @@
 //! Selection-only history of snippet navigation in pinned CodeMirror.
 
 use codemirror_rs::{
-    EditorState, History, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorState, Extension, History, Transaction,
     autocomplete::{
         Snippet, has_next_snippet_field, has_previous_snippet_field, next_snippet_field,
         previous_snippet_field, select_snippet_field_at, snippet_state_extension, start_snippet,
@@ -26,7 +26,10 @@ fn snippet_moves_are_undoable_without_reverting_the_insertion() {
         let name = row["name"].as_str().unwrap();
         let state = EditorState::with_extensions(
             row["source"].as_str().unwrap(),
-            snippet_state_extension(),
+            Extension::group([
+                snippet_state_extension(),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
         )
         .unwrap();
         let mut history = History::new(state);

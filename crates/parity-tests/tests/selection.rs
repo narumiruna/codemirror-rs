@@ -209,7 +209,7 @@ fn check_crossing_map(case: &Value) {
         expected("after"),
         "{case}"
     );
-    let mut state = EditorState::new(doc);
+    let mut state = EditorState::with_extensions(doc, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     state
         .update(Transaction::default().with_selection(selection))
         .unwrap();
@@ -255,7 +255,8 @@ fn check_remap(case: &Value) {
 }
 
 fn check_transaction_mapping(case: &Value) {
-    let mut state = EditorState::new("0123456789");
+    let mut state =
+        EditorState::with_extensions("0123456789", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     let initial = EditorSelection::single(3, 6);
     state
         .update(Transaction::default().with_selection(initial.clone()))

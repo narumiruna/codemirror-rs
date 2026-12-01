@@ -1,6 +1,6 @@
 use codemirror_rs::{
-    Assoc, Change, ChangeSet, ChangeSpec, EditError, EditorSelection, EditorState, LINE_SEPARATOR,
-    MapMode, SelectionRange, Text,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, ChangeSpec, EditError, EditorSelection,
+    EditorState, Extension, LINE_SEPARATOR, MapMode, SelectionRange, Text,
 };
 use serde_json::{Value, json};
 
@@ -87,7 +87,10 @@ fn parsed_multi_range_replacement_matches_pinned_separators_and_caret_associatio
         let mut state = EditorState::create(
             row["source"].as_str().unwrap(),
             Some(EditorSelection::new(ranges.collect(), 1).unwrap()),
-            LINE_SEPARATOR.of(row["separator"].as_str().unwrap().to_owned()),
+            Extension::group([
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+                LINE_SEPARATOR.of(row["separator"].as_str().unwrap().to_owned()),
+            ]),
         )
         .unwrap();
         let insert = row["insert"].as_str().unwrap();

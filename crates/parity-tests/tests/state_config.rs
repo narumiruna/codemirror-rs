@@ -174,8 +174,11 @@ fn pinned_single_selection_uses_the_start_policy_and_preserves_the_main_range() 
     default_state
         .update(Transaction::default().with_selection(selection.clone()))
         .unwrap();
-    assert_eq!(default_state.selection(), &selection);
-    assert!(default_state.allows_multiple_selections());
+    assert_eq!(default_state.selection().to_json(), steps[0]["selection"]);
+    assert_eq!(
+        default_state.allows_multiple_selections(),
+        steps[0]["enabled"]
+    );
     let compartment = Compartment::new();
     let only_main = ALLOW_MULTIPLE_SELECTIONS.of(false);
     let mut state =
@@ -368,11 +371,14 @@ fn comment_commands_read_positional_language_data_at_line_starts() {
     let (js, py) = (data("//"), data("#"));
     let mut state = EditorState::with_extensions(
         "abc\r\n字",
-        language_data_provider(move |state, pos, side| {
-            assert_eq!(side, Assoc::After);
-            let is_first = state.text().line_at(pos).unwrap().number == 1;
-            vec![if is_first { js.clone() } else { py.clone() }]
-        }),
+        Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+            language_data_provider(move |state, pos, side| {
+                assert_eq!(side, Assoc::After);
+                let is_first = state.text().line_at(pos).unwrap().number == 1;
+                vec![if is_first { js.clone() } else { py.clone() }]
+            }),
+        ]),
     )
     .unwrap();
     let selection = EditorSelection::new(

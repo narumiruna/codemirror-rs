@@ -14,7 +14,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    Assoc, EditorSelection, EditorState, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditorSelection, EditorState, Extension, READ_ONLY,
+    SelectionRange, Transaction,
     commands::{
         IndentUnit, Indentation, indent_selection, insert_blank_line, insert_newline_and_indent,
     },
@@ -53,12 +54,13 @@ fn ranges(selection: &EditorSelection) -> Vec<[usize; 2]> {
 
 fn state_for(case: &Value) -> EditorState {
     let source = case["source"].as_str().unwrap();
-    let mut state =
-        EditorState::with_extensions(source, READ_ONLY.of(case["opts"]["readOnly"] == true))
-            .unwrap();
-    let ranges = case["before"]
-        .as_array()
-        .unwrap()
+    let before = case["before"].as_array().unwrap();
+    let mut extensions = vec![READ_ONLY.of(case["opts"]["readOnly"] == true)];
+    if before.len() > 1 {
+        extensions.push(ALLOW_MULTIPLE_SELECTIONS.of(true));
+    }
+    let mut state = EditorState::with_extensions(source, Extension::group(extensions)).unwrap();
+    let ranges = before
         .iter()
         .map(|r| SelectionRange::new(number(&r[0]), number(&r[1])))
         .collect();
@@ -260,7 +262,8 @@ fn blank_line_keeps_existing_multiline_selection_content() {
 
 #[test]
 fn newline_uses_local_endings_and_does_not_split_crlf() {
-    let mut state = EditorState::new("a\r\nb\nc\r\nd");
+    let mut state =
+        EditorState::with_extensions("a\r\nb\nc\r\nd", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     let selection = EditorSelection::new(
         [(2, 2), (4, 4), (6, 6), (9, 9)]
             .into_iter()

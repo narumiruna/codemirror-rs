@@ -57,7 +57,10 @@ pub use indent_service::{
 };
 pub use parent_selection::select_native_parent_syntax;
 
-use crate::language_data::NativeLanguage;
+use crate::{
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorState, Text, Transaction,
+    language_data::NativeLanguage,
+};
 
 /// Resolve layers using a bundled language and its parser options. `None`
 /// matches only unscoped styles. See [`highlighting_for_language`].
@@ -73,6 +76,20 @@ pub fn highlighting_for_native(
         tags,
         language.map(NativeLanguage::highlight_id),
         theme,
+    )
+}
+
+pub(crate) fn tag_input_preview(
+    state: &EditorState,
+    text: Text,
+    input: &Transaction,
+) -> Result<EditorState, EditError> {
+    // Plan against the post-input selection without running the editor's hooks.
+    let selection = input.selection().expect("replace_selection sets selection");
+    EditorState::create_from_text(
+        text,
+        Some(selection.clone()),
+        ALLOW_MULTIPLE_SELECTIONS.of(state.allows_multiple_selections()),
     )
 }
 

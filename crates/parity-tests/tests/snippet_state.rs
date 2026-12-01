@@ -1,8 +1,8 @@
 use std::{ops::Range, slice::from_ref};
 
 use codemirror_rs::{
-    Change, ChangeSet, EditorSelection, EditorState, History, SelectionRange, Transaction,
-    TransactionCoordinates,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditorSelection, EditorState, Extension, History,
+    SelectionRange, Transaction, TransactionCoordinates,
     autocomplete::{
         Snippet, SnippetSession, active_snippet, clear_snippet, next_snippet_field,
         previous_snippet_field, snippet_range_in_active_field, snippet_state_extension,
@@ -12,6 +12,17 @@ use codemirror_rs::{
 
 fn editor(source: &str) -> EditorState {
     EditorState::with_extensions(source, snippet_state_extension()).unwrap()
+}
+
+fn editor_with_multiple_selections(source: &str) -> EditorState {
+    EditorState::with_extensions(
+        source,
+        Extension::group([
+            snippet_state_extension(),
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+        ]),
+    )
+    .unwrap()
 }
 
 fn insertion(state: &EditorState, template: &str, at: usize) -> Transaction {
@@ -44,7 +55,7 @@ fn assert_fields(session: &SnippetSession, expected: &[&[Range<usize>]]) {
 // scratch oracle for @codemirror/autocomplete 6.20.4.
 #[test]
 fn tracks_linked_fields_and_clears_after_selecting_the_last_field() {
-    let mut state = editor(" pre ");
+    let mut state = editor_with_multiple_selections(" pre ");
     state
         .update(insertion(&state, "${1:λ}+#{1:β}+${2:x}${0}", 1))
         .unwrap();
@@ -89,7 +100,7 @@ fn tracks_linked_fields_and_clears_after_selecting_the_last_field() {
 
 #[test]
 fn maps_both_field_edges_and_cancels_when_any_field_edge_is_deleted() {
-    let mut state = editor("");
+    let mut state = editor_with_multiple_selections("");
     state
         .update(insertion(&state, "a${1:xy}b${2:zw}c${0}d", 0))
         .unwrap();

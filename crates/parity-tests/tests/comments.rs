@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    Assoc, EditError, EditorSelection, EditorState, Extension, READ_ONLY, SelectionRange, Text,
-    Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditError, EditorSelection, EditorState, Extension,
+    READ_ONLY, SelectionRange, Text, Transaction,
     commands::{
         CommentMode, CommentStyle, CommentTokens, comment, comment_with_language_data,
         comment_with_language_data_in_lines,
@@ -42,7 +42,11 @@ fn marked(spec: &str) -> (String, EditorSelection) {
 
 fn state(spec: &str) -> EditorState {
     let (doc, selection) = marked(spec);
-    let mut state = EditorState::new(doc);
+    let mut state = if selection.ranges().len() > 1 {
+        EditorState::with_extensions(doc, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap()
+    } else {
+        EditorState::new(doc)
+    };
     state
         .update(Transaction::default().with_selection(selection))
         .unwrap();
@@ -192,6 +196,7 @@ fn pinned_comments_use_logical_lines_without_rewriting_original_breaks() {
         let mut state = EditorState::with_extensions(
             source,
             Extension::group([
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
                 READ_ONLY.of(row["readOnly"].as_bool().unwrap()),
                 language_data_provider({
                     let calls = calls.clone();

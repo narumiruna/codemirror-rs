@@ -16,7 +16,8 @@
 use std::sync::Arc;
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, READ_ONLY, SelectionRange,
+    Transaction,
     commands::{
         cursor_subword_backward, cursor_subword_forward, select_subword_backward,
         select_subword_forward,
@@ -62,14 +63,16 @@ fn state_for(case: &Value) -> EditorState {
             scope_range.contains(&position).then(|| Arc::clone(&chars))
         }));
     }
+    let before = case["before"].as_array().unwrap();
+    if before.len() > 1 {
+        extensions.push(ALLOW_MULTIPLE_SELECTIONS.of(true));
+    }
     let mut state = EditorState::with_extensions(
         case["source"].as_str().unwrap(),
         Extension::group(extensions),
     )
     .unwrap();
-    let before = case["before"]
-        .as_array()
-        .unwrap()
+    let before = before
         .iter()
         .map(|pair| SelectionRange::new(number(&pair[0]), number(&pair[1])))
         .collect();

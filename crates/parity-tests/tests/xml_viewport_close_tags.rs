@@ -4,8 +4,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    Assoc, Change, ChangeSet, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
-    SelectionRange, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, EditorSelection, EditorState, Extension,
+    LINE_SEPARATOR, SelectionRange, Text, Transaction,
     language::{lezer::LrStateExt, yaml::frontmatter_language::YamlFrontmatterLanguage},
     language_data::{NativeLanguage, xml_auto_close_tags_extension, xml_language},
     transaction_filter,
@@ -103,6 +103,7 @@ fn replay(rows: &str, frontmatter: bool) {
                 Some(start.clone()),
                 Extension::group([
                     parser,
+                    ALLOW_MULTIPLE_SELECTIONS.of(true),
                     xml_auto_close_tags_extension(),
                     policy.clone(),
                     listener,

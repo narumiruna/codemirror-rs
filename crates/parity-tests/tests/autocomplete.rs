@@ -9,8 +9,8 @@ mod sources;
 use std::{ops::Range, slice::from_ref};
 
 use codemirror_rs::{
-    Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, SelectionRange, Text,
-    Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeDesc, ChangeSet, EditError, EditorSelection,
+    EditorState, SelectionRange, Text, Transaction,
     autocomplete::{
         Completion, CompletionMatch, CompletionMatcher, CompletionResult, CompletionSection,
         MatchMode, SectionRank, Snippet, insert_completion_text, rank_completions,
@@ -265,7 +265,8 @@ fn ranges(selection: &EditorSelection) -> Vec<Range<usize>> {
 
 #[test]
 fn applies_completion_to_matching_cursors_and_to_the_main_selection() {
-    let mut state = EditorState::new("o\na\no");
+    let mut state =
+        EditorState::with_extensions("o\na\no", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     state
         .update(Transaction::default().with_selection(selection(&[(1, 1), (3, 3), (5, 5)])))
         .unwrap();
@@ -286,7 +287,7 @@ fn applies_completion_to_matching_cursors_and_to_the_main_selection() {
 
 #[test]
 fn expands_numbered_fields_in_numeric_order_then_exits_at_zero() {
-    let mut state = EditorState::new("");
+    let mut state = EditorState::with_extensions("", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     let snippet = Snippet::parse("😀${2:β} + ${01:å} + #{1:文}${0}");
     let (insert, session) = snippet.insert(&state, 0..0, "  ").unwrap();
     let mut session = session.unwrap();
@@ -303,7 +304,8 @@ fn expands_numbered_fields_in_numeric_order_then_exits_at_zero() {
 
 #[test]
 fn expands_indentation_and_named_mirrors() {
-    let mut state = EditorState::new("  prefix");
+    let mut state =
+        EditorState::with_extensions("  prefix", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     let template = "for (let ${index} = 0; #{index} < ${end}; ${index}++) {\r\n\t${}\r}";
     let (insert, session) = Snippet::parse(template).insert(&state, 2..8, "  ").unwrap();
     let mut session = session.unwrap();
@@ -319,7 +321,8 @@ fn expands_indentation_and_named_mirrors() {
 
 #[test]
 fn linked_edit_maps_sites_and_preserves_reverse_traversal() {
-    let mut state = EditorState::new(" pre ");
+    let mut state =
+        EditorState::with_extensions(" pre ", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     let (insert, session) = Snippet::parse("${1:λ}+#{1:β}+${2:x}${0}")
         .insert(&state, 1..1, "  ")
         .unwrap();

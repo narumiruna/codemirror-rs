@@ -7,8 +7,9 @@
 use std::{num::NonZeroUsize, ops::Range, sync::Arc};
 
 use codemirror_rs::{
-    Assoc, Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorSelection,
-    EditorState, Extension, Precedence, SelectionRange, TAB_SIZE, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, Compartment, ConfigurationError,
+    EditError, EditorSelection, EditorState, Extension, Precedence, SelectionRange, TAB_SIZE,
+    Transaction,
     view::{
         keymap::{KeyEvent, KeyModifiers},
         selection_layers::{
@@ -210,11 +211,14 @@ fn selection_markers_use_native_measurements() {
     ] {
         let mut state = EditorState::with_extensions(
             "abcd\nxy\nabcdef",
-            draw_selection(DrawSelectionOptions {
-                draw_range_cursor: range,
-                ios_selection_handles: handles,
-                ..Default::default()
-            }),
+            Extension::group([
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+                draw_selection(DrawSelectionOptions {
+                    draw_range_cursor: range,
+                    ios_selection_handles: handles,
+                    ..Default::default()
+                }),
+            ]),
         )
         .unwrap();
         select(
@@ -245,10 +249,13 @@ fn selection_markers_use_native_measurements() {
 
     let mut state = EditorState::with_extensions(
         "abcd",
-        draw_selection(DrawSelectionOptions {
-            draw_range_cursor: Some(false),
-            ..Default::default()
-        }),
+        Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+            draw_selection(DrawSelectionOptions {
+                draw_range_cursor: Some(false),
+                ..Default::default()
+            }),
+        ]),
     )
     .unwrap();
     select(
@@ -313,7 +320,14 @@ fn start(state: &EditorState, hit: RectangleHit) -> RectangularSelection {
 
 #[test]
 fn rectangle_drag_on_unicode_and_crlf() {
-    let mut state = rectangle_state("abcd\r\n\twide\r\n\r\n😀éZ!\r\nxyz\r\nlast");
+    let mut state = EditorState::with_extensions(
+        "abcd\r\n\twide\r\n\r\n😀éZ!\r\nxyz\r\nlast",
+        Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+            rectangular_selection(RectangularSelectionOptions::default()),
+        ]),
+    )
+    .unwrap();
     select(
         &mut state,
         vec![SelectionRange::new(1, 2), SelectionRange::new(32, 32)],

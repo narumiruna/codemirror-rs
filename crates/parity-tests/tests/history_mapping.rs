@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use codemirror_rs::{
-    Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, Extension,
-    History, HistoryIsolation, MapMode, SelectionRange, StateEffectType, StateField, Transaction,
-    inverted_effects, transaction_filter,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection,
+    EditorState, Extension, History, HistoryIsolation, MapMode, SelectionRange, StateEffectType,
+    StateField, Transaction, inverted_effects, transaction_filter,
 };
 use serde_json::{Value, json};
 
@@ -258,7 +258,8 @@ fn deferred_mappings_reach_lower_entries_across_repeated_replay() {
 
 #[test]
 fn maps_old_multiple_cursors_and_keeps_the_primary_range() {
-    let mut history = History::new(EditorState::new("abc"));
+    let state = EditorState::with_extensions("abc", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
+    let mut history = History::new(state);
     history
         .set_selection(
             EditorSelection::new((0..3).map(|i| SelectionRange::new(i, i)).collect(), 1).unwrap(),

@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    Assoc, EditorSelection, EditorState, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditorSelection, EditorState, Extension, SelectionRange,
+    Transaction,
     language::markdown::{
         MarkdownConfig, delete_markup_backward, insert_newline_continue_markup, markdown,
         markdown_snapshot,
@@ -32,10 +33,13 @@ fn markdown_markup_uses_the_quote_gaps_in_html_mounts() {
         let source = row["source"].as_str().unwrap();
         let mut state = EditorState::with_extensions(
             source,
-            markdown(MarkdownConfig {
-                add_keymap: false,
-                ..MarkdownConfig::default()
-            }),
+            Extension::group([
+                markdown(MarkdownConfig {
+                    add_keymap: false,
+                    ..MarkdownConfig::default()
+                }),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
         )
         .unwrap();
         let heads: Vec<usize> = serde_json::from_value(row["heads"].clone()).unwrap();

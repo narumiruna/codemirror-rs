@@ -1,11 +1,16 @@
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, History, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, Extension, History,
+    READ_ONLY, SelectionRange, Transaction,
     language::{jinja, liquid},
 };
 use serde_json::Value;
 
 fn state(doc: &str, selection: EditorSelection, read_only: bool) -> EditorState {
-    let mut state = EditorState::with_extensions(doc, READ_ONLY.of(read_only)).unwrap();
+    let mut extensions = vec![READ_ONLY.of(read_only)];
+    if selection.ranges().len() > 1 {
+        extensions.push(ALLOW_MULTIPLE_SELECTIONS.of(true));
+    }
+    let mut state = EditorState::with_extensions(doc, Extension::group(extensions)).unwrap();
     state
         .update(Transaction::default().with_selection(selection))
         .unwrap();

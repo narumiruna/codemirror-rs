@@ -11,7 +11,7 @@ try {
     for (const [name, sequences] of [
         ['tabSize', [[4], [4], [], [8], [8, 2], [2, 8], [2], [4], []]],
         ['lineSeparator', [[], [], ['::'], ['::', '|'], ['::'], ['|', '::'], ['|'], [], []]],
-        ['allowMultipleSelections', [[true], [true], [false, true], [false], [false, false], [true], [true, false]]],
+        ['allowMultipleSelections', [[], [false], [true], [true], [false, true], [false], [false, false], [true], [true, false], []]],
     ]) {
         const policy = EditorState[name];
         const slot = new Compartment();

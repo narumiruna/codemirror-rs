@@ -4,8 +4,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    Assoc, EditError, EditorSelection, EditorState, Extension, LINE_SEPARATOR, Precedence,
-    READ_ONLY, SelectionRange, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditError, EditorSelection, EditorState, Extension,
+    LINE_SEPARATOR, Precedence, READ_ONLY, SelectionRange, Text, Transaction,
     view::{
         ClipboardLinewiseMemory, clipboard_input_filter, clipboard_output_filter,
         plan_clipboard_copy, plan_clipboard_paste, plan_linewise_copy,
@@ -65,7 +65,7 @@ fn filter(name: String, kind: &'static str, log: Log) -> Extension {
 
 fn setup(spec: &Value) -> (EditorState, Log) {
     let log = Log::default();
-    let mut extensions = Vec::new();
+    let mut extensions = vec![ALLOW_MULTIPLE_SELECTIONS.of(true)];
     if let Some(separator) = spec["sep"].as_str() {
         extensions.push(LINE_SEPARATOR.of(separator.to_owned()));
     }
@@ -357,7 +357,7 @@ fn linewise_cut_deletes_full_native_crlf_and_preserves_preceding_break_at_eof() 
     let mut state = EditorState::create_from_text(
         Text::new("é\r\nkeep\n🦀"),
         Some(selection),
-        Extension::default(),
+        ALLOW_MULTIPLE_SELECTIONS.of(true),
     )
     .unwrap();
     let copy = plan_clipboard_copy(&state).unwrap().unwrap();

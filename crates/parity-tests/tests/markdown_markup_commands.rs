@@ -5,8 +5,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, History, READ_ONLY,
-    SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, Compartment, EditorSelection, EditorState,
+    Extension, History, READ_ONLY, SelectionRange, Transaction,
     language::markdown::{
         MarkdownConfig, MarkdownMarkupCommand, MarkdownNewlineConfig, MarkdownParserConfig,
         delete_markup_backward, insert_newline_continue_markup,
@@ -88,7 +88,11 @@ fn explicit_markup_commands_match_pinned_transactions_without_the_stock_keymap()
             main,
         )
         .unwrap();
-        let mut state = EditorState::with_extensions(source, extension).unwrap();
+        let mut state = EditorState::with_extensions(
+            source,
+            Extension::group([extension, ALLOW_MULTIPLE_SELECTIONS.of(true)]),
+        )
+        .unwrap();
         state
             .update(Transaction::default().with_selection(selection.clone()))
             .unwrap();

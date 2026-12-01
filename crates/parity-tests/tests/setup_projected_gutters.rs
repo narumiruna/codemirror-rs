@@ -7,8 +7,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    Change, ChangeSet, Compartment, EditError, EditorSelection, EditorState, Extension,
-    LINE_SEPARATOR, Precedence, SelectionRange, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, Compartment, EditError, EditorSelection,
+    EditorState, Extension, LINE_SEPARATOR, Precedence, SelectionRange, Text, Transaction,
     language::fold::{FOLD_GUTTER_CLASS, fold_effect, fold_service, unfold_effect},
     language_data::NativeLanguage,
     setup::{SetupEditor, basic_setup},
@@ -108,6 +108,7 @@ fn matches_pinned_gutters_active_lines_spacers_and_clicks() {
         raw.clone(),
         Some(selection.clone()),
         Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
             gutter(GutterConfig {
                 class: FOLD_GUTTER_CLASS.into(),
                 render_empty_elements: true,

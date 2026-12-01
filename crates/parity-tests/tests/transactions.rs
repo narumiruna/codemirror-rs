@@ -1,7 +1,7 @@
 use codemirror_rs::{
-    AnnotationType, Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState,
-    MapMode, RangeEdit, SelectionRange, StateEffect, StateEffectType, Transaction,
-    TransactionCoordinates,
+    ALLOW_MULTIPLE_SELECTIONS, AnnotationType, Assoc, Change, ChangeDesc, ChangeSet, EditError,
+    EditorSelection, EditorState, MapMode, RangeEdit, SelectionRange, StateEffect, StateEffectType,
+    Transaction, TransactionCoordinates,
 };
 
 fn endpoints(range: SelectionRange) -> (usize, usize) {
@@ -65,7 +65,8 @@ fn effect_mapping_keeps_order_and_discards_deleted_positions() {
 
 #[test]
 fn replaces_closed_and_collapsed_ranges_as_one_transaction() {
-    let mut state = EditorState::new("a字c d🙂f");
+    let mut state =
+        EditorState::with_extensions("a字c d🙂f", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     state
         .update(
             Transaction::default().with_selection(
@@ -104,7 +105,8 @@ fn each_range_edit_maps_its_effects_into_the_combined_document() {
     let point = StateEffectType::with_mapping(|offset: &usize, changes| {
         changes.map_pos(*offset, Assoc::After, MapMode::Simple)
     });
-    let mut state = EditorState::new("abcdef");
+    let mut state =
+        EditorState::with_extensions("abcdef", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     state
         .update(
             Transaction::default().with_selection(

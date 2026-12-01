@@ -11,9 +11,9 @@ use std::{collections::HashSet, fmt, ops::Range, sync::Arc};
 use serde_json::{Value, json};
 
 use crate::{
-    ALLOW_MULTIPLE_SELECTIONS, ChangeDesc, ChangeSet, ConfigurationError, EditError,
-    EditorSelection, EditorState, Extension, LINE_SEPARATOR, SelectionRange, StateContext,
-    StateField, Text, Transaction, extension::InitialConfiguration, state_config::parse_lines,
+    ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorSelection, EditorState, Extension,
+    LINE_SEPARATOR, SelectionRange, StateContext, StateField, Text, Transaction,
+    extension::InitialConfiguration, state_config::parse_lines,
 };
 
 /// Invalid serialized editor data.
@@ -405,9 +405,11 @@ impl EditorState {
         json!({"doc": self.text().as_str(), "selection": self.selection().to_json()})
     }
 
-    /// Restore the document and selection without extensions. Extra object
-    /// properties are ignored. Check all selection positions against the
-    /// document's byte length and UTF-8 boundaries.
+    /// Restore the document and main selection range without extensions.
+    /// Ignore extra object properties. Validate every selection endpoint against
+    /// the document's byte length and UTF-8 boundaries before reducing the selection.
+    /// To retain multiple ranges, use [`Self::from_json_with_fields`] with
+    /// `ALLOW_MULTIPLE_SELECTIONS.of(true)`.
     pub fn from_json(value: &Value) -> Result<Self, SerializationError> {
         let (source, selection) = state_json_parts(value)?;
         let mut state = Self::new(source);
@@ -474,7 +476,7 @@ impl EditorState {
 
     /// Restore the exact document bytes and named field values with the given extensions.
     /// A field with no serialized value keeps its ordinary configured initializer.
-    /// Validate all selection endpoints and apply the static [`ALLOW_MULTIPLE_SELECTIONS`]
+    /// Validate all selection endpoints and apply the static [`crate::ALLOW_MULTIPLE_SELECTIONS`]
     /// policy before field initializers run, as in [`Self::create_from_text`].
     pub fn from_json_with_fields(
         value: &Value,
@@ -505,10 +507,7 @@ impl EditorState {
         let invalid = SerializationError::InvalidFormat("editor state");
         let source = value.get("doc").and_then(Value::as_str).ok_or(invalid)?;
         let selection = EditorSelection::from_json(value.get("selection").ok_or(invalid)?)?;
-        let extension = Extension::group([
-            ALLOW_MULTIPLE_SELECTIONS.of(false),
-            restore_fields(value, extension, fields),
-        ]);
+        let extension = restore_fields(value, extension, fields);
         let configuration = InitialConfiguration::new(extension).map_err(EditError::from)?;
         let separator = configuration
             .static_facet(&LINE_SEPARATOR)

@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    CharCategory, EditorSelection, EditorState, Extension, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, CharCategory, EditorSelection, EditorState, Extension, Text,
+    Transaction,
     commands::{cursor_group_forward, delete_group_forward},
     search::{
         self, CursorOptions, HighlightSelectionOptions, SearchCursor, SearchOptions, SearchQuery,
@@ -107,7 +108,11 @@ fn occurrence_search_asks_for_word_characters_at_each_candidate() {
     for scoped in [true, false] {
         let extension =
             word_characters(move |_, pos| (!scoped || pos <= 12).then(|| Arc::from("-")));
-        let mut state = EditorState::with_extensions(DOC, extension).unwrap();
+        let mut state = EditorState::with_extensions(
+            DOC,
+            Extension::group([extension, ALLOW_MULTIPLE_SELECTIONS.of(true)]),
+        )
+        .unwrap();
         at(&mut state, 7);
         state
             .update(select_next_occurrence(&state).unwrap())

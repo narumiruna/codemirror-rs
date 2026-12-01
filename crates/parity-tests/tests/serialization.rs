@@ -452,12 +452,15 @@ fn selection_and_state_match_codemirror_6_7_6_for_ascii_lf() {
         expected_selection
     );
 
-    let mut expected_state = EditorState::new("ab\ncdef");
+    let mut expected_state =
+        EditorState::with_extensions("ab\ncdef", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     expected_state
         .update(Transaction::default().with_selection(expected_selection.clone()))
         .unwrap();
     assert_eq!(expected_state.to_json(), wire_state);
-    let state = EditorState::from_json(&wire_state).unwrap();
+    let state =
+        EditorState::from_json_with_fields(&wire_state, ALLOW_MULTIPLE_SELECTIONS.of(true), &[])
+            .unwrap();
     assert_eq!(state.text(), expected_state.text());
     assert_eq!(state.selection(), &expected_selection);
     assert_eq!(state.selection().main(), SelectionRange::new(6, 3));
@@ -491,7 +494,8 @@ fn native_wire_keeps_utf8_offsets_and_original_line_endings() {
     let wire = json!({"doc": original, "selection": {"ranges": [
         {"anchor": 3, "head": 3}, {"anchor": 8, "head": 4}, {"anchor": 10, "head": 10}
     ], "main": 1}});
-    let state = EditorState::from_json(&wire).unwrap();
+    let state =
+        EditorState::from_json_with_fields(&wire, ALLOW_MULTIPLE_SELECTIONS.of(true), &[]).unwrap();
     assert_eq!(state.text().as_str().as_bytes(), original.as_bytes());
     assert_eq!(state.selection().main(), SelectionRange::new(8, 4));
     assert_eq!(state.to_json(), wire);

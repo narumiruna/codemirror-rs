@@ -1,6 +1,6 @@
 use codemirror_rs::{
-    Change, ChangeSet, EditError, EditorSelection, EditorState, History, HistoryIsolation,
-    SelectionRange, Transaction, transaction_filter,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditError, EditorSelection, EditorState, History,
+    HistoryIsolation, SelectionRange, Transaction, transaction_filter,
 };
 
 fn cursor(at: usize) -> EditorSelection {
@@ -65,7 +65,8 @@ fn groups_selection_moves_by_origin_shape_and_time_since_group_start() {
 
 #[test]
 fn selection_shape_uses_prior_ranges_not_the_new_selection() {
-    let mut history = History::new(EditorState::new("abcd"));
+    let state = EditorState::with_extensions("abcd", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
+    let mut history = History::new(state);
     let multiple = EditorSelection::new(
         vec![SelectionRange::new(1, 1), SelectionRange::new(3, 3)],
         1,

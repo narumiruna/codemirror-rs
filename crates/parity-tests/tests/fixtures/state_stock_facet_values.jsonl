@@ -1,3 +1,3 @@
 {"name":"tabSize","sequences":[[4],[4],[],[8],[8,2],[2,8],[2],[4],[]],"steps":[[4,1],[4,1],[4,1],[8,2],[8,2],[2,3],[2,3],[4,4],[4,4]]}
 {"name":"lineSeparator","sequences":[[],[],["::"],["::","|"],["::"],["|","::"],["|"],[],[]],"steps":[[null,1],[null,1],["::",2],["::",2],["::",2],["|",3],["|",3],[null,4],[null,4]]}
-{"name":"allowMultipleSelections","sequences":[[true],[true],[false,true],[false],[false,false],[true],[true,false]],"steps":[[true,1],[true,1],[true,1],[false,2],[false,2],[true,3],[true,3]]}
+{"name":"allowMultipleSelections","sequences":[[],[false],[true],[true],[false,true],[false],[false,false],[true],[true,false],[]],"steps":[[false,1],[false,1],[true,2],[true,2],[true,2],[false,3],[false,3],[true,4],[true,4],[false,5]]}

@@ -11,13 +11,13 @@ use crate::{
 };
 
 /// Whether to retain multiple selection ranges. With explicit inputs, any
-/// `true` enables them, even if a `false` has higher precedence. Unlike
-/// CodeMirror, the native default with no inputs is `true`.
+/// `true` enables them, even if a `false` has higher precedence. With no
+/// inputs, retain only the main range.
 /// Updates use the start state's policy, even when they reconfigure this facet.
 /// This native facet accepts computed inputs, but [`EditorState::create`] and
 /// [`EditorState::create_from_text`] require static inputs for the initial policy.
 pub static ALLOW_MULTIPLE_SELECTIONS: LazyLock<Facet<bool, bool>> =
-    LazyLock::new(|| bool_facet(|values| values.is_empty() || values.contains(&&true)));
+    LazyLock::new(|| bool_facet(|values| values.contains(&&true)));
 
 /// The first input sets the separator for explicit string conversion. An
 /// absent or empty value selects the default input split (CRLF, LF, or CR) and
@@ -137,8 +137,7 @@ impl EditorState {
     /// Selection positions are UTF-8 byte offsets in the parsed text. With no
     /// selection, the cursor starts at zero. All endpoints are checked before
     /// [`ALLOW_MULTIPLE_SELECTIONS`] can reduce the selection to its main range.
-    /// Unlike CodeMirror, the native default permits multiple ranges. Set
-    /// `ALLOW_MULTIPLE_SELECTIONS.of(false)` to use CodeMirror's default policy.
+    /// Set `ALLOW_MULTIPLE_SELECTIONS.of(true)` to retain multiple ranges.
     ///
     /// Fields and computed facets initialize against the final text and selection.
     ///

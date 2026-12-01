@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::{
     Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, RangeEdit, SelectionRange,
-    Transaction, TransactionCoordinates,
+    Transaction, TransactionCoordinates, language::tag_input_preview,
 };
 
 use super::{JavascriptDocument, JavascriptNode, JavascriptOptions};
@@ -60,12 +60,7 @@ pub fn auto_close_tags_in(
         .slice_owned(offset..end)
         .ok_or(EditError::InvalidRange)?;
     let doc = JavascriptDocument::parse_for_tag_input(source, options);
-    let mut post = EditorState::from_text(text);
-    post.set_selection(
-        base.selection()
-            .expect("replace_selection sets selection")
-            .clone(),
-    )?;
+    let post = tag_input_preview(state, text, &base)?;
     let Some(complete) = close_tags_after(&post, &doc, offset, typed, false)? else {
         return Ok(None);
     };

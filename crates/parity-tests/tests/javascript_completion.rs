@@ -4,7 +4,7 @@
 //! `@lezer/lr` 1.4.13, and `@lezer/common` 1.5.7. Positions use UTF-8 bytes.
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Text,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Text,
     autocomplete::session::SourceResult,
     language::javascript::{
         JavascriptDocument, JavascriptOptions, JavascriptScope, JavascriptScopeProperty,
@@ -142,7 +142,8 @@ fn every_catalog_snippet_matches_upstream_text_and_field_stops() {
     for (snippet, case) in TYPESCRIPT_SNIPPETS.iter().zip(cases) {
         assert_eq!(snippet.label, case["label"]);
         assert_eq!(snippet.detail, case["detail"]);
-        let mut state = EditorState::new("  xx");
+        let mut state =
+            EditorState::with_extensions("  xx", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
         let (insert, session) = snippet.snippet().insert(&state, 2..4, "  ").unwrap();
         state.update(insert).unwrap();
         assert_eq!(state.text().as_str(), case["text"]);

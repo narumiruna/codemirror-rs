@@ -2,7 +2,8 @@
 //! The fixture records native UTF-8 byte ranges without splitting CRLF or scalars.
 
 use codemirror_rs::{
-    EditorSelection, EditorState, LINE_SEPARATOR, SelectionRange, Text,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
+    SelectionRange, Text,
     search::{
         HighlightSelectionOptions, highlight_selection_matches, select_next_occurrence,
         select_selection_matches,
@@ -36,7 +37,10 @@ fn state(row: &Value) -> EditorState {
     EditorState::create_from_text(
         Text::new(row["source"].as_str().unwrap()),
         Some(EditorSelection::new(ranges, main).unwrap()),
-        LINE_SEPARATOR.of(row["separator"].as_str().unwrap().into()),
+        Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+            LINE_SEPARATOR.of(row["separator"].as_str().unwrap().into()),
+        ]),
     )
     .unwrap()
 }

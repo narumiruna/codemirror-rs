@@ -4,7 +4,8 @@
 //! `|` marks carets; the native editor uses UTF-8 byte offsets.
 
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, History, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, History, READ_ONLY,
+    SelectionRange, Transaction,
     language::xml::{auto_close_tags, auto_close_tags_in},
 };
 
@@ -29,7 +30,12 @@ fn select(mut state: EditorState, selection: EditorSelection) -> EditorState {
 
 fn state(source: &str, main: usize) -> EditorState {
     let (text, selection) = marked(source, main);
-    select(EditorState::new(text), selection)
+    let state = if selection.ranges().len() > 1 {
+        EditorState::with_extensions(text, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap()
+    } else {
+        EditorState::new(text)
+    };
+    select(state, selection)
 }
 
 fn assert_state(state: &EditorState, expected: &str, main: usize) {
@@ -175,19 +181,23 @@ fn uses_one_post_input_tree_for_all_ranges_even_when_the_main_caret_does_not_clo
 
 #[test]
 fn replaces_secondary_selections_but_not_a_nonempty_main_selection() {
-    let selection = |main| {
-        EditorSelection::new(
+    let create = |main| {
+        let state =
+            EditorState::with_extensions("<a\n<b?\nplain", ALLOW_MULTIPLE_SELECTIONS.of(true))
+                .unwrap();
+        let selection = EditorSelection::new(
             vec![SelectionRange::new(2, 2), SelectionRange::new(6, 5)],
             main,
         )
-        .unwrap()
+        .unwrap();
+        select(state, selection)
     };
-    let mut state = select(EditorState::new("<a\n<b?\nplain"), selection(0));
+    let mut state = create(0);
     let transaction = auto_close_tags(&state, ">").unwrap().unwrap();
     state.update(transaction).unwrap();
     assert_state(&state, "<a>|</a>\n<b>|</b>\nplain", 0);
 
-    let state = select(EditorState::new("<a\n<b?\nplain"), selection(1));
+    let state = create(1);
     assert!(auto_close_tags(&state, ">").unwrap().is_none());
 }
 

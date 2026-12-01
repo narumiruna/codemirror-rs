@@ -8,7 +8,8 @@
 use std::sync::LazyLock;
 
 use codemirror_rs::{
-    EditorSelection, EditorState, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, READ_ONLY, SelectionRange,
+    Transaction,
     commands::{
         CommandResult, cursor_matching_bracket, delete_to_line_end, delete_to_line_start,
         select_matching_bracket, select_parent_syntax,
@@ -76,8 +77,11 @@ fn check(case: &Value, command: impl FnOnce(&EditorState) -> CommandResult) {
         .collect();
     let selection = EditorSelection::new(before, number(&case["beforeMain"])).unwrap();
     let source = case["source"].as_str().unwrap();
-    let mut state =
-        EditorState::with_extensions(source, READ_ONLY.of(case["readOnly"] == true)).unwrap();
+    let mut extensions = vec![READ_ONLY.of(case["readOnly"] == true)];
+    if selection.ranges().len() > 1 {
+        extensions.push(ALLOW_MULTIPLE_SELECTIONS.of(true));
+    }
+    let mut state = EditorState::with_extensions(source, Extension::group(extensions)).unwrap();
     state
         .update(Transaction::default().with_selection(selection))
         .unwrap();

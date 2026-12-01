@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::{
     Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, MapMode, RangeEdit,
-    SelectionRange, Text, Transaction, TransactionCoordinates,
+    SelectionRange, Text, Transaction, TransactionCoordinates, language::tag_input_preview,
 };
 
 use super::{HtmlDocument, HtmlNode, HtmlNodeKind::*, HtmlOptions, lexer};
@@ -52,12 +52,7 @@ pub fn auto_close_tags_in(
     base.changes().apply_to(&mut text)?;
     let end = base.changes().map_pos(scope.end, Assoc::After);
     let after = parse(&text, scope.start..end, options);
-    let mut post = EditorState::from_text(text);
-    post.set_selection(
-        base.selection()
-            .expect("replace_selection sets selection")
-            .clone(),
-    )?;
+    let post = tag_input_preview(state, text, &base)?;
     let complete =
         post.change_by_range(|selection| close_tag(&after, scope.start, typed, selection, None))?;
     if complete.changes().is_empty() {
