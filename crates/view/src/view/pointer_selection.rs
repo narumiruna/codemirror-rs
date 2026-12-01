@@ -9,7 +9,7 @@ use crate::{
     Assoc, ChangeDesc, EditError, EditorSelection, EditorState, Extension, Facet, MapMode,
     SelectionRange, Text, Transaction,
 };
-use codemirror_state::{ALLOW_MULTIPLE_SELECTIONS, LINE_SEPARATOR, line_projection::splits_crlf};
+use codemirror_state::{ALLOW_MULTIPLE_SELECTIONS, LINE_SEPARATOR};
 
 use super::keymap::{KeyModifiers, KeyPlatform};
 
@@ -183,12 +183,12 @@ impl PointerSelection {
 }
 
 fn boundary(text: &Text, at: usize) -> bool {
-    text.is_char_boundary(at) && !splits_crlf(text.as_str(), at)
+    text.is_char_boundary(at) && !text.splits_raw_crlf(at)
 }
 
 fn logical_line(text: &Text, at: usize, lone_cr: bool) -> Option<Range<usize>> {
     let line = text.line_at(at)?;
-    if !lone_cr {
+    if !lone_cr || text.has_explicit_lines() {
         return Some(line.range);
     }
     let (before, after) = line.text.split_at_checked(at - line.range.start)?;
@@ -328,6 +328,16 @@ pub(super) fn avoid_atoms(
 }
 
 fn editor_width(text: &Text, range: Range<usize>) -> usize {
-    let source = text.slice(range).expect("validated atom endpoints");
-    source.encode_utf16().count() - source.matches("\r\n").count()
+    let mut cursor = text
+        .cursor_range(range.start, range.end)
+        .expect("validated atom endpoints");
+    let mut width = 0;
+    while let Some(part) = cursor.next() {
+        width += if cursor.line_break() {
+            1
+        } else {
+            part.encode_utf16().count()
+        };
+    }
+    width
 }
