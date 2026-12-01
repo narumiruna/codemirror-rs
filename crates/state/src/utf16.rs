@@ -12,7 +12,7 @@ mod text;
 
 pub use crate::change::utf16_changes::{Change, ChangeSet};
 pub use selection::{EditorSelection, SelectionRange};
-pub use text::Text;
+pub use text::{Line, Text};
 
 /// A lossless document with a selection, measured in UTF-16 units.
 #[derive(Clone, Debug, Eq, PartialEq)]

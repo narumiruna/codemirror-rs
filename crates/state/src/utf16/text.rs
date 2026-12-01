@@ -17,6 +17,15 @@ type Link = Option<Arc<Node>>;
 #[derive(Clone, Default)]
 pub struct Text(Link);
 
+/// One logical line in the original document's UTF-16 coordinates.
+/// `text` shares the line's content without its stored ending.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Line {
+    pub number: usize,
+    pub range: Range<usize>,
+    pub text: Text,
+}
+
 impl Text {
     /// Create text with a stored break between each pair of lines.
     /// Return [`EditError::InvalidRange`] if there are no lines, or
@@ -41,6 +50,47 @@ impl Text {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// Count logical lines, including the empty final line after a break.
+    pub fn line_count(&self) -> usize {
+        1 + self.0.as_ref().map_or(0, |node| node.breaks)
+    }
+
+    /// Get a one-based line, or `None` if that number is out of range.
+    pub fn line(&self, number: usize) -> Option<Line> {
+        if !(1..=self.line_count()).contains(&number) {
+            return None;
+        }
+        let root = self.0.as_ref();
+        let start = if number == 1 {
+            0
+        } else {
+            root?.break_at(number - 2)? + 1
+        };
+        let end = root
+            .and_then(|node| node.break_at(number - 1))
+            .unwrap_or(self.len());
+        let range = start..end;
+        Some(Line {
+            number,
+            text: self.slice(range.clone()).ok()?,
+            range,
+        })
+    }
+
+    /// Get the line containing this unit offset. A stored break belongs to
+    /// the preceding line. EOF belongs to the final line.
+    pub fn line_at(&self, position: usize) -> Option<Line> {
+        if position > self.len() {
+            return None;
+        }
+        self.line(
+            1 + self
+                .0
+                .as_ref()
+                .map_or(0, |node| node.breaks_before(position)),
+        )
     }
 
     /// Copy the text, emitting LF for each stored break.
@@ -161,6 +211,7 @@ fn checked_len(retained: usize, inserted: usize) -> Result<usize, EditError> {
 // so no two adjacent leaves fit into one. Only boundary leaves are copied.
 struct Node {
     len: usize,
+    breaks: usize,
     height: u8,
     kind: Kind,
 }
@@ -226,6 +277,7 @@ impl Node {
         debug_assert!((1..=LEAF_UNITS).contains(&units.len()));
         Arc::new(Self {
             len: units.len(),
+            breaks: breaks.len(),
             height: 1,
             kind: Kind::Leaf(Leaf { units, breaks }),
         })
@@ -236,6 +288,7 @@ impl Node {
         // Each branch covers part of a length-checked document.
         Arc::new(Self {
             len: left.len + right.len,
+            breaks: left.breaks + right.breaks,
             height: left.height.max(right.height) + 1,
             kind: Kind::Branch(left, right),
         })
@@ -245,6 +298,29 @@ impl Node {
         match &self.kind {
             Kind::Branch(left, right) => (left, right),
             Kind::Leaf(_) => unreachable!("a leaf has no children"),
+        }
+    }
+
+    fn break_at(&self, index: usize) -> Option<usize> {
+        match &self.kind {
+            Kind::Leaf(leaf) => leaf.breaks.get(index).copied().map(usize::from),
+            Kind::Branch(left, _) if index < left.breaks => left.break_at(index),
+            Kind::Branch(left, right) => {
+                right.break_at(index - left.breaks).map(|at| left.len + at)
+            }
+        }
+    }
+
+    fn breaks_before(&self, offset: usize) -> usize {
+        if offset == self.len {
+            return self.breaks;
+        }
+        match &self.kind {
+            Kind::Leaf(leaf) => leaf.breaks.partition_point(|&at| usize::from(at) < offset),
+            Kind::Branch(left, right) if offset >= left.len => {
+                left.breaks + right.breaks_before(offset - left.len)
+            }
+            Kind::Branch(left, _) => left.breaks_before(offset),
         }
     }
 
@@ -404,6 +480,7 @@ mod tests {
             match &node.kind {
                 Kind::Leaf(leaf) => {
                     assert_eq!(node.len, leaf.units.len());
+                    assert_eq!(node.breaks, leaf.breaks.len());
                     assert_eq!(node.height, 1);
                     assert!((1..=LEAF_UNITS).contains(&node.len));
                     if let Some(len) = previous.replace(node.len) {
@@ -418,6 +495,7 @@ mod tests {
                     assert!(left.height.abs_diff(right.height) <= 1);
                     assert_eq!(node.height, 1 + left.height.max(right.height));
                     assert_eq!(node.len, left.len + right.len);
+                    assert_eq!(node.breaks, left.breaks + right.breaks);
                     check_node(left, previous);
                     check_node(right, previous);
                 }
