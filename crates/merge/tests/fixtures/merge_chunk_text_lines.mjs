@@ -13,6 +13,16 @@ const cases = [
         [['A', '[old]', '[one]'], ['B', '[new]', '[two]']]],
     ['raw CRLF', 'head 🐈\r\n[old]', 'head 🐈\r\n[new]',
         [['A', '[old]', '[one]'], ['B', '[new]', '[two]']]],
+    ['content CRLF plus punctuation', ['X+\r\nY'], ['A+\r\nB'],
+        [['A', 'Y', 'Z'], ['B', 'B', 'D']]],
+    ['same bytes with a raw CRLF separator', 'X+\r\nY', 'A+\r\nB',
+        [['A', 'Y', 'Z'], ['B', 'B', 'D']]],
+    ['same bytes with content CR before a stored LF', ['X+\r', 'Y'], ['A+\r', 'B'],
+        [['A', 'Y', 'Z'], ['B', 'B', 'D']]],
+    ['content CRLF before a stored LF', ['X+\r\nY', 'tail'], ['A+\r\nB', 'tail']],
+    ['content CRLF makes an insertion longer than three units',
+        ['lead é🍏', 'abcdef', 'tail'], ['lead é🍏', 'abc\r\nxydef', 'tail'],
+        [['A', 'c', 'c\r\nzz'], ['B', '\r\nxy', '']]],
     ['content LF after a change before a recorded break', ['[old]\nkeep', 'tail'], ['[new]\nkeep', 'tail']],
     ['two edits on one recorded line', ['X!\nkeep\nlast!Y', 'tail'], ['A!\nkeep\nlast!B', 'tail']],
     ['deletion starts at a shared content LF', ['\n!!\ntail'], ['\ntail']],
@@ -22,6 +32,10 @@ const cases = [
         ['left A', 'keep', `note\n${'.'.repeat(1050)}[old]`],
         ['left B', 'keep', `note\n${'.'.repeat(1050)}[old]`],
         [['B', '[old]', '[new]'], ['A', '[old]', '[one]']]],
+    ['content CRLF in a rediff after a retained chunk',
+        ['left A', 'keep', `${'.'.repeat(1050)}X+\r\nY`],
+        ['left B', 'keep', `${'.'.repeat(1050)}X+\r\nY`],
+        [['B', 'X+\r\nY', 'A+\r\nB'], ['A', 'Y', 'Z']]],
 ];
 
 function offsets(source, collapseCRLF = false) {

@@ -7,9 +7,9 @@
 //! preserve LF and CRLF endings, and stop at real EOF.
 //! The diff uses a bounded work budget and UTF-16 alignment in its main search.
 //! Merge sessions join adjacent edit sections before adding 1,000 UTF-16 units
-//! of context on each side. CRLF counts as one line break. A session rebuilds
-//! from the full documents if a window would split a scalar or CRLF, or cannot
-//! be grouped on paired lines.
+//! of context on each side. A recorded CRLF counts as one separator. A session
+//! rebuilds from the full documents if a window would split a scalar or CRLF
+//! separator, or cannot be grouped on paired lines.
 //! During a windowed session update, newly built chunks stay separate from
 //! retained chunks, even if they are adjacent. Standalone chunk updates use
 //! byte margins and line boundaries and can join such chunks. When a pure
@@ -20,10 +20,10 @@
 //! does not split CRLF. A changed blank line keeps its LF or
 //! CRLF in the chunk even when upstream reports an empty range. Chunk display
 //! joins gaps of up to two logical UTF-16 units. The built-in chunk diff
-//! searches windows with only CRLF line endings as logical LF text, then maps
-//! the results back to the original bytes. Mixed endings and checked override
-//! input keep their original bytes. Raw-string display diff counts both
-//! characters of CRLF. Chunk grouping and precision can differ from upstream.
+//! projects short windows with only recorded CRLF endings to LF, then maps
+//! the results back to the original bytes. Content CRLF counts as two units.
+//! Raw string diffs and checked overrides receive the original bytes.
+//! Chunk grouping and precision can differ from upstream.
 //!
 //! Unified merge exposes control metadata, commands, and plaintext deleted
 //! block plans, not a rendered view. Large deleted blocks have an expansion
@@ -159,9 +159,9 @@ impl Chunk {
     }
 
     /// Build display chunks with the default diff settings. The display rules
-    /// count CRLF as one logical UTF-16 unit when measuring a short insertion
-    /// or deletion. Built-in search also projects uniform CRLF windows of
-    /// at most 512 bytes per side. Chunk offsets and input retain both bytes.
+    /// count a recorded CRLF separator as one UTF-16 unit. Built-in search
+    /// projects uniform CRLF windows of at most 512 bytes per side, without
+    /// changing the input or the byte coordinates of the result.
     pub fn build(a: &Text, b: &Text) -> Vec<Self> {
         Self::build_with_config(a, b, DiffConfig::default())
     }
@@ -172,18 +172,14 @@ impl Chunk {
 
     /// Build chunks as in [`Self::build`] with the advisory time limit of
     /// [`DiffConfig::diff_with_timeout`]. The scan-limit size cutoffs count a
-    /// CRLF in the search window as one UTF-16 unit, without changing the bytes.
+    /// recorded CRLF separator in the search window as one UTF-16 unit.
     pub fn build_with_timeout(
         a: &Text,
         b: &Text,
         config: DiffConfig,
         timeout: Duration,
     ) -> Vec<Self> {
-        build(
-            a,
-            b,
-            config.presentable_chunk_diff(a.as_str(), b.as_str(), timeout),
-        )
+        build(a, b, config.presentable_chunk_diff(a, b, timeout))
     }
 
     /// Build chunks from the checked override and the native display and line
@@ -193,11 +189,7 @@ impl Chunk {
         b: &Text,
         diff_override: &DiffOverride,
     ) -> Result<Vec<Self>, InvalidDiffOverride> {
-        Ok(build(
-            a,
-            b,
-            diff_override.presentable_chunk_diff(a.as_str(), b.as_str())?,
-        ))
+        Ok(build(a, b, diff_override.presentable_chunk_diff(a, b)?))
     }
 
     /// Copy this chunk from the other document into `destination`. Return the
@@ -311,11 +303,11 @@ impl Chunk {
         edited: Side,
         previous: Option<&Text>,
         changes: &ChangeDesc,
-        diff: impl Fn(&str, &str) -> Result<Diff, E>,
+        diff: impl Fn(&Text, &Text) -> Result<Diff, E>,
     ) -> Result<Vec<Self>, E> {
         update::update(chunks, docs, edited, previous, changes, &diff).unwrap_or_else(|| {
             let (a, b) = docs;
-            Ok(build(a, b, diff(a.as_str(), b.as_str())?))
+            Ok(build(a, b, diff(a, b)?))
         })
     }
 }
@@ -332,7 +324,7 @@ fn build_window(a: &Text, b: &Text, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<C
     if changes.is_empty() {
         return Vec::new();
     }
-    diff::join_chunk_gaps(&mut changes, a.as_str(), b.as_str());
+    diff::join_chunk_gaps(&mut changes, a, b);
     let mut chunks = Vec::new();
     let mut changes = changes.into_iter().peekable();
     while let Some(mut change) = changes.next() {

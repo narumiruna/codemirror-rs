@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::line_projection::NormalizedInput;
+use crate::{Text, line_projection::NormalizedInput};
 
 #[path = "presentable.rs"]
 mod presentable;
@@ -37,9 +37,9 @@ pub struct Diff {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiffConfig {
     /// Number of changed characters to search per unmatched region before using
-    /// a coarser search. Chunk diff size cutoffs count CRLF as one UTF-16 unit,
-    /// including the 300-unit minimum for trying coarse matches. Raw string
-    /// diffs count CRLF as two units. The default is 500.
+    /// a coarser search. Chunk diff size cutoffs count each recorded CRLF
+    /// separator as one UTF-16 unit, including for the 300-unit minimum for
+    /// coarse matches. Content CRLF counts as two units. The default is 500.
     pub scan_limit: usize,
 }
 
@@ -61,10 +61,19 @@ pub fn presentable_diff(a: &str, b: &str) -> Diff {
     DiffConfig::default().presentable_diff(a, b)
 }
 
-enum DiffMode {
-    Raw,
-    Display,
-    ChunkDisplay,
+enum DiffMode<'a> {
+    Raw(&'a str, &'a str),
+    Display(&'a str, &'a str),
+    ChunkDisplay(&'a Text, &'a Text),
+}
+
+impl<'a> DiffMode<'a> {
+    fn inputs(&self) -> [(&'a str, Option<&'a Text>); 2] {
+        match *self {
+            Self::Raw(a, b) | Self::Display(a, b) => [(a, None), (b, None)],
+            Self::ChunkDisplay(a, b) => [(a.as_str(), Some(a)), (b.as_str(), Some(b))],
+        }
+    }
 }
 
 impl DiffConfig {
@@ -81,53 +90,47 @@ impl DiffConfig {
     /// after it expires. A nonzero limit skips the untimed shortcut for large
     /// nearby revisions. This does not set a maximum run time.
     pub fn diff_with_timeout(self, a: &str, b: &str, timeout: Duration) -> Diff {
-        self.compute(a, b, DiffMode::Raw, timeout, &Instant::now)
+        self.compute(DiffMode::Raw(a, b), timeout, &Instant::now)
     }
 
     /// Compute a display diff with the same limit as [`Self::diff_with_timeout`].
     pub fn presentable_diff_with_timeout(self, a: &str, b: &str, timeout: Duration) -> Diff {
-        self.compute(a, b, DiffMode::Display, timeout, &Instant::now)
+        self.compute(DiffMode::Display(a, b), timeout, &Instant::now)
     }
 
-    pub(super) fn presentable_chunk_diff(self, a: &str, b: &str, timeout: Duration) -> Diff {
+    pub(super) fn presentable_chunk_diff(self, a: &Text, b: &Text, timeout: Duration) -> Diff {
         const MAX_PROJECTED_BYTES: usize = 512;
+        let (raw_a, raw_b) = (a.as_str(), b.as_str());
         if a.len().max(b.len()) <= MAX_PROJECTED_BYTES
-            && a != b
-            && (a.contains('\r') || b.contains('\r'))
-            && [a, b].into_iter().all(only_crlf)
+            && raw_a != raw_b
+            && (raw_a.contains('\r') || raw_b.contains('\r'))
+            && [a, b].into_iter().all(only_recorded_crlf)
         {
-            // Compact short uniform windows before searching. Keep the native
-            // large-window alignment for repeated blocks and incremental edits.
-            // Map back before grouping so chunks use the original bytes.
-            let [a, b] = [a, b].map(|text| NormalizedInput::with_lone_cr_breaks(text, false));
+            // Compact short uniform windows before searching. Do not project
+            // content CRLF. Map back before grouping to keep the original bytes.
+            let [a, b] =
+                [raw_a, raw_b].map(|text| NormalizedInput::with_lone_cr_breaks(text, false));
             let mut diff =
-                self.compute(&a.text, &b.text, DiffMode::Display, timeout, &Instant::now);
+                self.compute(DiffMode::Display(&a.text, &b.text), timeout, &Instant::now);
             for change in &mut diff.changes {
                 change.a = a.original_byte(change.a.start)..a.original_byte(change.a.end);
                 change.b = b.original_byte(change.b.start)..b.original_byte(change.b.end);
             }
             return diff;
         }
-        self.compute(a, b, DiffMode::ChunkDisplay, timeout, &Instant::now)
+        self.compute(DiffMode::ChunkDisplay(a, b), timeout, &Instant::now)
     }
 
-    fn compute(
-        self,
-        a: &str,
-        b: &str,
-        mode: DiffMode,
-        timeout: Duration,
-        now: &dyn Fn() -> Instant,
-    ) -> Diff {
+    fn compute(self, mode: DiffMode<'_>, timeout: Duration, now: &dyn Fn() -> Instant) -> Diff {
         let deadline = Deadline::new(timeout, now);
+        let [(a, doc_a), (b, doc_b)] = mode.inputs();
         if a == b {
             return Diff {
                 changes: Vec::new(),
                 precise: true,
             };
         }
-        let logical_crlf = matches!(mode, DiffMode::ChunkDisplay);
-        let (a, b) = (Input::new(a, logical_crlf), Input::new(b, logical_crlf));
+        let (a, b) = (Input::new(a, doc_a), Input::new(b, doc_b));
         let depth = self.scan_limit / 2;
         let mut budget = Budget(
             (a.len() + b.len())
@@ -136,16 +139,21 @@ impl DiffConfig {
         );
         let mut result = find_diff(&a, &b, depth, &mut budget, deadline.as_ref());
         normalize(&mut result.changes, &a, &b);
-        if let DiffMode::Display | DiffMode::ChunkDisplay = mode {
-            presentable::make_presentable(&mut result.changes, &a, &b.chars, logical_crlf);
+        if !matches!(mode, DiffMode::Raw(..)) {
+            presentable::make_presentable(&mut result.changes, &a, &b);
         }
         to_byte_ranges(&mut result.changes, &a, &b);
         result
     }
 }
 
-fn only_crlf(text: &str) -> bool {
+fn only_recorded_crlf(doc: &Text) -> bool {
+    let text = doc.as_str();
     text.split("\r\n").all(|line| !line.contains(['\r', '\n']))
+        && (!doc.has_explicit_lines()
+            || text
+                .match_indices("\r\n")
+                .all(|(at, _)| doc.splits_raw_crlf(at + 1)))
 }
 
 /// A custom diff that bypasses the native search and its limits.
@@ -210,31 +218,27 @@ impl DiffOverride {
     /// Check the ranges, then apply display normalization only. This skips
     /// the raw normalization that follows the native search.
     pub fn presentable_diff(&self, a: &str, b: &str) -> Result<Diff, InvalidDiffOverride> {
-        self.display_diff(a, b, false)
+        self.display_diff(DiffMode::Display(a, b))
     }
 
     pub(super) fn presentable_chunk_diff(
         &self,
-        a: &str,
-        b: &str,
+        a: &Text,
+        b: &Text,
     ) -> Result<Diff, InvalidDiffOverride> {
-        self.display_diff(a, b, true)
+        self.display_diff(DiffMode::ChunkDisplay(a, b))
     }
 
-    fn display_diff(
-        &self,
-        a: &str,
-        b: &str,
-        logical_crlf: bool,
-    ) -> Result<Diff, InvalidDiffOverride> {
+    fn display_diff(&self, mode: DiffMode<'_>) -> Result<Diff, InvalidDiffOverride> {
+        let [(a, doc_a), (b, doc_b)] = mode.inputs();
         let mut result = self.diff(a, b)?;
         if !result.changes.is_empty() {
-            let (a, b) = (Input::new(a, logical_crlf), Input::new(b, false));
+            let (a, b) = (Input::new(a, doc_a), Input::new(b, doc_b));
             for change in &mut result.changes {
                 change.a = a.char_index(change.a.start)..a.char_index(change.a.end);
                 change.b = b.char_index(change.b.start)..b.char_index(change.b.end);
             }
-            presentable::make_presentable(&mut result.changes, &a, &b.chars, logical_crlf);
+            presentable::make_presentable(&mut result.changes, &a, &b);
             to_byte_ranges(&mut result.changes, &a, &b);
         }
         Ok(result)
@@ -254,25 +258,26 @@ struct Input<'a> {
     offsets: Vec<usize>,
     // Each supplementary scalar introduces one extra UTF-16 code unit.
     supplementary: Vec<(usize, usize)>,
-    // Scalar indices of the LF in each CRLF, collected only for chunk search.
+    // Scalar indices of the LF in each recorded CRLF, for chunk diffs only.
     crlfs: Vec<usize>,
     utf16: OnceCell<Vec<u16>>,
 }
 
 impl<'a> Input<'a> {
-    fn new(text: &'a str, logical_crlf: bool) -> Self {
+    fn new(text: &'a str, doc: Option<&Text>) -> Self {
         let mut supplementary = Vec::new();
         let mut crlfs = Vec::new();
+        let all_pairs_are_breaks = doc.is_some_and(|doc| !doc.has_explicit_lines());
         let (chars, mut offsets): (Vec<_>, Vec<_>) = text
             .char_indices()
             .enumerate()
             .map(|(index, (byte, ch))| {
                 if ch.len_utf16() == 2 {
                     supplementary.push((index, index + supplementary.len()));
-                } else if logical_crlf
-                    && ch == '\n'
+                } else if ch == '\n'
                     && byte != 0
                     && text.as_bytes()[byte - 1] == b'\r'
+                    && (all_pairs_are_breaks || doc.is_some_and(|doc| doc.splits_raw_crlf(byte)))
                 {
                     crlfs.push(index);
                 }
@@ -785,8 +790,8 @@ impl Frontier {
 
 // Chunk presentation measures gaps in logical document coordinates, unlike
 // presentable_diff on raw strings. Reuse the byte ranges without rewriting CRLF.
-pub(super) fn join_chunk_gaps(changes: &mut Vec<DiffChange>, a: &str, b: &str) {
-    fn short_gap(text: &str, from: usize, to: usize) -> bool {
+pub(super) fn join_chunk_gaps(changes: &mut Vec<DiffChange>, a: &Text, b: &Text) {
+    fn short_gap(text: &Text, from: usize, to: usize) -> bool {
         if from >= to {
             return true;
         }
@@ -794,8 +799,12 @@ pub(super) fn join_chunk_gaps(changes: &mut Vec<DiffChange>, a: &str, b: &str) {
         if to - from > 6 {
             return false;
         }
-        let gap = &text[from..to];
-        gap.encode_utf16().count() - gap.matches("\r\n").count() <= 2
+        let gap = &text.as_str()[from..to];
+        let separators = gap
+            .match_indices("\r\n")
+            .filter(|(at, _)| text.splits_raw_crlf(from + at + 1))
+            .count();
+        gap.encode_utf16().count() - separators <= 2
     }
     merge_adjacent(changes, |previous, next| {
         short_gap(a, previous.a.end, next.a.start) && short_gap(b, previous.b.end, next.b.start)

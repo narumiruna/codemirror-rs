@@ -12,7 +12,7 @@ pub(super) fn update<E>(
     side: Side,
     previous: Option<&Text>,
     changes: &ChangeDesc,
-    diff: impl Fn(&str, &str) -> Result<Diff, E>,
+    diff: impl Fn(&Text, &Text) -> Result<Diff, E>,
 ) -> Option<Result<Vec<Chunk>, E>> {
     let (edited, other) = sides(side, docs.0, docs.1);
     if changes.new_length() != edited.len()
@@ -55,7 +55,12 @@ pub(super) fn update<E>(
         let (ga, gb) = groups
             .as_ref()
             .map_or((a, b), |groups| sides(side, &groups[i].0, &groups[i].1));
-        let mut diff = match diff(docs.0.slice(a.clone())?, docs.1.slice(b.clone())?) {
+        // Keep the recorded line breaks in the exact diff windows.
+        let (window_a, window_b) = (
+            docs.0.slice_owned(a.clone())?,
+            docs.1.slice_owned(b.clone())?,
+        );
+        let mut diff = match diff(&window_a, &window_b) {
             Ok(diff) => diff,
             Err(error) => return Some(Err(error)),
         };
@@ -64,13 +69,17 @@ pub(super) fn update<E>(
             change.b = offset(&change.b, b.start - gb.start);
         }
         let ends_at_eof = [ga.end == docs.0.len(), gb.end == docs.1.len()];
-        // Preserve the recorded line breaks when slicing for chunk grouping.
-        for mut chunk in build_window(
-            &docs.0.slice_owned(ga.clone())?,
-            &docs.1.slice_owned(gb.clone())?,
-            diff,
-            ends_at_eof,
-        ) {
+        let group_a = if ga == a {
+            window_a
+        } else {
+            docs.0.slice_owned(ga.clone())?
+        };
+        let group_b = if gb == b {
+            window_b
+        } else {
+            docs.1.slice_owned(gb.clone())?
+        };
+        for mut chunk in build_window(&group_a, &group_b, diff, ends_at_eof) {
             chunk.a = offset(&chunk.a, ga.start);
             chunk.b = offset(&chunk.b, gb.start);
             push(&mut result, chunk, coalesce)?;

@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use codemirror_merge::{
-    Chunk, DiffChange, DiffConfig, MergeView, MergeViewConfig, Side, diff, presentable_diff,
+    Chunk, DiffChange, DiffConfig, DiffOverride, MergeView, MergeViewConfig, Side, diff,
+    presentable_diff,
 };
 use codemirror_state::{Change, ChangeSet, EditorState, Text, Transaction};
 use serde_json::{Value, json};
@@ -48,7 +49,11 @@ fn geometry(chunks: &[Chunk]) -> Value {
 
 fn edit(text: &Text, needle: &str, insert: &str) -> ChangeSet {
     let at = text.as_str().find(needle).unwrap();
-    ChangeSet::single(Change::new(at..at + needle.len(), insert)).unwrap()
+    ChangeSet::single(Change::from_text(
+        at..at + needle.len(),
+        Text::from_lines(&[insert]),
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -75,6 +80,46 @@ fn raw_diff_controls_match_before_chunk_grouping() {
                 "{name}: presentable"
             );
         }
+    }
+}
+
+#[test]
+fn chunk_override_gets_raw_bytes_but_uses_stored_separators_for_display() {
+    let override_diff = DiffOverride::new(|a, b| {
+        assert!(matches!(a, "X+\r\nY" | "X+\r\nZ"));
+        assert_eq!(b, "A+\r\nB");
+        diff(a, b).changes
+    });
+    for row in cases().filter(|row| {
+        row["name"] == "content CRLF plus punctuation"
+            || row["name"] == "same bytes with a raw CRLF separator"
+    }) {
+        let name = &row["name"];
+        let [mut a, b] = input(&row);
+        let raw = override_diff
+            .presentable_diff(a.as_str(), b.as_str())
+            .unwrap();
+        assert_eq!(
+            json!(spans(raw.changes)),
+            row["steps"][0]["display"],
+            "{name}: raw override"
+        );
+        let chunks = Chunk::build_with_override(&a, &b, &override_diff).unwrap();
+        assert_eq!(
+            geometry(&chunks),
+            row["steps"][0]["chunks"],
+            "{name}: build"
+        );
+        let edit = edit(&a, "Y", "Z");
+        let desc = edit.desc(a.len()).unwrap();
+        edit.apply_to(&mut a).unwrap();
+        let chunks =
+            Chunk::update_with_override(&chunks, &a, &b, Side::A, &desc, &override_diff).unwrap();
+        assert_eq!(
+            geometry(&chunks),
+            row["steps"][1]["chunks"],
+            "{name}: update"
+        );
     }
 }
 
@@ -115,6 +160,8 @@ fn build_and_update_use_recorded_line_boundaries() {
                 "{name}: session {}",
                 step["edit"]
             );
+            assert_eq!(pair.state(Side::A).text(), &a, "{name}: A bytes and lines");
+            assert_eq!(pair.state(Side::B).text(), &b, "{name}: B bytes and lines");
         }
     }
 }
