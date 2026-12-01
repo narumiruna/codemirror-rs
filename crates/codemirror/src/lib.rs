@@ -35,6 +35,7 @@ pub mod view {
 /// Lossless text, edits, history, literal search, and collaboration in UTF-16 units.
 pub mod utf16 {
     pub use codemirror_collab::utf16 as collab;
+    pub use codemirror_commands::utf16 as commands;
     pub use codemirror_history::utf16::{History, UpdateMetadata as HistoryUpdateMetadata};
     pub use codemirror_search::utf16 as search;
     pub use codemirror_state::utf16::*;
