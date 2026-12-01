@@ -5,7 +5,7 @@ use regex::Regex;
 
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, inline, table};
 
-pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
+pub(super) fn parse(source: &str, inline_source: &str, dialect: MarkdownDialect) -> Node {
     let mut parser = Parser::new(source).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &[]);
     let tabs = if source.contains(">\t") {
@@ -25,7 +25,7 @@ pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
     }
     recovery.marks.sort_unstable();
     recovery.marks.dedup();
-    inline::scan_tree(source, &mut root, dialect, &recovery.marks);
+    inline::scan_tree(source, inline_source, &mut root, dialect, &recovery.marks);
     for mark in recovery.marks {
         inject(&mut root, Node::leaf(QuoteMark, mark..mark + 1));
     }

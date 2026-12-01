@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::{
-    Assoc, ChangeSet,
+    Assoc, ChangeSet, Text,
     language::line_projection::{keeps_separate_breaks, splits_crlf},
 };
 
@@ -18,16 +18,20 @@ pub(super) fn changes_line_seam(source: &str, changes: &ChangeSet) -> bool {
 
 pub(super) fn reparse(
     old: &Node,
-    old_source: &str,
-    source: &str,
+    old_source: &Text,
+    source: &Text,
     changes: &ChangeSet,
     changed: Range<usize>,
     dialect: MarkdownDialect,
 ) -> (Node, usize, usize) {
     // The block parser stores link definitions in a document-wide map. A
     // possible definition anywhere can affect which spans it reports.
-    if old_source.contains("]:") || source.contains("]:") {
-        return (parse_root(source, dialect), source.len(), 0);
+    if old_source.as_str().contains("]:") || source.as_str().contains("]:") {
+        return (
+            parse_root(source, 0..source.len(), dialect),
+            source.len(),
+            0,
+        );
     }
     let first = old
         .children
@@ -65,7 +69,7 @@ pub(super) fn reparse(
         let new_start = changes.map_pos(old.children[index].range.start, Assoc::After);
         let node = &old.children[index];
         parsed_bytes += new_end - from;
-        let middle = parse_root(&source[from..new_end], dialect);
+        let middle = parse_root(source, from..new_end, dialect);
         // A new open fence, HTML block, or container may swallow the old
         // anchor. Reuse the suffix only if the root-level boundary survives.
         if middle.children.last().is_some_and(|last| {
@@ -77,11 +81,11 @@ pub(super) fn reparse(
             middle
         } else {
             parsed_bytes += source.len() - from;
-            parse_root(&source[from..], dialect)
+            parse_root(source, from..source.len(), dialect)
         }
     } else {
         parsed_bytes += source.len() - from;
-        parse_root(&source[from..], dialect)
+        parse_root(source, from..source.len(), dialect)
     };
     let reused = prefix + old.children.len() - suffix;
     let mut children = old.children[..prefix].to_vec();
@@ -106,10 +110,10 @@ pub(super) fn reparse(
     )
 }
 
-fn boundary(source: &str, node: &Node) -> Option<usize> {
+fn boundary(source: &Text, node: &Node) -> Option<usize> {
     // Only cut after blocks that cannot resume across this separator. A blank
     // line alone is not enough after lists, indented code, or open fences.
-    let mut end = after_line_break(source, node.range.end)?;
+    let end = after_line_break(source, node.range.end)?;
     if matches!(
         node.kind,
         ATXHeading1 | ATXHeading2 | ATXHeading3 | ATXHeading4 | ATXHeading5 | ATXHeading6
@@ -122,17 +126,19 @@ fn boundary(source: &str, node: &Node) -> Option<usize> {
     ) {
         return None;
     }
-    end += source.as_bytes()[end..]
-        .iter()
-        .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
-        .count();
-    after_line_break(source, end)
+    let blank = source.line_at(end)?;
+    blank
+        .text
+        .bytes()
+        .all(|byte| matches!(byte, b' ' | b'\t'))
+        .then(|| after_line_break(source, blank.range.end))
+        .flatten()
 }
 
-fn after_line_break(source: &str, at: usize) -> Option<usize> {
-    match source.as_bytes().get(at..) {
-        Some([b'\r', b'\n', ..]) => Some(at + 2),
-        Some([b'\n', ..]) => Some(at + 1),
-        _ => None,
+fn after_line_break(source: &Text, at: usize) -> Option<usize> {
+    if at == source.len() || source.line_at(at)?.range.end != at {
+        return None;
     }
+    // A CR excluded from the line content begins a recorded CRLF ending.
+    Some(at + 1 + usize::from(source.as_str().as_bytes()[at] == b'\r'))
 }

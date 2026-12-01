@@ -10,7 +10,13 @@ pub(super) use links::{definition, definition_with_unclosed_destination};
 // Keep recursive tree queries bounded on input with unusually deep markup.
 const MAX_INLINE_DEPTH: u8 = 96;
 
-pub(super) fn scan_tree(source: &str, node: &mut Node, dialect: MarkdownDialect, quotes: &[usize]) {
+pub(super) fn scan_tree(
+    blocks: &str,
+    source: &str,
+    node: &mut Node,
+    dialect: MarkdownDialect,
+    quotes: &[usize],
+) {
     let range = node.range.clone();
     let start = range.start;
     let end = range.end;
@@ -22,7 +28,7 @@ pub(super) fn scan_tree(source: &str, node: &mut Node, dialect: MarkdownDialect,
         let last = node.children.get(1).map_or(end, |mark| mark.range.start);
         Some((first + 1).min(last)..last)
     } else if matches!(node.kind, SetextHeading1 | SetextHeading2) {
-        Some(start..super::parser::line_start(source, node.children[0].range.start) - 1)
+        Some(start..super::parser::line_start(blocks, node.children[0].range.start) - 1)
     } else if matches!(node.kind, Paragraph | TableCell) {
         Some(range)
     } else if node.kind == Task {
@@ -68,7 +74,7 @@ pub(super) fn scan_tree(source: &str, node: &mut Node, dialect: MarkdownDialect,
                 let at = child.range.start;
                 child.children.push(Node::leaf(TaskMarker, at..at + 3));
             }
-            scan_tree(source, child, dialect, quotes);
+            scan_tree(blocks, source, child, dialect, quotes);
         }
     }
 }
