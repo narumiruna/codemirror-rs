@@ -35,6 +35,19 @@ def toml_section(name, values):
     )
 
 
+def merge_dependency(first, second, section, name):
+    if first == second:
+        return first
+    first = {"version": first} if isinstance(first, str) else first.copy()
+    second = {"version": second} if isinstance(second, str) else second.copy()
+    features = set(first.pop("features", [])) | set(second.pop("features", []))
+    if first != second:
+        raise ValueError(f"Conflicting {section} definitions for {name}")
+    if features:
+        first["features"] = sorted(features)
+    return first
+
+
 def bundled_manifest(public, workspace, components):
     manifests = [public, *components.values()]
     for manifest in manifests:
@@ -61,8 +74,8 @@ def bundled_manifest(public, workspace, components):
                     and {"path", "workspace", "git", "registry"} & value.keys()
                 ):
                     raise ValueError(f"Cannot bundle non-registry dependency {name}")
-                if name in dependencies and dependencies[name] != value:
-                    raise ValueError(f"Conflicting {section} definitions for {name}")
+                if name in dependencies:
+                    value = merge_dependency(dependencies[name], value, section, name)
                 dependencies[name] = value
         if dependencies:
             sections.append(toml_section(section, dependencies))

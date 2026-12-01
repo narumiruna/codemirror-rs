@@ -25,7 +25,7 @@ Changenote tracks one release for the workspace. Record changes to any library c
 
 Configure [Trusted Publishing](https://crates.io/docs/trusted-publishing) for `codemirror-rs` on crates.io. Set the repository owner to `narumiruna`, the repository name to `codemirror-rs`, and the workflow filename to `release.yml`. Leave the environment blank. The **Release** workflow publishes `codemirror-rs` automatically after Changenote verifies the merge of a version pull request. To retry publication for a version already on `main`, run **Release** on `main` with `publish` enabled.
 
-Release assembles a standalone `codemirror-rs` package in a temporary directory. The package includes the private crates as modules and does not depend on child crates from crates.io. To assemble and verify the archive without uploading it, run:
+Release assembles a standalone `codemirror-rs` package in a temporary directory. The package includes the private crates as modules and does not depend on child crates from crates.io. If two modules use the same registry dependency with the same settings, the package enables the Cargo features requested by either module. To assemble and verify the archive without uploading it, run:
 
 ```sh
 uv run --no-project python scripts/package_crate.py package --locked

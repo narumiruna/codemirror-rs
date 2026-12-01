@@ -3,7 +3,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from package_crate import PUBLIC, prepared_crate, read_manifest
+from package_crate import PUBLIC, merge_dependency, prepared_crate, read_manifest
 from rust_module import module_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,12 +70,29 @@ use crate::EditorState;
 
 
 class StandaloneCrateTests(unittest.TestCase):
+    def test_dependency_features_merge_without_weakening_other_constraints(self):
+        plain = "1"
+        raw = {"version": "1", "features": ["raw_value"]}
+        std = {"version": "1", "features": ["std", "raw_value"]}
+        self.assertEqual(merge_dependency(plain, raw, "dependencies", "serde_json"), raw)
+        self.assertEqual(
+            merge_dependency(std, raw, "dependencies", "serde_json"),
+            {"version": "1", "features": ["raw_value", "std"]},
+        )
+        with self.assertRaisesRegex(ValueError, "Conflicting dependencies definitions"):
+            merge_dependency(raw, "2", "dependencies", "serde_json")
+        with self.assertRaisesRegex(ValueError, "Conflicting dependencies definitions"):
+            merge_dependency(
+                raw, raw | {"default-features": False}, "dependencies", "serde_json"
+            )
+
     def test_package_metadata_and_notices(self):
         version = read_manifest(ROOT / PUBLIC)["package"]["version"]
         workspace_lock = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
         with prepared_crate(ROOT) as crate:
             manifest = read_manifest(crate)
             self.assertEqual(manifest["package"]["version"], version)
+            self.assertIn("raw_value", manifest["dependencies"]["serde_json"]["features"])
             package_lock = tomllib.loads((crate / "Cargo.lock").read_text())["package"]
             self.assertEqual(
                 [p["name"] for p in package_lock if "source" not in p],
