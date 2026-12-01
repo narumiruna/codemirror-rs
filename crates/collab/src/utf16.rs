@@ -1,19 +1,23 @@
 //! Text-only collaboration in UTF-16 code units, including lone surrogates.
 //!
-//! The host supplies a trusted authority, assigns distinct client IDs, and
-//! delivers its contiguous batches in order. This module does not implement
-//! authority acceptance, stale submission handling, transport, shared effects,
-//! or editor extensions. Use it only with a text-only protocol. Pass raw JSON
-//! change payloads to the lossless decoder; do not decode their inserted
-//! strings as Rust strings.
+//! [`Authority`] accepts ordered text updates and keeps a versioned log.
+//! [`Replica`] applies contiguous batches from a trusted authority. The host
+//! assigns and authenticates distinct client IDs, carries versions and payloads,
+//! and decides when to submit and deliver batches. Transport, shared effects,
+//! and editor extensions are outside this module. Pass raw change JSON to the
+//! lossless decoder; do not decode its inserted strings as Rust strings.
 //!
-//! The receipt transform follows `@codemirror/collab` 6.1.1. See
-//! `docs/licenses/codemirror-collab.txt` for the upstream MIT notice.
+//! Acceptance and receipt transforms follow `@codemirror/collab` 6.1.1, with
+//! additional validation. See `docs/licenses/codemirror-collab.txt` for the
+//! upstream MIT notice.
 
 use codemirror_state::{
     EditError, SerializationError,
     utf16::{ChangeSet, Text},
 };
+
+mod authority;
+pub use authority::{Authority, AuthorityError};
 
 /// One text update in the exact UTF-16 coordinates of its base document.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -147,9 +151,9 @@ impl Replica {
     /// An unexpected own echo or invalid batch leaves both texts, the version,
     /// and the pending queue unchanged.
     ///
-    /// Authority and client rebases can depend on batch boundaries. To avoid
-    /// incompatible echoes, accept at exact base versions and have stale clients
-    /// pull before resubmitting, or match the client's rebase batches.
+    /// Authority and client rebases can depend on batch boundaries. For stale
+    /// acceptance, the host must deliver a history consistent with the rebase
+    /// used to produce the echoes. See [`Authority::accept_updates`].
     pub fn receive_updates(
         &mut self,
         from_version: usize,

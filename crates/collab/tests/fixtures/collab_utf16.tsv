@@ -9,19 +9,36 @@ edit	b	[2,[1,"\ud802"],1]
 replica	b	7	["A😀Z"]	["A\ud83d\ud802Z"]	[{"clientID":"b","changes":[2,[1,"\ud802"],1]}]
 edit	b	[4,[0,"","\udc03"]]
 replica	b	7	["A😀Z"]	["A\ud83d\ud802Z","\udc03"]	[{"clientID":"b","changes":[2,[1,"\ud802"],1]},{"clientID":"b","changes":[4,[0,"","\udc03"]]}]
-accept	7	a	[1,[1,"\udc01!"],2]
+edit	b	[6,[0,"!"]]
+replica	b	7	["A😀Z"]	["A\ud83d\ud802Z","\udc03!"]	[{"clientID":"b","changes":[2,[1,"\ud802"],1]},{"clientID":"b","changes":[4,[0,"","\udc03"]]},{"clientID":"b","changes":[6,[0,"!"]]}]
+save	a-first	a	7	1
+accept	a-first	7	["A\udc01!\ude00Z"]	[1,[1,"\udc01!"],2]
 receive	a	7	1
 replica	a	8	["A\udc01!\ude00Z"]	["A\udc01!\ude00\nZ"]	[{"clientID":"a","changes":[4,[1,"\nZ"]]}]
-accept	8	a	[4,[1,"\nZ"]]
+save	a-second	a	8	1
+accept	a-second	8	["A\udc01!\ude00\nZ"]	[4,[1,"\nZ"]]
 receive	a	8	1
 replica	a	9	["A\udc01!\ude00\nZ"]	["A\udc01!\ude00\nZ"]	[]
-accept	9	b	[3,[1,"\ud802"],2]
+save	b-first	b	7	1
+accept	b-first	9	["A\udc01!\ud802\nZ"]	[3,[1,"\ud802"],2]
+save	b-queue	b	7	3
 receive	b	7	3
-replica	b	10	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ","\udc03"]	[{"clientID":"b","changes":[6,[0,"","\udc03"]]}]
+replica	b	10	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ","\udc03!"]	[{"clientID":"b","changes":[6,[0,"","\udc03"]]},{"clientID":"b","changes":[8,[0,"!"]]}]
 receive	a	9	1
 replica	a	10	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ"]	[]
-accept	10	b	[6,[0,"","\udc03"]]
+edit	a	[[1,"A"],5]
+replica	a	10	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ"]	[{"clientID":"a","changes":[[1,"A"],5]}]
+save	a-third	a	10	1
+accept	a-third	10	["A\udc01!\ud802\nZ"]	[[1,"A"],5]
 receive	a	10	1
-replica	a	11	["A\udc01!\ud802\nZ","\udc03"]	["A\udc01!\ud802\nZ","\udc03"]	[]
+replica	a	11	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ"]	[]
 receive	b	10	1
-replica	b	11	["A\udc01!\ud802\nZ","\udc03"]	["A\udc01!\ud802\nZ","\udc03"]	[]
+replica	b	11	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ","\udc03!"]	[{"clientID":"b","changes":[6,[0,"","\udc03"]]},{"clientID":"b","changes":[8,[0,"!"]]}]
+accept	b-queue	11	["A\udc01!\ud802\nZ","\udc03!"]	[6,[0,"","\udc03"]]	[8,[0,"!"]]
+accept	b-first	13	["A\udc01!\ud802\nZ","\udc03!"]
+accept	b-queue	13	["A\udc01!\ud802\nZ","\udc03!"]
+receive	a	11	2
+replica	a	13	["A\udc01!\ud802\nZ","\udc03!"]	["A\udc01!\ud802\nZ","\udc03!"]	[]
+receive	b	11	2
+replica	b	13	["A\udc01!\ud802\nZ","\udc03!"]	["A\udc01!\ud802\nZ","\udc03!"]	[]
+identity-rebase	["a"]	[[0,"\ud800"],[0,"B"],1]	[3]	[1,[0,"Z"],[2]]	[1]	[[0,"!"],1]	[[0,"!"],2]
