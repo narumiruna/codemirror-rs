@@ -4,6 +4,7 @@ use crate::{Change, ChangeSet, Text};
 
 use super::super::{
     CssDocument, CssNodeKind, CssPropertySnapshot, css_completion_source_with_properties,
+    input::Input,
 };
 
 #[test]
@@ -11,7 +12,8 @@ fn projected_string_recovery_is_limited_to_one_otherwise_valid_string() {
     fn accepts(original: &str) -> bool {
         let lines = crate::language::line_projection::editor_lines(original).unwrap();
         let mode = super::lr::Mode::Sheet;
-        let error = super::lr::parse_incremental(lines.as_str(), mode, None).unwrap_err();
+        let input = Input::new(lines.as_str(), false);
+        let error = super::lr::parse_incremental(&input, mode, None).unwrap_err();
         super::projected_string(original, lines.as_str(), mode, error).is_some()
     }
 

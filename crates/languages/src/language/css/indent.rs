@@ -13,7 +13,7 @@ pub(super) fn indentation(
     settings: StreamSettings,
     options: IndentOptions<'_>,
 ) -> Option<usize> {
-    let lines = if doc.uses_lone_cr_breaks() == Some(true) {
+    let lines = if doc.uses_lone_cr_breaks().is_some() {
         doc.syntax_lines()
     } else {
         doc.text()

@@ -76,11 +76,10 @@ impl fmt::Debug for ColorParser {
 }
 
 pub(super) fn parse_incremental(
-    source: &str,
+    input: &Input<'_>,
     mode: Mode,
     prefix: Option<(&Strict, usize)>,
 ) -> Result<(Vec<Node>, Option<Strict>), ParseError> {
-    let input = Input::new(source, false);
     // The color callback only replaces exact hex spellings of these lengths.
     // Include all potential matches; an entry cannot affect a longer hash token.
     let logical = input.text.as_ref();
@@ -114,10 +113,10 @@ pub(super) fn parse_incremental(
         .map_or_else(|| mode.no_colors(), |colors| &colors.parser);
     let fragment = prefix.map(|(strict, end)| input.fragment(&strict.tree, end));
     match parser.parse_incremental(&input.text, fragment) {
-        Ok(tree) => Ok((flatten(&tree, &input), Some(Strict { tree, colors }))),
+        Ok(tree) => Ok((flatten(&tree, input), Some(Strict { tree, colors }))),
         Err(ParseError::Ambiguous { .. }) => parser
             .parse_glr(&input.text)
-            .map(|tree| (flatten(&tree, &input), None)),
+            .map(|tree| (flatten(&tree, input), None)),
         Err(error) => Err(error),
     }
     .map_err(|error| error.map_offset(|at| input.byte(at)))

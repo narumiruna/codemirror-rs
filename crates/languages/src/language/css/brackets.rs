@@ -1,15 +1,9 @@
 use super::{CssDocument, CssNode, CssNodeKind};
-use crate::{
-    Text,
-    language::{
-        brackets::{
-            BracketConfig, BracketDirection,
-            BracketDirection::{Backward, Forward},
-            BracketMatch, bracket_pairs, editor_bracket_index, match_configured_editor_text,
-            match_editor_siblings, match_editor_text,
-        },
-        line_projection::editor_lines,
-    },
+use crate::language::brackets::{
+    BracketConfig, BracketDirection,
+    BracketDirection::{Backward, Forward},
+    BracketMatch, bracket_pairs, editor_bracket_index, match_configured_editor_text,
+    match_editor_siblings, match_editor_text,
 };
 
 impl CssDocument {
@@ -107,13 +101,6 @@ impl CssDocument {
                 .last()
                 .is_some_and(|candidate| candidate.kind() == node.kind())
         })
-    }
-
-    pub(super) fn syntax_lines(&self) -> &Text {
-        self.projected_lines
-            .get_or_init(|| editor_lines(self.text.as_str()))
-            .as_ref()
-            .unwrap_or(&self.text)
     }
 }
 
