@@ -46,6 +46,23 @@ try {
   console.log(JSON.stringify({name:'mapping a concrete edit description can join deletions',
     input:JSON.stringify(split.toJSON()), mapped:JSON.stringify(split.mapDesc(ChangeSet.empty(4),true).desc.toJSON()),
     asDesc:JSON.stringify(split.desc.mapDesc(ChangeSet.empty(4),true).toJSON())}));
+  for (const [name, input, over, forced, before] of [
+    ['mismatched explicit terminal gaps reject a map', [1,[1,H],0], [1,[1,L]], false, true],
+    ['mismatched terminal zero gap on the other side rejects', [1,[1,H]], [1,[1,L],0], false, false],
+    ['matching terminal gaps can be consumed', [1,[1,H],0], [1,[1,L],0], false, true],
+    ['an identity shortcut preserves extra sections', [1,[1,H],0], [2], false, false],
+    ['concrete mapDesc does not skip an identity map', [1,[1,H],0], [2], true, false],
+    ['concrete mapDesc retains inserted text when joining deletes', [[1],[1],1,[0,L]], [3], true, true],
+  ]) {
+    const a = ChangeSet.fromJSON(input), b = ChangeSet.fromJSON(over);
+    let wire;
+    try { wire = JSON.stringify((forced ? a.mapDesc(b,before) : a.map(b,before)).toJSON()); }
+    catch (error) {
+      if (!error.message.includes('Mismatched change set lengths')) throw error;
+      wire = null;
+    }
+    console.log(JSON.stringify({name,input:JSON.stringify(input),over:JSON.stringify(over),forced,before,wire}));
+  }
 } finally {
   rmSync(root,{recursive:true,force:true});
 }

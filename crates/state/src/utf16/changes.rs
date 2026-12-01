@@ -256,10 +256,18 @@ impl ChangeSet {
 
     /// Rebase as in [`Self::map`], using only the other edit's description.
     pub fn map_desc(&self, over: &ChangeDesc, before: bool) -> Result<Self, EditError> {
-        self.check_length(over.length())?;
         if over.is_empty() {
+            self.check_length(over.length())?;
             return Ok(self.clone());
         }
+        self.map_sections(over, before)
+    }
+
+    /// Rebase this set without the identity shortcut. This implements the
+    /// concrete set's `mapDesc` transform, including normalized section
+    /// boundaries when `over` has no edits. Keep all inserted unit text.
+    pub fn map_sections(&self, over: &ChangeDesc, before: bool) -> Result<Self, EditError> {
+        self.check_length(over.length())?;
         Self::from_sections(rebase(&self.sections, &over.0.sections, before)?)
     }
 

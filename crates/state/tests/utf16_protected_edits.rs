@@ -46,6 +46,21 @@ fn unit_filters_match_the_pinned_accepted_and_denied_geometry() {
         let row: Value = serde_json::from_str(row).unwrap();
         let name = row["name"].as_str().unwrap();
         let input = ChangeSet::from_json(row["input"].as_str().unwrap()).unwrap();
+        if let Some(over) = row["over"].as_str() {
+            let over = ChangeSet::from_json(over).unwrap();
+            let before = row["before"] == true;
+            let result = if row["forced"] == true {
+                input.map_sections(over.desc(), before)
+            } else {
+                input.map(&over, before)
+            };
+            if let Some(expected) = row["wire"].as_str() {
+                assert_eq!(result.unwrap().to_json(), expected, "{name}");
+            } else {
+                assert_eq!(result, Err(EditError::MismatchedLength), "{name}");
+            }
+            continue;
+        }
         if !row["mapped"].is_null() {
             let empty = ChangeSet::of(input.length(), []).unwrap();
             assert_eq!(

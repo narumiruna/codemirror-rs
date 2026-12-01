@@ -677,6 +677,9 @@ fn rebase<T: Payload, U: Payload>(
             return Err(EditError::MismatchedLength);
         }
         if a.insert.is_none() && b.insert.is_none() {
+            if a.done() || b.done() {
+                return Err(EditError::MismatchedLength);
+            }
             let len = a.old.min(b.old);
             push(&mut result, len, None, false)?;
             a.advance(len);
