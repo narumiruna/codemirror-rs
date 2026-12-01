@@ -2,8 +2,9 @@
 //!
 //! A round reads logical lines through a 512 UTF-16 unit chunk or the
 //! requested cutoff, whichever is closer. It finishes any line it starts.
-//! Later rounds continue with the live mode state. These snapshots do not
-//! supply indentation, viewport skips, or fragment reuse across edits.
+//! Rounds within one prefix resume live work. After a prefix completes,
+//! extension or a verified unread-tail edit reuses a checkpoint before the
+//! open end and replays the remaining lines.
 
 use std::{
     fmt,
@@ -11,7 +12,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use codemirror_state::{EditorState, Extension, Facet, StateContext, StatePublication, Text};
+use codemirror_state::{
+    ChangeDesc, EditorState, Extension, Facet, StateContext, StatePublication, Text,
+};
 use codemirror_stream_parser::{StreamParser, TokenizeError};
 use codemirror_view::view::{
     ViewportBinding, ViewportConfig, ViewportJob, ViewportOutput, viewport_worker,
@@ -27,10 +30,12 @@ use super::{
 /// Positions in the output are raw UTF-8 bytes. Logical lines and fixed parser
 /// settings work as in [`StreamLanguage::parse`].
 ///
-/// Work starts at the beginning of the document and continues with the live
-/// mode state until an edit or parser replacement restarts it. This worker
-/// does not skip offscreen text, reuse fragments across edits, or publish
-/// indentation.
+/// Work starts at the beginning of the document. A larger prefix restarts
+/// at the last checkpoint at least 25 logical units before the old end.
+/// Unread-tail edits can reuse the same checkpoints only if the original
+/// prefix bytes and logical lines still match. Other edits and parser
+/// replacements restart work. This worker does not skip offscreen text or
+/// publish indentation.
 pub struct StreamViewport<M: StreamParser> {
     language: Arc<StreamLanguage<M>>,
     settings: StreamSettings,
@@ -109,7 +114,39 @@ impl<M: StreamParser + Send + Sync + 'static> ViewportConfig for StreamViewport<
             position: 0,
             state,
             chunks: Vec::new(),
+            checkpoints: Vec::new(),
+            open_end: false,
         }
+    }
+
+    fn rebind_viewport_job(&self, job: &mut Self::Job, text: &Text, changes: &ChangeDesc) -> bool {
+        let end = job.position;
+        if end == 0
+            || end == job.text.len()
+            || !Arc::ptr_eq(&self.language, &job.language)
+            || self.settings != job.settings
+            || changes.length() != job.text.len()
+            || changes.new_length() != text.len()
+            || changes
+                .changed_ranges()
+                .next()
+                .is_none_or(|(old, _)| old.start < end)
+        {
+            return false;
+        }
+        // Projection alone cannot distinguish a lone CR from LF. Keep the
+        // retained byte ranges tied to their original input as well.
+        if !text.range_eq(0..end, job.text.slice(0..end).unwrap()) {
+            return false;
+        }
+        let projected = project_lines(text, true);
+        if !same_lines_through(job.lines(), projected.as_ref().unwrap_or(text), end) {
+            return false;
+        }
+        job.restart_from_open_fragment();
+        job.text = text.clone();
+        job.projected = projected;
+        true
     }
 
     fn publication_output(publication: &Self::Publication) -> &Arc<StreamViewportOutput> {
@@ -195,6 +232,52 @@ pub struct StreamViewportJob<M: StreamParser> {
     position: usize,
     state: M::State,
     chunks: Vec<TokenChunk>,
+    checkpoints: Vec<M::State>,
+    open_end: bool,
+}
+
+impl<M: StreamParser> StreamViewportJob<M> {
+    fn lines(&self) -> &Text {
+        self.projected.as_ref().unwrap_or(&self.text)
+    }
+
+    fn restart_from_open_fragment(&mut self) {
+        const OPEN_END_MARGIN: usize = 25;
+        let checkpoint = self.chunks.iter().rposition(|chunk| {
+            self.cutoff_after(chunk.end, OPEN_END_MARGIN)
+                .is_some_and(|end| end <= self.position)
+        });
+        if let Some(index) = checkpoint {
+            self.state = self.language.mode.copy_state(&self.checkpoints[index]);
+            self.position = self.chunks[index].end;
+            self.chunks.truncate(index + 1);
+            self.checkpoints.truncate(index + 1);
+        } else {
+            self.state = self.language.mode.start_state(self.settings.indent_unit);
+            self.position = 0;
+            self.chunks.clear();
+            self.checkpoints.clear();
+        }
+        self.open_end = false;
+    }
+}
+
+fn same_lines_through(old: &Text, new: &Text, end: usize) -> bool {
+    // Use whole chunks, not cursors cut off at `end`. An LF inserted there
+    // can join a preceding lone CR and leave `end` inside a new CRLF break.
+    let mut old = old.cursor();
+    let mut new = new.cursor();
+    let mut matched = 0;
+    while matched < end {
+        let Some(chunk) = old.next() else {
+            return false;
+        };
+        if new.next() != Some(chunk) || old.line_break() != new.line_break() {
+            return false;
+        }
+        matched += chunk.len();
+    }
+    matched == end
 }
 
 impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
@@ -202,7 +285,7 @@ impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
     type Error = TokenizeError;
 
     fn cutoff_after(&self, start: usize, mut units: usize) -> Option<usize> {
-        let lines = self.projected.as_ref().unwrap_or(&self.text);
+        let lines = self.lines();
         let mut cursor = lines.cursor_range(start, lines.len())?;
         let mut position = start;
         while units > 0 {
@@ -235,6 +318,9 @@ impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
         if !self.text.is_char_boundary(upto) {
             return Ok((0, None));
         }
+        if self.open_end && self.position < upto && rounds != 0 {
+            self.restart_from_open_fragment();
+        }
         let lines = self.projected.as_ref().unwrap_or(&self.text);
         let mut cursor = lines.cursor_range(self.position, lines.len()).unwrap();
         let mut styles = Default::default();
@@ -264,12 +350,17 @@ impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
                 end: self.position,
                 tokens: tokens.into(),
             });
+            self.checkpoints
+                .push(self.language.mode.copy_state(&self.state));
             used += 1;
         }
-        let output = (self.position >= upto).then(|| StreamViewportOutput {
-            text: self.text.clone(),
-            end: self.position,
-            chunks: self.chunks.clone(),
+        let output = (self.position >= upto).then(|| {
+            self.open_end = self.position > 0 && self.position < self.text.len();
+            StreamViewportOutput {
+                text: self.text.clone(),
+                end: self.position,
+                chunks: self.chunks.clone(),
+            }
         });
         Ok((used, output))
     }

@@ -99,7 +99,7 @@ fn one_round_crosses_the_512_unit_bound_at_a_complete_line() {
 }
 
 #[test]
-fn view_stages_and_publishes_prefixes_without_parsing_old_lines_again() {
+fn view_stages_and_publishes_prefixes_using_open_checkpoint_replay() {
     let (row, source) = fixture();
     let calls = Arc::new(AtomicUsize::new(0));
     let language = Arc::new(StreamLanguage::new(LineCount(calls.clone())));
@@ -134,7 +134,7 @@ fn view_stages_and_publishes_prefixes_without_parsing_old_lines_again() {
             .unwrap()
             .in_flight_progress()
             .unwrap()
-            > initial.parsed_to()
+            >= initial.parsed_to()
     );
     let stage = view.ensure_viewport::<Config>(target, 5).unwrap().unwrap();
     assert_eq!(snapshot(&stage), row["expanded"]);
@@ -154,10 +154,9 @@ fn view_stages_and_publishes_prefixes_without_parsing_old_lines_again() {
     let complete = StreamViewportOutput::published(view.state()).unwrap();
     assert!(complete.complete());
     assert_eq!(snapshot(complete), row["complete"]);
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        row["complete"]["tokens"].as_array().unwrap().len()
-    );
+    let full_tokens = row["complete"]["tokens"].as_array().unwrap().len();
+    let initial_tokens = row["initial"]["tokens"].as_array().unwrap().len();
+    assert!((full_tokens..full_tokens + initial_tokens).contains(&calls.load(Ordering::Relaxed)));
     assert_eq!(snapshot(initial), row["initial"]);
 
     let full = language
@@ -189,6 +188,8 @@ fn error_keeps_old_publication_and_edits_or_detach_restart_the_worker() {
     let retained = view.state().clone();
     let initial = StreamViewportOutput::published(&retained).unwrap();
     assert_eq!(initial.parsed_to(), at);
+    // This long line is the entire open fragment, with no reusable checkpoint.
+    assert!(!view.force_viewport::<Config>(source.len(), 1).unwrap());
     assert_eq!(
         view.force_viewport::<Config>(source.len(), 1),
         Err(ParseViewportError::Parse(error))
@@ -201,7 +202,7 @@ fn error_keeps_old_publication_and_edits_or_detach_restart_the_worker() {
     let changes = ChangeSet::single(Change::new(at..at + 1, "😀")).unwrap();
     view.update(Transaction::new(changes), (), |_| (None, ()))
         .unwrap();
-    assert!(view.force_viewport::<Config>(at + 4, 1).unwrap());
+    assert!(view.force_viewport::<Config>(at + 4, 2).unwrap());
     let complete = StreamViewportOutput::published(view.state()).unwrap();
     assert_eq!(
         tokens(complete.tokens(at..at + 4).unwrap()),
