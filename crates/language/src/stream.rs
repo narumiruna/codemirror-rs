@@ -7,6 +7,7 @@
 //! stored line boundaries.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fmt,
     num::NonZeroUsize,
@@ -18,13 +19,17 @@ use std::{
 };
 
 use codemirror_state::{
-    Assoc, ChangeSet, EditError, LanguageData, Text, line_projection::editor_lines,
+    Assoc, ChangeSet, EditError, LanguageData, Text, TextCursor, line_projection::editor_lines,
 };
 use codemirror_stream_parser::{StreamParser, StringStream, TokenizeError, read_token};
 
 use crate::{
     HighlightTag, IndentContext, IndentOptions, TokenTable, highlight::Style, indent::indent_text,
 };
+
+pub mod viewport;
+
+type StyleCache<'a> = HashMap<Cow<'a, str>, Option<Arc<Style>>>;
 
 /// Tab size and indent unit width in columns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,24 +160,7 @@ impl<M: StreamParser> StreamLanguage<M> {
         let mut from = start;
         let mut after_single_lf = false;
         let mut cursor = text.cursor_range(start, text.len()).unwrap();
-        while let Some(segment) = cursor.next() {
-            let is_break = cursor.line_break();
-            let single_lf = !is_break && segment == "\n";
-            // The pin treats a chunk equal to LF as empty, even if it is
-            // content. Leave any recorded break after it for the next step.
-            let mut next = from + segment.len();
-            let (line, units) = if is_break || single_lf {
-                ("", 1)
-            } else {
-                let ending = cursor.next();
-                if let Some(ending) = ending {
-                    debug_assert!(cursor.line_break());
-                    next += ending.len();
-                }
-                let remaining = STREAM_CHUNK_SIZE - chunk.units;
-                let units = segment.encode_utf16().take(remaining).count();
-                (segment, units + usize::from(ending.is_some()))
-            };
+        while let Some(line) = StreamLine::next(&mut cursor, from) {
             // Keep the logical line checkpoint. Only save state between the
             // content LF and its break if a pinned chunk ends there.
             if !after_single_lf || chunk.start == from {
@@ -183,41 +171,17 @@ impl<M: StreamParser> StreamLanguage<M> {
                     chunk,
                 });
             }
-            after_single_lf = single_lf;
-            if line.is_empty() {
-                self.mode.blank_line(&mut state, settings.indent_unit);
-            } else {
-                const LAST_TOKEN_START: usize = 10_000;
-                let mut stream = StringStream::new(line, settings.tab_size, settings.indent_unit);
-                let mut units = 0;
-                while !stream.eol() {
-                    let token = read_token(&self.mode, &mut state, from, &mut stream)?;
-                    if let Some(raw_style) = token.style.filter(|style| !style.is_empty())
-                        && let Some(style) = styles.entry(raw_style).or_insert_with_key(|raw| {
-                            Style::resolve(raw, &self.token_table).map(Arc::new)
-                        })
-                    {
-                        if self.mode.merge_tokens()
-                            && let Some(last) = parsed.tokens.last_mut()
-                            && last.range.end == token.range.start
-                            && last.style == *style
-                        {
-                            last.range.end = token.range.end;
-                        } else {
-                            parsed.tokens.push(CachedToken {
-                                range: token.range,
-                                style: Arc::clone(style),
-                            });
-                        }
-                    }
-                    if units > LAST_TOKEN_START || stream.eol() {
-                        break;
-                    }
-                    units += token.text.encode_utf16().count();
-                }
-            }
-            chunk.advance(next, units);
-            from = next;
+            after_single_lf = line.single_lf;
+            self.parse_line(
+                line.text,
+                from,
+                &mut state,
+                settings,
+                &mut styles,
+                &mut parsed.tokens,
+            )?;
+            chunk.advance(&line);
+            from = line.end;
         }
         // Do not call blank_line for an empty document or a final empty line.
         // Indentation at EOF can reuse the final state, including the state
@@ -230,14 +194,88 @@ impl<M: StreamParser> StreamLanguage<M> {
         });
         Ok(parsed)
     }
+
+    fn parse_line<'a>(
+        &'a self,
+        line: &str,
+        from: usize,
+        state: &mut M::State,
+        settings: StreamSettings,
+        styles: &mut StyleCache<'a>,
+        tokens: &mut Vec<CachedToken>,
+    ) -> Result<(), TokenizeError> {
+        if line.is_empty() {
+            self.mode.blank_line(state, settings.indent_unit);
+            return Ok(());
+        }
+        const LAST_TOKEN_START: usize = 10_000;
+        let mut stream = StringStream::new(line, settings.tab_size, settings.indent_unit);
+        let mut units = 0;
+        while !stream.eol() {
+            let token = read_token(&self.mode, state, from, &mut stream)?;
+            if let Some(raw_style) = token.style.filter(|style| !style.is_empty())
+                && let Some(style) = styles
+                    .entry(raw_style)
+                    .or_insert_with_key(|raw| Style::resolve(raw, &self.token_table).map(Arc::new))
+            {
+                if self.mode.merge_tokens()
+                    && let Some(last) = tokens.last_mut()
+                    && last.range.end == token.range.start
+                    && last.style == *style
+                {
+                    last.range.end = token.range.end;
+                } else {
+                    tokens.push(CachedToken {
+                        range: token.range,
+                        style: Arc::clone(style),
+                    });
+                }
+            }
+            if units > LAST_TOKEN_START || stream.eol() {
+                break;
+            }
+            units += token.text.encode_utf16().count();
+        }
+        Ok(())
+    }
+}
+
+struct StreamLine<'a> {
+    text: &'a str,
+    end: usize,
+    has_break: bool,
+    single_lf: bool,
+}
+
+impl<'a> StreamLine<'a> {
+    fn next(cursor: &mut TextCursor<'a>, from: usize) -> Option<Self> {
+        let segment = cursor.next()?;
+        let is_break = cursor.line_break();
+        let single_lf = !is_break && segment == "\n";
+        // The pin treats a chunk equal to LF as empty, even if it is
+        // content. Leave any recorded break after it for the next step.
+        let (text, ending) = if is_break || single_lf {
+            ("", Some(segment))
+        } else {
+            let ending = cursor.next();
+            debug_assert!(ending.is_none() || cursor.line_break());
+            (segment, ending)
+        };
+        Some(Self {
+            text,
+            end: from + text.len() + ending.map_or(0, str::len),
+            has_break: ending.is_some(),
+            single_lf,
+        })
+    }
 }
 
 const STREAM_CHUNK_SIZE: usize = 512;
 const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
 const NO_OVERRIDE_ORIGIN: usize = usize::MAX;
 
-// Full-document chunk boundaries for indentation replay. The pin ends each
-// chunk after the first parsing step that reaches 512 UTF-16 units.
+// The pin ends each chunk after the first parsing step that reaches
+// 512 UTF-16 units. Save these boundaries for full-document indentation replay.
 #[derive(Clone, Copy, Default)]
 struct ChunkProgress {
     start: usize,
@@ -245,14 +283,18 @@ struct ChunkProgress {
 }
 
 impl ChunkProgress {
-    fn advance(&mut self, next: usize, units: usize) {
-        self.units += units;
-        if self.units >= STREAM_CHUNK_SIZE {
-            *self = Self {
-                start: next,
-                units: 0,
-            };
+    fn advance(&mut self, line: &StreamLine<'_>) -> bool {
+        let remaining = STREAM_CHUNK_SIZE - self.units;
+        self.units +=
+            line.text.encode_utf16().take(remaining).count() + usize::from(line.has_break);
+        if self.units < STREAM_CHUNK_SIZE {
+            return false;
         }
+        *self = Self {
+            start: line.end,
+            units: 0,
+        };
+        true
     }
 }
 
@@ -329,18 +371,9 @@ impl<M: StreamParser> StreamDocument<'_, M> {
     /// earlier lines and the full text of each affected line, not just the range.
     /// Return `None` for a reversed or invalid UTF-8 byte range.
     pub fn tokens(&self, range: Range<usize>) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
-        self.text.slice(range.clone())?;
-        let tokens = &self.parsed.tokens;
-        let start = tokens.partition_point(|token| token.range.end <= range.start);
-        let end = if range.is_empty() {
-            start
-        } else {
-            tokens.partition_point(|token| token.range.start < range.end)
-        };
-        Some(tokens[start..end].iter().map(move |token| HighlightSpan {
-            range: token.range.start.max(range.start)..token.range.end.min(range.end),
-            tags: &token.style.tags,
-        }))
+        self.text
+            .is_valid_range(range.clone())
+            .then(|| clipped_tokens(&self.parsed.tokens, range))
     }
 
     /// Get the range of the styled token on the selected side of a byte position.
@@ -512,6 +545,22 @@ impl<M: StreamParser> StreamDocument<'_, M> {
             .partition_point(|point| point.start <= position)
             - 1
     }
+}
+
+fn clipped_tokens(
+    tokens: &[CachedToken],
+    range: Range<usize>,
+) -> impl Iterator<Item = HighlightSpan<'_>> {
+    let start = tokens.partition_point(|token| token.range.end <= range.start);
+    let end = if range.is_empty() {
+        start
+    } else {
+        tokens.partition_point(|token| token.range.start < range.end)
+    };
+    tokens[start..end].iter().map(move |token| HighlightSpan {
+        range: token.range.start.max(range.start)..token.range.end.min(range.end),
+        tags: &token.style.tags,
+    })
 }
 
 fn indent_distance_exceeds(text: &Text, start: usize, end: usize, mut limit: usize) -> bool {

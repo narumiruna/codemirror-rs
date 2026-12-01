@@ -27,6 +27,7 @@ pub use parse_service::{
 };
 pub use stream::{
     HighlightSpan, StreamDocument, StreamLanguage, StreamSettings, StreamUpdateError,
+    viewport::{StreamViewport, StreamViewportOutput},
 };
 
 pub mod lezer;
