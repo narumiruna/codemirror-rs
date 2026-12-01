@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Chunk, Diff, Side, build_window, ending_width, near, offset};
+use super::{Chunk, Diff, Side, build_window, line_range, near, offset};
 use crate::{ChangeDesc, Text};
 
 const MARGIN: usize = 1_000;
@@ -14,8 +14,6 @@ pub(super) fn update<E>(
     changes: &ChangeDesc,
     diff: impl Fn(&str, &str) -> Result<Diff, E>,
 ) -> Option<Result<Vec<Chunk>, E>> {
-    let (edited_text, other_text) = sides(side, docs.0, docs.1);
-    let docs = (docs.0.as_str(), docs.1.as_str());
     let (edited, other) = sides(side, docs.0, docs.1);
     if changes.new_length() != edited.len()
         || previous.is_some_and(|text| text.len() != changes.length())
@@ -25,14 +23,7 @@ pub(super) fn update<E>(
     if changes.is_empty() {
         return Some(Ok(chunks.to_vec()));
     }
-    let windows = plan(
-        chunks,
-        side,
-        previous.map(Text::as_str),
-        edited,
-        other,
-        changes,
-    )?;
+    let windows = plan(chunks, side, previous, edited, other, changes)?;
     // Check that the exact callback windows can be grouped on real lines before
     // calling an override. Use only unchanged padding, outside retained chunks.
     let groups = if previous.is_some() {
@@ -40,7 +31,7 @@ pub(super) fn update<E>(
             &windows,
             chunks,
             side,
-            (edited_text, other_text),
+            (edited, other),
             changes.length(),
         )?)
     } else {
@@ -64,7 +55,7 @@ pub(super) fn update<E>(
         let (ga, gb) = groups
             .as_ref()
             .map_or((a, b), |groups| sides(side, &groups[i].0, &groups[i].1));
-        let mut diff = match diff(docs.0.get(a.clone())?, docs.1.get(b.clone())?) {
+        let mut diff = match diff(docs.0.slice(a.clone())?, docs.1.slice(b.clone())?) {
             Ok(diff) => diff,
             Err(error) => return Some(Err(error)),
         };
@@ -73,9 +64,10 @@ pub(super) fn update<E>(
             change.b = offset(&change.b, b.start - gb.start);
         }
         let ends_at_eof = [ga.end == docs.0.len(), gb.end == docs.1.len()];
+        // Preserve the recorded line breaks when slicing for chunk grouping.
         for mut chunk in build_window(
-            docs.0.get(ga.clone())?,
-            docs.1.get(gb.clone())?,
+            &docs.0.slice_owned(ga.clone())?,
+            &docs.1.slice_owned(gb.clone())?,
             diff,
             ends_at_eof,
         ) {
@@ -106,9 +98,9 @@ struct Window {
 fn plan(
     chunks: &[Chunk],
     side: Side,
-    previous: Option<&str>,
-    edited: &str,
-    other: &str,
+    previous: Option<&Text>,
+    edited: &Text,
+    other: &Text,
     changes: &ChangeDesc,
 ) -> Option<Vec<Window>> {
     let old_len = changes.length();
@@ -126,14 +118,16 @@ fn plan(
                 new.end = next_new.end;
             }
         }
-        edited.get(new.clone())?;
+        if !edited.is_valid_range(new.clone()) {
+            return None;
+        }
         let (lo, hi) = if let Some(previous) = previous {
             if ![old.start, old.end]
                 .into_iter()
-                .all(|p| boundary(previous, p))
+                .all(|p| text_boundary(previous, p))
                 || ![new.start, new.end]
                     .into_iter()
-                    .all(|p| boundary(edited, p))
+                    .all(|p| text_boundary(edited, p))
             {
                 return None;
             }
@@ -180,11 +174,12 @@ fn plan(
 
 // Walk at most MARGIN UTF-16 units from an edit endpoint, not from the
 // start of the document. Upstream Text counts a CRLF as one separator.
-fn utf16_margin(text: &str, pos: usize, backwards: bool) -> Option<usize> {
+fn utf16_margin(text: &Text, pos: usize, backwards: bool) -> Option<usize> {
+    let raw = text.as_str();
     let mut chars = if backwards {
-        text.get(..pos)?
+        raw.get(..pos)?
     } else {
-        text.get(pos..)?
+        raw.get(pos..)?
     }
     .chars();
     let mut remaining = MARGIN;
@@ -195,10 +190,11 @@ fn utf16_margin(text: &str, pos: usize, backwards: bool) -> Option<usize> {
             chars.next()
         };
         let Some(ch) = ch else { break };
-        let width = if backwards && ch == '\n' && chars.as_str().ends_with('\r') {
+        let rest = chars.as_str().len();
+        let width = if backwards && ch == '\n' && text.splits_raw_crlf(rest) {
             chars.next_back();
             1
-        } else if !backwards && ch == '\r' && chars.as_str().starts_with('\n') {
+        } else if !backwards && ch == '\r' && text.splits_raw_crlf(text.len() - rest) {
             chars.next();
             1
         } else {
@@ -209,6 +205,10 @@ fn utf16_margin(text: &str, pos: usize, backwards: bool) -> Option<usize> {
     }
     let rest = chars.as_str().len();
     Some(if backwards { rest } else { text.len() - rest })
+}
+
+fn text_boundary(text: &Text, pos: usize) -> bool {
+    text.is_char_boundary(pos) && !text.splits_raw_crlf(pos)
 }
 
 pub(super) fn boundary(text: &str, pos: usize) -> bool {
@@ -261,16 +261,18 @@ fn grouping_windows(
 }
 
 fn line_window(text: &Text, range: &Range<usize>) -> Option<Range<usize>> {
-    let raw = text.as_str();
-    if range.start > range.end || !boundary(raw, range.start) || !boundary(raw, range.end) {
+    if range.start > range.end
+        || !text_boundary(text, range.start)
+        || !text_boundary(text, range.end)
+    {
         return None;
     }
     let start = text.line_at(range.start)?.range.start;
-    let end = text.line_at(range.end)?.range;
+    let end = line_range(text, range.end);
     let end = if range.end == end.start {
         range.end
     } else {
-        end.end + ending_width(raw, end.end)
+        end.end
     };
     Some(start..end)
 }
@@ -281,7 +283,7 @@ fn reuse(
     side: Side,
     old_base: usize,
     new_base: usize,
-    coalesce: Option<(&str, &str)>,
+    coalesce: Option<(&Text, &Text)>,
 ) -> Option<()> {
     let shift = |pos: usize| new_base.checked_add(pos.checked_sub(old_base)?);
     for mut chunk in chunks.iter().cloned() {
@@ -309,7 +311,7 @@ fn ranges(chunk: &Chunk, side: Side) -> (&Range<usize>, &Range<usize>) {
 fn start_anchor(
     chunks: &[Chunk],
     side: Side,
-    other: &str,
+    other: &Text,
     pos: usize,
     round_lines: bool,
 ) -> Option<(usize, usize, usize)> {
@@ -327,12 +329,7 @@ fn start_anchor(
     if !round_lines {
         return Some((index, pos, other_pos));
     }
-    let anchor = other
-        .as_bytes()
-        .get(..other_pos)?
-        .iter()
-        .rposition(|&b| b == b'\n');
-    let other_start = anchor.map_or(0, |pos| pos + 1);
+    let other_start = anchor_line(other, other_pos)?.start;
     Some((
         index,
         pos.checked_sub(other_pos - other_start)?,
@@ -343,7 +340,7 @@ fn start_anchor(
 fn end_anchor(
     chunks: &[Chunk],
     side: Side,
-    other: &str,
+    other: &Text,
     pos: usize,
     round_lines: bool,
 ) -> Option<(usize, usize, usize)> {
@@ -358,17 +355,18 @@ fn end_anchor(
     if !round_lines {
         return Some((index, pos, other_pos));
     }
-    let bytes = other.as_bytes();
-    let after = bytes.get(other_pos..)?;
-    let other_end = if other_pos == 0 || bytes[other_pos - 1] == b'\n' {
+    let line = anchor_line(other, other_pos)?;
+    let other_end = if other_pos == line.start {
         other_pos
     } else {
-        after
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(other.len(), |end| other_pos + end + 1)
+        line.end
     };
     Some((index, pos.checked_add(other_end - other_pos)?, other_end))
+}
+
+fn anchor_line(text: &Text, pos: usize) -> Option<Range<usize>> {
+    // A byte margin may land inside a scalar. Round from the containing line.
+    (pos <= text.len()).then(|| line_range(text, text.as_str().floor_char_boundary(pos)))
 }
 
 fn corresponding(chunks: &[Chunk], side: Side, index: usize, pos: usize) -> Option<usize> {
@@ -380,7 +378,7 @@ fn corresponding(chunks: &[Chunk], side: Side, index: usize, pos: usize) -> Opti
     }
 }
 
-fn push(chunks: &mut Vec<Chunk>, chunk: Chunk, coalesce: Option<(&str, &str)>) -> Option<()> {
+fn push(chunks: &mut Vec<Chunk>, chunk: Chunk, coalesce: Option<(&Text, &Text)>) -> Option<()> {
     if let Some(previous) = chunks.last()
         && (previous.a.end > chunk.a.start || previous.b.end > chunk.b.start)
     {

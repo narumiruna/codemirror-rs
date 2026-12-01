@@ -74,14 +74,15 @@ fn pinned_diff_timeout() {
             );
             assert_gaps(a, b, diff.changes);
         }
+        let (doc_a, doc_b) = (Text::new(a), Text::new(b));
         let chunks = replay(&row, |timeout, now| {
             build(
-                a,
-                b,
+                &doc_a,
+                &doc_b,
                 config.compute(a, b, DiffMode::ChunkDisplay, timeout, now),
             )
         });
-        assert_chunks(&row, &Text::new(a), &Text::new(b), &chunks);
+        assert_chunks(&row, &doc_a, &doc_b, &chunks);
     }
 }
 
