@@ -32,8 +32,9 @@ pub mod view {
     pub use codemirror_view::view::*;
 }
 
-/// Lossless text, edits, history, and literal search measured in UTF-16 units.
+/// Lossless text, edits, history, literal search, and collaboration in UTF-16 units.
 pub mod utf16 {
+    pub use codemirror_collab::utf16 as collab;
     pub use codemirror_history::utf16::History;
     pub use codemirror_search::utf16 as search;
     pub use codemirror_state::utf16::*;

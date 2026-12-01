@@ -1,0 +1,27 @@
+start	7	["A😀Z"]
+replica	a	7	["A😀Z"]	["A😀Z"]	[]
+replica	b	7	["A😀Z"]	["A😀Z"]	[]
+edit	a	[1,[1,"\udc01!"],2]
+replica	a	7	["A😀Z"]	["A\udc01!\ude00Z"]	[{"clientID":"a","changes":[1,[1,"\udc01!"],2]}]
+edit	a	[4,[1,"\nZ"]]
+replica	a	7	["A😀Z"]	["A\udc01!\ude00\nZ"]	[{"clientID":"a","changes":[1,[1,"\udc01!"],2]},{"clientID":"a","changes":[4,[1,"\nZ"]]}]
+edit	b	[2,[1,"\ud802"],1]
+replica	b	7	["A😀Z"]	["A\ud83d\ud802Z"]	[{"clientID":"b","changes":[2,[1,"\ud802"],1]}]
+edit	b	[4,[0,"","\udc03"]]
+replica	b	7	["A😀Z"]	["A\ud83d\ud802Z","\udc03"]	[{"clientID":"b","changes":[2,[1,"\ud802"],1]},{"clientID":"b","changes":[4,[0,"","\udc03"]]}]
+accept	7	a	[1,[1,"\udc01!"],2]
+receive	a	7	1
+replica	a	8	["A\udc01!\ude00Z"]	["A\udc01!\ude00\nZ"]	[{"clientID":"a","changes":[4,[1,"\nZ"]]}]
+accept	8	a	[4,[1,"\nZ"]]
+receive	a	8	1
+replica	a	9	["A\udc01!\ude00\nZ"]	["A\udc01!\ude00\nZ"]	[]
+accept	9	b	[3,[1,"\ud802"],2]
+receive	b	7	3
+replica	b	10	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ","\udc03"]	[{"clientID":"b","changes":[6,[0,"","\udc03"]]}]
+receive	a	9	1
+replica	a	10	["A\udc01!\ud802\nZ"]	["A\udc01!\ud802\nZ"]	[]
+accept	10	b	[6,[0,"","\udc03"]]
+receive	a	10	1
+replica	a	11	["A\udc01!\ud802\nZ","\udc03"]	["A\udc01!\ud802\nZ","\udc03"]	[]
+receive	b	10	1
+replica	b	11	["A\udc01!\ud802\nZ","\udc03"]	["A\udc01!\ud802\nZ","\udc03"]	[]
