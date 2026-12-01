@@ -1,6 +1,6 @@
 //! Headless undo and redo in UTF-16 code units, including positions between
-//! surrogate halves. This path has no timed or explicit groups, selection-only
-//! commands, extension hooks, or history serialization.
+//! surrogate halves. This path supports history field JSON but has no timed
+//! or explicit groups, selection-only commands, or extension hooks.
 //!
 //! Replay and deferred mapping follow CodeMirror commands 6.11.2.
 //! See `docs/licenses/codemirror-commands.txt` for the upstream MIT notice.
@@ -12,10 +12,49 @@ use codemirror_state::{
     utf16::{ChangeDesc, ChangeSet, EditorSelection, EditorState},
 };
 
+mod wire;
+
 const MIN_DEPTH: usize = 100;
 const PRUNE_MARGIN: usize = 20;
+const MAX_SELECTIONS_PER_EVENT: usize = 200;
 
-type Branch = VecDeque<Entry>;
+#[derive(Debug, Default)]
+struct Branch {
+    entries: VecDeque<Entry>,
+    base_selections: Option<Vec<EditorSelection>>,
+}
+
+impl Branch {
+    fn store(&mut self, entry: Entry) {
+        let len = self.entries.len() + usize::from(self.base_selections.is_some());
+        if len >= MIN_DEPTH + PRUNE_MARGIN {
+            let base = usize::from(self.base_selections.take().is_some());
+            self.entries.drain(..len - MIN_DEPTH - 1 - base);
+        }
+        self.entries.push_back(entry);
+    }
+
+    fn add_selection(&mut self, selection: &EditorSelection) {
+        let selections = if let Some(entry) = self.entries.back_mut() {
+            &mut entry.selections_after
+        } else {
+            self.base_selections.get_or_insert_with(Vec::new)
+        };
+        if let Some(previous) = selections.last()
+            && previous.main_index() == selection.main_index()
+            && previous
+                .ranges()
+                .iter()
+                .map(|r| (r.anchor(), r.head()))
+                .eq(selection.ranges().iter().map(|r| (r.anchor(), r.head())))
+        {
+            return;
+        }
+        // The pinned limit applies to the previous selections, before pushing.
+        selections.drain(..selections.len().saturating_sub(MAX_SELECTIONS_PER_EVENT));
+        selections.push(selection.clone());
+    }
+}
 
 /// A UTF-16 editor state with bounded, delta-based edit history.
 #[derive(Debug)]
@@ -29,8 +68,8 @@ impl History {
     pub fn new(state: EditorState) -> Self {
         Self {
             state,
-            undo: Branch::new(),
-            redo: Branch::new(),
+            undo: Branch::default(),
+            redo: Branch::default(),
         }
     }
 
@@ -39,11 +78,11 @@ impl History {
     }
 
     pub fn undo_depth(&self) -> usize {
-        self.undo.len()
+        self.undo.entries.len()
     }
 
     pub fn redo_depth(&self) -> usize {
-        self.redo.len()
+        self.redo.entries.len()
     }
 
     /// Apply changes and an optional selection measured in the result.
@@ -64,21 +103,16 @@ impl History {
         if !changes.is_empty() {
             if add_to_history {
                 let entry = Entry::new(tr.inverse, self.state.selection().clone());
-                store(&mut self.undo, entry);
-                self.redo.clear();
+                self.undo.store(entry);
+                self.redo = Branch::default();
             } else {
                 let undo = BranchMapping::prepare(&self.undo, 0, changes.desc().clone())?;
                 let redo = BranchMapping::prepare(&self.redo, 0, changes.desc().clone())?;
                 undo.apply(&mut self.undo);
                 redo.apply(&mut self.redo);
             }
-        } else if add_to_history
-            && has_selection
-            && let Some(entry) = self.undo.back_mut()
-        {
-            entry
-                .first_selection_after
-                .get_or_insert_with(|| self.state.selection().clone());
+        } else if add_to_history && has_selection {
+            self.undo.add_selection(self.state.selection());
         }
         self.state = tr.state;
         Ok(())
@@ -104,7 +138,7 @@ impl History {
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        let Some(entry) = source.back() else {
+        let Some(entry) = source.entries.back() else {
             return Ok(None);
         };
         let reverse_selection = entry.reverse_selection()?;
@@ -116,23 +150,18 @@ impl History {
         let tr = self
             .state
             .update(&entry.changes, Some(entry.selection.clone()))?;
-        let applied = source.pop_back().expect("replaying the top entry").changes;
+        let applied = source
+            .entries
+            .pop_back()
+            .expect("replaying the top entry")
+            .changes;
         if let Some(rest) = rest {
             rest.apply(source);
         }
-        store(target, Entry::new(tr.inverse, reverse_selection));
+        target.store(Entry::new(tr.inverse, reverse_selection));
         self.state = tr.state;
         Ok(Some(applied))
     }
-}
-
-fn store(branch: &mut Branch, entry: Entry) {
-    // Match the pinned default pruning for a branch without a selection base.
-    let len = branch.len();
-    if len >= MIN_DEPTH + PRUNE_MARGIN {
-        branch.drain(..len - MIN_DEPTH - 1);
-    }
-    branch.push_back(entry);
 }
 
 #[derive(Debug)]
@@ -140,8 +169,8 @@ struct Entry {
     changes: ChangeSet,
     /// Selection in the document after replay.
     selection: EditorSelection,
-    /// Only the first post-edit selection is needed for edit replay.
-    first_selection_after: Option<EditorSelection>,
+    /// Post-edit selections, including those not used by edit replay.
+    selections_after: Vec<EditorSelection>,
     /// Remap older entries after replaying this one. Unit offsets need no
     /// geometry from the intermediate document and retain no extra text.
     older_mapping: Option<ChangeDesc>,
@@ -152,29 +181,24 @@ impl Entry {
         Self {
             changes,
             selection,
-            first_selection_after: None,
+            selections_after: Vec::new(),
             older_mapping: None,
         }
     }
 
     fn reverse_selection(&self) -> Result<EditorSelection, EditError> {
-        if let Some(selection) = &self.first_selection_after {
+        if let Some(selection) = self.selections_after.first() {
             return Ok(selection.clone());
         }
         self.selection
             .map_desc(&self.changes.desc().inverted(), Assoc::After)
     }
 
-    fn map(&self, over: &ChangeDesc, carried: Option<EditorSelection>) -> Result<Self, EditError> {
+    fn map(&self, over: &ChangeDesc, carried: Vec<EditorSelection>) -> Result<Self, EditError> {
         let changes = self.changes.map_desc(over, false)?;
         let after_replay = over.map(self.changes.desc(), true)?;
         let selection = self.selection.map_desc(&after_replay, Assoc::Before)?;
-        let first_selection_after = self
-            .first_selection_after
-            .as_ref()
-            .map(|selection| selection.map_desc(over, Assoc::Before))
-            .transpose()?
-            .or(carried);
+        let selections_after = map_selections(&self.selections_after, over, carried)?;
         let older_mapping = match &self.older_mapping {
             Some(previous) => previous.compose(&after_replay)?,
             None => after_replay,
@@ -182,40 +206,60 @@ impl Entry {
         Ok(Self {
             changes,
             selection,
-            first_selection_after,
+            selections_after,
             older_mapping: Some(older_mapping),
         })
     }
 }
 
-/// Like the byte branch, prepare just the first surviving event before
-/// mutating the branch. Events below it keep their original offsets.
-struct BranchMapping {
-    len: usize,
-    top: Option<Entry>,
+fn map_selections(
+    selections: &[EditorSelection],
+    over: &ChangeDesc,
+    carried: Vec<EditorSelection>,
+) -> Result<Vec<EditorSelection>, EditError> {
+    if selections.is_empty() {
+        return Ok(carried);
+    }
+    let mut mapped = selections
+        .iter()
+        .map(|selection| selection.map_desc(over, Assoc::Before))
+        .collect::<Result<Vec<_>, _>>()?;
+    mapped.extend(carried);
+    Ok(mapped)
+}
+
+/// Prepare just the first surviving event before mutating the branch.
+/// Events below it keep their original offsets.
+enum BranchMapping {
+    Top { index: usize, entry: Entry },
+    Base(Vec<EditorSelection>),
 }
 
 impl BranchMapping {
     fn prepare(branch: &Branch, skip: usize, mut map: ChangeDesc) -> Result<Self, EditError> {
-        let mut carried = None;
-        for (index, entry) in branch.iter().enumerate().rev().skip(skip) {
+        let mut carried = Vec::new();
+        for (index, entry) in branch.entries.iter().enumerate().rev().skip(skip) {
             let entry = entry.map(&map, carried)?;
             if !entry.changes.is_empty() {
-                return Ok(Self {
-                    len: index + 1,
-                    top: Some(entry),
-                });
+                return Ok(Self::Top { index, entry });
             }
             map = entry.older_mapping.expect("mapped entry has an older map");
-            carried = entry.first_selection_after;
+            carried = entry.selections_after;
         }
-        Ok(Self { len: 0, top: None })
+        let base = branch.base_selections.as_deref().unwrap_or_default();
+        Ok(Self::Base(map_selections(base, &map, carried)?))
     }
 
     fn apply(self, branch: &mut Branch) {
-        branch.truncate(self.len);
-        if let Some(top) = self.top {
-            *branch.back_mut().expect("mapped top entry") = top;
+        match self {
+            Self::Top { index, entry } => {
+                branch.entries.truncate(index + 1);
+                branch.entries[index] = entry;
+            }
+            Self::Base(selections) => {
+                branch.entries.clear();
+                branch.base_selections = (!selections.is_empty()).then_some(selections);
+            }
         }
     }
 }

@@ -47,10 +47,10 @@ Use `utf16::EditorState`, `utf16::Text`, and `utf16::ChangeSet` when an edit can
 
 - Use `StateConfig` to retain a literal unit separator and opt into multiple selections. `TextInput::Units` uses that separator; `TextInput::Text` keeps its stored breaks. Use `update_specs` for edits in either form. `replace_selection` or `change_by_range` plans an edit across the current selections. Pass the plan's changes and selection to `update`.
 - Use the unit types' `from_json` and `to_json` methods to read and write isolated surrogate escapes. Pass the configuration again to `EditorState::from_json_with_config`; the JSON does not store it. The document string can lose the distinction between a matching separator and line content. Use the `utf16::Text` line-array codec to retain it.
-- Use `utf16::History` for headless undo and redo, including unrecorded edits that map both branches. Use `utf16::search` for case-sensitive literal matches and Replace All plans.
+- Use `utf16::History` for headless undo and redo, including unrecorded edits that map both branches. `History::to_json` returns the unit history field, not the document. Restore it with `History::from_json` and the original current unit state. Use `utf16::search` for case-sensitive literal matches and Replace All plans.
 - Use `utf16::collab::Replica` for ordered, text-only collaboration. Supply distinct client IDs and an authority that accepts at exact base versions. The host owns transport and validates envelopes. This replica does not transmit shared effects.
 
-The unit path does not yet install extensions, group timed edits, serialize history, or supply regex and normalized Search.
+The unit path does not yet install extensions, group timed edits, run selection-only history commands, or supply regex and normalized Search.
 
 ## Language services
 

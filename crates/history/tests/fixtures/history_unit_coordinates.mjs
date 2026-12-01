@@ -10,7 +10,8 @@ const scratch = mkdtempSync(join(tmpdir(), 'history-unit-coordinates.'));
 try {
     const {load} = pinnedModules(resolve(process.argv[2]), scratch);
     const {ChangeSet, EditorSelection, EditorState, MapMode, Text, Transaction} = await load('@codemirror/state');
-    const {history, undo, redo, undoDepth, redoDepth} = await load('@codemirror/commands');
+    const {history, historyField, undo, redo, undoDepth, redoDepth} = await load('@codemirror/commands');
+    const fields = {history: historyField};
     const commands = {undo, redo};
     // Numeric units preserve lone surrogates; line arrays distinguish literal LF from breaks.
     const units = s => Array.from({length: s.length}, (_, i) => s.charCodeAt(i));
@@ -48,6 +49,17 @@ try {
         ['an unrecorded replacement can erase the redo event', ['A' + H + 'x' + L + 'B'], [2, 2], [
             update([edit(2, 3)]), 'undo', update([edit(2, 3, H)], null, false), 'redo', 'undo',
         ]],
+        ['adjacent replacements store separate surrogate halves', ['😀A'], [1, 1], [
+            update([edit(0, 1, 'x'), edit(1, 2, 'y')]),
+            update([edit(2, 3, H, L)], null, false), 'undo', 'redo', 'undo',
+        ]],
+        ['a selection base survives an erased edit and later maps', [H + 'q' + L], [1, 1], [
+            update([], [2, 2]), update([], [1, 1]),
+            update([edit(1, 1, 'x')], [3, 3]), update([], [3, 3]), update([], [4, 4]), update([], [1, 1]),
+            update([edit(1, 2)], [0, 0], false), 'undo', 'redo',
+            update([edit(0, 0, L)], null, false), update([edit(3, 4, 'z')], [2, 2]),
+            'undo', 'redo', 'undo',
+        ]],
     ];
     for (const [name, docLines, initial, operations] of cases) {
         let state = EditorState.create({doc: Text.of(docLines), selection: makeSelection(initial),
@@ -76,7 +88,7 @@ try {
             }
             const {anchor, head, from, to} = state.selection.main;
             return {op, replay, lines: state.doc.toJSON().map(units), selection: [anchor, head, from, to],
-                depth: [undoDepth(state), redoDepth(state)]};
+                depth: [undoDepth(state), redoDepth(state)], history: JSON.stringify(state.toJSON(fields).history)};
         });
         console.log(JSON.stringify({name, lines: docLines.map(units), initial, steps}));
     }
