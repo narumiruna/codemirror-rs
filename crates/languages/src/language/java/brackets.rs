@@ -7,7 +7,7 @@ use crate::{
     language::{
         brackets::{
             BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
-            bracket_pairs, directional_bracket_near, editor_bracket_index,
+            bracket_pairs, directional_bracket_near_text, editor_bracket_index,
             match_configured_editor_text, match_editor_siblings, match_editor_text,
             match_named_siblings, named_delimiter,
         },
@@ -40,54 +40,62 @@ impl JavaDocument {
         head: usize,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
+        directional_bracket_near_text(self.text(), head, config.after_cursor, |pos, dir| {
+            self.match_bracket_at(pos, dir, config)
+        })
+    }
+
+    /// Match from a UTF-8 byte position and direction. `after_cursor` only
+    /// applies to caret queries. Reject positions inside raw CRLF endings.
+    pub fn match_bracket_at(
+        &self,
+        pos: usize,
+        direction: BracketDirection,
+        config: BracketConfig<'_>,
+    ) -> Option<BracketMatch> {
+        let text = self.text();
+        if !text.is_char_boundary(pos) || text.splits_raw_crlf(pos) {
+            return None;
+        }
         let pairs = bracket_pairs(config);
-        directional_bracket_near(
-            self.text().as_str(),
-            head,
-            config.after_cursor,
-            |pos, direction| {
-                if splits_crlf(self.text().as_str(), pos) {
-                    return None;
+        let side = if direction == Forward {
+            Assoc::After
+        } else {
+            Assoc::Before
+        };
+        let node = self.resolve(pos, Some(side));
+        if self.grammar_tree {
+            if let Some(hit) =
+                match_lr_marked(text, LrSyntaxNode::java(node, self), pos, direction, pairs)
+            {
+                return Some(hit);
+            }
+        } else {
+            for token in std::iter::successors(Some(node), |node| node.parent()) {
+                if token.data().range.is_empty() {
+                    continue;
                 }
-                let side = if direction == Forward {
-                    Assoc::After
-                } else {
-                    Assoc::Before
+                let Some(expected) = matching_name(token, direction, pairs) else {
+                    continue;
                 };
-                let node = self.resolve(pos, Some(side));
-                if self.grammar_tree {
-                    if let Some(hit) = match_lr_marked(
-                        self.text(),
-                        LrSyntaxNode::java(node, self),
-                        pos,
-                        direction,
-                        pairs,
-                    ) {
-                        return Some(hit);
-                    }
-                } else {
-                    for token in std::iter::successors(Some(node), |node| node.parent()) {
-                        if token.data().range.is_empty() {
-                            continue;
-                        }
-                        let Some(expected) = matching_name(token, direction, pairs) else {
-                            continue;
-                        };
-                        return Some(match_named_siblings(
-                            token.range(),
-                            direction,
-                            expected,
-                            token.parent().into_iter().flat_map(JavaNode::children),
-                            |sibling| (sibling.range(), sibling.name()),
-                            |sibling, dir| matching_name(sibling, dir, pairs).is_some(),
-                        ));
-                    }
-                }
-                match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
-                    self.resolve(at, Some(Assoc::After)).term() == node.term()
-                })
-            },
-        )
+                return Some(match_named_siblings(
+                    token.range(),
+                    direction,
+                    expected,
+                    token.parent().into_iter().flat_map(JavaNode::children),
+                    |sibling| (sibling.range(), sibling.name()),
+                    |sibling, dir| matching_name(sibling, dir, pairs).is_some(),
+                ));
+            }
+        }
+        match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
+            !text.splits_raw_crlf(at)
+                && !text.splits_raw_crlf(at + 1)
+                && self.resolve(at, Some(Assoc::After)).term() == node.term()
+        })
+        .filter(|hit| {
+            !text.splits_raw_crlf(hit.start.start) && !text.splits_raw_crlf(hit.start.end)
+        })
     }
 
     pub(in crate::language) fn bracket_node(

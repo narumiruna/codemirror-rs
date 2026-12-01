@@ -10,7 +10,6 @@ use crate::{
             BracketDirection, BracketMatch, BracketMates, named_delimiter, named_sibling,
             node_delimiter,
         },
-        line_projection::splits_crlf,
         markdown::{MarkdownCodeParser, MarkdownMount},
     },
     language_data::NativeSyntax,
@@ -155,8 +154,8 @@ fn handle(text: &Text, token: LrSyntaxNode<'_>) -> Option<Range<usize>> {
     let range = node.range();
     (!range.is_empty()
         && text.is_valid_range(range.clone())
-        && !splits_crlf(text.as_str(), range.start)
-        && !splits_crlf(text.as_str(), range.end))
+        && !text.splits_raw_crlf(range.start)
+        && !text.splits_raw_crlf(range.end))
     .then_some(range)
 }
 

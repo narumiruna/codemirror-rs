@@ -6,8 +6,9 @@ use super::{
     super::brackets::{
         BracketConfig, BracketDirection,
         BracketDirection::{Backward, Forward},
-        BracketMatch, BracketMates, bracket_pairs, directional_bracket_near, editor_bracket_index,
-        match_configured_editor_text, match_editor_siblings, match_editor_text, node_delimiter,
+        BracketMatch, BracketMates, bracket_pairs, directional_bracket_near_text,
+        editor_bracket_index, match_configured_editor_text, match_editor_siblings,
+        match_editor_text, node_delimiter,
     },
     BRACKET_MATCHING_HANDLE, CLOSED_BY, WastDocument, WastNode, WastNodeKind,
 };
@@ -39,7 +40,7 @@ impl WastDocument {
 
     /// Match from a UTF-8 position using the specified direction. A forward
     /// probe includes the start of a handle; a backward probe includes its end.
-    /// Invalid positions and positions inside CRLF return `None`.
+    /// Invalid positions and positions inside a raw CRLF ending return `None`.
     /// `config.after_cursor` applies to caret queries only.
     pub fn match_bracket(
         &self,
@@ -130,7 +131,7 @@ pub(super) struct BracketSyntax<'a> {
 
 impl BracketSyntax<'_> {
     pub(super) fn near(&self, head: usize, config: BracketConfig<'_>) -> Option<BracketMatch> {
-        directional_bracket_near(self.text.as_str(), head, config.after_cursor, |at, dir| {
+        directional_bracket_near_text(self.text, head, config.after_cursor, |at, dir| {
             self.directional(at, dir, config)
         })
     }
@@ -166,8 +167,8 @@ impl BracketSyntax<'_> {
             };
             return Some(self.match_marked(token, start, mates, direction, pairs));
         }
-        // The plain scan can see both bytes of CRLF. Neither byte alone is
-        // a valid delimiter range, even if listed in the text options.
+        // The plain scan can see both bytes of a raw CRLF ending. Neither
+        // byte alone is a valid delimiter range.
         match_configured_editor_text(self.lines, pos, direction, config, |at| {
             !self.text.splits_raw_crlf(at)
                 && !self.text.splits_raw_crlf(at + 1)
