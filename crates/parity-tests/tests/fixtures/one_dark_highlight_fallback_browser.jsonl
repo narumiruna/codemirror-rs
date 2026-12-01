@@ -10,4 +10,6 @@
 {"name":"combined-fallback-first","applied":["fallback","custom","combined"],"dark":true,"keyword":{"color":"c678ddff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
 {"name":"combined-fallback-high","applied":["custom","combined","fallback:high"],"dark":true,"keyword":{"color":"c678ddff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
 {"name":"combined-without-fallback","applied":["custom","combined"],"dark":true,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"fresh-active","applied":["fallback","custom","freshActive"],"dark":false,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"fresh-fallback","applied":["freshFallback","custom","highlight"],"dark":false,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
 {"name":"removed","applied":[],"dark":false,"keyword":{"color":null,"italic":false},"comment":{"color":null,"italic":false}}

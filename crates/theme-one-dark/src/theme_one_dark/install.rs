@@ -73,14 +73,17 @@ static HIGHLIGHTS: LazyLock<HighlightLayers> = LazyLock::new(|| {
     Facet::new(|inputs: &[&HighlightLayer<'static>]| {
         let mut layers: Vec<_> = inputs.iter().map(|&&layer| layer).collect();
         let stock = ONE_DARK_HIGHLIGHT_STYLE;
-        // Both upstream registrations mount the same CSS module. When the
-        // active registration emits classes, the higher-priority one sets its rank.
+        let is_stock = |style: &language::HighlightStyle<'_>| {
+            style.shares_rule_storage_with(&stock) && *style == stock
+        };
+        // Both stock registrations mount the same CSS module upstream. A
+        // separate module with the same rules does not share that rank.
         if let Some(fallback) = layers
             .iter()
-            .position(|layer| *layer == HighlightLayer::Fallback(stock))
+            .position(|layer| matches!(layer, HighlightLayer::Fallback(style) if is_stock(style)))
             && let Some(active) = layers
                 .iter()
-                .position(|layer| *layer == HighlightLayer::Active(stock))
+                .position(|layer| matches!(layer, HighlightLayer::Active(style) if is_stock(style)))
             && fallback < active
         {
             layers[fallback..=active].rotate_right(1);
@@ -133,6 +136,7 @@ pub fn one_dark() -> Extension {
 ///
 /// If the same unmodified [`ONE_DARK_HIGHLIGHT_STYLE`] is registered as both
 /// active and fallback, the first registration sets its paint precedence.
+/// A separate definition with equal rules does not share that precedence.
 /// A fallback registration alone does not activate One Dark when another
 /// highlighter is active.
 ///

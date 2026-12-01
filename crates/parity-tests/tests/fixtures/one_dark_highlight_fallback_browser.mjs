@@ -7,11 +7,14 @@ import {EditorView} from '@codemirror/view';
 import {tags} from '@lezer/highlight';
 
 const customStyle = HighlightStyle.define([{tag: tags.keyword, color: '#2468ac', fontStyle: 'italic'}]);
+const freshStyle = HighlightStyle.define(oneDarkHighlightStyle.specs);
 const layers = {
     theme: oneDarkTheme,
     combined: oneDark,
     highlight: syntaxHighlighting(oneDarkHighlightStyle),
     fallback: syntaxHighlighting(oneDarkHighlightStyle, {fallback: true}),
+    freshActive: syntaxHighlighting(freshStyle),
+    freshFallback: syntaxHighlighting(freshStyle, {fallback: true}),
     otherFallback: syntaxHighlighting(customStyle, {fallback: true}),
     custom: syntaxHighlighting(customStyle),
 };
@@ -52,6 +55,8 @@ try {
         ['combined-fallback-first', ['fallback', 'custom', 'combined']],
         ['combined-fallback-high', ['custom', 'combined', 'fallback:high']],
         ['combined-without-fallback', ['custom', 'combined']],
+        ['fresh-active', ['fallback', 'custom', 'freshActive']],
+        ['fresh-fallback', ['freshFallback', 'custom', 'highlight']],
         ['removed', []],
     ]) {
         view.dispatch({effects: slot.reconfigure(applied.map(label => {
