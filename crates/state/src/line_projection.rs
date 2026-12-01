@@ -269,12 +269,23 @@ impl NormalizedOffsets {
 pub struct EditorOffsets(Box<[(usize, usize)]>);
 
 impl EditorOffsets {
+    /// Index raw text, counting each physical CRLF pair as one unit.
     pub fn new(source: &str) -> Self {
+        Self::with_crlf_check(source, |at| source.as_bytes().get(at + 1) == Some(&b'\n'))
+    }
+
+    /// Use the recorded line boundaries. Count a raw CRLF ending as one
+    /// UTF-16 unit, but count a content CR and LF separately.
+    pub fn for_text(text: &Text) -> Self {
+        Self::with_crlf_check(text.as_str(), |at| text.splits_raw_crlf(at + 1))
+    }
+
+    fn with_crlf_check(source: &str, is_ending: impl Fn(usize) -> bool) -> Self {
         let mut offsets = Vec::new();
         let mut delta = 0;
         for (at, ch) in source.char_indices() {
             let width = ch.len_utf8();
-            let crlf = usize::from(ch == '\r' && source.as_bytes().get(at + 1) == Some(&b'\n'));
+            let crlf = usize::from(ch == '\r' && is_ending(at));
             let removed = width - ch.len_utf16() + crlf;
             if removed > 0 {
                 delta += removed;
