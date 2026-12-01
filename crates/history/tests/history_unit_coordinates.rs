@@ -70,6 +70,8 @@ fn check_pinned_history(restore: bool) {
             let replay = match op.as_str() {
                 Some("undo") => history.undo().unwrap(),
                 Some("redo") => history.redo().unwrap(),
+                Some("undoSelection") => history.undo_selection().unwrap(),
+                Some("redoSelection") => history.redo_selection().unwrap(),
                 Some(other) => panic!("unexpected command {other}"),
                 None => {
                     let edits = op["edits"].as_array().unwrap().iter().map(|edit| {
@@ -97,6 +99,7 @@ fn check_pinned_history(restore: bool) {
                 "lines": history.state().text().to_lines(),
                 "selection": [range.anchor(), range.head(), range.from(), range.to()],
                 "depth": [history.undo_depth(), history.redo_depth()],
+                "canSelect": [history.can_undo_selection(), history.can_redo_selection()],
                 "history": history.to_json(),
             });
             assert_eq!(&actual, step, "{name}: step {}", index + 1);

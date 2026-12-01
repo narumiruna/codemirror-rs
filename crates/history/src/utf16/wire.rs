@@ -28,8 +28,8 @@ impl History {
     /// same text and line boundaries as when the history was saved. The
     /// field contains no document snapshot; only unit lengths can be checked.
     ///
-    /// Restores edit events and their stored selections, not selection-only
-    /// commands, effects, or grouping metadata. A change-less entry is
+    /// Restore edit events and selection steps, but not effects or grouping
+    /// metadata. A change-less entry is
     /// supported only at the base of a branch. Effect-only events with an
     /// empty change set and selections that need normalization are rejected.
     /// Deferred mappings stay lazy.

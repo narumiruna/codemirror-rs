@@ -1,6 +1,6 @@
 //! Headless undo and redo in UTF-16 code units, including positions between
 //! surrogate halves. This path supports history field JSON but has no timed
-//! or explicit groups, selection-only commands, or extension hooks.
+//! or explicit groups or extension hooks.
 //!
 //! Replay and deferred mapping follow CodeMirror commands 6.11.2.
 //! See `docs/licenses/codemirror-commands.txt` for the upstream MIT notice.
@@ -34,12 +34,22 @@ impl Branch {
         self.entries.push_back(entry);
     }
 
+    fn selections_after(&self) -> &[EditorSelection] {
+        match self.entries.back() {
+            Some(entry) => &entry.selections_after,
+            None => self.base_selections.as_deref().unwrap_or_default(),
+        }
+    }
+
+    fn selections_after_mut(&mut self) -> &mut Vec<EditorSelection> {
+        match self.entries.back_mut() {
+            Some(entry) => &mut entry.selections_after,
+            None => self.base_selections.get_or_insert_with(Vec::new),
+        }
+    }
+
     fn add_selection(&mut self, selection: &EditorSelection) {
-        let selections = if let Some(entry) = self.entries.back_mut() {
-            &mut entry.selections_after
-        } else {
-            self.base_selections.get_or_insert_with(Vec::new)
-        };
+        let selections = self.selections_after_mut();
         if selections
             .last()
             .is_some_and(|previous| previous.equals(selection, false))
@@ -126,6 +136,47 @@ impl History {
     /// `Ok(None)` means there is no edit to redo.
     pub fn redo(&mut self) -> Result<Option<ChangeSet>, EditError> {
         self.replay(true)
+    }
+
+    /// Whether the top undo event has an undoable selection-only step.
+    pub fn can_undo_selection(&self) -> bool {
+        !self.undo.selections_after().is_empty()
+    }
+
+    /// Whether the top redo event has a redoable selection-only step.
+    pub fn can_redo_selection(&self) -> bool {
+        !self.redo.selections_after().is_empty()
+    }
+
+    /// Undo a selection-only step, or an edit if none is available on top.
+    /// An empty returned change set means that only the selection changed.
+    /// `Ok(None)` means there was no selection or edit to undo.
+    pub fn undo_selection(&mut self) -> Result<Option<ChangeSet>, EditError> {
+        self.replay_selection(false)
+    }
+
+    /// Redo a selection-only step, or an edit if none is available on top.
+    /// An empty returned change set means that only the selection changed.
+    /// `Ok(None)` means there was no selection or edit to redo.
+    pub fn redo_selection(&mut self) -> Result<Option<ChangeSet>, EditError> {
+        self.replay_selection(true)
+    }
+
+    fn replay_selection(&mut self, redo: bool) -> Result<Option<ChangeSet>, EditError> {
+        let (source, target) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let Some(selection) = source.selections_after().last() else {
+            return self.replay(redo);
+        };
+        let changes = ChangeSet::of(self.state.text().len(), [])?;
+        let next = self.state.update(&changes, Some(selection.clone()))?;
+        source.selections_after_mut().pop();
+        target.add_selection(self.state.selection());
+        self.state = next.state;
+        Ok(Some(changes))
     }
 
     fn replay(&mut self, redo: bool) -> Result<Option<ChangeSet>, EditError> {
