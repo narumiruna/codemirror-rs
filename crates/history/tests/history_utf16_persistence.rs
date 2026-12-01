@@ -105,39 +105,43 @@ fn prepare_with_checkpoints(
             assert_eq!(replay(&mut history, command)["handled"], true);
             continue;
         }
-        let source = history.state().text();
-        let changes = ChangeSet::new(
-            step["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|change| {
-                    let range = LogicalUtf16(source).decode_selection(
-                        &json!({"ranges": [{"anchor": change["from"], "head": change["to"]}], "main": 0}),
-                    )
-                    .unwrap()
-                    .main()
-                    .range();
-                    Change::from_text(range, text(&change["insert"]))
-                })
-                .collect(),
-        )
-        .unwrap();
-        let mut target = source.clone();
-        changes.apply_to(&mut target).unwrap();
-        let mut transaction = Transaction::new(changes)
-            .isolate_history(HistoryIsolation::Full)
-            .with_time(1000 + i as u64)
-            .with_add_to_history(step["record"] != false);
-        if let Some(selection) = step.get("selection") {
-            transaction = transaction
-                .with_selection(LogicalUtf16(&target).decode_selection(selection).unwrap());
-        }
-        history.update(transaction, (), |_| (None, ())).unwrap();
+        apply_step(&mut history, step, 1000 + i as u64);
         check(i, &history);
     }
     assert_eq!(snapshot(&history), case["saved"], "{}", case["name"]);
     history
+}
+
+fn apply_step(history: &mut History<()>, step: &Value, time: u64) {
+    let source = history.state().text();
+    let changes = ChangeSet::new(
+        step["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|change| {
+                let range = LogicalUtf16(source).decode_selection(
+                    &json!({"ranges": [{"anchor": change["from"], "head": change["to"]}], "main": 0}),
+                )
+                .unwrap()
+                .main()
+                .range();
+                Change::from_text(range, text(&change["insert"]))
+            })
+            .collect(),
+    )
+    .unwrap();
+    let mut target = source.clone();
+    changes.apply_to(&mut target).unwrap();
+    let mut transaction = Transaction::new(changes)
+        .isolate_history(HistoryIsolation::Full)
+        .with_time(time)
+        .with_add_to_history(step["record"] != false);
+    if let Some(selection) = step.get("selection") {
+        transaction =
+            transaction.with_selection(LogicalUtf16(&target).decode_selection(selection).unwrap());
+    }
+    history.update(transaction, (), |_| (None, ())).unwrap();
 }
 
 #[test]
@@ -290,7 +294,78 @@ fn exports_exact_deferred_maps_and_preserves_live_replay() {
 }
 
 #[test]
-fn deferred_import_and_export_without_runtime_geometry_are_rejected() {
+fn imports_and_reexports_lazy_branches_through_replay_and_new_updates() {
+    for case in cases().filter(|case| case["deferred"] == true) {
+        let name = case["name"].as_str().unwrap();
+        let live = prepare(&case);
+        let field = &case["persisted"]["history"];
+        let restore = || {
+            let history = History::from_utf16_json(live.state().clone(), field, ())
+                .unwrap_or_else(|error| panic!("{name} import: {error}"));
+            assert_eq!(
+                &history.to_utf16_json().unwrap(),
+                field,
+                "{name} initial wire"
+            );
+            assert_eq!(snapshot(&history), case["saved"], "{name}");
+            assert_eq!(history.state().text(), live.state().text(), "{name}");
+            assert!(
+                history
+                    .to_json()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unknown byte geometry"),
+                "{name}"
+            );
+            history
+        };
+        let mut restored = restore();
+        for (i, expected) in case["restored"].as_array().unwrap().iter().enumerate() {
+            let mut actual = replay(&mut restored, expected["command"].as_str().unwrap());
+            actual["history"] = restored.to_utf16_json().unwrap();
+            assert_eq!(&actual, expected, "{name} restored replay {i}");
+            if case.get("raw").is_some() {
+                assert!(restored.state().text().as_str().starts_with("😀\r\n"));
+            }
+        }
+        assert!(
+            restored.to_json().is_ok(),
+            "{name}: no opaque geometry after replay"
+        );
+        if let Some(steps) = case["continueWith"].as_array() {
+            let mut restored = restore();
+            let continued = case["continued"].as_array().unwrap();
+            assert_eq!(steps.len(), continued.len(), "{name}");
+            for (i, (step, expected)) in steps.iter().zip(continued).enumerate() {
+                let mut actual = if let Some(command) = step.as_str() {
+                    replay(&mut restored, command)
+                } else {
+                    apply_step(&mut restored, step, 3000 + i as u64);
+                    snapshot(&restored)
+                };
+                actual["history"] = restored.to_utf16_json().unwrap();
+                assert_eq!(&actual, expected, "{name} continued step {i}");
+                let again =
+                    History::from_utf16_json(restored.state().clone(), &actual["history"], ())
+                        .unwrap();
+                assert_eq!(
+                    again.to_utf16_json().unwrap(),
+                    actual["history"],
+                    "{name} reimport step {i}"
+                );
+                if i == 0 {
+                    assert!(
+                        restored.to_json().is_err(),
+                        "{name}: new map still depends on opaque geometry"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_only_deferred_history_cannot_be_exported_as_utf16() {
     let mut ambiguous = Vec::new();
     for case in cases().filter(|case| {
         case["name"]
@@ -299,12 +374,6 @@ fn deferred_import_and_export_without_runtime_geometry_are_rejected() {
     }) {
         let history = prepare(&case);
         let persisted = &case["persisted"];
-        for branch in ["done", "undone"] {
-            let mut field = json!({"done": [], "undone": []});
-            field[branch] = persisted["history"][branch].clone();
-            let error = History::from_utf16_json(history.state().clone(), &field, ()).unwrap_err();
-            assert!(error.to_string().contains("deferred mappings"));
-        }
         let native = history.to_state_json().unwrap();
         let restored = History::from_state_json(&native, config(&case), ()).unwrap();
         assert_eq!(restored.to_state_json().unwrap(), native);
@@ -364,6 +433,140 @@ fn native_mapped_wire_still_replays_exactly_without_runtime_geometry() {
 fn event(changes: Value) -> Value {
     json!({"changes": changes, "startSelection": EditorSelection::single(0, 0).to_json(),
         "selectionsAfter": []})
+}
+
+fn mapped_event(changes: Value, map: Value) -> Value {
+    let mut event = event(changes);
+    event["mapped"] = map;
+    event
+}
+
+#[test]
+fn deferred_import_checks_lengths_and_known_boundaries_in_both_branches() {
+    let selection = |pos| EditorSelection::single(pos, pos).to_json();
+    let valid_top = || mapped_event(json!([3]), json!([2, -1, 3, 0, 1, -1]));
+    let mut split_selection = event(json!([6]));
+    split_selection["selectionsAfter"] = json!([selection(1)]);
+    let mut split_start = event(json!([6]));
+    split_start["startSelection"] = selection(1);
+    for (doc, events, error) in [
+        (
+            "😀x",
+            json!([mapped_event(json!([3]), json!([2, -1, 3, 0, 2, -1]))]),
+            EditError::MismatchedLength,
+        ),
+        (
+            "😀x",
+            json!([mapped_event(json!([3]), json!([1, -1, 3, 0, 2, -1]))]),
+            EditError::InvalidRange,
+        ),
+        (
+            "😀x",
+            json!([event(json!([7])), valid_top()]),
+            EditError::MismatchedLength,
+        ),
+        (
+            "😀x",
+            json!([event(json!([[1, "a"], 5])), valid_top()]),
+            EditError::InvalidRange,
+        ),
+        (
+            "😀x",
+            json!([split_selection, valid_top()]),
+            EditError::InvalidRange,
+        ),
+        (
+            "😀x",
+            json!([split_start, valid_top()]),
+            EditError::InvalidRange,
+        ),
+        // Both lazy edits have valid geometry. Only the *reachable* older
+        // edit makes its inserted CR join the unchanged raw LF.
+        (
+            "x\nz",
+            json!([
+                event(json!([[1, "a\r"], 4])),
+                mapped_event(json!([3]), json!([1, -1, 2, 0, 2, -1]))
+            ]),
+            EditError::InvalidRange,
+        ),
+        // Reversing a pure insertion cannot manufacture a raw CRLF either.
+        (
+            "x\rQ\nz",
+            json!([mapped_event(json!([5]), json!([2, -1, 0, 1, 2, -1]))]),
+            EditError::InvalidRange,
+        ),
+    ] {
+        for side in ["done", "undone"] {
+            let mut wire = json!({"done": [], "undone": []});
+            wire[side] = events.clone();
+            assert_eq!(
+                History::from_utf16_json(EditorState::new(doc), &wire, ()).unwrap_err(),
+                error.into(),
+                "{doc:?}, {side}: {events}"
+            );
+        }
+    }
+}
+
+#[test]
+fn deferred_split_unchanged_sections_require_known_geometry() {
+    let state = EditorState::new("😀x");
+    let top = || mapped_event(json!([3]), json!([2, -1, 3, 0, 1, -1]));
+    let wire = json!({"done": [event(json!([2, 4])), top()], "undone": []});
+    let err = History::from_utf16_json(state.clone(), &wire, ()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("split unchanged sections in opaque geometry")
+    );
+
+    let wire = json!({"done": [event(json!([2, 1]))], "undone": []});
+    let history = History::from_utf16_json(state, &wire, ()).unwrap();
+    assert_eq!(history.to_utf16_json().unwrap(), wire);
+}
+
+#[test]
+fn large_opaque_width_requires_no_text_and_maps_interior_positions() {
+    let width = usize::MAX / 16;
+    let middle = width / 2;
+    let mut older = event(json!([2 + middle, [1, "λ"], width - middle + 1]));
+    older["startSelection"] = EditorSelection::single(3 + middle, 3 + middle).to_json();
+    older["selectionsAfter"] = json!([EditorSelection::single(2 + middle, 2 + middle).to_json()]);
+    let wire = json!({"done": [older, mapped_event(json!([3, [1, "t"]]),
+        json!([2, -1, width, 0, 2, -1]))], "undone": []});
+    let mut history = History::from_utf16_json(EditorState::new("😀éx"), &wire, ()).unwrap();
+    assert_eq!(history.to_utf16_json().unwrap(), wire);
+    assert!(history.to_state_json().is_err());
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.state().text().as_str(), "😀ét");
+    let mapped = history.to_utf16_json().unwrap();
+    assert_eq!(
+        mapped["done"][0]["mapped"],
+        json!([2, -1, middle, 0, 1, -1, width - middle - 1, 0, 2, -1])
+    );
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.state().text().as_str(), "😀λét");
+    assert_eq!(history.state().selection(), &EditorSelection::single(6, 6));
+    assert!(history.to_state_json().is_ok());
+}
+
+#[test]
+fn insertion_only_import_can_export_exact_native_offsets() {
+    let state = EditorState::new("α🐙xyz");
+    let wire = json!({"done": [event(json!([3, [1, "p"]])),
+        mapped_event(json!([5, [1, "Q"]]), json!([1, -1, 0, 2, 3, -1]))], "undone": []});
+    let mut history = History::from_utf16_json(state.clone(), &wire, ()).unwrap();
+    assert_eq!(history.to_utf16_json().unwrap(), wire);
+    let native = history.to_json().unwrap();
+    assert_eq!(native["done"][1]["mapped"], json!([2, -1, 0, 4, 3, -1]));
+    assert_eq!(native["done"][0]["changes"], json!([4, [1, "p"]]));
+    let mut legacy = History::from_json(state, &native, ()).unwrap();
+    for expected in ["α🐙xyQ", "α🐙xyp"] {
+        for replay in [&mut history, &mut legacy] {
+            assert_eq!(replay.undo(), Some(()));
+            assert_eq!(replay.state().text().as_str(), expected);
+        }
+    }
 }
 
 #[test]

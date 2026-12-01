@@ -12,6 +12,9 @@ use super::{
 };
 
 const INVALID: SerializationError = SerializationError::InvalidFormat("history");
+const OPAQUE_BYTES: SerializationError = SerializationError::InvalidFormat(
+    "byte history: deferred UTF-16 mapping has unknown byte geometry",
+);
 
 impl<M: Clone> History<M> {
     /// Encode the two history branches, not the current editor state.
@@ -22,6 +25,7 @@ impl<M: Clone> History<M> {
     /// absent, replay infers the selection the same way CodeMirror does.
     /// Runtime effects, host metadata, and group timing are not stored.
     /// Without a configured history policy, empty selection-only entries are omitted.
+    /// Reject deferred UTF-16 mappings that depend on unknown byte widths.
     pub fn to_json(&self) -> Result<Value, SerializationError> {
         let length = self.state.text().len();
         let keep_empty_base = self.state.configured_history().is_some();
@@ -85,6 +89,13 @@ fn encode<M: Clone>(
 ) -> Result<Vec<Value>, SerializationError> {
     let mut values = Vec::new();
     for entry in branch.entries.iter().rev() {
+        if entry
+            .mapped
+            .as_ref()
+            .is_some_and(DeferredMapping::has_opaque)
+        {
+            return Err(OPAQUE_BYTES);
+        }
         let changes = entry.changes.desc(length)?;
         let mut value = json!({
             "changes": entry.changes.to_json(length)?,

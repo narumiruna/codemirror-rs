@@ -26,7 +26,7 @@ try {
 
     const remote = (from, to, insert = ['']) => ({changes: [{from, to, insert}], record: false});
 
-    function scenario({name, lines, raw, separator = '|', start, prepare, replay, deferred}) {
+    function scenario({name, lines, raw, separator = '|', start, prepare, replay, deferred, continueWith}) {
         const extensions = [history(), EditorState.lineSeparator.of(separator), EditorState.allowMultipleSelections.of(true)];
         let state = EditorState.create({doc: raw ?? Text.of(lines), selection: EditorSelection.fromJSON(start), extensions});
         const wire = () => JSON.parse(JSON.stringify(state.toJSON(fields)));
@@ -41,11 +41,7 @@ try {
             return {command, handled, changes, proposed, ...snapshot(state),
                 history: deferred ? wire().history : undefined};
         };
-        for (const [i, step] of prepare.entries()) {
-            if (step.command) {
-                assert.ok(run(step.command).handled);
-                continue;
-            }
+        const update = (step, i) => {
             state = state.update({
                 changes: step.changes?.map(({from, to, insert}) => ({from, to,
                     insert: typeof insert === 'string' ? insert : Text.of(insert)})),
@@ -53,9 +49,17 @@ try {
                 annotations: [isolateHistory.of('full'), Transaction.time.of(1000 + i),
                     Transaction.addToHistory.of(step.record !== false)],
             }).state;
+        };
+        for (const [i, step] of prepare.entries()) {
+            if (step.command) {
+                assert.ok(run(step.command).handled);
+                continue;
+            }
+            update(step, i);
             if (deferred && step.record === false) checkpoints.push({step: i, history: wire().history});
         }
         const saved = snapshot(state);
+        const savedState = state;
         const persisted = wire();
         const live = replay.map(run);
         state = EditorState.fromJSON(persisted, {extensions}, fields);
@@ -63,7 +67,21 @@ try {
         assert.deepEqual(wire(), persisted);
         const restored = replay.map(run);
         assert.deepEqual(restored, live);
-        console.log(JSON.stringify({name, lines, raw, separator, start, prepare, deferred, checkpoints, saved, persisted, restored}));
+        let continued;
+        if (continueWith) {
+            const play = () => continueWith.map((step, i) => {
+                if (typeof step === 'string') return run(step);
+                update(step, 2000 + i);
+                return {...snapshot(state), history: wire().history};
+            });
+            state = savedState;
+            const afterUpdates = play();
+            state = EditorState.fromJSON(persisted, {extensions}, fields);
+            continued = play();
+            assert.deepEqual(continued, afterUpdates);
+        }
+        console.log(JSON.stringify({name, lines, raw, separator, start, prepare, deferred, checkpoints, saved, persisted,
+            restored, continueWith, continued}));
     }
 
     scenario({name: 'marker-only change', lines: ['a\nb', 'c'], start: at(2),
@@ -127,7 +145,9 @@ try {
                 {command: 'undo'}, {command: 'undo'},
                 remote(6, 6 + removed.length), remote(2, 2, ['🦀', 'q\nQ']), remote(2, 5),
             ],
-            replay: ['redo', 'redo', 'undo', 'undo', 'undo', 'undo', 'undo', 'redo', 'redo', 'redo', 'redo']});
+            replay: ['redo', 'redo', 'undo', 'undo', 'undo', 'undo', 'undo', 'redo', 'redo', 'redo', 'redo'],
+            continueWith: [remote(2, 5, ['Ω', 'q\nQ', 'R\r']), remote(0, 2, ['🌱']), 'redo', 'undo',
+                edit(0, 0, ['B\r', 'Q\nQ'], 3), 'undo', 'undo', 'undo', 'undo', 'redo', 'redo']});
     }
 
     scenario({name: 'maps pass through a dropped top event', lines: ['A', '🐙', 'z'],
@@ -136,11 +156,25 @@ try {
             {selection: at(6)}, remote(2, 4), remote(4, 6)],
         replay: ['undoSelection', 'redoSelection', 'undo', 'undo', 'undo', 'redo', 'redo']});
 
+    scenario({name: 'new unrecorded edit drops the restored top event', lines: ['A', '🐙', 'z'],
+        start: at(0), deferred: true,
+        prepare: [edit(0, 1, ['ä'], 1), edit(6, 6, ['🦀'], 8), {selection: at(5)}, remote(2, 4)],
+        replay: ['undo', 'undo', 'redo', 'redo'],
+        continueWith: [remote(4, 6), 'undoSelection', 'undo', 'redo']});
+
     scenario({name: 'mapped raw CRLF with unequal replacement widths', raw: '😀\r\n🐙\r\nz', separator: '\r\n',
         start: at(3), deferred: true,
         prepare: [edit(6, 7, 'é', 7), edit(6, 7, 'x', 7), edit(6, 7, 'y', 7), {command: 'undo'},
             remote(2, 6, '\r\n🦀\r\nλ\r\n')],
-        replay: ['undo', 'undo', 'redo', 'redo', 'redo']});
+        replay: ['undo', 'undo', 'redo', 'redo', 'redo'],
+        continueWith: [remote(3, 5, ['Ω']), 'redo', 'undo', edit(0, 0, ['Å\r', 'w\nu'], 4),
+            'undo', 'undo', 'undo', 'undo', 'redo', 'redo']});
+
+    scenario({name: 'nested maps and a mapped base selection', lines: ['A', 'abcd', 'É', 'z'],
+        start: at(4), deferred: true,
+        prepare: [{selection: at(2)}, edit(0, 1, ['Ω'], 1), remote(2, 6),
+            edit(3, 4, ['界'], 4), edit(6, 6, ['🦀'], 8), remote(3, 4, ['🎈'])],
+        replay: ['undo', 'undo', 'undo', 'undoSelection', 'redoSelection', 'redo', 'redo', 'redo']});
 
     // Keep the raw history payload nested as a string so the fixture file
     // itself is readable by Rust's Unicode-scalar JSON parser.

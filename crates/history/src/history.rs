@@ -11,6 +11,7 @@ mod codec;
 mod codec_utf16;
 mod config;
 mod effects;
+mod geometry;
 mod mapping;
 
 use crate::HistoryPolicy as Config;
@@ -18,6 +19,7 @@ use branch::{Branch, BranchMapping, Entry};
 use config::Clock;
 use effects::ApplyMode;
 pub use effects::inverted_effects;
+use geometry::Geometry;
 use mapping::MISSING_GEOMETRY;
 
 enum ReplaySelection {
@@ -487,6 +489,7 @@ impl<M: Clone> History<M> {
     ) -> Result<(), EditError> {
         if let Some(changes) = changes {
             let mapping = changes.desc(before.len())?;
+            let before = Geometry::Known(before);
             let undo = BranchMapping::new(&self.undo, 0, mapping.clone(), Ok(before.clone()))?;
             let redo = BranchMapping::new(&self.redo, 0, mapping, Ok(before))?;
             if undo.apply(&mut self.undo) && matches!(self.group, Group::Recorded) {
@@ -608,6 +611,9 @@ impl<M: Clone> History<M> {
                 } else {
                     Err(MISSING_GEOMETRY) // Mapping base selections needs no text.
                 };
+                if source.entries.len() > 1 && mapping.has_opaque() && older.is_err() {
+                    return Err(EditError::InvalidRange);
+                }
                 BranchMapping::new(source, 1, mapping.desc.clone(), older)
             })
             .transpose()
