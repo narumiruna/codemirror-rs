@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 
 use crate::{Assoc, ChangeDesc, ChangeSet, EditorState, MapMode, Text, view::ViewUpdate};
 
-use super::{DocumentSnapshot, LspError, Position, PositionIndex, SyncKind, did_change};
+use super::{
+    DocumentSnapshot, LspError, Position, PositionIndex, SyncKind,
+    sync::did_change_with_editor_draft,
+};
 
 /// One open document. The server and the local editor can have different text
 /// until [`DocumentWorkspace::sync`] emits the queued changes.
@@ -465,7 +468,15 @@ impl DocumentWorkspace {
             .filter(|(_, file)| file.has_pending_changes())
             .map(|(index, file)| {
                 let version = self.next_version(&file.uri)?;
-                let message = did_change(&file.uri, version, &file.synced, &file.pending, kind)?;
+                let editor_draft = file.editor_state().is_some().then_some(&file.draft);
+                let message = did_change_with_editor_draft(
+                    &file.uri,
+                    version,
+                    &file.synced,
+                    &file.pending,
+                    kind,
+                    editor_draft,
+                )?;
                 Ok((index, version, message))
             })
             .collect::<Result<Vec<_>, LspError>>()?;
