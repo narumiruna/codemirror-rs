@@ -13,12 +13,13 @@ const MAX_DELETION_RECOVERY_BYTES: usize = 16 * 1024;
 pub(super) fn single_deleted_token(
     parser: &Parser,
     source: &str,
+    original_len: usize,
     strict_error: ParseError,
 ) -> Option<Vec<Node>> {
     let ParseError::UnexpectedToken { offset, term, .. } = strict_error else {
         return None;
     };
-    if source.len() > MAX_DELETION_RECOVERY_BYTES {
+    if original_len > MAX_DELETION_RECOVERY_BYTES {
         return None;
     }
     let ch = source.get(offset..)?.chars().next()?;
@@ -110,8 +111,8 @@ fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option
 
 /// Keep usable syntax when the strict runtime cannot finish. Missing tokens
 /// are empty errors. Unexpected delimiters keep their token under an error.
-pub(super) fn parse(source: &str, config: &LexConfig) -> Vec<Node> {
-    let tokens = tokenizer::lex(source, config);
+pub(super) fn parse(source: &str, config: &LexConfig, comment_breaks_on_cr: bool) -> Vec<Node> {
+    let tokens = tokenizer::lex(source, config, comment_breaks_on_cr);
     let end = source.len();
     let mut tree = Recovery {
         tokens: &tokens,
