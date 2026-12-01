@@ -80,6 +80,8 @@ Use `inline_merge_chunk` to plan a unified merge's inline ranges. Its UTF-16 bud
 
 Use `theme_one_dark::snippet_field_background` to color existing non-empty snippet field ranges. Use `lint_active_range_background` for the selected Diagnostics panel range. The host places and composites both marks.
 
+Use `plan_lint_tooltip_at` for body actions or `plan_lint_gutter_tooltip_at` for unfiltered gutter actions. Keep the plan while the buttons are displayed. Prevent the default button event, then call `plan_action` with the current state and a monotonic time. Apply the returned transaction if present. Missing body markers and replaced diagnostic identities cannot run; value-list filters remain display-only.
+
 For hosts that draw iOS-style selection handles, use `theme_one_dark::selection_handle_color` for the stem and knob. Pass the foreground inherited from the host. The query does not enable handles or set their geometry.
 
 If an input adapter supplies legacy W3C key codes, use `view::keymap::KeyEvent::from_legacy_key_code` before scoped dispatch. Do not pass hardware scan codes. Use `EditorView::run_host_event` after routing a host event to the editor. It calls configured observers, then handlers, then the supplied default when not canceled or accepted. Use `view::events::run_host_event` only for state-only dispatch without view plugin instances. The host still owns event delivery and edits.

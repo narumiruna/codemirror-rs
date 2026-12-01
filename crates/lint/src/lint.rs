@@ -18,7 +18,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     ops::Range,
     sync::{Arc, LazyLock},
@@ -41,9 +41,9 @@ mod tooltip;
 
 pub use gutter::{
     ActiveLintGutterTooltip, LintGutterConfig, LintGutterMarker, LintGutterTooltip,
-    active_lint_gutter_tooltip, close_lint_gutter_tooltip, lint_gutter, lint_gutter_markers,
-    lint_gutter_tooltip, lint_gutter_tooltip_at, lint_gutter_widget_marker,
-    open_lint_gutter_tooltip,
+    LintGutterTooltipPlan, active_lint_gutter_tooltip, close_lint_gutter_tooltip, lint_gutter,
+    lint_gutter_markers, lint_gutter_tooltip, lint_gutter_tooltip_at, lint_gutter_widget_marker,
+    open_lint_gutter_tooltip, plan_lint_gutter_tooltip, plan_lint_gutter_tooltip_at,
 };
 pub use markers::{DiagnosticMarker, lint_diagnostic_decorations};
 pub use panel::{
@@ -263,8 +263,13 @@ impl LintState {
                 next.panel_open = false;
             }
         }
-        for effect in update.transaction().effects() {
-            if let Some(publication) = published_diagnostics(effect, update) {
+        let direct = update.state().field(&DIRECT_PUBLICATIONS)?;
+        for (index, effect) in update.transaction().effects().iter().enumerate() {
+            let shared = direct
+                .as_ref()
+                .and_then(|rows| rows.get(&index))
+                .map(Vec::as_slice);
+            if let Some(publication) = published_diagnostics(effect, update, shared) {
                 let next = Arc::make_mut(&mut next);
                 if auto_panel {
                     next.panel_open = !publication.diagnostics.is_empty();
@@ -405,6 +410,28 @@ fn enable_lint(state: &EditorState, transaction: Transaction) -> Transaction {
     }
 }
 
+// The public effect carries values. When the gutter is installed, allocate their
+// identities once per effect occurrence in this update, for both marker layers.
+// Reapplying even the same effect in a later transaction creates new identities.
+type DirectPublications = HashMap<usize, Vec<Arc<Diagnostic>>>;
+static DIRECT_PUBLICATIONS: LazyLock<StateField<DirectPublications>> = LazyLock::new(|| {
+    StateField::new(
+        |_| Ok(HashMap::new()),
+        |_, update| {
+            Ok(update
+                .transaction()
+                .effects()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, effect)| {
+                    let values = effect.get(&SET_DIAGNOSTICS)?;
+                    Some((index, values.iter().cloned().map(Arc::new).collect()))
+                })
+                .collect())
+        },
+    )
+});
+
 enum DiagnosticList<'a> {
     Values(&'a [Diagnostic]),
     Shared(&'a [Arc<Diagnostic>]),
@@ -441,10 +468,11 @@ struct PublishedDiagnostics<'a> {
 fn published_diagnostics<'a>(
     effect: &'a StateEffect,
     update: &StateUpdate<'_>,
+    shared: Option<&'a [Arc<Diagnostic>]>,
 ) -> Option<PublishedDiagnostics<'a>> {
-    if let Some(diagnostics) = effect.get(set_diagnostics_effect()) {
+    if let Some(diagnostics) = effect.get(&SET_DIAGNOSTICS) {
         return Some(PublishedDiagnostics {
-            diagnostics: DiagnosticList::Values(diagnostics),
+            diagnostics: shared.map_or(DiagnosticList::Values(diagnostics), DiagnosticList::Shared),
             scope: &PublicationScope::Document,
         });
     }

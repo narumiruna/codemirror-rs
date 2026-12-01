@@ -106,7 +106,7 @@ pub(super) fn should_hide(update: &StateUpdate<'_>, range: Range<usize>) -> bool
         .transaction()
         .effects()
         .iter()
-        .any(|effect| published_diagnostics(effect, update).is_some())
+        .any(|effect| published_diagnostics(effect, update, None).is_some())
     {
         return true;
     }
@@ -152,7 +152,7 @@ pub fn lint_tooltip_at(
 pub struct LintTooltipPlan {
     tooltip: LintTooltip,
     source: Option<DiagnosticMarker>,
-    fired: HashMap<(usize, usize), Instant>,
+    actions: TooltipActions,
 }
 
 impl LintTooltipPlan {
@@ -182,11 +182,31 @@ impl LintTooltipPlan {
         action_index: usize,
         now: Instant,
     ) -> Result<Option<Transaction>, EditError> {
-        let Some(diagnostic) = self
-            .source
-            .as_ref()
-            .and_then(|source| source.diagnostics().get(diagnostic_index))
-        else {
+        self.actions.plan(
+            state,
+            self.source.as_ref().map(DiagnosticMarker::diagnostics),
+            diagnostic_index,
+            action_index,
+            now,
+        )
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TooltipActions {
+    fired: HashMap<(usize, usize), Instant>,
+}
+
+impl TooltipActions {
+    pub(super) fn plan(
+        &mut self,
+        state: &EditorState,
+        source: Option<&[Arc<Diagnostic>]>,
+        diagnostic_index: usize,
+        action_index: usize,
+        now: Instant,
+    ) -> Result<Option<Transaction>, EditError> {
+        let Some(diagnostic) = source.and_then(|rows| rows.get(diagnostic_index)) else {
             return Ok(None);
         };
         let Some(action) = diagnostic.actions.get(action_index) else {
@@ -220,7 +240,7 @@ pub fn plan_lint_tooltip_at(
         resolve_tooltip(state, position, side)?.map(|(tooltip, source)| LintTooltipPlan {
             tooltip,
             source,
-            fired: HashMap::new(),
+            actions: TooltipActions::default(),
         }),
     )
 }

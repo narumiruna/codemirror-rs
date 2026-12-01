@@ -44,13 +44,16 @@ async function setup(name) {
     view?.destroy();
     const config = {hideOn: () => false};
     if (name === 'filtered') config.tooltipFilter = ([span, inner]) => [inner, {...span}];
+    if (name === 'gutter-missing') config.markerFilter = ([, inner]) => [inner];
+    if (name === 'gutter-copy') config.markerFilter = ([span, inner]) => [{...span}, inner];
+    const gutter = name.startsWith('gutter');
     const extensions = [linter(null, config), EditorView.updateListener.of(update => {
         for (const tr of update.transactions) {
             const name = tr.annotation(activation);
             if (name) log.push(`dispatch:${name}`);
         }
     })];
-    if (name === 'gutter') extensions.push(lintGutter({hoverTime: 0}));
+    if (gutter) extensions.push(lintGutter({hoverTime: 0}));
     view = new EditorView({doc: name === 'late-point' ? '😀abcd tail' : '😀pre\nabcdefgh tail',
         parent: document.body, extensions});
     view.dom.style.marginTop = '80px';
@@ -58,7 +61,7 @@ async function setup(name) {
         ? [diagnostic('span', 4, 8, ['Fix']), diagnostic('point', 6, 6, []), diagnostic('tail', 9, 13, [])]
         : [diagnostic('span', 8, 16, ['Fix', 'Ignore']), diagnostic('inner', 10, 13, ['Other'])];
     publish(diagnostics);
-    if (name === 'gutter') {
+    if (gutter) {
         view.measure();
         view.dom.querySelector('.cm-lint-marker').dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -132,8 +135,18 @@ globalThis.lintActions = {
         const gutterOld = buttons()[0][0];
         edit(0, 0, 'é');
         fire('gutter', 'gutter uses live body range', 'mousedown', 0, 0, 0, gutterOld);
+        fire('gutter', 'paired click', 'click', 20);
+        fire('gutter', 'independent button', 'click', 25, 0, 1);
         publish(diagnostics.map(d => ({...d})));
         fire('gutter', 'same visible button after replacement', 'click', 100, 0, 0, gutterOld);
+
+        await setup('gutter-missing');
+        fire('gutter-missing', 'removed from body', 'mousedown', 0);
+        fire('gutter-missing', 'retained by body', 'click', 0, 1);
+
+        await setup('gutter-copy');
+        fire('gutter-copy', 'equal body value with shared actions', 'mousedown', 0);
+        fire('gutter-copy', 'retained by body', 'click', 0, 1);
 
         view.destroy();
         Date.now = realNow;
