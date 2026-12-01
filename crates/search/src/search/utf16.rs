@@ -1,13 +1,18 @@
-//! Literal search and Replace All plans for lossless UTF-16 state text.
+//! Search and literal Replace All plans for lossless UTF-16 state text.
 //!
-//! Compare raw code units, case-sensitively. Each stored line break compares
-//! as one LF, just like a content LF. A content CR stays CR; CRLF is not folded
-//! into LF. Replacements take a [`Text`] so their stored breaks and raw content
-//! remain distinct.
+//! Literal search compares raw code units, case-sensitively. Each stored
+//! line break compares as one LF, just like a content LF. A content CR stays
+//! CR; CRLF does not become LF. Replacements take a [`Text`] so their stored
+//! breaks and raw content remain distinct.
 //!
-//! This API does not perform NFKD normalization, case folding, escape or
-//! template expansion, whole-word checks, custom transforms or match tests,
-//! or regex search. It does not run editor commands or dispatch changes.
+//! Literal search and replacement do not use normalization, case folding,
+//! escape or template expansion, whole-word checks, custom transforms, or
+//! match tests. This module does not run editor commands or dispatch changes.
+//! For bounded Unicode regex search, see [`RegExpCursor`].
+
+mod regexp;
+
+pub use regexp::{RegExpCursor, RegExpError, RegExpMatch};
 
 use std::{
     iter::{FusedIterator, Peekable},

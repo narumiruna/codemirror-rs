@@ -3,6 +3,8 @@ mod folded_input;
 mod split_input;
 mod translate;
 
+pub(super) use bounded::{MAX_PATTERN_BYTES, compile_utf16};
+
 use std::{borrow::Cow, iter::FusedIterator, ops::Range, sync::Arc};
 
 use regex::{Captures, Regex, RegexBuilder};

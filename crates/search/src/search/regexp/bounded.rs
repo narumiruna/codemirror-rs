@@ -6,7 +6,7 @@ use super::translate::{
     CaptureNames, canonicalize_property_aliases, capture_name, hex, scoped_modifiers,
 };
 
-const MAX_PATTERN_BYTES: usize = 384;
+pub(in crate::search) const MAX_PATTERN_BYTES: usize = 384;
 const MAX_DEPTH: usize = 12;
 const MAX_REPEAT: u32 = 16;
 const MAX_WORK: u32 = 768;
@@ -25,6 +25,7 @@ pub(super) enum Purpose {
     Fallback,
     Linear { line_anchor: bool },
     SplitEdge,
+    Utf16,
 }
 
 pub(super) struct CheckedRegex {
@@ -48,6 +49,17 @@ pub(super) fn compile(
         Purpose::Linear { .. } if syntax.needs_repeat_compatibility => false,
         Purpose::Linear { line_anchor: true } if syntax.anchor => true,
         Purpose::SplitEdge => false,
+        Purpose::Utf16 => {
+            if syntax.non_word_boundary
+                || syntax.max_numbered_ref != 0
+                || !syntax.named_refs.is_empty()
+            {
+                return Err(SearchError::InvalidRegExp(
+                    "UTF-16 search does not support \\B or backreferences".into(),
+                ));
+            }
+            false
+        }
         _ => return Err(invalid()),
     };
     let lowered = syntax.lower_duplicate_refs(pattern);
@@ -63,6 +75,13 @@ pub(super) fn compile(
         regex,
         anchors_only,
     })
+}
+
+pub(in crate::search) fn compile_utf16(
+    pattern: &str,
+    ignore_case: bool,
+) -> Result<regress::Regex, SearchError> {
+    compile(pattern, ignore_case, Purpose::Utf16).map(|checked| checked.regex)
 }
 
 fn check<'a>(pattern: &str, reference_work: &'a [u32]) -> Result<Syntax<'a>, SearchError> {
@@ -87,6 +106,7 @@ struct Syntax<'a> {
     advanced: bool,
     modifiers: bool,
     word_boundary: bool,
+    non_word_boundary: bool,
     anchor: bool,
     capture_work: Vec<u32>,
     needs_repeat_compatibility: bool,
@@ -363,8 +383,9 @@ fn branch(
                 }
                 'p' | 'P' => Work::atom(property_work(rest)?)?,
                 '0' if rest.peek().is_some_and(char::is_ascii_digit) => return Err(invalid()),
-                'b' | 'B' => {
+                boundary @ ('b' | 'B') => {
                     syntax.word_boundary = true;
+                    syntax.non_word_boundary |= boundary == 'B';
                     assertion = true;
                     Work::zero_width(1)?
                 }
