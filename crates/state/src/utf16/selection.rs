@@ -41,7 +41,7 @@ impl SelectionRange {
         self.from == self.to
     }
 
-    fn map(self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
+    pub(super) fn map(self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
         let map = |pos, assoc| {
             changes
                 .map_pos(pos, assoc, MapMode::Simple)
@@ -114,6 +114,17 @@ impl EditorSelection {
             ranges,
             main: primary,
         })
+    }
+
+    // The pinned JSON decoder preserves the range order without normalization.
+    pub(super) fn from_wire_ranges(
+        ranges: Vec<SelectionRange>,
+        main: usize,
+    ) -> Result<Self, EditError> {
+        if main >= ranges.len() {
+            return Err(EditError::InvalidSelection);
+        }
+        Ok(Self { ranges, main })
     }
 
     pub fn ranges(&self) -> &[SelectionRange] {

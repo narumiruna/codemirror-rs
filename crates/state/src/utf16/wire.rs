@@ -4,9 +4,12 @@ use std::fmt::Write;
 
 use serde_json::value::RawValue;
 
-use crate::{EditError, SerializationError};
+use crate::SerializationError;
 
-use super::{ChangeDesc, ChangeSet, EditorSelection, EditorState, Text};
+use super::input::split_lines;
+use super::{
+    ChangeDesc, ChangeSet, EditorSelection, EditorState, SelectionRange, StateConfig, Text,
+};
 
 const TEXT: SerializationError = SerializationError::InvalidFormat("UTF-16 text");
 const CHANGES: SerializationError = SerializationError::InvalidFormat("UTF-16 change set");
@@ -134,17 +137,16 @@ impl ChangeDesc {
 }
 
 impl EditorState {
-    /// Encode `doc` as one JSON string with LF for stored breaks. Selection
-    /// offsets count each stored break as one unit. Use [`Text::to_json`] to
-    /// distinguish stored breaks from raw CR or LF within a line.
+    /// Encode `doc` with the retained separator, or LF by default. Selection
+    /// offsets count each stored break as one unit. The JSON does not include
+    /// the config. Use [`Self::from_json_with_config`] to restore with it.
     pub fn to_json(&self) -> String {
-        self.to_json_with_line_separator(&[])
+        self.to_json_with_line_separator(self.config().line_separator())
     }
 
-    /// Encode with `separator` between stored lines. An empty separator uses
-    /// LF. Raw CR and LF within a line stay unchanged. The `doc` string does
-    /// not distinguish a stored break from matching line content; use
-    /// [`Text::to_json`] to preserve that distinction.
+    /// Override the separator for this encoding only. An empty separator
+    /// uses LF. The `doc` string does not distinguish stored breaks from
+    /// matching content; use [`Text::to_json`] to preserve that distinction.
     pub fn to_json_with_line_separator(&self, separator: &[u16]) -> String {
         let separator = if separator.is_empty() {
             &[LF]
@@ -179,23 +181,40 @@ impl EditorState {
     /// selection positions after parsing the document, then keep only the
     /// designated main range. Ignore extra properties.
     pub fn from_json(json: &str) -> Result<Self, SerializationError> {
-        Self::from_json_with_line_separator(json, &[])
+        Self::from_json_with_config(json, StateConfig::default())
     }
 
-    /// Restore with an exact, non-overlapping unit sequence as the line
-    /// separator. An empty separator uses the default line-break rules.
+    /// Use `separator` to decode this document only. An empty separator uses
+    /// the default line-break rules. The restored state has default settings.
     pub fn from_json_with_line_separator(
         json: &str,
         separator: &[u16],
     ) -> Result<Self, SerializationError> {
-        let [Some(doc), Some(selection)] = fields(raw(json, STATE)?, ["doc", "selection"], STATE)?
-        else {
-            return Err(STATE);
-        };
-        let text = split_lines(&read_string(doc, STATE)?, separator)?;
-        let selection = read_selection(selection, text.len())?;
+        let (text, selection) = read_state(json, separator)?;
         Ok(Self::new(text, selection)?)
     }
+
+    /// Restore and retain the supplied settings for later edits and encoding.
+    /// Provide the same settings used to create the original state.
+    pub fn from_json_with_config(
+        json: &str,
+        config: StateConfig,
+    ) -> Result<Self, SerializationError> {
+        let (text, selection) = read_state(json, config.line_separator())?;
+        Ok(Self::from_text(text, selection, config)?)
+    }
+}
+
+fn read_state(
+    json: &str,
+    separator: &[u16],
+) -> Result<(Text, EditorSelection), SerializationError> {
+    let [Some(doc), Some(selection)] = fields(raw(json, STATE)?, ["doc", "selection"], STATE)?
+    else {
+        return Err(STATE);
+    };
+    let text = split_lines(&read_string(doc, STATE)?, separator)?;
+    Ok((text, read_selection(selection)?))
 }
 
 fn raw(json: &str, invalid: SerializationError) -> Result<&RawValue, SerializationError> {
@@ -285,53 +304,25 @@ fn read_lines(
     )?)
 }
 
-fn split_lines(source: &[u16], separator: &[u16]) -> Result<Text, EditError> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    if separator.is_empty() {
-        for (at, &unit) in source.iter().enumerate() {
-            if at >= start && matches!(unit, LF | CR) {
-                lines.push(&source[start..at]);
-                let crlf = unit == CR && source.get(at + 1) == Some(&LF);
-                start = at + 1 + usize::from(crlf);
-            }
-        }
-    } else {
-        for (at, window) in source.windows(separator.len()).enumerate() {
-            if at >= start && window == separator {
-                lines.push(&source[start..at]);
-                start = at + separator.len();
-            }
-        }
-    }
-    lines.push(&source[start..]);
-    Text::from_lines(&lines)
-}
-
-fn read_selection(value: &RawValue, length: usize) -> Result<EditorSelection, SerializationError> {
+fn read_selection(value: &RawValue) -> Result<EditorSelection, SerializationError> {
     let [Some(ranges), Some(main)] = fields(value, ["ranges", "main"], SELECTION)? else {
         return Err(SELECTION);
     };
     let ranges = array(ranges, SELECTION)?;
     let main = count(main, SELECTION)?;
-    if main >= ranges.len() {
-        return Err(SELECTION);
-    }
-    let mut selection = EditorSelection::single(0, 0);
-    for (index, range) in ranges.into_iter().enumerate() {
-        let [Some(anchor), Some(head)] = fields(range, ["anchor", "head"], SELECTION)? else {
-            return Err(SELECTION);
-        };
-        let anchor = count(anchor, SELECTION)?;
-        let head = count(head, SELECTION)?;
-        if anchor.max(head) > length {
-            return Err(EditError::InvalidSelection.into());
-        }
-        if index == main {
-            selection = EditorSelection::single(anchor, head);
-        }
-    }
-    Ok(selection)
+    let ranges = ranges
+        .into_iter()
+        .map(|range| {
+            let [Some(anchor), Some(head)] = fields(range, ["anchor", "head"], SELECTION)? else {
+                return Err(SELECTION);
+            };
+            Ok(SelectionRange::new(
+                count(anchor, SELECTION)?,
+                count(head, SELECTION)?,
+            ))
+        })
+        .collect::<Result<_, SerializationError>>()?;
+    EditorSelection::from_wire_ranges(ranges, main).map_err(|_| SELECTION)
 }
 
 fn read_string(

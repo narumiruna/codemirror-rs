@@ -2,18 +2,23 @@
 //!
 //! Use this path when an input can contain lone surrogates or a position can
 //! split a surrogate pair. Do not pass its offsets to the UTF-8 byte APIs.
-//! This state supports basic transactions, their inverses, and lossless JSON.
-//! It does not install extensions or record history.
+//! This state retains input settings for line breaks and multiple selections.
+//! It supports basic transactions, their inverses, and lossless JSON, but does
+//! not implement effects, filters, the extension graph, or history.
 
 use crate::{Assoc, EditError};
 
 mod cursor;
+mod input;
+mod range_edit;
 mod selection;
 mod text;
 mod wire;
 
 pub use crate::change::utf16_changes::{Change, ChangeDesc, ChangeSet};
 pub use cursor::{Direction, LineCursor, TextCursor};
+pub use input::{ChangeSpec, StateConfig, TextInput};
+pub use range_edit::{RangeEdit, SelectionEdit};
 pub use selection::{EditorSelection, SelectionRange};
 pub use text::{Line, Text, Units};
 
@@ -22,17 +27,47 @@ pub use text::{Line, Text, Units};
 pub struct EditorState {
     text: Text,
     selection: EditorSelection,
+    config: StateConfig,
 }
 
 impl EditorState {
     /// Create one headless state. Like an editor without extensions, retain
     /// only the main selection after validating its bounds.
     pub fn new(text: Text, selection: EditorSelection) -> Result<Self, EditError> {
+        Self::from_text(text, selection, StateConfig::default())
+    }
+
+    /// Create a state and retain `config` for later edits and JSON encoding.
+    /// Parse raw units with the configured separator. Preserve the logical
+    /// lines of structured text without parsing them again.
+    pub fn new_with_config(
+        doc: TextInput<'_>,
+        selection: EditorSelection,
+        config: StateConfig,
+    ) -> Result<Self, EditError> {
+        Self::from_text(doc.parse(&config)?, selection, config)
+    }
+
+    fn from_text(
+        text: Text,
+        selection: EditorSelection,
+        config: StateConfig,
+    ) -> Result<Self, EditError> {
         selection.check(text.len())?;
+        let selection = if config.allow_multiple_selections() {
+            selection
+        } else {
+            selection.into_single()
+        };
         Ok(Self {
             text,
-            selection: selection.into_single(),
+            selection,
+            config,
         })
+    }
+
+    pub fn config(&self) -> &StateConfig {
+        &self.config
     }
 
     pub fn text(&self) -> &Text {
@@ -46,6 +81,7 @@ impl EditorState {
     /// Prepare an edit and its inverse without changing this snapshot. An
     /// explicit selection is measured in the new document. Otherwise map
     /// the saved selection through the changes with the default association.
+    /// A `ChangeSet` already contains structured text and is not parsed again.
     pub fn update(
         &self,
         changes: &ChangeSet,
@@ -56,7 +92,7 @@ impl EditorState {
             Some(selection) => selection,
             None => self.selection.map(changes, Assoc::Before)?,
         };
-        let state = Self::new(text, selection)?;
+        let state = Self::from_text(text, selection, self.config.clone())?;
         Ok(Transaction {
             state,
             inverse: changes.invert(&self.text)?,
