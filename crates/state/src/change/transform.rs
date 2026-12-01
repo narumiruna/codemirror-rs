@@ -86,16 +86,14 @@ impl ChangeDesc {
     }
 
     /// Return the old and new byte ranges for each group of adjacent changes.
-    /// An unchanged section separates groups. A group can have an empty old
+    /// An unchanged section separates groups, even when empty. A group can have an empty old
     /// or new range. This does not change the sections used to map positions.
     /// This is the grouped mode of CodeMirror's `iterChangedRanges`.
     pub fn changed_range_groups(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
-        let mut changes = self.changed_ranges().peekable();
+        let mut sections = self.section_ranges().peekable();
         std::iter::from_fn(move || {
-            let (mut old, mut new) = changes.next()?;
-            while let Some((next_old, next_new)) = changes.next_if(|(next_old, next_new)| {
-                old.end == next_old.start && new.end == next_new.start
-            }) {
+            let (_, mut old, mut new) = sections.find(|(changed, _, _)| *changed)?;
+            while let Some((_, next_old, next_new)) = sections.next_if(|(changed, _, _)| *changed) {
                 old.end = next_old.end;
                 new.end = next_new.end;
             }
@@ -104,15 +102,17 @@ impl ChangeDesc {
     }
 
     fn ranges(&self, changed: bool) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
-        self.sections
-            .iter()
-            .scan((0, 0), move |(old, new), section| {
-                let ends = (*old + section.old, *new + section.result_len());
-                let range = (*old..ends.0, *new..ends.1);
-                (*old, *new) = ends;
-                Some((section.insert.is_some() == changed).then_some(range))
-            })
-            .flatten()
+        self.section_ranges()
+            .filter_map(move |(edit, old, new)| (edit == changed).then_some((old, new)))
+    }
+
+    fn section_ranges(&self) -> impl Iterator<Item = (bool, Range<usize>, Range<usize>)> + '_ {
+        self.sections.iter().scan((0, 0), |(old, new), section| {
+            let ends = (*old + section.old, *new + section.result_len());
+            let range = (section.insert.is_some(), *old..ends.0, *new..ends.1);
+            (*old, *new) = ends;
+            Some(range)
+        })
     }
 
     pub fn touches_range(&self, range: Range<usize>) -> RangeTouch {

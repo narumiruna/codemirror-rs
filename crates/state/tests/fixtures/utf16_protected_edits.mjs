@@ -42,6 +42,12 @@ try {
       denied:split && JSON.stringify(split.filtered.toJSON()), selection:show(tr.state.selection),
       doc:tr.newDoc.toJSON().map(units), scroll:tr.scrollIntoView, gaps, individual, groups, touches}));
   }
+  const zeroGap = ChangeSet.fromJSON([[0,H],0,[0,L],1,[0,H],0,[0,L]]);
+  const groups = [];
+  zeroGap.iterChangedRanges((a,b,c,d)=>groups.push([a,b,c,d]));
+  console.log(JSON.stringify({name:'a serialized zero-width unchanged section separates change groups',
+    input:JSON.stringify(zeroGap.toJSON()), groupsOnly:groups}));
+
   const split = ChangeSet.fromJSON([[1],[1],2]);
   console.log(JSON.stringify({name:'mapping a concrete edit description can join deletions',
     input:JSON.stringify(split.toJSON()), mapped:JSON.stringify(split.mapDesc(ChangeSet.empty(4),true).desc.toJSON()),

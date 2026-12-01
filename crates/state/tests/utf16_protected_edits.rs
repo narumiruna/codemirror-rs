@@ -46,6 +46,14 @@ fn unit_filters_match_the_pinned_accepted_and_denied_geometry() {
         let row: Value = serde_json::from_str(row).unwrap();
         let name = row["name"].as_str().unwrap();
         let input = ChangeSet::from_json(row["input"].as_str().unwrap()).unwrap();
+        if !row["groupsOnly"].is_null() {
+            assert_eq!(
+                extents(input.desc().changed_range_groups()),
+                row["groupsOnly"],
+                "{name}"
+            );
+            continue;
+        }
         if let Some(over) = row["over"].as_str() {
             let over = ChangeSet::from_json(over).unwrap();
             let before = row["before"] == true;
