@@ -1,13 +1,13 @@
 //! Stream language adapter for one native [`Text`] document.
 //!
-//! Positions are original UTF-8 byte offsets. By default, LF, CRLF, and
-//! lone CR each end a logical line. Display wrapping does not affect these lines.
+//! Positions are original UTF-8 byte offsets. Explicitly indexed text keeps
+//! its stored line boundaries. For raw text, LF, CRLF, and lone CR each end a
+//! logical line by default. Display wrapping does not affect these lines.
 
 use std::{collections::HashMap, fmt, num::NonZeroUsize, ops::Range, sync::Arc};
 
 use codemirror_state::{
-    Assoc, ChangeSet, EditError, LanguageData, Text,
-    line_projection::{editor_lines, splits_crlf},
+    Assoc, ChangeSet, EditError, LanguageData, Text, line_projection::editor_lines,
 };
 use codemirror_stream_parser::{StreamParser, StringStream, TokenizeError, read_token};
 
@@ -104,8 +104,9 @@ impl<M: StreamParser> StreamLanguage<M> {
         self.parse_with_lone_cr_breaks(text, settings, true)
     }
 
-    /// Parse with the given line policy. If `lone_cr_breaks` is false, only
-    /// LF and CRLF end a line. Edits retain this policy and all source bytes.
+    /// Parse with the given policy for raw text. If `lone_cr_breaks` is false,
+    /// only stored LF and CRLF end a line. Explicitly indexed text always uses
+    /// its stored boundaries. Edits retain this policy and all source bytes.
     pub fn parse_with_lone_cr_breaks(
         &self,
         text: Text,
@@ -113,11 +114,7 @@ impl<M: StreamParser> StreamLanguage<M> {
         lone_cr_breaks: bool,
     ) -> Result<StreamDocument<'_, M>, TokenizeError> {
         let state = self.mode.start_state(settings.indent_unit);
-        let projected_lines = if lone_cr_breaks {
-            editor_lines(text.as_str())
-        } else {
-            None
-        };
+        let projected_lines = project_lines(&text, lone_cr_breaks);
         let lines = projected_lines.as_ref().unwrap_or(&text);
         let parsed = self.parse_suffix(lines, 0, state, settings)?;
         Ok(StreamDocument {
@@ -143,13 +140,23 @@ impl<M: StreamParser> StreamLanguage<M> {
         };
         let mut styles = HashMap::new();
         let mut from = start;
-        for segment in text.as_str()[start..].split_inclusive('\n') {
+        let mut cursor = text.cursor_range(start, text.len()).unwrap();
+        while let Some(segment) = cursor.next() {
+            let mut next = from + segment.len();
+            let line = if cursor.line_break() {
+                ""
+            } else {
+                if let Some(ending) = cursor.next() {
+                    debug_assert!(cursor.line_break());
+                    next += ending.len();
+                }
+                segment
+            };
             parsed.lines.push(Checkpoint {
                 start: from,
                 token_index: parsed.tokens.len(),
                 state: self.mode.copy_state(&state),
             });
-            let line = line_content(segment);
             if line.is_empty() {
                 self.mode.blank_line(&mut state, settings.indent_unit);
             } else {
@@ -182,8 +189,9 @@ impl<M: StreamParser> StreamLanguage<M> {
                     units += token.text.encode_utf16().count();
                 }
             }
-            from += segment.len();
+            from = next;
         }
+        // Do not call blank_line for an empty document or a final empty line.
         // Indentation at EOF can reuse the final state, including the state
         // of a last line whose tokenization stopped at the line limit.
         parsed.lines.push(Checkpoint {
@@ -257,7 +265,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         self.projected_lines.as_ref().unwrap_or(&self.text)
     }
 
-    /// Whether a lone CR ends a line in this document.
+    /// Whether lone CR is treated as a line ending in raw text.
     pub fn uses_lone_cr_breaks(&self) -> bool {
         self.lone_cr_breaks
     }
@@ -312,7 +320,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         let Some(context) = IndentContext::new(&self.text, position, self.settings, options) else {
             return Ok(None);
         };
-        let lines = self.projected_lines.as_ref().unwrap_or(&self.text);
+        let lines = self.syntax_lines();
         let context = context.with_lines(lines);
         let mode = &self.language.mode;
         let line_index = self.line_index(position);
@@ -323,7 +331,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
         let limit = MAX_INDENT_SCAN_DISTANCE + usize::from(line_start != 0);
         if position - line_start > limit {
-            let end = position - usize::from(splits_crlf(lines.as_str(), position));
+            let end = position - usize::from(lines.splits_raw_crlf(position));
             if lines.as_str()[line_start..end]
                 .encode_utf16()
                 .nth(limit)
@@ -345,12 +353,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
             if start == position {
                 break;
             }
-            let end = self
-                .parsed
-                .lines
-                .get(first + index + 1)
-                .map_or(self.text.len(), |next| next.start);
-            let line = line_content(&lines.as_str()[start..end]);
+            let line = lines.line(first + index + 1).unwrap().text;
             if line.is_empty() {
                 mode.blank_line(&mut state, self.settings.indent_unit);
             } else {
@@ -373,8 +376,8 @@ impl<M: StreamParser> StreamDocument<'_, M> {
     }
 
     /// Apply changes in old-document coordinates. Reparse from the first
-    /// affected logical line, including the prior line if an edit can join
-    /// its lone CR with LF.
+    /// affected logical line, or from the start if the edit switches between
+    /// explicit line boundaries and a raw view with projected lone CR.
     pub fn apply_changes(&mut self, changes: &ChangeSet) -> Result<(), StreamUpdateError> {
         let desc = changes
             .desc(self.text.len())
@@ -386,21 +389,21 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         changes
             .apply_to(&mut text)
             .map_err(StreamUpdateError::Edit)?;
-        // An edit just after a lone CR can join it with an LF. In that case
-        // the old checkpoint after the CR is now inside a line ending.
-        let start = old.start - usize::from(splits_crlf(text.as_str(), old.start));
-        // Appending at EOF can change the last token of a nonempty final line.
-        // Start at that line's checkpoint, not the saved EOF state.
-        let old_lines = self.projected_lines.as_ref().unwrap_or(&self.text);
-        let index = self.line_index(old_lines.line_at(start).unwrap().range.start);
+        let projected_lines = project_lines(&text, self.lone_cr_breaks);
+        let lines = projected_lines.as_ref().unwrap_or(&text);
+        let index = if (self.projected_lines.is_some() || projected_lines.is_some())
+            && self.text.has_explicit_lines() != text.has_explicit_lines()
+        {
+            // A change in projection can affect lines before the edit.
+            0
+        } else {
+            // An edit after a lone CR can put the old line start inside CRLF.
+            let start = old.start - usize::from(lines.splits_raw_crlf(old.start));
+            // At EOF, use the last line's start, not the saved final state.
+            self.line_index(self.syntax_lines().line_at(start).unwrap().range.start)
+        };
         let checkpoint = &self.parsed.lines[index];
         let state = self.language.mode.copy_state(&checkpoint.state);
-        let projected_lines = if self.lone_cr_breaks {
-            editor_lines(text.as_str())
-        } else {
-            None
-        };
-        let lines = projected_lines.as_ref().unwrap_or(&text);
         let new = self
             .language
             .parse_suffix(lines, checkpoint.start, state, self.settings)
@@ -428,8 +431,10 @@ impl<M: StreamParser> StreamDocument<'_, M> {
     }
 }
 
-fn line_content(segment: &str) -> &str {
-    segment
-        .strip_suffix('\n')
-        .map_or(segment, |line| line.strip_suffix('\r').unwrap_or(line))
+fn project_lines(text: &Text, lone_cr_breaks: bool) -> Option<Text> {
+    if lone_cr_breaks && !text.has_explicit_lines() {
+        editor_lines(text.as_str())
+    } else {
+        None
+    }
 }
