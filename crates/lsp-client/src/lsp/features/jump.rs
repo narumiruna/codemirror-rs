@@ -6,9 +6,9 @@ use serde_json::Value;
 use crate::{EditorSelection, EditorState, Transaction};
 
 use super::{
-    DefinitionTarget, DocumentWorkspace, FeatureError, FeatureRequest, NavigationKind,
-    PositionIndex, Range, RequestDocument, byte_range, check_navigation_source,
-    decode_navigation_targets, mapped_range, navigation_request, stale,
+    DefinitionTarget, DocumentWorkspace, FeatureError, FeatureRequest, NavigationKind, Range,
+    RequestDocument, byte_range, check_navigation_source, decode_navigation_targets, mapped_range,
+    navigation_request, stale,
 };
 
 type NavigationRequest = FeatureRequest<Vec<DefinitionTarget>>;
@@ -165,8 +165,8 @@ impl NavigationJump {
             return Ok(None);
         }
         check_navigation_source(&self.request, workspace)?;
-        let (version, text) = &self.request.targets[editor_uri];
-        let stale_target = || stale(workspace, editor_uri, *version);
+        let target = &self.request.targets[editor_uri];
+        let stale_target = || stale(workspace, editor_uri, target.version);
         let file = workspace.file(editor_uri).ok_or_else(stale_target)?;
         if file.draft() != state.text() {
             return Err(stale_target());
@@ -176,7 +176,7 @@ impl NavigationJump {
             .mapping
             .get_mapping(editor_uri)
             .ok_or_else(stale_target)?;
-        let range = byte_range(&PositionIndex::new(text), self.range)?;
+        let range = byte_range(&target.index(), self.range)?;
         let offset = mapped_range(&changes, range)
             .ok_or_else(stale_target)?
             .start;

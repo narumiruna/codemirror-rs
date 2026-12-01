@@ -16,7 +16,7 @@ use crate::{
     view::tooltips::{HoverOptions, HoverTooltip, Tooltip, hover_tooltip},
 };
 
-use super::{DocumentWorkspace, LspError, PositionIndex, Range, WorkspaceMapping};
+use super::{DocumentWorkspace, LspError, PositionIndex, Range, WorkspaceFile, WorkspaceMapping};
 
 mod completion;
 mod jump;
@@ -87,6 +87,14 @@ pub(super) enum PositionLines {
 }
 
 impl PositionLines {
+    fn for_file(self, file: &WorkspaceFile) -> Self {
+        if file.editor_state().is_some() && file.synced().has_explicit_lines() {
+            self
+        } else {
+            Self::Protocol
+        }
+    }
+
     fn index(self, text: &Text) -> PositionIndex<'_> {
         match self {
             Self::Protocol => PositionIndex::new(text),
@@ -149,7 +157,20 @@ pub(super) struct RequestDocument {
     completion_word: Option<ByteRange<usize>>,
     completion_validity: Option<completion::ValidityPredicate>,
     pub(super) mapping: WorkspaceMapping,
-    pub(super) targets: BTreeMap<String, (i32, Text)>,
+    pub(super) targets: BTreeMap<String, TargetDocument>,
+}
+
+#[derive(Clone)]
+pub(super) struct TargetDocument {
+    pub(super) version: i32,
+    pub(super) text: Text,
+    position_lines: PositionLines,
+}
+
+impl TargetDocument {
+    fn index(&self) -> PositionIndex<'_> {
+        self.position_lines.index(&self.text)
+    }
 }
 
 impl fmt::Debug for RequestDocument {
@@ -163,6 +184,28 @@ impl fmt::Debug for RequestDocument {
 }
 
 impl RequestDocument {
+    pub(super) fn capture_targets(
+        &mut self,
+        workspace: &DocumentWorkspace,
+        position_lines: PositionLines,
+    ) {
+        // Each target can use a different line geometry from the source.
+        self.targets = workspace
+            .files()
+            .iter()
+            .map(|file| {
+                (
+                    file.uri().into(),
+                    TargetDocument {
+                        version: file.version(),
+                        text: file.synced().clone(),
+                        position_lines: position_lines.for_file(file),
+                    },
+                )
+            })
+            .collect();
+    }
+
     pub(super) fn changes(
         &self,
         workspace: &DocumentWorkspace,
@@ -203,11 +246,7 @@ pub(super) fn position_request<T>(
     if file.has_pending_changes() {
         return Err(FeatureError::UnsyncedDocument(uri.into()));
     }
-    let position_lines = if file.editor_state().is_some() && file.synced().has_explicit_lines() {
-        position_lines
-    } else {
-        PositionLines::Protocol
-    };
+    let position_lines = position_lines.for_file(file);
     let position = position_lines.index(file.synced()).position(cursor)?;
     let params = json!({
         "textDocument": { "uri": uri },
@@ -364,10 +403,12 @@ pub struct DefinitionTarget {
     pub byte_range: Option<ByteRange<usize>>,
 }
 
-/// Prepare a definition request for a synchronized document. Map known target
-/// ranges through edits when they and the source word remain untouched. Keep
-/// other targets in protocol coordinates. Return all locations in server
-/// order; the upstream command jumps to the start of the first location.
+/// Prepare a definition request for a synchronized document. Use stored line
+/// boundaries for each attached document with explicit text lines. Otherwise
+/// use protocol line endings. Map known target ranges through edits when they
+/// and the source word remain untouched. Keep unknown targets in protocol
+/// coordinates. Return locations in server order; the upstream command jumps
+/// to the start of the first location.
 /// Like upstream, this does not support `LocationLink`. The host checks the
 /// server capability and decides whether to open a document or navigate.
 pub fn definition_request(
@@ -437,14 +478,12 @@ fn navigation_request(
         byte_offset,
         method,
         capability,
-        PositionLines::Protocol,
+        PositionLines::AttachedText,
         decode_navigation,
     )?;
-    request.document.targets = workspace
-        .files()
-        .iter()
-        .map(|file| (file.uri().into(), (file.version(), file.synced().clone())))
-        .collect();
+    request
+        .document
+        .capture_targets(workspace, PositionLines::AttachedText);
     Ok(request)
 }
 
@@ -488,14 +527,14 @@ fn decode_navigation_targets(
                 .ok_or(LspError::InvalidFormat("Location.range"))?
                 .try_into()?;
             check_order(range)?;
-            let byte_range = if let Some((version, text)) = doc.targets.get(uri) {
+            let byte_range = if let Some(target) = doc.targets.get(uri) {
                 let map = map_all || item_index == 0;
                 let (index, changes) = indices.entry(uri).or_insert_with(|| {
                     let changes = map.then(|| doc.mapping.get_mapping(uri)).flatten();
-                    (PositionIndex::new(text), changes)
+                    (target.index(), changes)
                 });
                 if map {
-                    let stale_target = || stale(workspace, uri, *version);
+                    let stale_target = || stale(workspace, uri, target.version);
                     let changes = changes.as_ref().ok_or_else(stale_target)?;
                     let bytes = byte_range(index, range)?;
                     Some(mapped_range(changes, bytes).ok_or_else(stale_target)?)

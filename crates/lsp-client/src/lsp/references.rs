@@ -97,11 +97,9 @@ pub fn references_request(
         decode_references,
     )?;
     request.params["context"] = json!({"includeDeclaration": true});
-    request.document.targets = workspace
-        .files()
-        .iter()
-        .map(|file| (file.uri().into(), (file.version(), file.synced().clone())))
-        .collect();
+    request
+        .document
+        .capture_targets(workspace, PositionLines::Protocol);
     Ok(request)
 }
 
@@ -118,8 +116,8 @@ fn decode_references(
         .files()
         .iter()
         .filter_map(|file| {
-            let (version, synced) = doc.targets.get(file.uri())?;
-            Some((file.uri(), (*version, synced, file.draft())))
+            let target = doc.targets.get(file.uri())?;
+            Some((file.uri(), (target.version, &target.text, file.draft())))
         })
         .collect();
     let prefix = common_directory(items.iter().filter_map(|item| {
