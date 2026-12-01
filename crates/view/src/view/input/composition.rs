@@ -2,11 +2,12 @@ use std::ops::Range;
 
 use crate::{
     Change, ChangeSet, EditError, EditorSelection, EditorState, LINE_SEPARATOR, RangeEdit,
-    SelectionRange, Transaction,
-    line_projection::{editor_lines, keeps_separate_breaks},
+    SelectionRange, Transaction, line_projection::editor_lines,
 };
 
-use super::offsets::{EditOffsets, LogicalOffsets, legal_range, replace_main_selection};
+use super::offsets::{
+    EditOffsets, LogicalOffsets, check_break_joins, legal_range, replace_main_selection,
+};
 
 /// Plan the deletion that can precede the first edit of a composition session.
 /// Call on the initial composition-start notification, or on the first
@@ -22,8 +23,9 @@ use super::offsets::{EditOffsets, LogicalOffsets, legal_range, replace_main_sele
 /// selection maps through the deletions and there is no reveal request.
 ///
 /// A read-only state, primary caret, missing block, or single block produces
-/// no transaction. Reject deletion ranges that split CRLF, and changes that
-/// join separate CR and LF breaks. This does not run text input handlers.
+/// no transaction. Reject ranges that split a raw CRLF ending, and deletions
+/// that form new raw CRLF endings. Keep explicitly stored line breaks. This
+/// does not run text input handlers.
 /// Dispatch any proposal against this state before using [`plan_composition_input`].
 pub fn plan_composition_start(
     state: &EditorState,
@@ -34,7 +36,7 @@ pub fn plan_composition_start(
     if state.read_only() || main.is_empty() {
         return Ok(None);
     }
-    let source = state.text().as_str();
+    let source = state.text();
     if !legal_range(source, &main) {
         return Err(EditError::InvalidSelection);
     }
@@ -59,9 +61,7 @@ pub fn plan_composition_start(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let changes = ChangeSet::new(deletions)?;
-    if !keeps_separate_breaks(source, &changes) {
-        return Err(EditError::InvalidRange);
-    }
+    check_break_joins(source, &changes)?;
     Ok(Some(Transaction::new(changes).with_user_event("input")))
 }
 
@@ -79,6 +79,8 @@ pub enum CompositionPhase {
 pub struct CompositionInput<'a> {
     /// The old-document replacement range around the primary selection.
     pub range: Range<usize>,
+    /// Raw payload, not parsed with the state's separator. It cannot mark LF
+    /// as line content or supply explicit line boundaries.
     pub text: &'a str,
     /// The primary selection after this replacement alone, if known.
     pub selection: Option<SelectionRange>,
@@ -90,11 +92,13 @@ pub struct CompositionInput<'a> {
 
 /// Plan an accepted composition change without running ordinary input handlers.
 /// Keep the proposed bytes and replicate eligible edits at other selections.
-/// Replication uses default editor UTF-16 distances and matches logical line
-/// endings. Custom separators use the primary replacement only. A secondary
-/// edit that would split a scalar, split CRLF, or join separate breaks is skipped.
-/// Invalid primary coordinates and a combined edit that joins separate breaks
-/// return an error before dispatch. Read-only states return `None`.
+/// Replication uses default editor UTF-16 distances. In stored text, use the
+/// recorded line breaks and keep content CR and LF separate from them. In raw
+/// documents, use the default editor line endings. Custom separators use the
+/// primary replacement only. Skip secondary edits that split a scalar or a
+/// raw CRLF ending, or form a new raw CRLF ending. An invalid primary edit or
+/// a combined edit that forms a new raw CRLF ending returns an error before
+/// dispatch. Read-only states return `None`.
 ///
 /// The host detects composition and supplies its phase. Dispatch the result
 /// against the same state to apply filtering, scrolling, and history. Use one
@@ -107,20 +111,22 @@ pub fn plan_composition_input(
         return Ok(None);
     }
     let text = state.text();
-    let source = text.as_str();
-    if !legal_range(source, &input.range)
+    if !legal_range(text, &input.range)
         || input
             .node
             .as_ref()
-            .is_some_and(|range| !legal_range(source, range))
+            .is_some_and(|range| !legal_range(text, range))
     {
         return Err(EditError::InvalidRange);
     }
     let primary = ChangeSet::single(Change::new(input.range.clone(), input.text))?;
-    if !keeps_separate_breaks(source, &primary) {
-        return Err(EditError::InvalidRange);
-    }
-    let offsets = LogicalOffsets::new(source);
+    check_break_joins(text, &primary)?;
+    let stored = text.has_explicit_lines();
+    let offsets = if stored {
+        LogicalOffsets::for_text(text)
+    } else {
+        LogicalOffsets::new(text.as_str())
+    };
     let insert = LogicalOffsets::new(input.text);
     let primary_edit = EditOffsets::new(&offsets, &insert, input.range.clone());
     let primary_selection = input
@@ -148,13 +154,15 @@ pub fn plan_composition_input(
         .is_none_or(str::is_empty);
     let transaction = if default_separator
         && selection.ranges().len() > 1
-        && legal_range(source, &main.range())
+        && legal_range(text, &main.range())
         && main_end.abs_diff(end) <= 10
     {
+        let source = text.as_str();
         let node = match input.node {
             Some(node) => node,
             None => {
-                editor_lines(source)
+                let projected = if stored { None } else { editor_lines(source) };
+                projected
                     .as_ref()
                     .unwrap_or(text)
                     .line_at(main.head())
@@ -162,14 +170,18 @@ pub fn plan_composition_input(
                     .range
             }
         };
-        let prior = &source[input.range];
+        let prior = &source[input.range.clone()];
+        let stored_prior = stored.then(|| {
+            text.slice_with_line_separator(input.range, "\n")
+                .expect("checked range")
+        });
         let removed_len = primary_edit.units.len();
         state.change_by_range(|range| {
             if range == main {
                 return range_edit(range, primary.clone(), input.selection, source.len());
             }
             let previous = || range_edit(range, ChangeSet::default(), None, source.len());
-            if !legal_range(source, &range.range()) {
+            if !legal_range(text, &range.range()) {
                 return previous();
             }
             let range_end = offsets.editor.editor(range.range().end);
@@ -185,14 +197,21 @@ pub fn plan_composition_input(
             let Some(to) = offsets.source_at(to) else {
                 return previous();
             };
-            if (to >= node.start && from <= node.end)
-                || !logical_chars(&source[from..to]).eq(logical_chars(prior))
-            {
+            if to >= node.start && from <= node.end {
+                return previous();
+            }
+            let matches = if let Some(prior) = &stored_prior {
+                text.slice_with_line_separator(from..to, "\n").as_ref() == Some(prior)
+            } else {
+                logical_chars(&source[from..to]).eq(logical_chars(prior))
+            };
+            if !matches {
                 return previous();
             }
             let changes = ChangeSet::single(Change::new(from..to, input.text))?;
-            if !keeps_separate_breaks(source, &changes) {
-                return previous();
+            match check_break_joins(text, &changes) {
+                Err(EditError::InvalidRange) => return previous(),
+                result => result?,
             }
             let explicit = if let Some((anchor, head)) = primary_selection {
                 let geometry = EditOffsets::new(&offsets, &insert, from..to);
@@ -223,9 +242,7 @@ pub fn plan_composition_input(
         }
         transaction
     };
-    if !keeps_separate_breaks(source, transaction.changes()) {
-        return Err(EditError::InvalidRange);
-    }
+    check_break_joins(text, transaction.changes())?;
     Ok(Some(
         transaction
             .with_user_event(match input.phase {

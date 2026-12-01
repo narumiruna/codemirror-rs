@@ -9,7 +9,7 @@ import {pinnedModules} from './pinned_modules.mjs';
 const scratch = mkdtempSync(join(tmpdir(), 'composition-input-'));
 try {
     const {pins, install, load} = pinnedModules(resolve(process.argv[2]), scratch);
-    const {EditorSelection, EditorState, Transaction} = await load('@codemirror/state');
+    const {EditorSelection, EditorState, Text, Transaction} = await load('@codemirror/state');
     const {url} = install('@codemirror/view');
     const sourceModule = readFileSync(url, 'utf8');
     const planner = 'function applyDefaultInsert(view, change, newSel) {';
@@ -68,6 +68,51 @@ try {
             node: node && [byteAt(node.from), byteAt(node.to)],
             event: tr.annotation(Transaction.userEvent), scroll: tr.scrollIntoView, edits, after,
             ranges: tr.newSelection.ranges.map(r => [endAt(r.anchor), endAt(r.head)]), afterMain: tr.newSelection.mainIndex}));
+    }
+
+    // Text.of keeps content CR/LF and line boundaries independent. Unlike the
+    // raw fixture, every scalar boundary in its LF-joined form is representable.
+    const bytes = (doc, at) => Buffer.byteLength(doc.sliceString(0, at));
+    const linesOf = doc => Array.from({length: doc.lines}, (_, i) => doc.line(i + 1).text);
+    for (const {name, lines, carets, main = 0, back, end = 0, insert, first = false, node} of [
+        {name: 'edit at the recorded LF after a content CR and copy the inserted LF',
+            lines: ['前\r', 'x', '😀後\r', 'x'], carets: [[2, 1], [4, 1]], back: 2,
+            insert: ['中', '次'], first: true},
+        {name: 'delete at both carets without merging content CR and recorded LF',
+            lines: ['p\rX', 'tail', 'q\rX', 'tail'], carets: [[1, 3], [3, 3]], back: 1,
+            insert: ['']},
+        {name: 'edit inside same-line CRLF using the composition node',
+            lines: ['前\r\nx', '😀後\r\nx'], carets: [[1, 4], [2, 6]], back: 2,
+            insert: ['木'], node: [2, 4]},
+        {name: 'protect both sides of a same-line CRLF with the fallback line',
+            lines: ['前x\r\nx', '別x'], carets: [[1, 2], [1, 5], [2, 2]], main: 1, back: 1,
+            insert: ['字']},
+        {name: 'do not match a content CR against a content LF',
+            lines: ['p\rx', 'q\nx', 'r\rx'], carets: [[1, 3], [2, 3], [3, 3]], back: 2,
+            insert: ['安']},
+        {name: 'keep secondary selection at its old logical offset when not replicating',
+            lines: ['p\r', 'abcdefghiJKL', 'x\r\nrest'], carets: [[2, 12], [3, 3]], back: 12, end: -11,
+            insert: ['😀']},
+    ]) {
+        const doc = Text.of(lines);
+        const anchors = carets.map(([line, col]) => doc.line(line).from + col);
+        const initial = EditorState.create({doc, selection: EditorSelection.create(
+            anchors.map(at => EditorSelection.cursor(at)), main), extensions: EditorState.allowMultipleSelections.of(true)});
+        const change = {from: anchors[main] - back, to: anchors[main] + end, insert: Text.of(insert)};
+        const baseEdit = initial.update({changes: change});
+        const next = EditorSelection.single(change.from + change.insert.length);
+        const fixtureCompositionNode = node && {from: node[0], to: node[1] + change.insert.length - (change.to - change.from)};
+        const view = {state: initial, composing: true, inputState: {composing: 1, compositionFirstChange: first}, fixtureCompositionNode};
+        const tr = applyDefaultInsert(view, change, next);
+        const edits = [];
+        tr.changes.iterChanges((from, to, _a, _b, text) => edits.push([bytes(doc, from), bytes(doc, to), text.toString()]), true);
+        console.log(JSON.stringify({name, raw: doc.toString(), lines, anchors: anchors.map(at => bytes(doc, at)), main,
+            offer: [bytes(doc, change.from), bytes(doc, change.to), change.insert.toString()], first,
+            selection: [bytes(baseEdit.newDoc, next.main.anchor), bytes(baseEdit.newDoc, next.main.head)],
+            node: node?.map(at => bytes(doc, at)), event: tr.annotation(Transaction.userEvent),
+            scroll: tr.scrollIntoView, edits, after: tr.newDoc.toString(), afterLines: linesOf(tr.newDoc),
+            ranges: tr.newSelection.ranges.map(r => [bytes(tr.newDoc, r.anchor), bytes(tr.newDoc, r.head)]),
+            afterMain: tr.newSelection.mainIndex}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

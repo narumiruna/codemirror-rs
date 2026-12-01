@@ -103,7 +103,7 @@ Use `EditorView::update_batch` to stage proposals in sequence and notify the vie
 
 At the first native composition notification, call `view::input::plan_composition_start` with the current measured line block starts. If it returns a transaction, dispatch it before handling the composition's text. Do not call it again for a later notification in the same composition. Wrapped rows in one block do not count as separate blocks.
 
-Use `view::input::plan_composition_input` for a host-detected input method edit. Supply the old-document replacement and node bounds, the primary post-edit selection if known, and whether this is the first edit. The planner does not call ordinary typing handlers. Dispatch against the same state through your host's filters and history.
+Use `view::input::plan_composition_input` for a host-detected input method edit. Supply the old-document replacement and node bounds, the primary post-edit selection if known, and whether this is the first edit. The planner does not call ordinary typing handlers. It uses recorded line boundaries for structured text and accepts a caret beside content CR and LF. The host supplies the inserted text as a raw string. Dispatch against the same state through your host's filters and history.
 
 Use `commands::visual::delete_line` to delete logical lines using measured caret positions. Supply the default line height for a wrapped view, or `None` for an unwrapped view. The planner moves each head before mapping it through the deletion. The default command path uses hard-line columns.
 

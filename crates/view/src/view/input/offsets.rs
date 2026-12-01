@@ -1,22 +1,44 @@
 use std::ops::Range;
 
 use crate::{
-    EditError, EditorSelection, SelectionRange, Text,
-    line_projection::{EditorOffsets, splits_crlf},
+    ChangeSet, EditError, EditorSelection, SelectionRange, Text,
+    line_projection::{EditorOffsets, keeps_separate_breaks, splits_crlf},
 };
 
-pub(super) fn legal_position(source: &str, at: usize) -> bool {
+fn legal_position(source: &str, at: usize) -> bool {
     source.is_char_boundary(at) && !splits_crlf(source, at)
 }
 
-pub(super) fn legal_range(source: &str, range: &Range<usize>) -> bool {
-    range.start <= range.end
-        && legal_position(source, range.start)
-        && legal_position(source, range.end)
+fn legal_text_position(source: &Text, at: usize) -> bool {
+    source.is_char_boundary(at) && !source.splits_raw_crlf(at)
 }
 
-pub(super) fn legal_text_position(source: &Text, at: usize) -> bool {
-    source.is_char_boundary(at) && !source.splits_raw_crlf(at)
+pub(super) fn legal_range(source: &Text, range: &Range<usize>) -> bool {
+    range.start <= range.end
+        && legal_text_position(source, range.start)
+        && legal_text_position(source, range.end)
+}
+
+pub(super) fn check_break_joins(source: &Text, changes: &ChangeSet) -> Result<(), EditError> {
+    if !source.has_explicit_lines() {
+        return keeps_separate_breaks(source.as_str(), changes)
+            .then_some(())
+            .ok_or(EditError::InvalidRange);
+    }
+    // A content CR and an explicit LF remain separate after a splice. Check
+    // only the resulting splice boundaries for newly joined raw endings.
+    let mut result = source.clone();
+    changes.apply_to(&mut result)?;
+    let (mut old, mut new) = (0, 0);
+    for (range, insert) in changes.text_changes() {
+        new += range.start - old;
+        if result.splits_raw_crlf(new) || result.splits_raw_crlf(new + insert.len()) {
+            return Err(EditError::InvalidRange);
+        }
+        old = range.end;
+        new += insert.len();
+    }
+    Ok(())
 }
 
 pub(super) struct LogicalOffsets<'a> {

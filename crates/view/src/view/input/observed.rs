@@ -2,14 +2,15 @@ use std::ops::Range;
 
 use crate::{
     Change, ChangeSet, EditError, EditorSelection, EditorState, LINE_SEPARATOR, SelectionRange,
-    Text, Transaction, line_projection::keeps_separate_breaks,
+    Text, Transaction,
 };
 
 use super::super::cursor::skip_atomic_ranges;
 use super::{
     InputChange, InputHandling,
     offsets::{
-        EditOffsets, LogicalOffsets, legal_after_edit, legal_text_position, replace_main_selection,
+        EditOffsets, LogicalOffsets, check_break_joins, legal_after_edit, legal_range,
+        replace_main_selection,
     },
     process, replace_typed_selection, typed,
 };
@@ -143,12 +144,6 @@ fn default_edit(state: &EditorState, input: ObservedInput<'_>) -> Result<Transac
     Ok(typed(transaction))
 }
 
-fn legal_range(source: &Text, range: &Range<usize>) -> bool {
-    range.start <= range.end
-        && legal_text_position(source, range.start)
-        && legal_text_position(source, range.end)
-}
-
 fn logical_len(source: &Text, range: Range<usize>) -> usize {
     let mut cursor = source
         .cursor_range(range.start, range.end)
@@ -162,26 +157,4 @@ fn logical_len(source: &Text, range: Range<usize>) -> usize {
         };
     }
     units
-}
-
-fn check_break_joins(source: &Text, changes: &ChangeSet) -> Result<(), EditError> {
-    if !source.has_explicit_lines() {
-        return keeps_separate_breaks(source.as_str(), changes)
-            .then_some(())
-            .ok_or(EditError::InvalidRange);
-    }
-    // A content CR and an explicit LF remain separate after a splice. Check
-    // only the resulting splice boundaries for newly joined raw endings.
-    let mut result = source.clone();
-    changes.apply_to(&mut result)?;
-    let (mut old, mut new) = (0, 0);
-    for (range, insert) in changes.text_changes() {
-        new += range.start - old;
-        if result.splits_raw_crlf(new) || result.splits_raw_crlf(new + insert.len()) {
-            return Err(EditError::InvalidRange);
-        }
-        old = range.end;
-        new += insert.len();
-    }
-    Ok(())
 }
