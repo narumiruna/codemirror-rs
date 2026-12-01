@@ -1,12 +1,12 @@
 use std::{borrow::Cow, ops::Range};
 
 use crate::{
-    EditorState,
+    EditorState, Text,
     autocomplete::{
         Completion,
         session::{CompletionItem, SourceResult},
     },
-    language::{lezer::LrPublication, line_projection::splits_crlf},
+    language::lezer::LrPublication,
 };
 
 use super::{Side, XmlDocument, XmlNode, XmlNodeKind::*, trim_js_space};
@@ -25,8 +25,9 @@ pub struct XmlElementSpec<'a> {
     pub children: Option<&'a [&'a str]>,
     /// Suggest these values on explicit completion if the opening tag is
     /// fewer than 20 UTF-16 document units from the caret, and the intervening
-    /// text is whitespace. CRLF counts as one unit. In an editor, the
-    /// whitespace check uses its configured output line separator.
+    /// text is whitespace. A stored CRLF ending counts as one unit. A CR
+    /// inside a stored line counts separately. In an editor, the whitespace
+    /// check uses its configured output line separator.
     pub text_content: &'a [&'a str],
     pub top: bool,
     pub attributes: &'a [XmlAttribute<'a>],
@@ -143,7 +144,7 @@ pub(crate) fn published_schema_completion(
     let text = state.text();
     let covers = |at| output.covers(at, text.len());
     if !text.is_char_boundary(position)
-        || splits_crlf(text.as_str(), position)
+        || text.splits_raw_crlf(position)
         || !covers(position)
         || doc
             .path(position, Side::Left)
@@ -173,10 +174,7 @@ pub(crate) fn schema_completion_source(
         let range = text_since_open(open_end);
         // The cutoff is in document coordinates. The whitespace test uses
         // sliceDoc, whose separator does not affect those coordinates.
-        state
-            .text()
-            .slice(range.clone())
-            .is_some_and(fits_text_content_window)
+        fits_editor_text_content_window(state.text(), range.clone())
             && state
                 .slice_doc(range)
                 .is_some_and(|text| trim_js_space(&text).is_empty())
@@ -235,9 +233,12 @@ impl XmlDocument {
             return Some(result);
         }
         self.complete_schema(position, explicit, schema, at, |start| {
-            self.text.slice(start..position).is_some_and(|text| {
-                fits_text_content_window(text) && trim_js_space(text).is_empty()
-            })
+            let range = start..position;
+            fits_editor_text_content_window(&self.text, range.clone())
+                && self
+                    .text
+                    .slice(range)
+                    .is_some_and(|text| trim_js_space(text).is_empty())
         })
     }
 
@@ -474,8 +475,29 @@ impl<'a> XmlSchema<'a> {
     }
 }
 
+fn fits_editor_text_content_window(text: &Text, range: Range<usize>) -> bool {
+    if !text.has_explicit_lines() {
+        return text.slice(range).is_some_and(fits_text_content_window);
+    }
+    let Some(mut cursor) = text.cursor_range(range.start, range.end) else {
+        return false;
+    };
+    let mut remaining = 20;
+    while let Some(chunk) = cursor.next() {
+        remaining -= if cursor.line_break() {
+            1
+        } else {
+            chunk.encode_utf16().take(remaining).count()
+        };
+        if remaining == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn fits_text_content_window(text: &str) -> bool {
-    // CodeMirror counts a CRLF pair as one UTF-16 unit in the editor.
+    // Raw text projects a physical CRLF pair to one UTF-16 unit.
     let mut units = text.encode_utf16().peekable();
     for _ in 0..20 {
         let Some(unit) = units.next() else {

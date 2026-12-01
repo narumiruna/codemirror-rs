@@ -5,7 +5,10 @@ use codemirror_rs::{
         LanguageData,
         lezer::LrStateExt,
         markdown::markdown,
-        xml::{XmlAttrSpec, XmlAttribute, XmlElementSpec, XmlSchema, XmlValue},
+        xml::{
+            XmlAttrSpec, XmlAttribute, XmlDocument, XmlElementSpec, XmlSchema, XmlValue,
+            xml_completion_source,
+        },
         yaml::frontmatter_language::YamlFrontmatterLanguage,
     },
     language_data::{NativeLanguage, XmlCompletionSource, xml_language, xml_schema_source},
@@ -13,8 +16,8 @@ use codemirror_rs::{
 };
 use serde_json::{Value, json};
 
-fn source() -> XmlCompletionSource {
-    xml_schema_source(XmlSchema {
+fn with_schema<T>(use_schema: impl FnOnce(XmlSchema<'_>) -> T) -> T {
+    use_schema(XmlSchema {
         elements: &[
             XmlElementSpec {
                 name: "root",
@@ -42,6 +45,10 @@ fn source() -> XmlCompletionSource {
             },
         ],
     })
+}
+
+fn source() -> XmlCompletionSource {
+    with_schema(xml_schema_source)
 }
 
 fn attachment(grammar: Extension, source: XmlCompletionSource) -> Extension {
@@ -83,9 +90,26 @@ fn frontmatter_xml_schema_uses_only_the_body_and_maps_results_to_the_host() {
 fn replay(rows: &str, frontmatter: bool) {
     for row in rows.lines() {
         let row: Value = serde_json::from_str(row).unwrap();
-        let text = Text::new(row["source"].as_str().unwrap());
+        let text = match row["lines"].as_array() {
+            Some(lines) => Text::from_lines(
+                &lines
+                    .iter()
+                    .map(|line| line.as_str().unwrap())
+                    .collect::<Vec<_>>(),
+            ),
+            None => Text::new(row["source"].as_str().unwrap()),
+        };
         let at: usize = serde_json::from_value(row["at"].clone()).unwrap();
         let explicit = row["explicit"].as_bool().unwrap();
+        if row["lines"].is_array() && row["separator"].is_null() {
+            let doc = XmlDocument::parse(text.clone());
+            assert_eq!(
+                with_schema(|schema| capture(xml_completion_source(&doc, at, explicit, schema))),
+                row["result"],
+                "direct XML completion: {}",
+                row["name"],
+            );
+        }
         let separator = row["separator"]
             .as_str()
             .map_or_else(Extension::default, |separator| {
@@ -128,6 +152,28 @@ fn replay(rows: &str, frontmatter: bool) {
             );
         }
     }
+}
+
+#[test]
+fn published_xml_schema_rejects_carets_inside_raw_crlf() {
+    let text = Text::new("<root> \r\n  </root>");
+    let seam = text.as_str().find('\n').unwrap();
+    let state = EditorState::create_from_text(
+        text,
+        None,
+        Extension::group([
+            LINE_SEPARATOR.of("||".into()),
+            attachment(xml_language().viewport_extension(), source()),
+        ]),
+    )
+    .unwrap();
+    let mut view = EditorView::<()>::new(state);
+    let eof = view.state().text().len();
+    assert!(
+        view.force_lr_parsing(NativeLanguage::Xml, eof, 10_000)
+            .unwrap()
+    );
+    assert!(source()(view.state(), seam, true).is_none());
 }
 
 #[test]
