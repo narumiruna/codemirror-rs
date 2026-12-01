@@ -22,8 +22,9 @@ pub struct SelectionEdit {
 
 impl EditorState {
     /// Replace every selected range. Parse unit strings with the current
-    /// separator; keep stored breaks intact in prebuilt text. Put each caret
-    /// after its inserted text before mapping over the other replacements.
+    /// separator; keep stored breaks intact in prebuilt text. Put a new
+    /// `Assoc::Before` caret after each insertion, then map over the other
+    /// replacements and normalize the selection.
     pub fn replace_selection(&self, insert: TextInput<'_>) -> Result<SelectionEdit, EditError> {
         let insert = insert.parse(self.config())?;
         self.change_by_range(|range| {
@@ -36,7 +37,7 @@ impl EditorState {
                     self.text().len(),
                     [Change::new(range.from()..range.to(), insert.clone())],
                 )?,
-                selection: SelectionRange::new(caret, caret),
+                selection: EditorSelection::cursor(caret, Some(Assoc::Before), None, None),
             })
         })
     }

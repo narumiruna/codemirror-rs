@@ -2,21 +2,22 @@ use crate::{Assoc, EditError, MapMode};
 
 use super::{ChangeDesc, ChangeSet};
 
-/// The endpoints and direction of one selection, in UTF-16 units.
+/// One selection range in UTF-16 units, with its direction and caret metadata.
+/// Rust equality compares all stored fields, including the goal column's bits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SelectionRange {
     from: usize,
     to: usize,
     inverted: bool,
+    undirectional: bool,
+    assoc: Option<Assoc>,
+    bidi_level: Option<u8>,
+    goal_column_bits: Option<u64>,
 }
 
 impl SelectionRange {
     pub fn new(anchor: usize, head: usize) -> Self {
-        Self {
-            from: anchor.min(head),
-            to: anchor.max(head),
-            inverted: head < anchor,
-        }
+        EditorSelection::range(anchor, head, None, None, None)
     }
 
     pub fn anchor(&self) -> usize {
@@ -37,11 +38,32 @@ impl SelectionRange {
         self.to
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.from == self.to
     }
 
-    pub(super) fn map(self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
+    /// The side of the head this range is associated with, if set.
+    pub fn assoc(&self) -> Option<Assoc> {
+        self.assoc
+    }
+
+    pub fn bidi_level(&self) -> Option<u8> {
+        self.bidi_level
+    }
+
+    /// The saved horizontal coordinate for vertical cursor movement, if set.
+    pub fn goal_column(&self) -> Option<f64> {
+        self.goal_column_bits.map(f64::from_bits)
+    }
+
+    /// Whether selection-extending commands can exchange the anchor and head.
+    pub fn undirectional(&self) -> bool {
+        self.undirectional
+    }
+
+    /// Map the endpoints without changing their stored metadata or direction.
+    /// Use `assoc` to map carets, not the range's stored association.
+    pub fn map(self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
         let map = |pos, assoc| {
             changes
                 .map_pos(pos, assoc, MapMode::Simple)
@@ -58,7 +80,6 @@ impl SelectionRange {
 }
 
 /// A selection with one or more ranges and a primary range index.
-/// Stores endpoints and direction, not bidi or goal-column metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorSelection {
     ranges: Vec<SelectionRange>,
@@ -73,8 +94,59 @@ impl EditorSelection {
         }
     }
 
-    /// Sort and merge overlapping ranges as CodeMirror does. A caret at the
-    /// end of a previous range merges with that range.
+    /// Make a cursor with optional association, bidi level, and goal column.
+    /// A cursor has no association by default. Bidi levels are capped at six.
+    pub fn cursor(
+        pos: usize,
+        assoc: Option<Assoc>,
+        bidi_level: Option<u8>,
+        goal_column: Option<f64>,
+    ) -> SelectionRange {
+        Self::range(pos, pos, goal_column, bidi_level, assoc)
+    }
+
+    /// Make a directed range. A nonempty range defaults to the side of the
+    /// head toward the anchor. Bidi levels are capped at six.
+    pub fn range(
+        anchor: usize,
+        head: usize,
+        goal_column: Option<f64>,
+        bidi_level: Option<u8>,
+        assoc: Option<Assoc>,
+    ) -> SelectionRange {
+        let inverted = head < anchor;
+        SelectionRange {
+            from: anchor.min(head),
+            to: anchor.max(head),
+            inverted,
+            undirectional: false,
+            assoc: assoc.or(match head.cmp(&anchor) {
+                std::cmp::Ordering::Less => Some(Assoc::After),
+                std::cmp::Ordering::Greater => Some(Assoc::Before),
+                std::cmp::Ordering::Equal => None,
+            }),
+            bidi_level: bidi_level.map(|level| level.min(6)),
+            goal_column_bits: goal_column.map(f64::to_bits),
+        }
+    }
+
+    /// Make an undirectional range with bidi level zero, without reordering
+    /// the endpoints or inferring an association.
+    pub fn undirectional_range(from: usize, to: usize) -> SelectionRange {
+        SelectionRange {
+            from,
+            to,
+            inverted: false,
+            undirectional: true,
+            assoc: None,
+            bidi_level: Some(0),
+            goal_column_bits: None,
+        }
+    }
+
+    /// Sort and merge overlapping ranges. A caret at the end of the previous
+    /// range also merges. Merges take the later range's direction and reset
+    /// metadata to the defaults of a new directed range.
     pub fn new(ranges: Vec<SelectionRange>, main: usize) -> Result<Self, EditError> {
         if main >= ranges.len() {
             return Err(EditError::InvalidSelection);
@@ -139,8 +211,9 @@ impl EditorSelection {
         self.ranges[self.main]
     }
 
-    /// Map through the edit. `assoc` sets the side of insertions for carets.
-    /// Keep the pinned endpoint order when mapped endpoints cross.
+    /// Map through the edit. `assoc` sets the side of insertions for carets
+    /// without changing stored association. Keep the mapped endpoint order
+    /// when endpoints cross, then normalize as in [`Self::new`].
     pub fn map(&self, changes: &ChangeSet, assoc: Assoc) -> Result<Self, EditError> {
         self.map_desc(changes.desc(), assoc)
     }
