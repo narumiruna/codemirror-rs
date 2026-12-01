@@ -80,7 +80,7 @@ Use `inline_merge_chunk` to plan a unified merge's inline ranges. Its UTF-16 bud
 
 Use `theme_one_dark::snippet_field_background` to color existing non-empty snippet field ranges. Use `lint_active_range_background` for the selected Diagnostics panel range. The host places and composites both marks.
 
-Use `plan_lint_tooltip_at` for body actions or `plan_lint_gutter_tooltip_at` for unfiltered gutter actions. Keep the plan while the buttons are displayed. Prevent the default button event, then call `plan_action` with the current state and a monotonic time. Apply the returned transaction if present. Missing body markers and replaced diagnostic identities cannot run; value-list filters remain display-only.
+Use `plan_lint_tooltip_at` for body actions or `plan_lint_gutter_tooltip_at` for gutter actions. Keep the plan while the buttons are displayed. Prevent the default button event, then call `plan_action` with the current state and a monotonic time. Apply the returned transaction if present. Use `tooltip_list_filter` or `gutter_tooltip_list_filter` to reorder, remove, or return diagnostic identity handles. The handle must still be present in the live body markers. Equal copies and value-only filters remain display-only.
 
 For hosts that draw iOS-style selection handles, use `theme_one_dark::selection_handle_color` for the stem and knob. Pass the foreground inherited from the host. The query does not enable handles or set their geometry.
 

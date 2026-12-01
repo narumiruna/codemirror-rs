@@ -43,7 +43,17 @@ const buttons = () => [...view.dom.querySelectorAll('.cm-tooltip-lint li')].map(
 async function setup(name) {
     view?.destroy();
     const config = {hideOn: () => false};
-    if (name === 'filtered') config.tooltipFilter = ([span, inner]) => [inner, {...span}];
+    const ordered = name === 'filtered' || name === 'gutter-filtered';
+    const external = name === 'external' || name === 'gutter-external';
+    let added, outside, returnedOutside = false;
+    const tooltipFilter = ([span, inner]) => [inner, {...span}, span, added];
+    const externalFilter = rows => {
+        if (rows.includes(outside)) return rows;
+        returnedOutside = true;
+        return [outside];
+    };
+    if (name === 'filtered') config.tooltipFilter = tooltipFilter;
+    if (name === 'external') config.tooltipFilter = externalFilter;
     if (name === 'gutter-missing') config.markerFilter = ([, inner]) => [inner];
     if (name === 'gutter-copy') config.markerFilter = ([span, inner]) => [{...span}, inner];
     const gutter = name.startsWith('gutter');
@@ -53,22 +63,40 @@ async function setup(name) {
             if (name) log.push(`dispatch:${name}`);
         }
     })];
-    if (gutter) extensions.push(lintGutter({hoverTime: 0}));
+    if (gutter) extensions.push(lintGutter({hoverTime: 0,
+        tooltipFilter: name === 'gutter-filtered' ? tooltipFilter : name === 'gutter-external' ? externalFilter : null}));
     view = new EditorView({doc: name === 'late-point' ? '😀abcd tail' : '😀pre\nabcdefgh tail',
         parent: document.body, extensions});
     view.dom.style.marginTop = '80px';
     diagnostics = name === 'late-point'
         ? [diagnostic('span', 4, 8, ['Fix']), diagnostic('point', 6, 6, []), diagnostic('tail', 9, 13, [])]
         : [diagnostic('span', 8, 16, ['Fix', 'Ignore']), diagnostic('inner', 10, 13, ['Other'])];
+    if (ordered) {
+        diagnostics.push({...diagnostic('hidden', 10, 13, ['Hidden']), severity: 'error'});
+        added = diagnostic('new row', 10, 13, ['New']);
+    }
+    if (external) {
+        outside = diagnostic('other line', 4, 7, ['Cross']);
+        diagnostics.push(outside);
+    }
     publish(diagnostics);
     if (gutter) {
         view.measure();
-        view.dom.querySelector('.cm-lint-marker').dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+        [...view.dom.querySelectorAll('.cm-lint-marker')].at(external ? -1 : 0)
+            .dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
         await new Promise(resolve => setTimeout(resolve, 0));
     } else {
         openBody(name === 'late-point' ? 7 : 11);
     }
     if (!buttons()[0]?.[0]) throw Error(`Rendered action missing: ${name}`);
+    if (external && (!returnedOutside || buttons()[0][0].textContent !== 'Cross'))
+        throw Error(`Did not render the filtered outside action: ${name}`);
+    if (ordered) {
+        const messages = [...view.dom.querySelectorAll('.cm-tooltip-lint .cm-diagnosticText')]
+            .map(row => row.textContent);
+        if (messages.join(',') !== 'inner,span,span,new row') throw Error(`Wrong list: ${messages}`);
+        if (gutter && !view.dom.querySelector('.cm-lint-marker-error')) throw Error('Wrong marker severity');
+    }
 }
 
 function prepare(name, step, event, at, row = 0, action = 0, retained = null) {
@@ -127,9 +155,25 @@ globalThis.lintActions = {
         fire('replacement', 'restored identity still throttled', 'click', 99, 0, 0, old);
         fire('replacement', 'restored identity at cutoff', 'click', 100, 0, 0, old);
 
-        await setup('filtered');
-        fire('filtered', 'retained input reordered', 'click', 0);
-        fire('filtered', 'clone with shared actions', 'click', 0, 1);
+        for (const name of ['filtered', 'gutter-filtered']) {
+            await setup(name);
+            fire(name, 'retained input reordered', 'click', 0);
+            fire(name, 'clone with shared actions', 'click', 0, 1);
+            fire(name, 'original next to its clone', 'mousedown', 0, 2);
+            fire(name, 'new diagnostic', 'click', 0, 3);
+            edit(0, 0, 'é');
+            fire(name, 'retained input uses live range', 'click', 100, 2);
+        }
+
+        for (const name of ['external', 'gutter-external']) {
+            await setup(name);
+            const retained = buttons()[0][0];
+            fire(name, 'external live diagnostic', 'mousedown', 0);
+            edit(0, 0, 'é');
+            fire(name, 'external mapped diagnostic', 'click', 100, 0, 0, retained);
+            publish(diagnostics.map(d => ({...d})));
+            fire(name, 'external replaced diagnostic', 'click', 200, 0, 0, retained);
+        }
 
         await setup('gutter');
         const gutterOld = buttons()[0][0];

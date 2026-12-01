@@ -5,19 +5,20 @@
 //! Native hosts own event handling; the replay compares actions and transactions.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use codemirror_lint::{
     Action, Diagnostic, DiagnosticFilter, LintConfig, LintGutterConfig, LintRun, LintSession,
-    LintSource, LintState, LintTooltipPlan, Severity, active_lint_gutter_tooltip, force_linting,
-    lint_gutter, lint_gutter_tooltip_at, lint_gutter_widget_marker, lint_tooltip_at, linter,
-    marker_filter, marker_list_filter, open_lint_gutter_tooltip, plan_lint_gutter_tooltip,
+    LintSource, LintState, LintTooltipPlan, Severity, active_lint_gutter_tooltip,
+    filter_tooltip_diagnostics, force_linting, gutter_tooltip_list_filter, lint_gutter,
+    lint_gutter_markers, lint_gutter_tooltip_at, lint_gutter_widget_marker, lint_tooltip_at,
+    linter, marker_filter, marker_list_filter, open_lint_gutter_tooltip, plan_lint_gutter_tooltip,
     plan_lint_gutter_tooltip_at, plan_lint_tooltip_at, run_action, set_diagnostics,
-    set_diagnostics_for,
+    set_diagnostics_for, tooltip_list_filter,
 };
-use codemirror_state::{AnnotationType, Assoc, EditorState, Extension, Transaction};
+use codemirror_state::{AnnotationType, Assoc, EditorState, Extension, StateContext, Transaction};
 use codemirror_view::view::{
     decorations::{Decoration, ReplaceSpec},
     gutters::GutterWidget,
@@ -259,6 +260,11 @@ fn gutter_value_filters_keep_actions_as_display_metadata() {
                     tooltip_filter: tooltip.then_some(filter),
                     ..Default::default()
                 }),
+                gutter_tooltip_list_filter(|mut rows, _| {
+                    assert_eq!(rows[0].message, "inner");
+                    rows.reverse();
+                    rows
+                }),
             ]),
         )
         .unwrap();
@@ -267,9 +273,9 @@ fn gutter_value_filters_keep_actions_as_display_metadata() {
             .unwrap();
         let display = lint_gutter_tooltip_at(&state, 8).unwrap().unwrap();
         let mut plan = plan_lint_gutter_tooltip_at(&state, 8).unwrap().unwrap();
-        assert_eq!(display.diagnostics[0].message, "inner");
-        assert_eq!(plan.tooltip().diagnostics[0].actions[0].name, "Other");
-        assert_eq!(plan.tooltip().diagnostics[1].actions[0].name, "Fix");
+        assert_eq!(display.diagnostics[0].message, "span");
+        assert_eq!(plan.tooltip().diagnostics[0].actions[0].name, "Fix");
+        assert_eq!(plan.tooltip().diagnostics[1].actions[0].name, "Other");
         for row in 0..2 {
             assert!(
                 plan.plan_action(&state, row, 0, Instant::now())
@@ -357,57 +363,282 @@ fn a_widget_gutter_plan_keeps_row_identities_in_line_order() {
             .unwrap()
             .is_none()
     );
-    let mut plan = make_plan(&state);
-    for (row, expected) in ["Earlier:3..4", "Later:6..7"].into_iter().enumerate() {
-        let tr = plan.plan_action(&state, row, 0, now).unwrap().unwrap();
-        assert_eq!(tr.annotation(&annotation).unwrap(), expected);
+    let check_order = |state: &EditorState, expected: [&str; 2]| {
+        let mut plan = make_plan(state);
+        for (row, expected) in expected.into_iter().enumerate() {
+            let tr = plan.plan_action(state, row, 0, now).unwrap().unwrap();
+            assert_eq!(tr.annotation(&annotation).unwrap(), expected);
+        }
+    };
+    check_order(&state, ["Earlier:3..4", "Later:6..7"]);
+    state
+        .update(
+            Transaction::default().with_effects([gutter_tooltip_list_filter(|mut rows, _| {
+                rows.reverse();
+                rows
+            })
+            .append()]),
+        )
+        .unwrap();
+    check_order(&state, ["Later:6..7", "Earlier:3..4"]);
+}
+
+#[test]
+fn list_filtered_actions_match_the_pinned_browser() {
+    let annotation = AnnotationType::<String>::new();
+    let now = Instant::now();
+    for case in ["filtered", "gutter-filtered"] {
+        let is_gutter = case == "gutter-filtered";
+        let mut hidden = diagnostic("hidden", 10..13, &["Hidden"], &annotation);
+        hidden.severity = Severity::Error;
+        let mut diagnostics = standard_diagnostics(&annotation);
+        diagnostics.push(hidden);
+        let added = Arc::new(diagnostic("new row", 10..13, &["New"], &annotation));
+        let reorder = |mut rows: Vec<Arc<Diagnostic>>, _: &StateContext<'_>| {
+            rows.retain(|row| row.message != "hidden");
+            rows.reverse();
+            rows
+        };
+        let add_rows = move |mut rows: Vec<Arc<Diagnostic>>, _: &StateContext<'_>| {
+            let copy = Arc::new(rows[1].as_ref().clone());
+            rows.insert(1, copy);
+            rows.push(added.clone());
+            rows
+        };
+        let filters = if is_gutter {
+            [
+                gutter_tooltip_list_filter(reorder),
+                gutter_tooltip_list_filter(add_rows),
+            ]
+        } else {
+            [tooltip_list_filter(reorder), tooltip_list_filter(add_rows)]
+        };
+        let mut state = EditorState::with_extensions(
+            "😀pre\nabcdefgh tail",
+            Extension::group(
+                [
+                    linter(None, LintConfig::default()),
+                    lint_gutter(Default::default()),
+                ]
+                .into_iter()
+                .chain(filters),
+            ),
+        )
+        .unwrap();
+        state.update(set_diagnostics(diagnostics)).unwrap();
+
+        let mut body_plan = plan(&state, 11);
+        let mut gutter_plan = plan_lint_gutter_tooltip_at(&state, 8).unwrap().unwrap();
+        let body = lint_tooltip_at(&state, 11, Assoc::After).unwrap().unwrap();
+        let gutter = lint_gutter_tooltip_at(&state, 8).unwrap().unwrap();
+        assert_eq!(body.range, 10..13);
+        assert_eq!(body_plan.tooltip().range, body.range);
+        let expected = [
+            ("inner", "Other"),
+            ("span", "Fix"),
+            ("span", "Fix"),
+            ("new row", "New"),
+        ];
+        let unfiltered = [("span", "Fix"), ("inner", "Other"), ("hidden", "Hidden")];
+        let check_labels = |rows: &[Diagnostic], expected: &[(&str, &str)]| {
+            let labels: Vec<_> = rows
+                .iter()
+                .map(|d| (d.message.as_str(), d.actions[0].name.as_str()))
+                .collect();
+            assert_eq!(labels, expected);
+        };
+        let (body_labels, gutter_labels) = if is_gutter {
+            (&unfiltered[..], &expected[..])
+        } else {
+            (&expected[..], &unfiltered[..])
+        };
+        check_labels(&body.diagnostics, body_labels);
+        check_labels(&body_plan.tooltip().diagnostics, body_labels);
+        check_labels(&gutter.diagnostics, gutter_labels);
+        check_labels(&gutter_plan.tooltip().diagnostics, gutter_labels);
+        assert_eq!(LintState::get(&state).unwrap().panel_diagnostics().len(), 3);
+        assert_eq!(
+            lint_gutter_markers(&state)
+                .unwrap()
+                .iter(8)
+                .next()
+                .unwrap()
+                .value
+                .severity(),
+            Severity::Error
+        );
+
+        let mut count = 0;
+        for [_, step, _, ms, row, button, visible, trace] in browser_rows(case) {
+            if step == "retained input uses live range" {
+                edit(&mut state, 0, "é");
+            }
+            let now = now + Duration::from_millis(ms.parse().unwrap());
+            let row = row.parse().unwrap();
+            let button = button.parse().unwrap();
+            let tr = if is_gutter {
+                gutter_plan.plan_action(&state, row, button, now)
+            } else {
+                body_plan.plan_action(&state, row, button, now)
+            }
+            .unwrap();
+            assert_eq!(visible, "1");
+            assert_eq!(
+                tr.as_ref()
+                    .and_then(|tr| tr.annotation(&annotation))
+                    .map(String::as_str),
+                browser_action(trace),
+                "{case}: {step}"
+            );
+            if let Some(tr) = tr {
+                state.update(tr).unwrap();
+            }
+            count += 1;
+        }
+        assert_eq!(count, 5, "{case}");
     }
 }
 
 #[test]
-fn value_filtered_rows_are_metadata_only() {
+fn list_filter_can_return_a_live_diagnostic_from_another_line() {
     let annotation = AnnotationType::<String>::new();
+    let start = Instant::now();
+    for case in ["external", "gutter-external"] {
+        let external = Arc::new(Mutex::new(None::<Arc<Diagnostic>>));
+        let filter = {
+            let external = external.clone();
+            move |rows: Vec<Arc<Diagnostic>>, _: &StateContext<'_>| {
+                let row = external.lock().unwrap().clone().unwrap();
+                assert!(rows.iter().all(|item| !Arc::ptr_eq(item, &row)));
+                vec![row]
+            }
+        };
+        let filter = if case == "external" {
+            tooltip_list_filter(filter)
+        } else {
+            gutter_tooltip_list_filter(filter)
+        };
+        let mut values = standard_diagnostics(&annotation);
+        values.push(diagnostic("other line", 4..7, &["Cross"], &annotation));
+        let mut state = EditorState::with_extensions(
+            "😀pre\nabcdefgh tail",
+            Extension::group([
+                linter(None, LintConfig::default()),
+                lint_gutter(Default::default()),
+                filter,
+            ]),
+        )
+        .unwrap();
+        state.update(set_diagnostics(values.clone())).unwrap();
+        let outside = {
+            let lint = LintState::get(&state).unwrap();
+            lint.markers().iter(0).next().unwrap().value.diagnostics()[0].clone()
+        };
+        assert_eq!(outside.message, "other line");
+        *external.lock().unwrap() = Some(outside);
+        let mut body = plan(&state, 11);
+        let mut gutter = plan_lint_gutter_tooltip_at(&state, 8).unwrap().unwrap();
+        let mut count = 0;
+        for [_, step, _, millis, _, _, _, trace] in browser_rows(case) {
+            match step {
+                "external mapped diagnostic" => edit(&mut state, 0, "é"),
+                "external replaced diagnostic" => {
+                    state.update(set_diagnostics(values.clone())).unwrap();
+                }
+                _ => {}
+            }
+            let now = start + Duration::from_millis(millis.parse().unwrap());
+            let tr = if case == "external" {
+                body.plan_action(&state, 0, 0, now)
+            } else {
+                gutter.plan_action(&state, 0, 0, now)
+            }
+            .unwrap();
+            assert_eq!(
+                tr.as_ref()
+                    .and_then(|tr| tr.annotation(&annotation))
+                    .map(String::as_str),
+                browser_action(trace),
+                "{case}: {step}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 3, "{case}");
+    }
+}
+
+#[test]
+fn value_filtered_body_rows_stay_metadata_only_with_list_filters() {
+    let annotation = AnnotationType::<String>::new();
+    let values = standard_diagnostics(&annotation);
     let mut state = EditorState::with_extensions(
         "😀pre\nabcdefgh tail",
-        linter(
-            None,
-            LintConfig {
-                tooltip_filter: Some(Arc::new(|mut values, _| {
-                    let retained = values.pop().unwrap();
-                    let cloned = values[0].clone();
-                    vec![retained, cloned]
-                })),
-                ..Default::default()
-            },
-        ),
+        Extension::group([
+            // Value filters run first, regardless of where the list filter is registered.
+            tooltip_list_filter(|mut rows, _| {
+                assert_eq!(rows[0].message, "inner");
+                rows.reverse();
+                rows
+            }),
+            linter(
+                None,
+                LintConfig {
+                    tooltip_filter: Some(Arc::new(|mut values, _| {
+                        values.reverse();
+                        values
+                    })),
+                    ..Default::default()
+                },
+            ),
+        ]),
     )
     .unwrap();
-    state
-        .update(set_diagnostics(standard_diagnostics(&annotation)))
-        .unwrap();
+    assert_eq!(
+        filter_tooltip_diagnostics(&state, values.clone())[0].message,
+        "span"
+    );
+    state.update(set_diagnostics(values)).unwrap();
     let mut button_plan = plan(&state, 11);
-    let raw = lint_tooltip_at(&state, 11, Assoc::After).unwrap().unwrap();
-    assert_eq!(raw.range, 10..13);
-    assert_eq!(raw.range, button_plan.tooltip().range);
-    assert_eq!(raw.diagnostics[0].message, "inner");
-    assert_eq!(raw.diagnostics[1].message, "span");
-    assert_eq!(button_plan.tooltip().diagnostics[1].actions[0].name, "Fix");
-
-    for [_, step, _, _, row, button, _, trace] in browser_rows("filtered") {
-        let row = row.parse::<usize>().unwrap();
-        // Upstream keeps input object identity in row 0 and rejects row 1's
-        // clone. The native value filter cannot express this distinction.
-        assert_eq!(browser_action(trace), (row == 0).then_some("Other:10..13"));
+    assert_eq!(button_plan.tooltip().diagnostics[0].message, "span");
+    assert_eq!(button_plan.tooltip().diagnostics[1].message, "inner");
+    for row in 0..2 {
         assert!(
             button_plan
-                .plan_action(&state, row, button.parse().unwrap(), Instant::now())
+                .plan_action(&state, row, 0, Instant::now())
                 .unwrap()
-                .is_none(),
-            "{step}"
+                .is_none()
         );
     }
     let span = &LintState::get(&state).unwrap().panel_diagnostics()[0];
     assert!(run_action(&state, span, 0).unwrap().is_some());
+}
+
+#[test]
+fn empty_list_filters_keep_the_body_segment_but_omit_the_gutter_tooltip() {
+    let mut state = EditorState::with_extensions(
+        "😀pre\nabcdefgh tail",
+        Extension::group([
+            linter(None, LintConfig::default()),
+            lint_gutter(Default::default()),
+            tooltip_list_filter(|_, _| Vec::new()),
+            gutter_tooltip_list_filter(|_, _| Vec::new()),
+        ]),
+    )
+    .unwrap();
+    state
+        .update(set_diagnostics(
+            standard_diagnostics(&AnnotationType::new()),
+        ))
+        .unwrap();
+    let mut body = plan(&state, 11);
+    assert_eq!(body.tooltip().range, 10..13);
+    assert!(body.tooltip().diagnostics.is_empty());
+    assert!(
+        body.plan_action(&state, 0, 0, Instant::now())
+            .unwrap()
+            .is_none()
+    );
+    assert!(plan_lint_gutter_tooltip_at(&state, 8).unwrap().is_none());
 }
 
 #[test]

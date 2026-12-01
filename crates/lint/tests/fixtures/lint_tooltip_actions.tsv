@@ -13,6 +13,20 @@ replacement	restored identity still throttled	click	99	0	0	1	click:0:0,end:1
 replacement	restored identity at cutoff	click	100	0	0	1	click:0:0,Fix:8..16,dispatch:Fix,end:1
 filtered	retained input reordered	click	0	0	0	1	click:0:0,Other:10..13,dispatch:Other,end:1
 filtered	clone with shared actions	click	0	1	0	1	click:0:0,end:1
+filtered	original next to its clone	mousedown	0	2	0	1	mousedown:0:0,Fix:8..16,dispatch:Fix,end:1
+filtered	new diagnostic	click	0	3	0	1	click:0:0,end:1
+filtered	retained input uses live range	click	100	2	0	1	click:0:0,Fix:10..18,dispatch:Fix,end:1
+gutter-filtered	retained input reordered	click	0	0	0	1	click:0:0,Other:10..13,dispatch:Other,end:1
+gutter-filtered	clone with shared actions	click	0	1	0	1	click:0:0,end:1
+gutter-filtered	original next to its clone	mousedown	0	2	0	1	mousedown:0:0,Fix:8..16,dispatch:Fix,end:1
+gutter-filtered	new diagnostic	click	0	3	0	1	click:0:0,end:1
+gutter-filtered	retained input uses live range	click	100	2	0	1	click:0:0,Fix:10..18,dispatch:Fix,end:1
+external	external live diagnostic	mousedown	0	0	0	1	mousedown:0:0,Cross:4..7,dispatch:Cross,end:1
+external	external mapped diagnostic	click	100	0	0	1	click:0:0,Cross:6..9,dispatch:Cross,end:1
+external	external replaced diagnostic	click	200	0	0	1	click:0:0,end:1
+gutter-external	external live diagnostic	mousedown	0	0	0	1	mousedown:0:0,Cross:4..7,dispatch:Cross,end:1
+gutter-external	external mapped diagnostic	click	100	0	0	1	click:0:0,Cross:6..9,dispatch:Cross,end:1
+gutter-external	external replaced diagnostic	click	200	0	0	1	click:0:0,end:1
 gutter	gutter uses live body range	mousedown	0	0	0	1	mousedown:0:0,Fix:10..18,dispatch:Fix,end:1
 gutter	paired click	click	20	0	0	1	click:0:0,end:1
 gutter	independent button	click	25	0	1	1	click:0:0,Ignore:10..18,dispatch:Ignore,end:1

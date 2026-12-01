@@ -41,9 +41,10 @@ mod tooltip;
 
 pub use gutter::{
     ActiveLintGutterTooltip, LintGutterConfig, LintGutterMarker, LintGutterTooltip,
-    LintGutterTooltipPlan, active_lint_gutter_tooltip, close_lint_gutter_tooltip, lint_gutter,
-    lint_gutter_markers, lint_gutter_tooltip, lint_gutter_tooltip_at, lint_gutter_widget_marker,
-    open_lint_gutter_tooltip, plan_lint_gutter_tooltip, plan_lint_gutter_tooltip_at,
+    LintGutterTooltipPlan, active_lint_gutter_tooltip, close_lint_gutter_tooltip,
+    gutter_tooltip_list_filter, lint_gutter, lint_gutter_markers, lint_gutter_tooltip,
+    lint_gutter_tooltip_at, lint_gutter_widget_marker, open_lint_gutter_tooltip,
+    plan_lint_gutter_tooltip, plan_lint_gutter_tooltip_at,
 };
 pub use markers::{DiagnosticMarker, lint_diagnostic_decorations};
 pub use panel::{
@@ -58,7 +59,7 @@ pub use scheduler::{DEFAULT_LINT_DELAY, LintRun, LintScheduler};
 use scheduler::{DOCUMENT_VERSION, PublicationScope};
 pub use tooltip::{
     LintTooltip, LintTooltipHide, LintTooltipPlan, filter_tooltip_diagnostics, lint_hover_tooltip,
-    lint_tooltip_at, plan_lint_navigation_hover, plan_lint_tooltip_at,
+    lint_tooltip_at, plan_lint_navigation_hover, plan_lint_tooltip_at, tooltip_list_filter,
 };
 
 /// Diagnostic priority, from lowest to highest.
@@ -309,9 +310,9 @@ static SELECT_DIAGNOSTIC: LazyLock<StateEffectType<Arc<Diagnostic>>> =
 type MarkerFilter = Arc<dyn Fn(&Diagnostic, &StateContext<'_>) -> bool + Send + Sync>;
 static MARKER_FILTERS: LazyLock<Facet<MarkerFilter, Vec<MarkerFilter>>> =
     LazyLock::new(Facet::collect);
-type MarkerListFilter =
+type DiagnosticListFilter =
     Arc<dyn Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>> + Send + Sync>;
-static MARKER_LIST_FILTERS: LazyLock<Facet<MarkerListFilter, Vec<MarkerListFilter>>> =
+static MARKER_LIST_FILTERS: LazyLock<Facet<DiagnosticListFilter, Vec<DiagnosticListFilter>>> =
     LazyLock::new(Facet::collect);
 
 /// Install lint state and its hover source without configuring or running a

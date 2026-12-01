@@ -6,15 +6,16 @@ use std::{
 };
 
 use crate::{
-    Assoc, EditError, EditorState, LINE_SEPARATOR, RangeTouch, StateUpdate, Transaction,
+    Assoc, EditError, EditorState, Extension, Facet, LINE_SEPARATOR, RangeTouch, StateContext,
+    StateUpdate, Transaction,
     view::tooltips::{
         HoverOptions, HoverSession, HoverSide, HoverTarget, HoverTooltip, Tooltip, hover_tooltip,
     },
 };
 
 use super::{
-    Diagnostic, DiagnosticMarker, LintState, lint_line_at, lint_lines, markers, providers,
-    published_diagnostics,
+    Diagnostic, DiagnosticFilter, DiagnosticListFilter, LintState, lint_line_at, lint_lines,
+    markers, providers, published_diagnostics,
 };
 
 /// Return whether to hide a lint tooltip for an accepted update. The range
@@ -126,7 +127,7 @@ pub(super) fn should_hide(update: &StateUpdate<'_>, range: Range<usize>) -> bool
 /// The source segment and display list for a lint tooltip. The segment is in
 /// current UTF-8 byte coordinates. It does not change when filters modify the
 /// display list. The display values do not identify active diagnostics. Use
-/// [`plan_lint_tooltip_at`] to bind actions for an unfiltered body tooltip.
+/// [`plan_lint_tooltip_at`] to bind actions for retained diagnostic identities.
 #[derive(Clone, Debug)]
 pub struct LintTooltip {
     pub range: Range<usize>,
@@ -141,17 +142,16 @@ pub fn lint_tooltip_at(
     position: usize,
     side: Assoc,
 ) -> Result<Option<LintTooltip>, EditError> {
-    Ok(resolve_tooltip(state, position, side)?.map(|(tooltip, _)| tooltip))
+    Ok(plan_lint_tooltip_at(state, position, side)?.map(|plan| plan.tooltip))
 }
 
 /// Bind a rendered body tooltip to its diagnostic identities. Create a new
 /// plan for each new hover and keep it for the lifetime of those buttons.
-/// A value-list tooltip filter can return copies or new diagnostics. If any
-/// such filter runs, the plan contains display metadata only.
+/// A [`tooltip_list_filter`] can reorder or remove rows without losing their
+/// identities. New rows and all rows from value filters are display-only.
 #[derive(Debug)]
 pub struct LintTooltipPlan {
     tooltip: LintTooltip,
-    source: Option<DiagnosticMarker>,
     actions: TooltipActions,
 }
 
@@ -182,18 +182,14 @@ impl LintTooltipPlan {
         action_index: usize,
         now: Instant,
     ) -> Result<Option<Transaction>, EditError> {
-        self.actions.plan(
-            state,
-            self.source.as_ref().map(DiagnosticMarker::diagnostics),
-            diagnostic_index,
-            action_index,
-            now,
-        )
+        self.actions
+            .plan(state, diagnostic_index, action_index, now)
     }
 }
 
 #[derive(Debug, Default)]
 pub(super) struct TooltipActions {
+    identities: Vec<Arc<Diagnostic>>,
     fired: HashMap<(usize, usize), Instant>,
 }
 
@@ -201,12 +197,11 @@ impl TooltipActions {
     pub(super) fn plan(
         &mut self,
         state: &EditorState,
-        source: Option<&[Arc<Diagnostic>]>,
         diagnostic_index: usize,
         action_index: usize,
         now: Instant,
     ) -> Result<Option<Transaction>, EditError> {
-        let Some(diagnostic) = source.and_then(|rows| rows.get(diagnostic_index)) else {
+        let Some(diagnostic) = self.identities.get(diagnostic_index) else {
             return Ok(None);
         };
         let Some(action) = diagnostic.actions.get(action_index) else {
@@ -230,26 +225,12 @@ impl TooltipActions {
 }
 
 /// Resolve the same body segment and display list as [`lint_tooltip_at`] and
-/// bind the unfiltered actions to the original body diagnostics.
+/// bind actions for retained rows to their original body diagnostics.
 pub fn plan_lint_tooltip_at(
     state: &EditorState,
     position: usize,
     side: Assoc,
 ) -> Result<Option<LintTooltipPlan>, EditError> {
-    Ok(
-        resolve_tooltip(state, position, side)?.map(|(tooltip, source)| LintTooltipPlan {
-            tooltip,
-            source,
-            actions: TooltipActions::default(),
-        }),
-    )
-}
-
-fn resolve_tooltip(
-    state: &EditorState,
-    position: usize,
-    side: Assoc,
-) -> Result<Option<(LintTooltip, Option<DiagnosticMarker>)>, EditError> {
     if !state.text().is_char_boundary(position) {
         return Err(EditError::InvalidRange);
     }
@@ -269,41 +250,110 @@ fn resolve_tooltip(
         }
     });
     Ok(found.map(|(range, source)| {
-        let values = source.diagnostics().iter().map(|d| (**d).clone()).collect();
-        let (diagnostics, filtered) = filter_display_diagnostics(state, values);
-        (
-            LintTooltip { range, diagnostics },
-            (!filtered).then_some(source),
-        )
+        let (diagnostics, actions) =
+            filter_body_rows(state, TooltipRows::Shared(source.diagnostics()));
+        LintTooltipPlan {
+            tooltip: LintTooltip { range, diagnostics },
+            actions,
+        }
     }))
 }
 
-/// Apply the installed tooltip filters in extension order to the diagnostics
-/// already selected by the host. This does not change markers or panel rows.
-/// The result is display metadata and does not supply action identities.
+static TOOLTIP_LIST_FILTERS: LazyLock<Facet<DiagnosticListFilter, Vec<DiagnosticListFilter>>> =
+    LazyLock::new(Facet::collect);
+
+/// Filter or reorder the body tooltip's display list without changing its
+/// segment, markers, or panel rows. Filters run in extension order after the
+/// [`super::LintConfig::tooltip_filter`] callbacks. A returned `Arc` can run
+/// an action only if that identity is present in the current body markers.
+/// An equal value copy does not match. If a value tooltip filter ran, all
+/// rows are display-only.
+/// This extension does not install lint state.
+pub fn tooltip_list_filter(
+    filter: impl Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    TOOLTIP_LIST_FILTERS.of(Arc::new(filter))
+}
+
+/// Apply body tooltip filters to the diagnostics already selected by the host.
+/// Value filters run first. List filters receive freshly wrapped values, not
+/// marker identities. The result is display metadata only.
 pub fn filter_tooltip_diagnostics(
     state: &EditorState,
     diagnostics: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    filter_display_diagnostics(state, diagnostics).0
+    filter_body_rows(state, TooltipRows::Values(diagnostics)).0
 }
 
-fn filter_display_diagnostics(
+fn filter_body_rows(
     state: &EditorState,
-    mut diagnostics: Vec<Diagnostic>,
-) -> (Vec<Diagnostic>, bool) {
+    rows: TooltipRows<'_>,
+) -> (Vec<Diagnostic>, TooltipActions) {
     let context = state.context();
     let configs = context
         .facet(&providers::LINTERS)
         .expect("valid lint configuration");
-    let mut filtered = false;
-    for filter in providers::combine_callbacks(
-        configs
-            .iter()
-            .filter_map(|input| input.config.tooltip_filter.as_ref()),
-    ) {
-        filtered = true;
-        diagnostics = filter(diagnostics, &context);
+    let filters = context
+        .facet(&TOOLTIP_LIST_FILTERS)
+        .expect("valid tooltip list filters");
+    rows.resolve(
+        &context,
+        providers::combine_callbacks(
+            configs
+                .iter()
+                .filter_map(|input| input.config.tooltip_filter.as_ref()),
+        ),
+        &filters,
+    )
+}
+
+pub(super) enum TooltipRows<'a> {
+    Values(Vec<Diagnostic>),
+    Shared(&'a [Arc<Diagnostic>]),
+}
+
+impl TooltipRows<'_> {
+    pub(super) fn resolve<'a>(
+        self,
+        state: &StateContext<'_>,
+        mut value_filters: impl Iterator<Item = &'a DiagnosticFilter>,
+        list_filters: &[DiagnosticListFilter],
+    ) -> (Vec<Diagnostic>, TooltipActions) {
+        let rows = if let Some(first) = value_filters.next() {
+            let values = match self {
+                Self::Values(values) => values,
+                Self::Shared(rows) => rows.iter().map(|d| d.as_ref().clone()).collect(),
+            };
+            let values =
+                value_filters.fold(first(values, state), |values, filter| filter(values, state));
+            Self::Values(values)
+        } else {
+            self
+        };
+        let (preserve_identity, mut rows) = match rows {
+            Self::Shared(rows) => (true, rows.to_vec()),
+            Self::Values(values) if list_filters.is_empty() => {
+                return (values, TooltipActions::default());
+            }
+            Self::Values(values) => (false, values.into_iter().map(Arc::new).collect()),
+        };
+        for filter in list_filters {
+            rows = filter(rows, state);
+        }
+        let identities = if preserve_identity {
+            rows.clone()
+        } else {
+            Vec::new()
+        };
+        (
+            rows.into_iter().map(Arc::unwrap_or_clone).collect(),
+            TooltipActions {
+                identities,
+                ..Default::default()
+            },
+        )
     }
-    (diagnostics, filtered)
 }

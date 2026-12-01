@@ -7,14 +7,15 @@ use std::{
 
 use crate::{
     Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, LINE_SEPARATOR, MapMode,
-    RangeSet, RangeSetBuilder, RangeValue, StateEffectType, StateField, StateUpdate, Transaction,
+    RangeSet, RangeSetBuilder, RangeValue, StateContext, StateEffectType, StateField, StateUpdate,
+    Transaction,
     view::gutters::{GutterConfig, GutterMarker, GutterWidget, gutter_with_widget_marker},
 };
 
 use super::{
-    DIRECT_PUBLICATIONS, Diagnostic, DiagnosticFilter, PublicationScope, Severity, lint_line_at,
-    lint_lines, published_diagnostics,
-    tooltip::{TooltipActions, should_hide},
+    DIRECT_PUBLICATIONS, Diagnostic, DiagnosticFilter, DiagnosticListFilter, PublicationScope,
+    Severity, lint_line_at, lint_lines, published_diagnostics,
+    tooltip::{TooltipActions, TooltipRows, should_hide},
 };
 
 #[derive(Clone, Default)]
@@ -24,6 +25,7 @@ pub struct LintGutterConfig {
     pub marker_filter: Option<DiagnosticFilter>,
     /// Filter the hover list without changing the line marker or its severity.
     /// The result is display-only, even if the filter returns the same values.
+    /// Use [`gutter_tooltip_list_filter`] instead to retain identities.
     pub tooltip_filter: Option<DiagnosticFilter>,
     /// Delay before opening a gutter tooltip. The default is 300 ms.
     pub hover_time: Option<Duration>,
@@ -284,19 +286,18 @@ pub fn lint_gutter_widget_marker(
 /// A native gutter tooltip plan for one line or block marker. The host owns
 /// pointer dwell, cancellation, rendering, and placement. The diagnostics
 /// are display values. Use [`plan_lint_gutter_tooltip_at`] or
-/// [`plan_lint_gutter_tooltip`] for unfiltered gutter actions.
+/// [`plan_lint_gutter_tooltip`] to bind actions for retained identities.
 #[derive(Clone, Debug)]
 pub struct LintGutterTooltip {
     pub delay: Duration,
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// A gutter tooltip's display list and its unfiltered button identities.
+/// A gutter tooltip's display list and its retained button identities.
 /// Keep one plan per rendered tooltip. The host owns its lifetime and events.
 #[derive(Debug)]
 pub struct LintGutterTooltipPlan {
     tooltip: LintGutterTooltip,
-    source: Option<Arc<[Arc<Diagnostic>]>>,
     actions: TooltipActions,
 }
 
@@ -322,13 +323,8 @@ impl LintGutterTooltipPlan {
         action_index: usize,
         now: Instant,
     ) -> Result<Option<Transaction>, EditError> {
-        self.actions.plan(
-            state,
-            self.source.as_deref(),
-            diagnostic_index,
-            action_index,
-            now,
-        )
+        self.actions
+            .plan(state, diagnostic_index, action_index, now)
     }
 }
 
@@ -420,8 +416,28 @@ pub fn close_lint_gutter_tooltip(state: &EditorState) -> Option<Transaction> {
     Some(Transaction::default().with_effects([SET_GUTTER_TOOLTIP.of(None)]))
 }
 
-/// Apply the gutter tooltip filter to the marker at `line_start`. Return
-/// `None` if there is no marker or the filter removes its entire list.
+static GUTTER_TOOLTIP_LIST_FILTERS: LazyLock<
+    Facet<DiagnosticListFilter, Vec<DiagnosticListFilter>>,
+> = LazyLock::new(Facet::collect);
+
+/// Filter or reorder a line or widget tooltip without changing the gutter
+/// marker or its severity. Filters run in extension order after
+/// [`LintGutterConfig::tooltip_filter`]. A returned `Arc` can run an action
+/// only if that identity is present in the current body markers. An equal
+/// value copy does not match. If a value gutter marker or tooltip filter ran,
+/// all rows are display-only.
+/// This extension does not install the gutter.
+pub fn gutter_tooltip_list_filter(
+    filter: impl Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    GUTTER_TOOLTIP_LIST_FILTERS.of(Arc::new(filter))
+}
+
+/// Apply the gutter tooltip filters to the marker at `line_start`. Return
+/// `None` if there is no marker or the resulting list is empty.
 /// The stored marker and its severity remain unchanged.
 pub fn lint_gutter_tooltip_at(
     state: &EditorState,
@@ -439,7 +455,7 @@ pub fn lint_gutter_tooltip(
 }
 
 /// Resolve the same display list as [`lint_gutter_tooltip_at`] and bind the
-/// unfiltered line's actions to their original diagnostic identities.
+/// actions for retained rows to their original diagnostic identities.
 pub fn plan_lint_gutter_tooltip_at(
     state: &EditorState,
     line_start: usize,
@@ -460,9 +476,8 @@ pub fn plan_lint_gutter_tooltip_at(
     plan_lint_gutter_tooltip(state, &mark.value)
 }
 
-/// Build a plan for a line or widget marker. Markers built with a gutter
-/// marker filter, and tooltips built with a gutter tooltip filter, have only
-/// display metadata. An unfiltered row can run an action only while the same
+/// Build a plan for a line or widget marker. Gutter value filters produce only
+/// display metadata. A retained row can run an action only while the same
 /// diagnostic is present in the body markers, not merely an equal value.
 pub fn plan_lint_gutter_tooltip(
     state: &EditorState,
@@ -474,17 +489,17 @@ pub fn plan_lint_gutter_tooltip(
     }
     let config = context.facet(&CONFIG)?;
     let config = config.as_ref().as_ref().map_err(|err| *err)?;
-    let diagnostics = marker.diagnostics().to_vec();
-    let (diagnostics, source) = match &config.tooltip_filter {
-        Some(filter) => (filter(diagnostics, &context), None),
-        None => (diagnostics, marker.source.clone()),
+    let rows = match marker.source.as_deref() {
+        Some(source) => TooltipRows::Shared(source),
+        None => TooltipRows::Values(marker.diagnostics().to_vec()),
     };
+    let filters = context.facet(&GUTTER_TOOLTIP_LIST_FILTERS)?;
+    let (diagnostics, actions) = rows.resolve(&context, config.tooltip_filter.iter(), &filters);
     Ok((!diagnostics.is_empty()).then_some(LintGutterTooltipPlan {
         tooltip: LintGutterTooltip {
             delay: config.hover_time.unwrap_or(Duration::from_millis(300)),
             diagnostics,
         },
-        source,
-        actions: TooltipActions::default(),
+        actions,
     }))
 }

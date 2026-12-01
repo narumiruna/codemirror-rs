@@ -59,7 +59,8 @@ pub struct LintConfig {
     pub marker_filter: Option<DiagnosticFilter>,
     /// Filter the hover list without changing the stored diagnostics or markers.
     /// The filter receives values, not identity handles. When it runs,
-    /// [`super::plan_lint_tooltip_at`] supplies display metadata only.
+    /// [`super::plan_lint_tooltip_at`] supplies display metadata only. Use
+    /// [`super::tooltip_list_filter`] instead to retain identities.
     pub tooltip_filter: Option<DiagnosticFilter>,
     /// Override lint tooltip dismissal for an accepted update. An open gutter
     /// tooltip checks this only for document changes. Return `None` to use
