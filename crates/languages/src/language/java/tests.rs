@@ -11,6 +11,44 @@ use super::*;
 const SNAPSHOT_KEYS: [&str; 4] = ["tree", "spans", "lines", "points"];
 
 #[test]
+fn local_prefix_fallback_preserves_stock_paint_until_repair() {
+    use crate::language::{HighlightTag, lezer::style_tags};
+
+    let stock = stock_node_types();
+    let keyword = HighlightTag::new("keyword");
+    let configured = stock.extend(&[style_tags([("Definition", vec![keyword.clone()])]).unwrap()]);
+    for (top, prefix) in [
+        (JavaTop::Program, "class Seed {} "),
+        (JavaTop::ClassContent, "int seed = 1; "),
+    ] {
+        let source = format!("{prefix}#{}", "A<A<A<A<A<B>>>>>".repeat(30));
+        let valid =
+            JavaDocument::parse_editor(Text::new(prefix), top, true, stock.clone(), true).unwrap();
+        let local =
+            JavaDocument::parse_editor(Text::new(&source), top, false, configured.clone(), true)
+                .unwrap();
+        assert!(!local.grammar_tree);
+        assert!(local.root().children().any(|node| node.term() != 0));
+        assert!(
+            local
+                .highlights(0..source.len())
+                .unwrap()
+                .eq(valid.highlights(0..prefix.len()).unwrap())
+        );
+
+        let repair = ChangeSet::single(Change::new(prefix.len()..source.len(), "")).unwrap();
+        let repaired = local.reparse(&repair).unwrap();
+        assert!(repaired.grammar_tree);
+        assert!(
+            repaired
+                .highlights(0..prefix.len())
+                .unwrap()
+                .any(|span| span.tags == std::slice::from_ref(&keyword))
+        );
+    }
+}
+
+#[test]
 fn malformed_edits_match_pinned_syntax_and_services() {
     let mut previous: Option<JavaDocument> = None;
     for fixture in records(include_str!(concat!(

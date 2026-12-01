@@ -1,0 +1,16 @@
+paint=bidi-selected value=#d7d4f0
+paint=bidi-adjacent value=#ffffff
+paint=bidi-split-left value=#d7d4f0
+paint=bidi-split-gap value=#ffffff
+paint=bidi-split-right value=#d7d4f0
+event=f2 text=a אבג z anchor=0 head=0 undo=0 bidi
+event=mouse text=a אבג z anchor=6 head=6 undo=0 bidi
+event=right text=a אבג z anchor=4 head=4 undo=0 bidi
+event=left text=a אבג z anchor=4 head=6 undo=0 bidi
+event=left text=a אבג z anchor=4 head=4 undo=0 bidi
+event=left text=a אבג z anchor=6 head=6 undo=0 bidi
+event=right text=a אבג z anchor=4 head=4 undo=0 bidi
+event=right text=a אבג z anchor=8 head=8 undo=0 bidi
+event=right text=a אבג z anchor=9 head=9 undo=0 bidi
+event=left text=a אבג z anchor=9 head=8 undo=0 bidi
+event=left text=a אבג z anchor=9 head=4 undo=0 bidi

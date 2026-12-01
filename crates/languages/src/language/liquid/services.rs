@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
 use crate::Assoc;
 
@@ -16,7 +16,6 @@ pub(super) fn fold_range(node: LiquidNode<'_>) -> Option<Range<usize>> {
             | UnlessDirective
             | CaseDirective
             | ForDirective
-            | TableDirective
             | CaptureDirective
             | RawDirective
             | Comment
@@ -47,10 +46,10 @@ pub(super) fn foldable(
     let html = doc
         .html()
         .and_then(|html| html.foldable(line_start, line_end));
-    match (liquid, html) {
-        (Some(a), Some(b)) => Some(if a.start <= b.start { a } else { b }),
-        (a, b) => a.or(b),
-    }
+    liquid
+        .into_iter()
+        .chain(html)
+        .min_by_key(|range| (range.start, Reverse(range.end)))
 }
 
 pub(super) fn indentation(
@@ -88,9 +87,9 @@ pub(super) fn indentation(
     }
     if let Some(html) = doc.html()
         && let Some(indent) = html.indentation(doc.text(), position, settings, options)
-        && (directive.is_none() || indent > 0 || after.starts_with("</"))
+        && indent.is_none_or(|indent| directive.is_none() || indent > 0 || after.starts_with("</"))
     {
-        return Some(indent);
+        return indent;
     }
     directive.or(Some(0))
 }

@@ -124,7 +124,8 @@ fn check_oracle(case: Value) {
                 let post = cx.text_after_pos(at, Assoc::After).unwrap();
                 let doubled = pre.is_empty() && post.is_empty() && !line.text.is_empty();
                 (
-                    json!([at, cx.simulated_break(), doubled, pre, post]),
+                    // The command trace records the raw option, including byte zero.
+                    json!([at, cx.options().simulate_break, doubled, pre, post]),
                     Some(if doubled { 4 } else { 2 }),
                 )
             }

@@ -281,6 +281,79 @@ fn matches_browser_reference_panel_state_and_keys() {
     assert!(pending.is_none());
 }
 
+fn replay_closed_target(case: &str) {
+    let mut records = include_str!("fixtures/lsp_reference_closed_target.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let meta = records.next().unwrap();
+    let initial = records.next().unwrap();
+    let closing = records.find(|step| step["name"] == case).unwrap();
+    let uri = meta["uri"].as_str().unwrap();
+    let target = meta["target"].as_str().unwrap();
+    let mut source = EditorView::new(EditorState::new(meta["doc"].as_str().unwrap()));
+    let mut other = Some(EditorView::<()>::new(EditorState::new(
+        meta["targetDoc"].as_str().unwrap(),
+    )));
+    let mut client = LspClient::default();
+    client.attach(&mut source, uri, "rust").unwrap();
+    client
+        .attach(other.as_mut().unwrap(), target, "rust")
+        .unwrap();
+    client.connected(&meta["capabilities"]).unwrap();
+    client.flush().unwrap();
+
+    for step in [initial, closing] {
+        let name = step["name"].as_str().unwrap();
+        let request = client
+            .with_workspace(|ws| find_references(source.state(), ws, uri))
+            .unwrap();
+        assert_eq!(request.params(), &step["params"], "{name}");
+        if name != "initial" {
+            drop(other.take());
+            assert_eq!(
+                client.flush().unwrap(),
+                [json!({"jsonrpc":"2.0", "method":"textDocument/didClose",
+                    "params":{"textDocument":{"uri":target}}})]
+            );
+        }
+        let previous = get_reference_panel(source.state()).map(|panel| panel.id());
+        if let Some(tx) = client
+            .with_workspace(|ws| request.resolve_panel(source.state(), ws, &step["result"]))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            dispatch(&mut source, tx);
+        }
+        let panel = get_reference_panel(source.state()).unwrap();
+        assert_eq!(
+            json!(previous != Some(panel.id())),
+            step["replaced"],
+            "{name}"
+        );
+        let previews = panel
+            .entries()
+            .iter()
+            .map(|entry| entry.preview.as_ref().unwrap());
+        let headers: Vec<_> = previews
+            .clone()
+            .filter(|preview| preview.starts_file_group)
+            .map(|preview| &preview.file_name)
+            .collect();
+        let matches: Vec<_> = previews.map(|preview| &preview.matched).collect();
+        assert_eq!(json!(headers), step["headers"], "{name}");
+        assert_eq!(json!(matches), step["matches"], "{name}");
+    }
+}
+
+#[test]
+fn closed_only_reference_reply_leaves_the_live_panel_unchanged() {
+    replay_closed_target("closed-only");
+}
+
+#[test]
+fn mixed_reference_reply_still_shows_open_targets() {
+    replay_closed_target("mixed");
+}
+
 fn reference(uri: &str, start: u32, end: u32) -> Value {
     json!({"uri": uri, "range": {"start": {"line": 0, "character": start},
         "end": {"line": 0, "character": end}}})
@@ -345,13 +418,13 @@ fn invalid_or_stale_replies_leave_the_live_panel_unchanged() {
     workspace
         .record_change(target, &ChangeSet::single(Change::new(5..6, "!")).unwrap())
         .unwrap();
-    assert!(
-        matches!(request.resolve_panel(&state, &workspace, &wire), Err(FeatureError::StaleResponse { uri, .. }) if uri == target)
-    );
-    assert!(
-        matches!(selected.activate(&workspace), Err(FeatureError::StaleResponse { uri, .. }) if uri == target)
-    );
+    let (activation_uri, tx) = selected.activate(&workspace).unwrap();
+    assert_eq!(activation_uri, target);
+    assert_eq!(tx.selection(), Some(&EditorSelection::single(4, 4)));
     workspace.close_file(target).unwrap();
+    assert!(
+        matches!(selected.activate(&workspace), Err(FeatureError::StaleResponse { uri, current: None, .. }) if uri == target)
+    );
     workspace
         .open_file(target, "rust", Text::new("x word"))
         .unwrap();

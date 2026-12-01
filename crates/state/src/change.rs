@@ -205,7 +205,7 @@ impl ChangeSet {
         self.scope.as_ref().map_or(&[], |scope| &scope.split_gaps)
     }
 
-    fn bind_length(mut self, length: usize) -> Self {
+    pub(crate) fn bind_length(mut self, length: usize) -> Self {
         debug_assert!(self.check_length(length).is_ok());
         self.scope.get_or_insert_with(|| {
             Arc::new(ChangeScope {
@@ -257,7 +257,8 @@ impl ChangeSet {
         position <= source.len() - start && source.is_char_boundary(start + position)
     }
 
-    /// Calculate the inverse against the exact original document.
+    /// Calculate the inverse against the exact original document. The inverse
+    /// requires the edited document's byte length, even when it has no changes.
     pub fn inverted(&self, text: &Text) -> Result<Self, EditError> {
         self.check(text)?;
         Ok(self.invert(text))
@@ -285,12 +286,10 @@ impl ChangeSet {
         inverse_splits.extend(split_gaps.map(|pos| new + (pos - old)));
         Self {
             changes: inverse,
-            scope: self.scope.as_ref().map(|_| {
-                Arc::new(ChangeScope {
-                    length: new + (source.len() - old),
-                    split_gaps: inverse_splits,
-                })
-            }),
+            scope: Some(Arc::new(ChangeScope {
+                length: new + (source.len() - old),
+                split_gaps: inverse_splits,
+            })),
         }
     }
 

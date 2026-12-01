@@ -7,15 +7,16 @@ use super::{
 
 pub use super::super::lezer::{LrParseOutput as LezerParseOutput, LrParseStep as LezerParseStep};
 
-/// An owned, bounded Lezer grammar parse. It does not publish output,
-/// retain edit checkpoints, or fall back to another parser.
+/// An owned, bounded Lezer grammar parse. The host owns publication.
+/// A viewport worker can retain the live parse when an edit changes only
+/// verified unread input. The job does not fall back to another parser.
 pub struct LezerParseJob(pub(crate) LrParseJob);
 
 impl LezerParseJob {
     /// Project LF, CRLF, and CR to one logical line break. Setup can scan and
     /// copy the entire text. Output ranges use the original bytes.
     pub fn new(text: Text) -> Self {
-        Self::with_node_types(text, stock_node_types().clone())
+        Self::with_config(text, stock_node_types().clone(), false, true)
     }
 
     /// Parse the original bytes without editor line normalization.
@@ -29,20 +30,19 @@ impl LezerParseJob {
         ))
     }
 
-    pub(crate) fn with_config(text: Text, node_types: NodeTypes, strict: bool) -> Self {
-        if strict {
-            return Self(LrParseJob::new_strict_lezer(text, &PARSER, node_types));
-        }
-        Self::with_node_types(text, node_types)
-    }
-
-    fn with_node_types(text: Text, node_types: NodeTypes) -> Self {
-        Self(LrParseJob::new(
+    pub(crate) fn with_config(
+        text: Text,
+        node_types: NodeTypes,
+        strict: bool,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self(LrParseJob::new_projected_lezer(
             text,
             &PARSER,
             NativeLanguage::LezerGrammar,
             node_types,
-            false,
+            strict,
+            lone_cr_breaks,
         ))
     }
 

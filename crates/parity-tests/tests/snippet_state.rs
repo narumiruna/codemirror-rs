@@ -220,17 +220,20 @@ fn does_not_track_snippets_without_the_extension() {
 }
 
 #[test]
-fn navigation_and_clear_do_not_make_undo_entries() {
+fn navigation_and_clear_do_not_make_document_undo_entries() {
     let state = editor("");
     let start = insertion(&state, "a${1:é}b${2:文}${0}", 0);
     let mut history = History::new(state);
     history.update(start, (), |_| (None, ())).unwrap();
-    for command in [next_snippet_field, previous_snippet_field, clear_snippet] {
+    for command in [next_snippet_field, previous_snippet_field] {
         let transaction = command(history.state()).unwrap();
-        assert!(!transaction.add_to_history());
         history.update(transaction, (), |_| (None, ())).unwrap();
-        assert!(!history.can_undo_selection());
+        assert!(history.can_undo_selection());
+        assert_eq!(history.undo_depth(), 1);
     }
+    let clear = clear_snippet(history.state()).unwrap();
+    assert!(!clear.add_to_history());
+    history.update(clear, (), |_| (None, ())).unwrap();
     assert!(active_snippet(history.state()).is_none());
     assert_eq!(history.undo(), Some(()));
     assert_eq!(history.state().text().as_str(), "");

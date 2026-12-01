@@ -210,6 +210,8 @@ pub enum LegacyMode {
     CoffeeScript,
     LiveScript,
     PegJs,
+    /// Pug mode. Checks JavaScript jump targets and duplicate labels at attribute boundaries.
+    /// Does not run the embedded code.
     Pug,
     Sass,
     Stex,

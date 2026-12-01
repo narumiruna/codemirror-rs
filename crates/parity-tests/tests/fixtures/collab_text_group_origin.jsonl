@@ -1,0 +1,4 @@
+{"name":"grouped local edit","doc":"é🦊a你好","version":7,"pending":[{"client":"a","changes":[4,[0,"你好"]],"timed":true,"event":"input.type.compose"}]}
+{"name":"rebased group","doc":"🙂é🦊a你好","version":8,"pending":[{"client":"a","changes":[6,[0,"你好"]],"timed":true,"event":"input.type.compose"}]}
+{"name":"acknowledged group","doc":"🙂é🦊a你好","version":9,"pending":[]}
+{"name":"retained origin","start":{"doc":"é🦊a","version":7,"pending":[]},"result":{"doc":"é🦊a你好","version":7,"pending":[{"client":"a","changes":[4,[0,"你好"]],"timed":true,"event":"input.type.compose"}]}}

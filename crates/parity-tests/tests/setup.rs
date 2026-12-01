@@ -5,7 +5,9 @@ use codemirror_rs::{
     autocomplete::brackets::{close_brackets, insert_bracket},
     commands::bindings::TabFocusMode,
     language::{HighlightTag, HighlightTheme, highlighting_for},
-    language_data::{cpp_extension, java_extension, rust_extension},
+    language_data::{
+        cpp_extension, cpp_language, go_language, java_extension, java_language, rust_extension,
+    },
     setup::{SetupEditor, basic_setup, minimal_setup},
     view::keymap::{KeyEvent, KeyModifiers, KeyPlatform},
 };
@@ -73,12 +75,32 @@ fn basic_installs_bracket_pair_precedence_and_minimal_does_not() {
 }
 
 #[test]
-fn preset_quotes_use_cpp_java_and_rust_syntax() {
+fn preset_quotes_use_cpp_go_java_and_rust_syntax() {
     let mut differences = Vec::new();
     for (extension, fixture) in [
         (cpp_extension(), include_str!("fixtures/cpp_quotes.jsonl")),
+        (
+            cpp_language().viewport_extension(),
+            include_str!("fixtures/cpp_quotes.jsonl"),
+        ),
+        (
+            go_language().extension(),
+            include_str!("fixtures/go_quotes.jsonl"),
+        ),
+        (
+            go_language().viewport_extension(),
+            include_str!("fixtures/go_quotes.jsonl"),
+        ),
         (java_extension(), include_str!("fixtures/java_quotes.jsonl")),
+        (
+            java_language().viewport_extension(),
+            include_str!("fixtures/java_quotes.jsonl"),
+        ),
         (rust_extension(), include_str!("fixtures/rust_quotes.jsonl")),
+        (
+            codemirror_rs::language_data::rust_language().viewport_extension(),
+            include_str!("fixtures/rust_quotes.jsonl"),
+        ),
     ] {
         for line in fixture.lines() {
             let row: serde_json::Value = serde_json::from_str(line).unwrap();

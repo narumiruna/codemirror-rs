@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    Assoc, ChangeSet, EditError, RangeSet, Text,
+    Assoc, ChangeSet, EditError, EditorState, RangeSet, Text,
     commands::CommentTokens,
     language_data::CloseBracketData,
     view::{MarkDecoration, Viewport},
@@ -24,20 +24,40 @@ use crate::{
 use super::{
     BidiIsolateOptions, HighlightSpan, IndentOptions, LanguageData, StreamSettings,
     bidi::IsolateRanges,
-    lezer::{ISOLATE, NodeType, NodeTypes, ParseError, ReuseStats},
+    lezer::{
+        CLOSED_BY, ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, ParseError,
+        ReuseStats, StyledNode, SyntaxTree,
+    },
 };
 
 mod brackets;
 mod highlight;
 mod indent;
+mod job;
 mod kind;
 mod parser;
 mod recovery;
 mod tables;
 mod tokens;
 
+pub(crate) use brackets::published_quote_syntax;
+pub use job::{CppParseJob, CppParseOutput, CppParseStep};
 pub use kind::CppNodeKind;
 pub(crate) use parser::{parse_raw, stock_data_facet, stock_node_types};
+
+/// Plan C and C++ bidi isolation marks from the published viewport syntax.
+/// Configured rows apply; private stages and uncovered nodes do not supply
+/// marks. The caller owns the visible ranges and painting.
+pub fn viewport_bidi_isolate_marks(
+    state: &EditorState,
+    viewport: &Viewport,
+    options: BidiIsolateOptions,
+) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
+    let Some((doc, output)) = LrPublication::cpp_document(state) else {
+        return Ok(Arc::new(RangeSet::empty()));
+    };
+    output.covered_bidi_marks(doc.bidi_isolate_marks(viewport, options))
+}
 
 pub const NAME: &str = "cpp";
 pub const LINE_COMMENT: &str = "//";
@@ -167,22 +187,49 @@ impl<'a> CppNode<'a> {
     }
 }
 
+impl<'a> StyledNode<'a> for CppNode<'a> {
+    fn child(self, index: usize) -> Option<Self> {
+        Some(Self {
+            id: *self.data().children.get(index)?,
+            ..self
+        })
+    }
+
+    fn range(self) -> Range<usize> {
+        self.range()
+    }
+
+    fn name(self) -> &'a str {
+        self.node_type().name()
+    }
+
+    fn node_type(self) -> Option<&'a NodeType> {
+        Some(self.node_type())
+    }
+}
+
 /// A C or C++ document and its native syntax tree.
 #[derive(Debug)]
 pub struct CppDocument {
     text: Text,
     editor_lines: Option<Text>,
+    lone_cr_breaks: bool,
     nodes: Vec<Node>,
     node_types: NodeTypes,
     isolate_ranges: OnceLock<IsolateRanges>,
     highlights: Vec<HighlightSpan<'static>>,
-    recovered: bool,
+    configured_highlights: OnceLock<Option<ConfiguredHighlights>>,
+    parse_kind: parser::ParseKind,
     strict: Option<Box<parser::Cache>>,
 }
 
 impl CppDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_prefix(text, None)
+        Self::parse_editor(text, true)
+    }
+
+    pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        Self::parse_with_prefix(text, None, lone_cr_breaks)
     }
 
     /// Apply byte edits and parse the result. Reuse a validated LR checkpoint
@@ -197,7 +244,8 @@ impl CppDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.strict.as_deref().map(|cache| (cache, end));
-        Ok(Self::parse_with_prefix(text, prefix).with_node_types(self.node_types.clone()))
+        Ok(Self::parse_with_prefix(text, prefix, self.lone_cr_breaks)
+            .with_node_types(self.node_types.clone()))
     }
 
     /// LR reuse in the last parse. The resume offset is in original UTF-8 bytes,
@@ -209,9 +257,22 @@ impl CppDocument {
             .map_or_else(ReuseStats::default, |cache| cache.reuse)
     }
 
-    pub(crate) fn parse_editor_strict(text: Text) -> Result<Self, ParseError> {
-        let nodes = parser::parse_editor_strict(text.as_str())?;
-        Ok(Self::from_parse(text, nodes, false, None))
+    pub(crate) fn parse_editor_strict(
+        text: Text,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
+        let nodes = parser::parse_editor_strict(text.as_str(), lone_cr_breaks)?;
+        Ok(Self::from_parse(
+            text,
+            nodes,
+            parser::ParseKind::Complete,
+            None,
+            lone_cr_breaks,
+        ))
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     pub(crate) fn node_types(&self) -> &NodeTypes {
@@ -221,44 +282,74 @@ impl CppDocument {
     pub(crate) fn with_node_types(mut self, rows: NodeTypes) -> Self {
         self.node_types = rows;
         self.isolate_ranges.take();
+        self.configured_highlights.take();
         self
     }
 
-    fn parse_with_prefix(text: Text, prefix: Option<(&parser::Cache, usize)>) -> Self {
-        let (nodes, recovered, strict) = parser::parse(text.as_str(), prefix);
-        Self::from_parse(text, nodes, recovered, strict)
+    fn parse_with_prefix(
+        text: Text,
+        prefix: Option<(&parser::Cache, usize)>,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        let (nodes, parse_kind, strict) = parser::parse(text.as_str(), prefix, lone_cr_breaks);
+        Self::from_parse(text, nodes, parse_kind, strict, lone_cr_breaks)
     }
 
     fn from_parse(
         text: Text,
         nodes: Vec<Node>,
-        recovered: bool,
+        parse_kind: parser::ParseKind,
         strict: Option<parser::Cache>,
+        lone_cr_breaks: bool,
     ) -> Self {
         let mut doc = Self {
-            editor_lines: super::line_projection::editor_lines(text.as_str()),
+            editor_lines: lone_cr_breaks
+                .then(|| super::line_projection::editor_lines(text.as_str()))
+                .flatten(),
+            lone_cr_breaks,
             text,
             nodes,
             node_types: stock_node_types().clone(),
             isolate_ranges: OnceLock::new(),
             highlights: Vec::new(),
-            recovered,
+            configured_highlights: OnceLock::new(),
+            parse_kind,
             strict: strict.map(Box::new),
         };
         doc.highlights = highlight::collect(doc.root());
         doc
     }
 
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self::from_parse(
+            text,
+            parser::published_nodes(tree),
+            parser::ParseKind::Complete,
+            None,
+            lone_cr_breaks,
+        )
+        .with_node_types(
+            tree.configured_node_types()
+                .expect("configured viewport rows")
+                .clone(),
+        )
+    }
+
     /// Whether strict parsing and GLR failed to parse the document.
     pub fn is_recovered(&self) -> bool {
-        self.recovered
+        self.parse_kind != parser::ParseKind::Complete
     }
 
     pub fn text(&self) -> &Text {
         &self.text
     }
 
-    /// Logical editor lines with lone CR mapped to LF at the same byte offset.
+    /// Logical editor lines in original byte coordinates. A default policy
+    /// maps lone CR to LF at the same byte offset; an explicit one keeps it.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
@@ -296,27 +387,37 @@ impl CppDocument {
     }
 
     /// Highlight spans clipped to the byte range, or `None` for an invalid range.
+    /// Use configured style rules on ordered grammar rows. Keep stock highlights
+    /// for local fallback trees or overlapping recovery nodes.
     pub fn highlights(
         &self,
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
-        let first = self
-            .highlights
-            .partition_point(|span| span.range.end <= range.start);
-        let end = if range.is_empty() {
-            first
+        let configured = self
+            .configured_highlights
+            .get_or_init(|| highlight::configured(self))
+            .as_ref();
+        let stock = if configured.is_some() || range.is_empty() {
+            &[]
         } else {
-            self.highlights
-                .partition_point(|span| span.range.start < range.end)
+            let first = self
+                .highlights
+                .partition_point(|span| span.range.end <= range.start);
+            let end = self
+                .highlights
+                .partition_point(|span| span.range.start < range.end);
+            &self.highlights[first..end]
         };
+        let clip = range.clone();
         Some(
-            self.highlights[first..end]
-                .iter()
-                .map(move |span| HighlightSpan {
+            configured
+                .into_iter()
+                .flat_map(move |highlights| highlights.clipped(clip.clone()))
+                .chain(stock.iter().map(move |span| HighlightSpan {
                     range: span.range.start.max(range.start)..span.range.end.min(range.end),
                     tags: span.tags,
-                }),
+                })),
         )
     }
 
@@ -349,7 +450,41 @@ impl CppDocument {
         indent::indentation(self, position, settings, options)
     }
 
-    fn path(&self, position: usize, side: Option<Assoc>) -> impl Iterator<Item = CppNode<'_>> {
+    pub(super) fn service_root(&self) -> Option<super::lezer::LrSyntaxNode<'_>> {
+        (self.parse_kind != parser::ParseKind::Fallback)
+            .then(|| super::lezer::LrSyntaxNode::cpp(self.root()))
+    }
+
+    pub(super) fn indentation_in_state(
+        &self,
+        state: &EditorState,
+        lines: &super::IndentContext<'_>,
+    ) -> Option<usize> {
+        let at = lines.position();
+        if super::line_projection::splits_crlf(self.text().as_str(), at) {
+            return None;
+        }
+        use super::lezer::indent as lr;
+        let rows = &self.node_types;
+        let stock = stock_node_types();
+        if !rows.same_set(stock)
+            && let Some(root) = self.service_root()
+            && (lr::changed_indent_rows(rows, stock)
+                || rows
+                    .iter()
+                    .zip(stock.iter())
+                    .any(|(row, original)| row.prop(&CLOSED_BY) != original.prop(&CLOSED_BY)))
+        {
+            return lr::indentation(root, Some(state), lines, Some(0));
+        }
+        self.indentation(at, lines.settings(), lines.options())
+    }
+
+    pub(super) fn path(
+        &self,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> impl Iterator<Item = CppNode<'_>> {
         let mut next = Some(self.root());
         std::iter::from_fn(move || {
             let node = next?;

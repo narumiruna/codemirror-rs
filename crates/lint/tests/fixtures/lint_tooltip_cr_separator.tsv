@@ -1,0 +1,7 @@
+earlier line maps the anchors	body	🦀pre\rwarndetail\rnext	5	8..12	10..14
+later line keeps the tooltip	body	🦀pre\rwarndetail\rnext	20	8..12	8..12
+insertion at line start	body	🦀pre\rwarndetail\rnext	8	8..12	-
+insertion at line end	body	🦀pre\rwarndetail\rnext	18	8..12	-
+LF is content on the anchor line	body	🦀pre\rwarn\ndetail\rnext	14	8..12	-
+later line keeps the gutter tooltip	gutter	warn\r🦀next	10	0..0	0..0
+insertion at gutter line end	gutter	warn\r🦀next	4	0..0	-

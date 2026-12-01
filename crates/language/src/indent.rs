@@ -2,6 +2,8 @@ use codemirror_state::{Assoc, Line, Text, count_column};
 
 use super::StreamSettings;
 
+const TEXT_AFTER_LIMIT: usize = 100;
+
 /// Customize an indentation query without changing the document.
 #[derive(Clone, Copy, Default)]
 pub struct IndentOptions<'a> {
@@ -17,6 +19,7 @@ pub struct IndentOptions<'a> {
 /// Document and line information available to a context-aware indent function.
 pub struct IndentContext<'a> {
     text: &'a Text,
+    lines: &'a Text,
     position: usize,
     settings: StreamSettings,
     options: IndentOptions<'a>,
@@ -38,10 +41,17 @@ impl<'a> IndentContext<'a> {
             .filter(|&point| text.as_str().is_char_boundary(point));
         Some(Self {
             text,
+            lines: text,
             position,
             settings,
             options,
         })
+    }
+
+    // Use a logical line view that keeps the source byte offsets.
+    pub(super) fn with_lines(mut self, lines: &'a Text) -> Self {
+        self.lines = lines;
+        self
     }
 
     pub fn text(&self) -> &Text {
@@ -64,21 +74,25 @@ impl<'a> IndentContext<'a> {
         self.options
     }
 
+    /// Return the simulated break, except at byte zero, where the pinned
+    /// CodeMirror getter reports no break. Line queries still use the break.
+    /// Use [`Self::options`] to read the validated option, including zero.
     pub fn simulated_break(&self) -> Option<usize> {
-        self.options.simulate_break
+        self.options.simulate_break.filter(|&point| point != 0)
     }
 
-    /// Test whether the context position is at a simulated double break.
+    /// Test whether the context position is at a simulated double break, including byte zero.
     pub fn at_double_break(&self) -> bool {
-        self.options.simulate_double_break && self.simulated_break() == Some(self.position)
+        self.options.simulate_double_break && self.options.simulate_break == Some(self.position)
     }
 
     /// Get the logical line or the part of it on the selected side of a
     /// simulated break. Bias has no effect away from the break position.
     pub fn line_at(&self, position: usize, bias: Assoc) -> Option<Line<'a>> {
-        let line = self.text.line_at(position)?;
+        let line = self.lines.line_at(position)?;
         let Some(point) = self
-            .simulated_break()
+            .options
+            .simulate_break
             .filter(|point| (line.range.start..=line.range.end).contains(point))
         else {
             return Some(line);
@@ -91,21 +105,44 @@ impl<'a> IndentContext<'a> {
             line.range.start..point
         };
         Some(Line {
-            text: self.text.slice(range.clone())?,
+            text: self.lines.slice(range.clone())?,
             range,
             number: line.number,
         })
     }
 
-    /// Get up to 100 Unicode scalars after the position on its logical line.
+    /// Get at most 100 UTF-16 units after the position on its logical line.
+    /// Stop before a scalar if the limit falls inside its surrogate pair.
     pub fn text_after_pos(&self, position: usize, bias: Assoc) -> Option<&'a str> {
-        let line = self.line_at(position, bias)?;
-        let rest = &line.text[(position - line.range.start).min(line.text.len())..];
+        let rest = self.rest_after_pos(position, bias)?;
+        let mut units = 0;
         let end = rest
             .char_indices()
-            .nth(100)
-            .map_or(rest.len(), |(end, _)| end);
+            .find_map(|(byte, scalar)| {
+                units += scalar.len_utf16();
+                (units > TEXT_AFTER_LIMIT).then_some(byte)
+            })
+            .unwrap_or(rest.len());
         Some(&rest[..end])
+    }
+
+    /// Get the exact UTF-16 lookahead, including a high surrogate if the
+    /// limit splits a pair. The input position is still a UTF-8 byte offset.
+    pub fn text_after_pos_utf16(
+        &self,
+        position: usize,
+        bias: Assoc,
+    ) -> Option<impl Iterator<Item = u16> + 'a> {
+        Some(
+            self.rest_after_pos(position, bias)?
+                .encode_utf16()
+                .take(TEXT_AFTER_LIMIT),
+        )
+    }
+
+    fn rest_after_pos(&self, position: usize, bias: Assoc) -> Option<&'a str> {
+        let line = self.line_at(position, bias)?;
+        Some(&line.text[(position - line.range.start).min(line.text.len())..])
     }
 
     /// Get the indentation column for the line, including an override if set.

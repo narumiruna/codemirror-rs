@@ -78,12 +78,24 @@ pub(crate) fn mounted_fold(
     end: usize,
 ) -> Option<Range<usize>> {
     installed(state)?;
-    let map = route::markdown_html_projection(active, end, Assoc::Before)?;
-    let range = map
-        .document
-        .foldable(map.project_boundary(start), map.project_boundary(end))?;
-    // A fold can contain quote markup. Its endpoints must belong to the mount.
-    map.selection_bounds(range)
+    active.markdown_html_fold(start, end)
+}
+
+impl SupportedDocument {
+    pub(crate) fn markdown_html_fold(&self, start: usize, end: usize) -> Option<Range<usize>> {
+        let map = route::markdown_html_projection(self, end, Assoc::Before)?;
+        let range = map
+            .document
+            .foldable(map.project_boundary(start), map.project_boundary(end))?;
+        // A closing tag at a join starts after the skipped markup, not at
+        // the end of the preceding segment. At EOF, use the final segment.
+        let next = map.source(range.end..range.end);
+        let mut fold = map.selection_bounds(range)?;
+        if let Some(next) = next {
+            fold.end = next.start;
+        }
+        (start <= fold.start && fold.start <= end && end < fold.end).then_some(fold)
+    }
 }
 
 pub(crate) fn mounted_indent(

@@ -41,6 +41,7 @@ impl<'a> Parser<'a> {
         let id = self.nodes.len();
         self.nodes.push(Node {
             kind,
+            term: parent.is_none().then_some(super::tables::TOP_RULE[1]),
             range: start..end,
             parent,
             children: Vec::new(),

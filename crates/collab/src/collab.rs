@@ -51,7 +51,12 @@
 //! Rust uses UTF-8 byte coordinates and a checked `usize` authority version.
 //! `receive_updates` requires the batch's starting version. Hosts must supply
 //! the authority, serialize updates, and decode shared effects into local types.
-//! A description-only rebase can check edit geometry but not inserted text.
+//! [`Update::changes`] retains the update's original byte length. For wire
+//! conversion, start with [`Collab::synced_text`] and advance through each
+//! update. The editor's optimistic text includes the pending edits.
+//! [`rebase_updates_mixed`] accepts both full edits and descriptions in one
+//! authority history. A full echo checks inserted bytes as well as edit
+//! geometry. A description can check only the geometry.
 //!
 //! Collaboration keeps the geometry of same-text replacements for local
 //! publication, rebasing, and selection mapping. This includes edits that
@@ -78,19 +83,27 @@
 //! in that batch or in a separate receipt after the prefix. The compatible
 //! description-only echo leaves both sides at `XZ!`.
 //!
+//! A receipt checks every echo before it calls shared effect mappers. A
+//! mismatched or unexpected echo does not run those callbacks.
 //! Inbound effects map through the composition of the remaining pending edits.
 //! For example, with two pending front deletions in `abc`, a confirmed
 //! `TrackDel` mark at 1 is dropped. Mapping the mark through each deletion
 //! separately would keep it at 0.
 
-use std::{borrow::Cow, fmt, ops::Range, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, fmt, ops::Range, sync::Arc};
 
 use crate::{
-    ChangeDesc, ChangeSet, EditError, EditorState, StateContext, StateEffect, Text, Transaction,
+    AnnotationType, ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorState,
+    StateContext, StateEffect, Text, Transaction,
 };
 
+mod authority;
 mod extension;
 mod origin;
+pub use authority::{
+    AuthorityUpdate, UpdateDescription, rebase_updates, rebase_updates_described,
+    rebase_updates_mixed,
+};
 pub use extension::{
     CollabConfig, collab, collab_state, get_client_id, get_synced_version,
     prepare_text_update_group, receive_updates, sendable_updates,
@@ -115,6 +128,13 @@ pub struct SharedEffectsContext<'a> {
 }
 
 impl SharedEffectsContext<'_> {
+    /// The accepted local transaction used as the origin.
+    /// Its changes, including an empty set, require the start document's byte
+    /// length. Collaboration supplies a missing timestamp on the local draft
+    /// before hooks run. If a standalone filter replaces the draft, the
+    /// accepted replacement receives a timestamp before result fields update.
+    /// Times are Unix epoch milliseconds unless the caller supplies an explicit
+    /// timestamp.
     pub fn transaction(&self) -> &Transaction {
         self.transaction.transaction()
     }
@@ -190,8 +210,10 @@ impl Update {
     }
 
     /// The accepted local transaction for an update from the local queue.
-    /// Its positions are unchanged by receipt rebasing. Updates mapped by an
-    /// authority rebase have no origin.
+    /// Its changes require the original start document's byte length, even
+    /// after receipt rebasing. Rebasing does not change its positions or time.
+    /// See [`SharedEffectsContext::transaction`] for how local timestamps are set.
+    /// Updates mapped by an authority rebase have no origin.
     pub fn origin(&self) -> Option<&Transaction> {
         self.origin_context().map(TransactionContext::transaction)
     }
@@ -206,8 +228,20 @@ impl Update {
         &self.client_id
     }
 
+    /// The edits bound to this update's original byte length. Use the exact
+    /// text before this update with [`ChangeSet::to_utf16_json`]. For a local
+    /// queue, start with [`Collab::synced_text`] and apply each preceding update.
+    /// Length and boundary checks cannot identify a different document with
+    /// the same length and valid boundaries.
     pub fn changes(&self) -> &ChangeSet {
         &self.edit.changes
+    }
+
+    /// Get the same changes as [`Self::changes`] after checking the base
+    /// length and UTF-8 boundaries in `base`.
+    pub fn checked_changes(&self, base: &Text) -> Result<&ChangeSet, EditError> {
+        self.changes().check(base)?;
+        Ok(self.changes())
     }
 
     /// The change geometry, including individual boundaries in wire edits.
@@ -217,8 +251,7 @@ impl Update {
 
     /// Check the old length and UTF-8 boundaries before applying this update.
     pub fn apply_to(&self, text: &mut Text) -> Result<(), EditError> {
-        self.edit.check_length(text.len())?;
-        self.edit.changes.apply_to(text)
+        self.changes().apply_to(text)
     }
 
     fn with_mapped_edit(
@@ -267,6 +300,8 @@ impl From<EditError> for CollabError {
 #[derive(Clone)]
 pub struct Collab {
     client_id: String,
+    // Reserve the initial ID and every ID that has labeled a sendable edit.
+    local_ids: Arc<HashSet<String>>,
     version: usize,
     synced_text: Text,
     optimistic_text: Text,
@@ -297,6 +332,7 @@ impl Collab {
 
     fn from_text(client_id: String, start_version: usize, text: &Text) -> Self {
         Self {
+            local_ids: Arc::new(HashSet::from([client_id.clone()])),
             client_id,
             version: start_version,
             synced_text: text.clone(),
@@ -345,24 +381,50 @@ impl Collab {
         self.version
     }
 
-    /// Updates in order from the synced version. Reading them does not acknowledge them.
+    /// The confirmed authority text at [`Self::synced_version`], before pending edits.
+    /// Use it as the starting document to decode an authority batch or to encode
+    /// [`Self::sendable_updates`]. Apply each update to a working copy before
+    /// converting the next update in the batch. The origin text of a rebased
+    /// update may no longer be its wire base.
+    pub fn synced_text(&self) -> &Text {
+        &self.synced_text
+    }
+
+    /// Unconfirmed updates in order from the synced version. Reading or sending
+    /// them does not acknowledge them. The host tracks submissions in flight.
+    /// If a receipt rebases the queue, the host must keep the original version
+    /// and payload to retry an earlier submission unchanged.
     pub fn sendable_updates(&self) -> &[Update] {
         &self.pending
     }
 
     /// Apply a local transaction and queue its accepted changes or shared effects.
     /// Selection-only transactions with no shared effects are not queued.
+    /// Before running filters and extenders, bind the draft's changes to the
+    /// starting document length, even for an empty edit. Set a missing time to
+    /// milliseconds since the Unix epoch. Prepare a concrete filter replacement
+    /// the same way before later filters and extenders read it. The origin
+    /// retains the accepted changes, bound length, and time.
     pub fn apply_local(
         &mut self,
         state: &mut EditorState,
         transaction: Transaction,
     ) -> Result<(), CollabError> {
         self.check_state(state.text())?;
-        let accepted = state.filter_transaction(transaction)?;
+        let accepted = state.resolve_collab_transaction(transaction)?;
+        self.apply_accepted_local(state, accepted)
+    }
+
+    fn apply_accepted_local(
+        &mut self,
+        state: &mut EditorState,
+        accepted: Transaction,
+    ) -> Result<(), CollabError> {
+        // Keep the applied edit and the queued origin on the same scoped base.
+        let (changes, _) = accepted.changes().clone().into_scoped(state.text().len())?;
+        let accepted = accepted.with_changes(changes).with_default_time();
         let mut candidate = state.clone();
-        let edit = candidate.apply_with_replacement_policy(accepted.clone(), true)?;
-        let accepted =
-            accepted.with_changes(edit.map_or_else(ChangeSet::default, |edit| edit.forward));
+        candidate.apply_with_replacement_policy(accepted.clone(), true)?;
         let before = QueueSnapshot::new(self, None);
         if let Some(origin) = self.record(accepted, state.context(), candidate.context(), None)? {
             origin.capture(
@@ -385,7 +447,15 @@ impl Collab {
     ) -> Result<Option<Arc<TransactionContext>>, EditError> {
         let mut recorded = None;
         if !transaction.changes().is_empty() || self.share.is_some() {
-            let origin = Arc::new(TransactionContext::new(transaction, start, state));
+            // A direct update or filter can return unbound changes. The sharing
+            // callback and retained origin must see the same base as the update.
+            let edit = VersionedChange::new(transaction.changes().clone(), start.text().len())?;
+            let transaction = transaction.with_changes(edit.changes.clone());
+            let origin = Arc::new(TransactionContext::new(
+                transaction.with_default_time(),
+                start,
+                state,
+            ));
             let effects = self.share.as_ref().map_or_else(Vec::new, |share| {
                 share(&SharedEffectsContext {
                     transaction: &origin,
@@ -395,20 +465,31 @@ impl Collab {
                     result_client_id: result_client_id.unwrap_or(&self.client_id),
                 })
             });
-            let changes = origin.transaction().changes();
-            if !changes.is_empty() || !effects.is_empty() {
-                let mut update =
-                    Update::new(&self.client_id, changes.clone(), self.optimistic_text.len())?
-                        .with_effects(effects);
-                update.origin = Some(origin.clone());
-                self.pending_history.append(update.clone());
-                Arc::make_mut(&mut self.pending).push(update);
+            if !edit.changes.is_empty() || !effects.is_empty() {
+                self.remember_local_id();
+                self.push_pending(Update {
+                    client_id: self.client_id.clone(),
+                    edit,
+                    effects,
+                    origin: Some(origin.clone()),
+                });
                 self.generation = Arc::new(());
                 recorded = Some(origin);
             }
         }
         self.optimistic_text = state.text().clone();
         Ok(recorded)
+    }
+
+    fn remember_local_id(&mut self) {
+        if !self.local_ids.contains(&self.client_id) {
+            Arc::make_mut(&mut self.local_ids).insert(self.client_id.clone());
+        }
+    }
+
+    fn push_pending(&mut self, update: Update) {
+        self.pending_history.append(update.clone());
+        Arc::make_mut(&mut self.pending).push(update);
     }
 
     fn replace_pending(&mut self, pending: Vec<Update>) {
@@ -424,20 +505,41 @@ impl Collab {
     /// earlier changes in the batch. If an authority and a client mapped the same
     /// edit through different batches and got different results, this method returns
     /// [`CollabError::MismatchedAcknowledgement`] instead of silently diverging.
+    /// The receipt's change set is bound to the current editor's byte length,
+    /// including pending edits, even when empty. Empty and acknowledgement-only
+    /// receipts run the editor's filters and extenders too. Before the next hook,
+    /// bind a concrete filter replacement to the same starting byte length and
+    /// set its time if missing. A transaction that keeps the receipt annotation
+    /// cannot change the prepared edit. If a filter drops the annotation on an
+    /// empty or acknowledgement-only receipt, apply the replacement as a local
+    /// transaction. Queue its edits and selected effects without acknowledging
+    /// the batch. The receipt gets a timestamp in milliseconds since the Unix
+    /// epoch before hooks run.
     pub fn receive_updates(
         &mut self,
         state: &mut EditorState,
         from_version: usize,
         updates: &[Update],
     ) -> Result<(), CollabError> {
-        if let Some(receipt) = self.prepare(state.text(), from_version, updates)? {
-            if let Some(transaction) = receipt.transaction {
-                let accepted = state.filter_transaction(transaction)?;
+        let Receipt { next, transaction } = self.prepare(state.text(), from_version, updates)?;
+        let expected = transaction.changes().desc(state.text().len())?;
+        // A fresh transaction from a filter no longer acknowledges this batch.
+        let marker = AnnotationType::new();
+        let accepted =
+            state.resolve_collab_transaction(transaction.with_annotation(marker.of(())))?;
+        let invalid = CollabError::from(EditError::from(ConfigurationError::InvalidFieldData));
+        match accepted.annotation_values(&marker).count() {
+            1 if receipt_changes_match(&accepted, &expected) => {
                 state.apply_with_replacement_policy(accepted, true)?;
+                *self = next;
+                Ok(())
             }
-            *self = receipt.next;
+            0 if expected.is_empty() => {
+                drop(next);
+                self.apply_accepted_local(state, accepted)
+            }
+            _ => Err(invalid),
         }
-        Ok(())
     }
 
     fn prepare(
@@ -445,7 +547,7 @@ impl Collab {
         text: &Text,
         from_version: usize,
         updates: &[Update],
-    ) -> Result<Option<Receipt>, CollabError> {
+    ) -> Result<Receipt, CollabError> {
         if from_version != self.version {
             return Err(CollabError::UnexpectedVersion {
                 expected: self.version,
@@ -454,7 +556,7 @@ impl Collab {
         }
         self.check_state(text)?;
         if updates.is_empty() {
-            return Ok(None);
+            return Receipt::without_edit(self.clone());
         }
         let version = self
             .version
@@ -468,7 +570,7 @@ impl Collab {
             pending,
             remote,
             effects,
-        } = reconcile(&self.pending, updates, Some(&self.client_id))?;
+        } = reconcile_receipt(&self.pending, updates, &self.client_id, &self.local_ids)?;
         let mut next = self.clone();
         next.version = version;
         next.synced_text = synced_text;
@@ -477,17 +579,19 @@ impl Collab {
         let transaction = if let Some(remote) = remote {
             remote.check_length(text.len())?;
             remote.changes.apply_to(&mut next.optimistic_text)?;
-            Some(
-                Transaction::new(remote.changes)
-                    .with_effects(effects)
-                    .with_remote(true)
-                    .with_add_to_history(false)
-                    .without_filtering(),
-            )
+            if !next.pending.is_empty() {
+                // A peer receipt relabels every remaining entry with the current ID.
+                next.remember_local_id();
+            }
+            Transaction::new(remote.changes)
+                .with_effects(effects)
+                .with_remote(true)
+                .with_add_to_history(false)
+                .without_filtering()
         } else {
-            None
+            return Receipt::without_edit(next);
         };
-        Ok(Some(Receipt { next, transaction }))
+        Ok(Receipt::new(next, transaction))
     }
 
     fn check_state(&self, text: &Text) -> Result<(), CollabError> {
@@ -500,93 +604,26 @@ impl Collab {
 
 struct Receipt {
     next: Collab,
-    transaction: Option<Transaction>,
+    transaction: Transaction,
 }
 
-/// Rebase submitted updates over the authority's accepted suffix since the
-/// submission's base version. Drop matching updates already in that suffix.
-/// The caller must select the correct suffix, in authority order. Both lists
-/// must start at the same document and use consecutive update coordinates.
-/// Call this once per batch if the client received that suffix in separate
-/// batches. Each result is the submission for the start of the next batch.
-///
-/// This function checks lengths and echoes, but does not have the document text.
-/// Use [`Update::apply_to`] to validate returned changes against the current text.
-pub fn rebase_updates(updates: &[Update], over: &[Update]) -> Result<Vec<Update>, CollabError> {
-    if let Some(first) = updates.first().or_else(|| over.first()) {
-        let length = first.change_desc().length();
-        check_chain(updates, length)?;
-        check_chain(over, length)?;
+impl Receipt {
+    fn without_edit(next: Collab) -> Result<Self, CollabError> {
+        let (changes, _) = ChangeSet::default().into_scoped(next.optimistic_text.len())?;
+        Ok(Self::new(next, Transaction::new(changes)))
     }
-    if updates.is_empty() || over.is_empty() {
-        return Ok(updates.to_vec());
-    }
-    Ok(reconcile(updates, over, None)?.pending)
-}
 
-/// The client and shape of one update already accepted by the authority.
-#[derive(Clone, Copy, Debug)]
-pub struct UpdateDescription<'a> {
-    pub client_id: &'a str,
-    pub changes: &'a ChangeDesc,
-}
-
-/// Rebase a submission when the authority retained only change descriptions
-/// in its history. Acknowledgements must match the mapped geometry. Splits
-/// in unchanged spans and insertions at the same position are permitted.
-/// Inserted bytes cannot be checked without the full updates.
-pub fn rebase_updates_described(
-    mut pending: &[Update],
-    over: &[UpdateDescription<'_>],
-) -> Result<Vec<Update>, CollabError> {
-    let Some(first) = pending
-        .first()
-        .map(Update::change_desc)
-        .or_else(|| over.first().map(|item| item.changes))
-    else {
-        return Ok(Vec::new());
-    };
-    let mut length = first.length();
-    check_chain(pending, length)?;
-    let mut remote: Option<ChangeDesc> = None;
-    for update in over {
-        if update.changes.length() != length {
-            return Err(EditError::MismatchedLength.into());
-        }
-        length = update.changes.new_length();
-        if let Some((next, rest)) = pending.split_first()
-            && next.client_id() == update.client_id
-        {
-            let expected = match &remote {
-                Some(through) if !through.is_empty() => {
-                    Cow::Owned(next.edit.desc.map(through, false)?)
-                }
-                _ => Cow::Borrowed(next.change_desc()),
-            };
-            if !matches_echo_geometry(&expected, update.changes) {
-                return Err(CollabError::MismatchedAcknowledgement);
-            }
-            if let Some(through) = &mut remote {
-                *through = through.map(&next.edit.desc, true)?;
-            }
-            pending = rest;
-        } else {
-            remote = Some(match remote {
-                Some(previous) => previous.compose(update.changes)?,
-                None => update.changes.clone(),
-            });
+    fn new(next: Collab, transaction: Transaction) -> Self {
+        Self {
+            next,
+            transaction: transaction.with_default_time(),
         }
     }
-    let Some(mut remote) = remote else {
-        return Ok(pending.to_vec());
-    };
-    let mut rebased = Vec::with_capacity(pending.len());
-    for update in pending {
-        let edit = update.edit.map(&remote, false)?;
-        remote = remote.map(&update.edit.desc, true)?;
-        rebased.push(update.with_mapped_edit(edit, &remote, false));
-    }
-    Ok(rebased)
+}
+
+fn receipt_changes_match(transaction: &Transaction, expected: &ChangeDesc) -> bool {
+    // Effects and pending edits have already been mapped through these sections.
+    transaction.changes().desc(expected.length()).as_ref() == Ok(expected)
 }
 
 fn matches_echo_geometry(expected: &ChangeDesc, echo: &ChangeDesc) -> bool {
@@ -611,14 +648,6 @@ fn echo_ranges(desc: &ChangeDesc) -> impl Iterator<Item = (Range<usize>, Range<u
     })
 }
 
-fn check_chain(updates: &[Update], mut length: usize) -> Result<(), EditError> {
-    for update in updates {
-        update.edit.check_length(length)?;
-        length = update.change_desc().new_length();
-    }
-    Ok(())
-}
-
 #[derive(Clone, Debug)]
 struct VersionedChange {
     changes: ChangeSet,
@@ -635,7 +664,7 @@ impl Eq for VersionedChange {}
 
 impl VersionedChange {
     fn new(changes: ChangeSet, old_length: usize) -> Result<Self, EditError> {
-        let desc = changes.desc(old_length)?;
+        let (changes, desc) = changes.into_scoped(old_length)?;
         Ok(Self { changes, desc })
     }
 
@@ -652,20 +681,6 @@ impl VersionedChange {
             return Ok(self.clone());
         }
         Self::new(self.changes.map_desc(over, before)?, over.new_length())
-    }
-
-    fn map_over_local(&mut self, local: &Self, receiving: bool) -> Result<(), EditError> {
-        if receiving {
-            *self = self.map(&local.desc, true)?;
-        } else {
-            // Full authority rebase runs the transform even over an identity.
-            self.check_length(local.desc.length())?;
-            *self = Self::new(
-                self.changes.map_desc(&local.desc, true)?,
-                local.desc.new_length(),
-            )?;
-        }
-        Ok(())
     }
 
     fn compose(&self, after: &Self) -> Result<Self, EditError> {
@@ -689,19 +704,16 @@ struct Reconciled {
     effects: Vec<StateEffect>,
 }
 
-fn reconcile(
-    mut pending: &[Update],
+fn reconcile_receipt(
+    queue: &[Update],
     accepted: &[Update],
-    own_id: Option<&str>,
+    current_id: &str,
+    local_ids: &HashSet<String>,
 ) -> Result<Reconciled, CollabError> {
-    let receiving = own_id.is_some();
+    let mut pending = queue;
     let mut remote: Option<VersionedChange> = None;
-    let mut effects = Vec::new();
+    let mut has_inbound_effects = false;
     for update in accepted {
-        // Upstream maps shared effects even across effect-only updates.
-        if !effects.is_empty() {
-            effects = StateEffect::map_all(&effects, update.change_desc());
-        }
         if let Some((next, rest)) = pending.split_first()
             && next.client_id == update.client_id
         {
@@ -716,15 +728,13 @@ fn reconcile(
                 return Err(CollabError::MismatchedAcknowledgement);
             }
             if let Some(changes) = &mut remote {
-                changes.map_over_local(&next.edit, receiving)?;
+                *changes = changes.map(&next.edit.desc, true)?;
             }
             pending = rest;
-        } else if own_id == Some(update.client_id()) {
+        } else if local_ids.contains(update.client_id()) {
             return Err(CollabError::UnexpectedAcknowledgement);
         } else {
-            if receiving {
-                effects.extend_from_slice(update.effects());
-            }
+            has_inbound_effects |= !update.effects().is_empty();
             remote = Some(match remote {
                 Some(changes) => changes.compose(&update.edit)?,
                 None => update.edit.clone(),
@@ -732,16 +742,20 @@ fn reconcile(
         }
     }
 
+    // Mapping calls user code. Do not start until every echo has passed.
+    let mut effects = if has_inbound_effects {
+        collect_inbound_effects(accepted, &queue[..queue.len() - pending.len()])
+    } else {
+        Vec::new()
+    };
     let mut rebased = Vec::with_capacity(pending.len());
     for update in pending {
         if let Some(changes) = &mut remote {
             let edit = update.edit.map(&changes.desc, false)?;
-            changes.map_over_local(&update.edit, receiving)?;
-            let mut mapped = update.with_mapped_edit(edit, &changes.desc, receiving);
-            if let Some(client_id) = own_id {
-                // A receive uses the current configuration for mapped entries.
-                client_id.clone_into(&mut mapped.client_id);
-            }
+            *changes = changes.map(&update.edit.desc, true)?;
+            let mut mapped = update.with_mapped_edit(edit, &changes.desc, true);
+            // A receive uses the current configuration for mapped entries.
+            current_id.clone_into(&mut mapped.client_id);
             rebased.push(mapped);
         } else {
             rebased.push(update.clone());
@@ -761,4 +775,20 @@ fn reconcile(
         remote,
         effects,
     })
+}
+
+fn collect_inbound_effects(accepted: &[Update], mut echoes: &[Update]) -> Vec<StateEffect> {
+    let mut effects = Vec::new();
+    for update in accepted {
+        // Map through every update, including effect-only updates and echoes.
+        effects = StateEffect::map_all(&effects, update.change_desc());
+        if let Some((echo, rest)) = echoes.split_first()
+            && echo.client_id() == update.client_id()
+        {
+            echoes = rest;
+        } else {
+            effects.extend_from_slice(update.effects());
+        }
+    }
+    effects
 }

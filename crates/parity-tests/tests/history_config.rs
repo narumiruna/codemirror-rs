@@ -96,7 +96,9 @@ fn step(history: &mut History<()>, compartment: &Compartment, step: &Value, log:
     };
     let mut transaction = transaction.with_time(step["time"].as_u64().unwrap_or(99999));
     if let Some(event) = step["event"].as_str() {
-        transaction = transaction.with_user_event(event);
+        // The fixture includes an explicit empty annotation, not shorthand.
+        transaction =
+            transaction.with_annotation(Transaction::user_event_annotation().of(event.to_owned()));
     }
     if step["ignore"].as_bool() == Some(true) {
         transaction = transaction.with_add_to_history(false);

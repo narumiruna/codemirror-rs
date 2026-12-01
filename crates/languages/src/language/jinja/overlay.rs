@@ -5,7 +5,7 @@ use crate::{Assoc, Text};
 use super::{
     super::{
         IndentContext,
-        html::{HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions},
+        html::{HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions, projected_html_fold},
     },
     HighlightSpan, IndentOptions, Node, StreamSettings,
 };
@@ -160,13 +160,12 @@ impl JinjaHtml {
     }
 
     pub(super) fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
-        let range = self.document.foldable(
-            self.project_boundary(line_start),
-            self.project_boundary(line_end),
-        )?;
-        let start = self.source_boundary(range.start, Assoc::Before);
-        let end = self.source_boundary(range.end, Assoc::After);
-        ((line_start..=line_end).contains(&start) && line_end < end).then_some(start..end)
+        projected_html_fold(
+            &self.document,
+            line_start..line_end,
+            self.project_boundary(line_start)..self.project_boundary(line_end),
+            |at, side| Some(self.source_boundary(at, side)),
+        )
     }
 
     pub(super) fn indentation(

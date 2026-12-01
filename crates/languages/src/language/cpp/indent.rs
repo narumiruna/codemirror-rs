@@ -1,11 +1,53 @@
+use std::sync::{Arc, LazyLock};
+
 use crate::Assoc;
 
 use super::{
-    super::{IndentContext, IndentOptions, StreamSettings},
+    super::{
+        IndentContext, IndentOptions, StreamSettings,
+        lezer::{LrIndentStrategy, indent::indent_units},
+    },
     CppDocument, CppNode,
     CppNodeKind::*,
     tables, trim_js_space,
 };
+
+pub(super) fn stock_strategy(term: u16, name: &str) -> Option<&'static LrIndentStrategy> {
+    static COMMENT: LazyLock<LrIndentStrategy> = LazyLock::new(|| Arc::new(|_| None));
+    static IF: LazyLock<LrIndentStrategy> = LazyLock::new(|| {
+        indent_units(|after| {
+            let after = trim_js_space(after);
+            usize::from(!(after.starts_with('{') || starts_word(after, "else")))
+        })
+    });
+    static TRY: LazyLock<LrIndentStrategy> = LazyLock::new(|| {
+        indent_units(|after| {
+            let after = trim_js_space(after);
+            usize::from(
+                !(starts_word(after, "catch")
+                    || after
+                        .strip_prefix('{')
+                        .is_some_and(|rest| word_byte(rest.as_bytes().first()))),
+            )
+        })
+    });
+    static LABEL: LazyLock<LrIndentStrategy> = LazyLock::new(|| indent_units(|_| 0));
+    static CASE: LazyLock<LrIndentStrategy> = LazyLock::new(|| indent_units(|_| 1));
+    static BLOCK: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| Arc::new(|cx| cx.indent_closing('}')));
+    static STATEMENT: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| usize::from(!after.starts_with('{'))));
+    Some(match name {
+        "BlockComment" => &COMMENT,
+        "IfStatement" => &IF,
+        "TryStatement" => &TRY,
+        "LabeledStatement" => &LABEL,
+        "CaseStatement" => &CASE,
+        "CompoundStatement" => &BLOCK,
+        _ if tables::STATEMENTS.contains(&term) => &STATEMENT,
+        _ => return None,
+    })
+}
 
 pub(super) fn indentation(
     doc: &CppDocument,

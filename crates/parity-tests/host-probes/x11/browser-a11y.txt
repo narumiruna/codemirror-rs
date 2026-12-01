@@ -1,0 +1,10 @@
+ax=initial/editor name=Editor multiline=true focused=true text="🦀éb céd" selection=1..2 placeholder=""
+ax=initial/find missing
+ax=selected/editor name=Editor multiline=true focused=true text="🦀éb céd" selection=5..6 placeholder=""
+ax=selected/find missing
+ax=open/editor name=Editor multiline=true focused=false text="🦀éb céd" selection=5..6 placeholder=""
+ax=open/find name=Find multiline=false focused=true text="é" selection=0..1 placeholder=""
+ax=empty/editor name=Editor multiline=true focused=false text="🦀éb céd" selection=5..6 placeholder=""
+ax=empty/find name=Find multiline=false focused=true text="" selection=0..0 placeholder="Find"
+ax=closed/editor name=Editor multiline=true focused=true text="🦀éb céd" selection=5..6 placeholder=""
+ax=closed/find missing

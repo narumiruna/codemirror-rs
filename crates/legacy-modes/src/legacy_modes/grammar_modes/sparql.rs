@@ -44,10 +44,11 @@ impl State {
         {
             context.aligned.get_or_insert(true);
         }
+        // Like the upstream StringStream, use UTF-16 columns for alignment.
         match punctuation {
-            Some('(') => self.push(Kind::Group(')'), stream.column()),
-            Some('[') => self.push(Kind::Group(']'), stream.column()),
-            Some('{') => self.push(Kind::Group('}'), stream.column()),
+            Some('(') => self.push(Kind::Group(')'), stream.column_utf16()),
+            Some('[') => self.push(Kind::Group(']'), stream.column_utf16()),
+            Some('{') => self.push(Kind::Group('}'), stream.column_utf16()),
             Some(close @ (')' | ']' | '}')) => {
                 while self.context_kind() == Some(Kind::Pattern) {
                     self.pop();
@@ -62,12 +63,12 @@ impl State {
             Some('.') if self.context_kind() == Some(Kind::Pattern) => self.pop(),
             _ if matches!(style, "atom" | "string" | "variable" | "variableName.local") => {
                 match self.context_kind() {
-                    Some(Kind::Group(']' | '}')) => self.push(Kind::Pattern, stream.column()),
+                    Some(Kind::Group(']' | '}')) => self.push(Kind::Pattern, stream.column_utf16()),
                     Some(Kind::Pattern) => {
                         let context = self.contexts.last_mut().expect("pattern context");
                         if context.aligned != Some(true) {
                             context.aligned = Some(true);
-                            context.column = stream.column();
+                            context.column = stream.column_utf16();
                         }
                     }
                     _ => {}

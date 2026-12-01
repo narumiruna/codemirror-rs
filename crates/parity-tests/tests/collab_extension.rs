@@ -45,7 +45,12 @@ fn ordinary_edits_and_undo_queue_updates_but_authority_traffic_does_not() {
     history.update(apply, (), |_| (None, ())).unwrap();
     let rebased = collab_state(history.state()).unwrap().unwrap();
     assert_eq!(rebased.synced_version(), 5);
-    assert_eq!(rebased.sendable_updates()[0].changes(), &change(3..3, "X"));
+    assert!(
+        rebased.sendable_updates()[0]
+            .changes()
+            .changes()
+            .eq([(&(3..3), "X")])
+    );
     assert_eq!(history.state().text().as_str(), "YabXcd");
 
     history.undo().unwrap();
@@ -102,7 +107,7 @@ fn redo_infers_the_selection_after_a_concurrent_insert() {
     let receipt = receive_updates(history.state(), 0, &[remote]).unwrap();
     history.update(receipt, "", |_| (None, "")).unwrap();
     let pending = sendable_updates(history.state()).unwrap();
-    assert_eq!(pending[0].changes(), &change(2..2, "X"));
+    assert!(pending[0].changes().changes().eq([(&(2..2), "X")]));
     assert_eq!(history.state().text().as_str(), "aBX");
     assert_eq!(history.state().selection(), &cursor(3));
 
@@ -116,7 +121,7 @@ fn redo_infers_the_selection_after_a_concurrent_insert() {
     assert_eq!((history.undo_depth(), history.redo_depth()), (1, 0));
     let pending = sendable_updates(history.state()).unwrap();
     assert_eq!(pending.len(), 3);
-    assert_eq!(pending[2].changes(), &change(2..2, "X"));
+    assert!(pending[2].changes().changes().eq([(&(2..2), "X")]));
     assert_eq!(pending[2].origin().unwrap().user_event(), Some("redo"));
 }
 
@@ -497,7 +502,7 @@ fn incompatible_echo_keeps_native_revision_selection_and_history() {
         Update::new("c", change(2..7, "語🙂"), 12).unwrap(),
     ];
     let batch_echo = rebase_updates(stale.sendable_updates(), &remote).unwrap();
-    assert_eq!(batch_echo[0].changes(), &change(2..2, "🤖"));
+    assert!(batch_echo[0].changes().changes().eq([(&(2..2), "🤖")]));
     for (version, update) in (9..).zip(&remote) {
         let receipt = receive_updates(view.state(), version, std::slice::from_ref(update)).unwrap();
         assert!(is_remote(&receipt));
@@ -509,7 +514,12 @@ fn incompatible_echo_keeps_native_revision_selection_and_history() {
     assert_eq!(view.revision(), 3);
     assert_eq!(view.state().text().as_str(), "é語🙂🤖🦊z");
     assert_eq!(current.synced_version(), 11);
-    assert_eq!(current.sendable_updates()[0].changes(), &change(9..9, "🤖"));
+    assert!(
+        current.sendable_updates()[0]
+            .changes()
+            .changes()
+            .eq([(&(9..9), "🤖")])
+    );
     assert_eq!(
         receive_updates(view.state(), 11, &batch_echo).unwrap_err(),
         CollabError::MismatchedAcknowledgement,
@@ -765,9 +775,11 @@ fn rejected_shared_effect_does_not_commit_a_prepared_receipt() {
     assert_eq!(state.text().as_str(), "猫ab!");
     assert_eq!(state.selection(), &EditorSelection::single(6, 6));
     assert_eq!(get_synced_version(&state), Ok(3));
-    assert_eq!(
-        sendable_updates(&state).unwrap()[0].changes(),
-        &change(5..5, "!")
+    assert!(
+        sendable_updates(&state).unwrap()[0]
+            .changes()
+            .changes()
+            .eq([(&(5..5), "!")])
     );
 }
 
@@ -894,7 +906,7 @@ fn reconfiguration_preserves_version_and_uses_the_start_policy() {
         mapped.iter().map(Update::client_id).collect::<Vec<_>>(),
         ["new"; 3]
     );
-    assert_eq!(mapped[0].changes(), &change(2..2, "!"));
+    assert!(mapped[0].changes().changes().eq([(&(2..2), "!")]));
     for (current, original) in mapped.iter().zip(queued) {
         assert!(std::ptr::eq(
             current.origin().unwrap(),

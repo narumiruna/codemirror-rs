@@ -2,31 +2,65 @@
 //!
 //! Install [`one_dark_theme`] for view roles, [`one_dark_highlighting`] for
 //! syntax styles, or [`one_dark`] for both. Use separate [compartments](crate::Compartment)
-//! to reconfigure the two parts independently. Read the current configuration
-//! with [`view_style`] and [`highlighting_for`]. [`COLOR`], [`ONE_DARK_THEME`],
-//! [`ONE_DARK_HIGHLIGHT_STYLE`], and [`ONE_DARK`] are also available as data.
+//! to reconfigure the two parts independently. Use [`dark_appearance`] to select
+//! dark appearance without installing stock paint. Read the current configuration
+//! with [`view_style`], [`dark_appearance_enabled`], and [`highlighting_for`].
+//! [`COLOR`], [`ONE_DARK_THEME`], [`ONE_DARK_HIGHLIGHT_STYLE`], and [`ONE_DARK`]
+//! are also available as data.
 //!
 //! These extensions do not install a parser, widgets, or a renderer. The host
 //! supplies the span tags and region scope, and owns focus, selection drawing,
 //! and widget layout. For GPUI, pass [`Color::rgba32`] to `gpui::rgba`. The
-//! view roles do not model DOM classes, selector specificity, or base themes.
+//! view roles do not model arbitrary CSS selectors. Use [`view_color`] for
+//! cascaded view color declarations, [`tooltip_surface_colors`] for ordinary
+//! tooltip colors, [`tooltip_frame`] for body edges, [`tooltip_style`] for arrows,
+//! [`tooltip_section_separator`] for grouped hover sections, and
+//! [`completion_selection_colors`] for selected completion rows. Use [`gutter_style`],
+//! [`fold_placeholder_style`], [`panel_style`], and [`text_field_style`] for text,
+//! fills, and borders. Use [`button_style`] for stock panel button paint,
+//! [`special_char_foreground`] for replacement glyphs, [`snippet_field_background`]
+//! for non-empty snippet fields, [`lint_active_range_background`] for the active
+//! Diagnostics panel mark, and [`active_line_background`] for active body lines.
+//! Use [`editor_focus_outline`] for the stock outline around the focused editor.
+//! Use [`selection_paint`] for native and drawn selection layers,
+//! [`selection_handle_color`] for iOS selection handle fill, and
+//! [`drop_cursor_color`] for the drag-and-drop insertion cursor.
+//! Use [`match_paint`] for Find, selection-match, and bracket declarations.
+//! Use [`search_match_paint`] for effective stock Find paint and
+//! [`selection_match_paint`] for selection-match fragments, including
+//! the transparent fill inside Find marks. Use [`bracket_match_paint`] for
+//! effective bracket paint with the current focus.
 //! The syntax resolver uses native properties, not CSS classes or ancestor
 //! decoration. WAST spans can use an exact root row or its language-data facet.
 //!
 //! See `docs/licenses/codemirror-theme-one-dark.txt` for the upstream MIT notice.
 
+mod focus_outline;
 mod highlight;
 mod install;
+mod match_styles;
+mod selection;
+mod view_colors;
 
+pub use focus_outline::{FocusOutline, editor_focus_outline, override_editor_focus_outline};
 pub use highlight::{
     Color, HighlightLayer, HighlightStyle, ONE_DARK_HIGHLIGHT_STYLE, TextDecoration,
     highlight_style, layered_highlight_style,
 };
 pub use install::{
-    EditorSurfaceColors, editor_surface_colors, highlight_configuration, highlight_layer,
-    highlighting_for, highlighting_for_language, one_dark, one_dark_highlighting, one_dark_theme,
-    override_editor_surface, view_style,
+    EditorSurfaceColors, active_line_background, bracket_match_paint, button_style,
+    completion_selection_colors, dark_appearance, dark_appearance_enabled, editor_surface_colors,
+    fold_placeholder_frame, fold_placeholder_style, gutter_style, highlight_configuration,
+    highlight_layer, highlighting_for, highlighting_for_language, lint_active_range_background,
+    match_paint, one_dark, one_dark_highlighting, one_dark_theme, override_editor_surface,
+    override_match_paint, override_view_color, panel_style, search_match_paint,
+    selection_match_paint, snippet_field_background, special_char_foreground, text_field_style,
+    tooltip_frame, tooltip_section_separator, tooltip_style, tooltip_surface_colors, view_color,
+    view_style,
 };
+pub use match_styles::{MatchOutline, MatchPaint, MatchPaintRole};
+pub use selection::{SelectionPaint, drop_cursor_color, selection_handle_color, selection_paint};
+pub use view_colors::{ViewColorProperty, ViewColorRole};
 
 const fn rgb(rgb: u32) -> Color {
     Color::from_rgba32((rgb << 8) | 0xff)
@@ -79,7 +113,7 @@ pub struct SurfaceStyle {
     pub background: Color,
 }
 
-/// A solid stroke. Convert the width from CSS pixels to native logical pixels.
+/// A stroke's width and color. Convert the width from CSS pixels to native logical pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stroke {
     pub width_px: u8,
@@ -111,6 +145,54 @@ pub struct FramedSurfaceStyle {
     pub border: Option<Stroke>,
 }
 
+/// Resolved paint for a `.cm-button`, such as Find Next or a dialog submit button.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ButtonStyle {
+    pub foreground: Color,
+    /// The two stops of an opaque, vertical gradient, from top to bottom.
+    pub gradient: [Color; 2],
+    /// A uniform stroke on all four edges.
+    pub border: Stroke,
+    /// The radius of all four corners, in CSS pixels.
+    pub border_radius_px: u8,
+}
+
+/// Resolved paint for a gutter wrapper and its active-line cells.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GutterStyle {
+    /// Wrapper fill and the text color of ordinary gutter cells.
+    pub surface: SurfaceStyle,
+    /// Active cell text and fill. Draw this fill over the wrapper fill.
+    pub active_line: SurfaceStyle,
+    /// A separator on the physical left edge, if present.
+    pub border_left: Option<Stroke>,
+    /// A separator on the physical right edge, if present.
+    pub border_right: Option<Stroke>,
+}
+
+/// The stock inline fold widget's visible frame and horizontal spacing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoldPlaceholderFrame {
+    pub surface: SurfaceStyle,
+    /// Physical top, right, bottom, and left strokes, in that order.
+    pub edges: [Option<Stroke>; 4],
+    /// Margin outside each horizontal edge, not part of the hit box.
+    pub inline_margin_px: u8,
+    /// Padding inside each horizontal edge, in addition to its stroke.
+    pub inline_padding_px: u8,
+    /// Multiply by the widget's font size in the host's layout units.
+    pub corner_radius_em: f32,
+}
+
+/// Resolved strokes on the physical edges of a tooltip body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TooltipFrame {
+    pub top: Option<Stroke>,
+    pub right: Option<Stroke>,
+    pub bottom: Option<Stroke>,
+    pub left: Option<Stroke>,
+}
+
 /// Colors of the top and bottom edges of one tooltip arrow layer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArrowBorderColors {
@@ -132,6 +214,7 @@ pub struct TooltipStyle {
 /// Native roles for the properties set by `oneDarkTheme`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ViewStyle {
+    /// This theme's appearance. Use [`dark_appearance_enabled`] to query the state.
     pub dark: bool,
     /// Editor root (`&`).
     pub editor: SurfaceStyle,

@@ -3,13 +3,13 @@ use std::{mem, ops::Index, sync::Arc};
 // Node and link IDs are stable across a checkpoint. A fresh parse uses only
 // the tail; a checkpoint freezes it as an immutable block. Keeping the blocks
 // flat avoids recursive drops and retains no records from the replaced suffix.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Arena<T> {
     blocks: Vec<Block<T>>,
     tail: Vec<T>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Block<T> {
     start: usize,
     records: Arc<Vec<T>>,

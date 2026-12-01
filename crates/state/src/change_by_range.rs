@@ -17,23 +17,12 @@ pub struct RangeEdit {
 }
 
 impl EditorState {
-    /// Replace every selected range with the given bytes. Keep line endings
-    /// and put each caret after its replacement.
+    /// Replace every selected range with the given bytes, without parsing line endings.
+    /// Put each caret after its replacement with [`Assoc::Before`], as CodeMirror
+    /// does for a prebuilt `Text` replacement. If carets merge, the usual
+    /// selection normalization rules apply. The transaction requires the current
+    /// document's byte length.
     pub fn replace_selection(&self, text: &str) -> Result<Transaction, EditError> {
-        self.replace_selection_with_assoc(text, None)
-    }
-
-    /// Parse the replacement using the state's line separator before replacing
-    /// every selected range. Each caret associates with the inserted text.
-    pub fn replace_selection_parsed(&self, text: &str) -> Result<Transaction, EditError> {
-        self.replace_selection_with_assoc(self.to_text(text).as_str(), Some(Assoc::Before))
-    }
-
-    fn replace_selection_with_assoc(
-        &self,
-        text: &str,
-        assoc: Option<Assoc>,
-    ) -> Result<Transaction, EditError> {
         self.change_by_range(|selection| {
             let range = selection.range();
             let end = range
@@ -42,14 +31,24 @@ impl EditorState {
                 .ok_or(EditError::InvalidRange)?;
             Ok(RangeEdit {
                 changes: ChangeSet::single(Change::new(range, text))?,
-                selection: EditorSelection::cursor(end, assoc, None, None),
+                selection: EditorSelection::cursor(end, Some(Assoc::Before), None, None),
                 effects: Vec::new(),
             })
         })
     }
 
+    /// Parse the replacement using the state's line separator, then use
+    /// [`Self::replace_selection`] to replace every selected range.
+    pub fn replace_selection_parsed(&self, text: &str) -> Result<Transaction, EditError> {
+        self.replace_selection(self.to_text(text).as_str())
+    }
+
     /// Combine edits computed independently for each range in the current selection.
-    /// Each callback sees the original document. The result is not applied yet.
+    /// Each callback sees the original document. Later ranges and effects
+    /// map through the rebased earlier changes, which can join adjacent
+    /// deletion sections even when the later edit is empty. The result is
+    /// not applied yet. Its changes require the current document's byte
+    /// length, even if there are no edits.
     pub fn change_by_range(
         &self,
         mut edit: impl FnMut(SelectionRange) -> Result<RangeEdit, EditError>,
@@ -83,7 +82,7 @@ impl EditorState {
 
             let mapped = next.changes.map(&accumulated, false)?;
             let after_accumulated = mapped.desc(accumulated.new_length())?;
-            let after_next = accumulated.map(&next_desc, true)?;
+            let after_next = accumulated.map_as_set(&next_desc, true)?;
             for range in &mut ranges {
                 *range = range.map(&after_accumulated)?;
             }
@@ -95,7 +94,7 @@ impl EditorState {
         }
 
         let selection = EditorSelection::new(ranges, self.selection().main_index())?;
-        Ok(Transaction::new(changes)
+        Ok(Transaction::new(changes.bind_length(source.len()))
             .with_selection(selection)
             .with_effects(effects))
     }

@@ -1,11 +1,14 @@
 use std::ops::Range;
 
-use crate::Text;
+use crate::{Assoc, Text};
 
 use super::{
     super::{
-        HighlightSpan, IndentOptions, StreamSettings,
-        html::{HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions},
+        HighlightSpan, IndentContext, IndentOptions, StreamSettings,
+        html::{
+            HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions, indentation_with_source,
+            projected_html_fold,
+        },
     },
     PhpDocument,
 };
@@ -140,23 +143,31 @@ impl PhpHtml {
     }
 
     pub(super) fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
-        let first = self.segments.get(
+        let project = |at| {
+            let index = self.segments.partition_point(|s| s.source.end <= at);
             self.segments
-                .partition_point(|s| s.source.end <= line_start),
-        )?;
-        let end = self
-            .segments
-            .partition_point(|s| s.source.start <= line_end);
-        let last = self.segments.get(end.checked_sub(1)?)?;
-        let start = first.projected.start + line_start.saturating_sub(first.source.start);
-        let end = last.projected.end - last.source.end.saturating_sub(line_end);
-        let ranges = self.source_ranges(self.document.foldable(start, end)?)?;
-        let range = ranges.first()?.start..ranges.last()?.end;
-        ((line_start..=line_end).contains(&range.start) && range.end > line_end).then_some(range)
+                .get(index)
+                .map_or(self.document.text().len(), |s| {
+                    s.projected.start + at.saturating_sub(s.source.start)
+                })
+        };
+        projected_html_fold(
+            &self.document,
+            line_start..line_end,
+            project(line_start)..project(line_end),
+            |at, side| {
+                let index = self.segments.partition_point(|s| {
+                    s.projected.end < at || (s.projected.end == at && side == Assoc::After)
+                });
+                let segment = self.segments.get(index).or_else(|| self.segments.last())?;
+                Some(segment.source.start + at - segment.projected.start)
+            },
+        )
     }
 
     pub(super) fn indentation(
         &self,
+        source: &Text,
         position: usize,
         settings: StreamSettings,
         options: IndentOptions<'_>,
@@ -179,8 +190,11 @@ impl PhpHtml {
                 start = node.range().start;
             }
         }
-        let override_indent = |at| options.override_indentation?(self.source_offset(at)?);
-        let columns = self.document.indentation(
+        let source = IndentContext::new(source, position, settings, options)?;
+        let override_indent =
+            |at| options.override_indentation?(self.source_offset(at, Assoc::After)?);
+        let projected = IndentContext::new(
+            self.document.text(),
             projected,
             settings,
             IndentOptions {
@@ -192,14 +206,18 @@ impl PhpHtml {
                     .and_then(|pos| self.projected_offset(pos)),
                 simulate_double_break: options.simulate_double_break,
             },
-        );
-        Some((self.source_offset(start)?, columns))
+        )?;
+        let columns = indentation_with_source(&self.document, &projected, &source, |at, bias| {
+            self.source_offset(at, bias)
+        })
+        .flatten();
+        Some((self.source_offset(start, Assoc::After)?, columns))
     }
 
-    fn source_offset(&self, projected: usize) -> Option<usize> {
-        let index = self
-            .segments
-            .partition_point(|s| s.projected.end <= projected);
+    fn source_offset(&self, projected: usize, bias: Assoc) -> Option<usize> {
+        let index = self.segments.partition_point(|s| {
+            s.projected.end < projected || (s.projected.end == projected && bias == Assoc::After)
+        });
         let segment = self.segments.get(index)?;
         Some(segment.source.start + projected - segment.projected.start)
     }

@@ -1,8 +1,12 @@
 use std::{borrow::Cow, ops::Range};
 
-use crate::autocomplete::{
-    Completion,
-    session::{CompletionItem, SourceResult},
+use crate::{
+    EditorState,
+    autocomplete::{
+        Completion,
+        session::{CompletionItem, SourceResult},
+    },
+    language::{lezer::LrPublication, line_projection::splits_crlf},
 };
 
 use super::{Side, XmlDocument, XmlNode, XmlNodeKind::*, trim_js_space};
@@ -19,6 +23,10 @@ pub struct XmlElementSpec<'a> {
     pub name: &'a str,
     /// If absent, allow all elements. An empty slice allows no child elements.
     pub children: Option<&'a [&'a str]>,
+    /// Suggest these values on explicit completion if the opening tag is
+    /// fewer than 20 UTF-16 document units from the caret, and the intervening
+    /// text is whitespace. CRLF counts as one unit. In an editor, the
+    /// whitespace check uses its configured output line separator.
     pub text_content: &'a [&'a str],
     pub top: bool,
     pub attributes: &'a [XmlAttribute<'a>],
@@ -125,16 +133,54 @@ pub fn xml_completion_source(
     completion_source(doc, position, doc.complete(position, explicit, schema)?)
 }
 
+pub(crate) fn published_schema_completion(
+    state: &EditorState,
+    position: usize,
+    explicit: bool,
+    schema: XmlSchema<'_>,
+) -> Option<SourceResult> {
+    let (doc, output) = LrPublication::xml_document(state)?;
+    let text = state.text();
+    let covers = |at| output.covers(at, text.len());
+    if !text.is_char_boundary(position)
+        || splits_crlf(text.as_str(), position)
+        || !covers(position)
+        || doc
+            .path(position, Side::Left)
+            .last()
+            .is_some_and(|node| node.kind() != Document && node.range().end > output.parsed_to)
+    {
+        return None;
+    }
+    let result = schema_completion_source(doc, position, explicit, schema, state, |start| {
+        start..position
+    })?;
+    result.to.is_none_or(covers).then_some(result)
+}
+
 // Pinned xml() does not complete predefined entities.
 pub(crate) fn schema_completion_source(
     doc: &XmlDocument,
     position: usize,
     explicit: bool,
     schema: XmlSchema<'_>,
+    state: &EditorState,
+    text_since_open: impl FnOnce(usize) -> Range<usize>,
 ) -> Option<SourceResult> {
     doc.text.as_str().get(..position)?;
     let at = doc.path(position, Side::Left).last()?;
-    let completed = doc.complete_schema(position, explicit, schema, at)?;
+    let completed = doc.complete_schema(position, explicit, schema, at, |open_end| {
+        let range = text_since_open(open_end);
+        // The cutoff is in document coordinates. The whitespace test uses
+        // sliceDoc, whose separator does not affect those coordinates.
+        state
+            .text()
+            .slice(range.clone())
+            .is_some_and(fits_text_content_window)
+            && state
+                .slice_doc(range)
+                .is_some_and(|text| trim_js_space(&text).is_empty())
+    })?;
     completion_source(doc, position, completed)
 }
 
@@ -188,7 +234,11 @@ impl XmlDocument {
         if let Some(result) = self.complete_entity(prefix, at) {
             return Some(result);
         }
-        self.complete_schema(position, explicit, schema, at)
+        self.complete_schema(position, explicit, schema, at, |start| {
+            self.text.slice(start..position).is_some_and(|text| {
+                fits_text_content_window(text) && trim_js_space(text).is_empty()
+            })
+        })
     }
 
     fn complete_schema<'a>(
@@ -197,6 +247,7 @@ impl XmlDocument {
         explicit: bool,
         schema: XmlSchema<'a>,
         at: XmlNode<'a>,
+        allows_text_content: impl FnOnce(usize) -> bool,
     ) -> Option<XmlCompletionResult<'a>> {
         let (location, from, context) = find_location(at, position)?;
         let pos = position;
@@ -206,7 +257,7 @@ impl XmlDocument {
         let (options, valid_for) = match location {
             Location::OpenTag => (
                 schema
-                    .children(element_name, context.is_none())
+                    .children(element_name, element_name.is_none())
                     .into_iter()
                     .map(|spec| XmlCompletion::new(spec.name, "type", spec.completion))
                     .collect(),
@@ -320,9 +371,8 @@ impl XmlDocument {
                 );
                 if let (Some(spec), Some(open)) =
                     (spec, context.and_then(|node| node.children().next()))
-                    && let Some(before) = text.get(open.data().range.end..pos)
-                    && before.encode_utf16().take(20).count() < 20
-                    && trim_js_space(before).is_empty()
+                    && !spec.text_content.is_empty()
+                    && allows_text_content(open.data().range.end)
                 {
                     options.extend(
                         spec.text_content
@@ -422,6 +472,20 @@ impl<'a> XmlSchema<'a> {
                 .collect()
         }
     }
+}
+
+fn fits_text_content_window(text: &str) -> bool {
+    // CodeMirror counts a CRLF pair as one UTF-16 unit in the editor.
+    let mut units = text.encode_utf16().peekable();
+    for _ in 0..20 {
+        let Some(unit) = units.next() else {
+            return true;
+        };
+        if unit == u16::from(b'\r') {
+            units.next_if_eq(&u16::from(b'\n'));
+        }
+    }
+    false
 }
 
 fn value_completion(value: XmlValue<'_>) -> XmlCompletion<'_> {

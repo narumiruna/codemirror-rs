@@ -1,0 +1,13 @@
+paint=drop-cursor value=#528bff
+drag=initial text=aé b anchor=1 head=3 cursor=- history=0:0 event=- detail=- focused=true
+drag=start text=aé b anchor=1 head=3 cursor=- history=0:0 event=- detail=é focused=true
+drag=over text=aé b anchor=1 head=3 cursor=5 history=0:0 event=- detail=- focused=true
+drag=move text=a bé anchor=3 head=5 cursor=- history=1:0 event=move.drop detail=- focused=true
+drag=undo text=aé b anchor=1 head=3 cursor=- history=0:1 event=undo detail=- focused=true
+drag=start text=aé b anchor=1 head=3 cursor=- history=0:1 event=undo detail=é focused=true
+drag=over text=aé b anchor=1 head=3 cursor=5 history=0:1 event=undo detail=- focused=true
+drag=copy text=aé bé anchor=5 head=7 cursor=- history=1:0 event=input.drop detail=- focused=true
+drag=undo text=aé b anchor=1 head=3 cursor=- history=0:1 event=undo detail=- focused=true
+drag=start text=aé b anchor=1 head=3 cursor=- history=0:1 event=undo detail=é focused=true
+drag=over text=aé b anchor=1 head=3 cursor=5 history=0:1 event=undo detail=- focused=true
+drag=cancel text=aé b anchor=1 head=3 cursor=- history=0:1 event=undo detail=- focused=true

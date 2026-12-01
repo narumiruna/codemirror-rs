@@ -140,9 +140,10 @@ pub struct StdioClient {
 }
 
 impl StdioClient {
-    /// Start the specified program and queue `initialize`. Attachments and
-    /// deferred requests can be staged during initialization. Sending feature
-    /// requests requires `Initialized`.
+    /// Start the specified program and queue `initialize`. Open and close
+    /// notifications from attachments during initialization are kept in order
+    /// until readiness. Deferred requests can also be staged, but sending
+    /// feature requests requires `Initialized`.
     pub fn start(
         program: &Program,
         params: Map<String, Value>,
@@ -150,8 +151,12 @@ impl StdioClient {
     ) -> Result<Self, TransportError> {
         let mut transport = StdioTransport::spawn(program)?;
         transport.initialize(params, timeout)?;
+        let mut editor = LspClient::default();
+        editor
+            .connecting()
+            .expect("new editor client is disconnected");
         Ok(Self {
-            editor: LspClient::default(),
+            editor,
             transport: Some(transport),
             outbox: VecDeque::new(),
             deferred: VecDeque::new(),

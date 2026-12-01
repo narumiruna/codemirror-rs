@@ -56,9 +56,9 @@ fn pinned_diff_timeout() {
     for row in rows().filter(|row| row["raw"].is_array()) {
         let (a, b) = (string(&row["a"]), string(&row["b"]));
         let config = config(&row);
-        for (kind, presentable) in [("raw", false), ("display", true)] {
+        for (kind, mode) in [("raw", DiffMode::Raw), ("display", DiffMode::Display)] {
             let diff = replay(&row, |timeout, now| {
-                config.compute(a, b, presentable, timeout, now)
+                config.compute(a, b, mode, timeout, now)
             });
             assert_eq!(
                 json!(diff.precise),
@@ -75,7 +75,11 @@ fn pinned_diff_timeout() {
             assert_gaps(a, b, diff.changes);
         }
         let chunks = replay(&row, |timeout, now| {
-            build(a, b, config.compute(a, b, true, timeout, now))
+            build(
+                a,
+                b,
+                config.compute(a, b, DiffMode::ChunkDisplay, timeout, now),
+            )
         });
         assert_chunks(&row, &Text::new(a), &Text::new(b), &chunks);
     }
@@ -110,18 +114,27 @@ fn pinned_diff_timeout_restarts_for_each_update_window() {
             .collect(),
     )
     .unwrap();
+    let before = b.clone();
     let desc = changes.desc(b.len()).unwrap();
     changes.apply_to(&mut b).unwrap();
     let config = config(&row);
-    let chunks = replay(&row, |timeout, now| {
-        Chunk::update_with(&old, &a, &b, Side::B, &desc, |a, b| {
-            Ok::<_, std::convert::Infallible>(config.compute(a, b, true, timeout, now))
-        })
-        .unwrap()
-    });
-    assert_chunks(&row, &a, &b, &chunks);
-    assert_eq!(chunks.first(), old.first());
-    assert_eq!(chunks.last(), old.last());
+    for previous in [None, Some(&before)] {
+        let chunks = replay(&row, |timeout, now| {
+            Chunk::update_with(&old, (&a, &b), Side::B, previous, &desc, |a, b| {
+                Ok::<_, std::convert::Infallible>(config.compute(
+                    a,
+                    b,
+                    DiffMode::ChunkDisplay,
+                    timeout,
+                    now,
+                ))
+            })
+            .unwrap()
+        });
+        assert_chunks(&row, &a, &b, &chunks);
+        assert_eq!(chunks.first(), old.first());
+        assert_eq!(chunks.last(), old.last());
+    }
 }
 
 #[test]

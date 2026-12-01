@@ -214,6 +214,63 @@ fn insert(pos: usize, value: &str) -> Transaction {
 }
 
 #[test]
+fn accepted_focus_annotations_flag_single_and_batched_updates_without_a_host_edge() {
+    let log = Log::default();
+    let seen = log.clone();
+    let state = EditorState::with_extensions(
+        "ab",
+        Extension::group([
+            focus_change_effect(|_, focused| focused.then(|| FLAG.of(true))),
+            transaction_filter(|_, tr| {
+                if tr.user_event() == Some("strip") {
+                    Ok(Transaction::default().with_user_event("strip"))
+                } else {
+                    Ok(tr)
+                }
+            }),
+            update_listener(move |update| {
+                let events: Vec<_> = update
+                    .transactions
+                    .iter()
+                    .map(|step| step.transaction.user_event())
+                    .collect();
+                seen.lock().unwrap().push(json!({
+                    "events": events,
+                    "focusChanged": update.focus_changed,
+                    "focused": update.focused,
+                }));
+                Ok(())
+            }),
+        ]),
+    )
+    .unwrap();
+    let mut view = EditorView::<()>::new(state);
+    view.set_focus(true, ()).unwrap();
+    let marked = focus_change_transaction(view.state(), false, true)
+        .unwrap()
+        .unwrap();
+    let update = |view: &mut EditorView<()>, transaction| {
+        view.update(transaction, (), |_| (None, ())).unwrap();
+    };
+    update(&mut view, Transaction::default().with_user_event("control"));
+    update(&mut view, marked.clone().with_user_event("single"));
+    view.update_batch(
+        [
+            Transaction::default().with_user_event("batch.first"),
+            marked.clone().with_user_event("batch.second"),
+        ],
+        (),
+    )
+    .unwrap();
+    update(&mut view, marked.with_user_event("strip"));
+    let expected: Vec<Value> = include_str!("fixtures/view_focus_metadata.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(*log.lock().unwrap(), expected);
+}
+
+#[test]
 fn proposal_marks_the_transaction_without_applying_filters_or_mutating_state() {
     let state = EditorState::with_extensions(
         "ab",

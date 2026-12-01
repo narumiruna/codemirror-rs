@@ -6,16 +6,16 @@ use std::{
 use super::{
     super::{
         lezer::{
-            CLOSED_BY, FOLD, GROUP, GrammarSpec, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet,
-            LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats, SerializedTables,
-            Specialization, Specializer, SyntaxTree, TreeFragment, stock_fold,
+            CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
+            LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats,
+            SerializedTables, Specialization, Specializer, SyntaxTree, TreeFragment, stock_fold,
         },
         line_projection::NormalizedInput,
     },
-    Node, recovery, tables, tokens,
+    Node, highlight, indent, recovery, tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -63,7 +63,10 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 0, 3, 4, 5, 6, 7, 10, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 308, 349,
                 350,
             ],
-            |term, _, props| {
+            |term, name, props| {
+                if let Some(rule) = indent::stock_strategy(term, name) {
+                    props.insert(&INDENT, Some(rule.clone()));
+                }
                 if term == top {
                     props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()));
                 }
@@ -114,6 +117,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 }
             },
         )
+        .extend(&[highlight::stock_style_tags()])
     });
     &TYPES
 }
@@ -126,11 +130,20 @@ pub(super) struct Cache {
     pub(super) reuse: ReuseStats,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ParseKind {
+    Complete,
+    Recovered,
+    // Local repairs can introduce markers that are not real grammar rows.
+    Fallback,
+}
+
 pub(super) fn parse(
     source: &str,
     prefix: Option<(&Cache, usize)>,
-) -> (Vec<Node>, bool, Option<Cache>) {
-    let normalized = NormalizedInput::new(source);
+    lone_cr_breaks: bool,
+) -> (Vec<Node>, ParseKind, Option<Cache>) {
+    let normalized = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
     let byte = |at| normalized.original_byte(at);
     let fragment = prefix.map(|(cache, mut end)| {
         // The edit can join or split CRLF at the prefix boundary.
@@ -150,13 +163,13 @@ pub(super) fn parse(
             let mut reuse = tree.reuse_stats();
             reuse.resumed_at = byte(reuse.resumed_at);
             let nodes = project(&tree, input.len(), source.len(), None, byte);
-            return (nodes, false, Some(Cache { tree, reuse }));
+            return (nodes, ParseKind::Complete, Some(Cache { tree, reuse }));
         }
         Err(error) => match try_glr(input, error) {
             Ok(tree) => {
                 return (
                     project(&tree, input.len(), source.len(), None, byte),
-                    false,
+                    ParseKind::Complete,
                     None,
                 );
             }
@@ -177,10 +190,14 @@ pub(super) fn parse(
                 tree,
                 reuse: ReuseStats::default(),
             });
-            return (nodes, true, cache);
+            return (nodes, ParseKind::Recovered, cache);
         }
         if let Some((tree, cutoff, hole)) = recovery::recover(input, offset) {
-            return (project(&tree, cutoff, source.len(), hole, byte), true, None);
+            return (
+                project(&tree, cutoff, source.len(), hole, byte),
+                ParseKind::Fallback,
+                None,
+            );
         }
     }
     let mut nodes = vec![Node {
@@ -190,7 +207,7 @@ pub(super) fn parse(
         children: Vec::new(),
     }];
     add_node(&mut nodes, 0, 0..source.len(), Some(0));
-    (nodes, true, None)
+    (nodes, ParseKind::Fallback, None)
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
@@ -200,8 +217,11 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
     }
 }
 
-pub(super) fn parse_editor_strict(source: &str) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::new(source);
+pub(super) fn parse_editor_strict(
+    source: &str,
+    lone_cr_breaks: bool,
+) -> Result<Vec<Node>, ParseError> {
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let tree = parse_tree(&input.text).map_err(|error| error.map_offset(byte))?;
     Ok(project(&tree, input.text.len(), source.len(), None, byte))
@@ -216,6 +236,11 @@ fn try_glr(source: &str, error: ParseError) -> Result<SyntaxTree, ParseError> {
         ParseError::Ambiguous { .. } => PARSER.parse_glr_pruned(source),
         other => Err(other),
     }
+}
+
+pub(super) fn published_nodes(tree: &SyntaxTree) -> Vec<Node> {
+    let end = tree.root().range().end;
+    project(tree, end, end, None, |at| at)
 }
 
 fn project(

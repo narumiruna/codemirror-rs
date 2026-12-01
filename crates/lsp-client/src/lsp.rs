@@ -11,6 +11,7 @@ mod client;
 mod diagnostics;
 mod edits;
 pub mod features;
+mod notification;
 mod position;
 pub mod references;
 pub mod rpc;
@@ -18,13 +19,19 @@ pub mod signature;
 mod support;
 mod sync;
 pub mod transport;
+mod window;
 mod workspace;
 
 pub use client::LspClient;
-pub use diagnostics::{DiagnosticPublication, server_diagnostics};
+pub use diagnostics::{DiagnosticPublication, DiagnosticsSyncTimer, server_diagnostics};
 pub use edits::{
-    DocumentChanges, DocumentSnapshot, EditRequest, FormattingOptions, TextEdit, WorkspaceEdit,
-    formatting_request, rename_request, text_edits, workspace_edit,
+    DocumentChanges, DocumentSnapshot, EditRequest, FormattingOptions, RenamePrompt,
+    RenamePromptAction, TextEdit, WorkspaceEdit, formatting_request, rename_request, rename_symbol,
+    text_edits, workspace_edit,
+};
+pub use notification::{
+    NotificationAction, NotificationConfig, NotificationExtension, NotificationHandler,
+    NotificationHandlers, UnhandledNotificationHandler,
 };
 pub use position::{Position, PositionIndex, Range};
 pub use support::{
@@ -32,6 +39,7 @@ pub use support::{
     language_server_support,
 };
 pub use sync::{SyncKind, did_change};
+pub use window::{WindowLogLevel, WindowMessage, server_window_message};
 pub use workspace::{DocumentWorkspace, WorkspaceFile, WorkspaceMapping};
 
 /// Invalid or unsupported LSP data.

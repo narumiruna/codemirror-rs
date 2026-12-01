@@ -1,0 +1,27 @@
+{"name":"dot after package name","source":"package café\r\nvar global = 1\r\nfunc run(value int) {}\r\n","pos":13,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after package name: insert dot","change":[13,13,"."],"pos":14,"recovered":true,"completion":[[null,null],[14,[14,[["global","var"],["run","function"]]]]]}
+{"name":"dot after package name: restore","change":[13,14,""],"pos":13,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after variable declaration name","source":"// 😀\nvar count = 1\nvar next = count\n","pos":17,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after variable declaration name: insert dot","change":[17,17,"."],"pos":18,"recovered":true,"completion":[[null,null],[18,[18,[["count","var"],["next","var"]]]]]}
+{"name":"dot after variable declaration name: restore","change":[17,18,""],"pos":17,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after type declaration name","source":"type Count int\nvar next Count\n","pos":10,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after type declaration name: insert dot","change":[10,10,"."],"pos":11,"recovered":true,"completion":[[null,null],[11,[11,[["Count","type"],["next","var"]]]]]}
+{"name":"dot after type declaration name: restore","change":[10,11,""],"pos":10,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after function declaration name","source":"func run(value int) {\n\tuse(value)\n}\n","pos":8,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot after function declaration name: insert dot","change":[8,8,"."],"pos":9,"recovered":true,"completion":[[null,null],[9,[9,[["value","var"],["run","function"]]]]]}
+{"name":"dot after function declaration name: restore","change":[8,9,""],"pos":8,"recovered":false,"completion":[[null,null],[null,null]]}
+{"name":"dot starting an unfinished selector","source":"func run(value int) {\n\tuse(value)\n}\n","pos":32,"recovered":false,"completion":[[27,[27,[["value","var"],["run","function"]]]],[27,[27,[["value","var"],["run","function"]]]]]}
+{"name":"dot starting an unfinished selector: insert dot","change":[32,32,"."],"pos":33,"recovered":true,"completion":[[null,null],[null,null]]}
+{"name":"dot starting an unfinished selector: restore","change":[32,33,""],"pos":32,"recovered":false,"completion":[[27,[27,[["value","var"],["run","function"]]]],[27,[27,[["value","var"],["run","function"]]]]]}
+{"name":"dot inside a numeric literal","source":"func run(value int) {\n\tuse(1)\n}\n","pos":28,"recovered":false,"completion":[[27,[27,[["value","var"],["run","function"]]]],[27,[27,[["value","var"],["run","function"]]]]]}
+{"name":"dot inside a numeric literal: insert dot","change":[28,28,"."],"pos":29,"recovered":false,"completion":[[null,null],[29,[29,[["value","var"],["run","function"]]]]]}
+{"name":"dot inside a numeric literal: restore","change":[28,29,""],"pos":28,"recovered":false,"completion":[[27,[27,[["value","var"],["run","function"]]]],[27,[27,[["value","var"],["run","function"]]]]]}
+{"name":"closing line of a block with a missing opener","source":"func f() {use(1\n  )\n}","pos":20,"recovered":false,"indentation":[9,9,10]}
+{"name":"closing line of a block with a missing opener: delete opener","change":[9,10,""],"pos":19,"recovered":true,"indentation":[0,0,4]}
+{"name":"closing line of a block with a missing opener: restore","change":[9,9,"{"],"pos":20,"recovered":false,"indentation":[9,9,10]}
+{"name":"closing line with tabs and CRLF","source":"\tfunc f() /* 猫😀 */ {use(1\r\n\t  )\r\n\t}","pos":38,"recovered":false,"indentation":[26,26,27]}
+{"name":"closing line with tabs and CRLF: delete opener","change":[24,25,""],"pos":37,"recovered":true,"indentation":[8,8,12]}
+{"name":"closing line with tabs and CRLF: restore","change":[24,24,"{"],"pos":38,"recovered":false,"indentation":[26,26,27]}
+{"name":"end of the last statement","source":"func f() {use(1\n  )\n}","pos":19,"recovered":false,"indentation":[10,10,10]}
+{"name":"end of the last statement: delete opener","change":[9,10,""],"pos":18,"recovered":true,"indentation":[4,4,4]}
+{"name":"end of the last statement: restore","change":[9,9,"{"],"pos":19,"recovered":false,"indentation":[10,10,10]}

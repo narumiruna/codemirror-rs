@@ -10,12 +10,35 @@ pub(super) fn indentation(
     position: usize,
     settings: StreamSettings,
     options: IndentOptions<'_>,
-) -> Option<usize> {
+) -> Option<Option<usize>> {
     let cx = IndentContext::new(doc.text(), position, settings, options)?;
-    if let Some(indent) = nesting::indentation(doc, position, settings, options) {
-        return Some(indent);
-    }
-    let node = enter_unfinished(doc.path(position, None).last()?, position);
+    indentation_with_source(doc, &cx, &cx, |at, _| Some(at))
+}
+
+/// Resolve HTML syntax in projected text, but measure host rules in the source.
+pub(in crate::language) fn indentation_with_source(
+    doc: &HtmlDocument,
+    projected: &IndentContext<'_>,
+    source: &IndentContext<'_>,
+    source_offset: impl Fn(usize, Assoc) -> Option<usize>,
+) -> Option<Option<usize>> {
+    nesting::indentation(
+        doc,
+        projected,
+        projected.settings(),
+        projected.options(),
+        || host_indentation(doc, projected.position(), source, source_offset),
+    )
+}
+
+fn host_indentation(
+    doc: &HtmlDocument,
+    projected: usize,
+    cx: &IndentContext<'_>,
+    source_offset: impl Fn(usize, Assoc) -> Option<usize>,
+) -> Option<usize> {
+    let position = cx.position();
+    let node = enter_unfinished(doc.path(projected, None).last()?, projected);
     let after = cx.text_after_pos(position, Assoc::After)?;
     let trimmed = trim_js_space(after);
     let closing = trimmed.starts_with("</");
@@ -24,8 +47,12 @@ pub(super) fn indentation(
     for node in std::iter::successors(Some(node), |node| node.parent()) {
         let range = &node.data().range;
         match node.kind() {
-            Element if range.end > reference + 2 * usize::from(closing) => {
-                let indent = cx.line_indent(range.start, Assoc::After)?;
+            Element
+                if source_offset(range.end, Assoc::Before)?
+                    > reference + 2 * usize::from(closing) =>
+            {
+                let indent =
+                    cx.line_indent(source_offset(range.start, Assoc::After)?, Assoc::After)?;
                 return Some(if closing {
                     indent
                 } else {
@@ -33,14 +60,14 @@ pub(super) fn indentation(
                 });
             }
             OpenTag | CloseTag | SelfClosingTag => {
-                let column = cx.column(range.start, Assoc::After)?;
+                let column = cx.column(source_offset(range.start, Assoc::After)?, Assoc::After)?;
                 return Some(if column < 0 {
                     cx.unit().saturating_sub(column.unsigned_abs())
                 } else {
                     (column as usize).saturating_add(cx.unit())
                 });
             }
-            Document if range.end <= reference => {
+            Document if source_offset(range.end, Assoc::Before)? <= reference => {
                 let mut last = node.children().next_back()?;
                 if last.kind() != Element || last.data().range.end != range.end {
                     return None;
@@ -57,7 +84,8 @@ pub(super) fn indentation(
                     .next_back()
                     .is_some_and(|node| matches!(node.kind(), CloseTag | SelfClosingTag)))
                 .then(|| {
-                    cx.line_indent(last.data().range.start, Assoc::After)
+                    let start = source_offset(last.data().range.start, Assoc::After)?;
+                    cx.line_indent(start, Assoc::After)
                         .map(|indent| indent.saturating_add(cx.unit()))
                 })
                 .flatten();

@@ -230,8 +230,8 @@ fn is_closed(source: &str, mut element: HtmlNode<'_>, name: &str) -> bool {
     false
 }
 
-/// Check the pre-input HTML language. Some incomplete raw tags only have a
-/// native script or style mount after typing. Map their start back to `before`.
+/// Check the pre-input HTML language. When only the post-input tree exposes a
+/// script or style mount, use its opening tag to check pre-input ownership.
 pub(crate) fn html_input_is_active(
     before: &HtmlDocument,
     position: usize,
@@ -290,8 +290,8 @@ fn mounted_raw_open_start(doc: &HtmlDocument, head: usize) -> Option<usize> {
 }
 
 fn at_missing_raw_end(before: &HtmlDocument, start: usize, position: usize) -> bool {
-    // Lezer mounts a raw body at the missing `>` of an unfinished script or
-    // style tag. Native recovery creates that body only after the tag ends.
+    // Recover the pre-input boundary if the original tree has the opening
+    // tag error but lacks the raw body exposed by the post-input tree.
     before.nodes().any(|tag| {
         tag.kind() == OpenTag
             && tag.range().start == start

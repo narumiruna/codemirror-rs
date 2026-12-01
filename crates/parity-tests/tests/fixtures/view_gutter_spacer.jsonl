@@ -1,0 +1,15 @@
+{"step":"initial","calls":[["initial","a"],["initial","b"]],"slots":[["before","0"],["after","10"]]}
+{"step":"insert","calls":[["update","a",0,true,false],["update","b",10,true,false]],"slots":[["before","1"],["after","11"]]}
+{"step":"selection","calls":[["update","a",1,false,true],["update","b",11,false,true]],"slots":[["before","2"],["after","11"]]}
+{"step":"delete","calls":[["update","a",2,true,false],["update","b",11,true,false]],"slots":[["before","3"],["after","12"]]}
+{"step":"add and reorder","calls":[["update","b",12,false,false],["initial","c"],["update","a",3,false,false]],"slots":[["before","100"],["before","4"],["before",null],["after","12"]]}
+{"step":"swap same-class slots","calls":[["update","b",12,false,false],["update","a",4,false,false],["update","c",100,false,false]],"slots":[["before","5"],["before","101"],["before",null],["after","12"]]}
+{"step":"remove","calls":[["update","b",12,false,false]],"slots":[["after","12"]]}
+{"step":"readd","calls":[["initial","a"],["update","b",12,false,false]],"slots":[["before","0"],["after","12"]]}
+{"step":"remove all","calls":[],"slots":[]}
+{"step":"install again","calls":[["initial","a"],["initial","b"]],"slots":[["before","0"],["after","10"]]}
+{"step":"empty transaction","calls":[["update","a",0,false,false],["update","b",10,false,false]],"slots":[["before","1"],["after","10"]]}
+{"step":"replace state","calls":[["initial","a"],["initial","b"]],"slots":[["before","0"],["after","10"]]}
+{"step":"second view","calls":[["initial","a"],["initial","b"]],"slots":[["before","0"],["after","10"]]}
+{"step":"first view edit","calls":[["update","a",0,true,false],["update","b",10,true,false]],"slots":[["before","1"],["after","11"]]}
+{"step":"second view unchanged","calls":[],"slots":[["before","0"],["after","10"]]}

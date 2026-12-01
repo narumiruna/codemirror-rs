@@ -1,0 +1,152 @@
+---
+codemirror-rs: minor
+$type: feat
+---
+
+Extend native CodeMirror parity:
+
+- Resolve transaction specifications returned by filters and rebase mixed collaboration histories.
+- Add geometry-aware group deletion, projected Toggle Fold, and text-drop planning.
+- Improve UTF-16 merge alignment and add full-chunk scroll targets, paint plans, and measured alignment.
+- Add One Dark match paint overrides and Diagnostics panel keyboard planning.
+- Match scoped search modifiers, folded Unicode set operators, stream-language and indentation lookahead limits, incomplete HTML raw tags, and configured JSON lint line handling.
+- Add XML and YAML isolation marks, standalone XML and Markdown services, and configurable XML parsers for synchronous, Markdown, viewport, and YAML front matter use.
+- Match collaboration receipt hooks, LSP jumps to open targets, independent dark appearance, autocomplete retry delays, and preset commit characters and history policy.
+- Count UTF-16 units in legacy Simple Mode regexes without `u`.
+- Add a vertical cursor planner, preserve CSS declarations with stray closing delimiters, and honor editor line separators in search replacements.
+- Preserve stock facet values across equivalent reconfiguration, honor default JSON bracket properties, and improve HTML folds across Jinja and Liquid gaps.
+- Support strict JSON and WAST viewport jobs, scoped search case modifiers and output separators, Diagnostics panel marks, CRLF merge chunk grouping, and Python missing-value recovery.
+- Use logical context windows in merge sessions, project Go to line, improve Go recovery services and Rust bracket and indent queries, allow configured YAML root data and isolation, preserve SQL completion after CR line breaks, and keep SQL statements intact during bounded group recovery.
+- Let native language loads retry after a factory or future panics without invalidating the previous support.
+- Add configured YAML styles and syntax services, Markdown block folds, and bounded YAML viewport jobs.
+- Improve PHP, Vue, Angular, Sass, and XML recovery and retry invalid late completion replies without interrupting other providers.
+- Set default timestamps on collaboration receipts and match RangeSet span counts at the first point.
+- Support scoped regex flags with bounded assertions, backreferences, and mixed-case word boundaries.
+- Keep the Diagnostics panel's mapped row order, retain completion activation across a late empty reply, and suppress small tooltip position changes.
+- Keep retained merge chunks separate from chunks rebuilt in another diff window.
+- Resolve stock and host view colors for One Dark's native roles.
+- Add configured style rules for Rust, Go, C++, and Java, Go isolation marks and Markdown mounts, and caller-driven Rust and Go viewport parsing.
+- Use UTF-16 lookahead widths for Scheme continuation indentation.
+- Add C++ and Java viewport parsing and configured Markdown mounts.
+- Match initial signed text cursor skips, multiline editor search, split diagnostic selection, and caret association after typed replacements.
+- Add configured C++ and Java indentation, Java fold and bracket properties, and deferred catalog loading for Markdown fences.
+- Improve character transposition, permit checked collaboration client-ID handoff, and match Pug attribute scanning after `import.meta`.
+- Add typed Go editor services and linked snippet field selection by host hit position. Improve XML schema completion and SQL completion after a stray closer in a qualified table name.
+- Preserve mapped partial ranges when editing unified merge documents, and remove touched collapse ranges by shared start.
+- Add native pointer selection planning and match rectangular selection columns with the pinned cluster rules.
+- Preserve grouped undo and redo replacement ranges, honor logical breaks in line-by-line regex search, recover missing Less subscript closers, and plan the LSP rename prompt.
+- Match diagnostic navigation after mapped edits, and anchor single-break merge changes past a shared blank line where safe.
+- Improve bounded CSS and Jinja recovery, map script folds across Jinja and Liquid gaps, and retain invalid mixed coalescing expressions in Pug attribute values.
+- Add bare Angular and Vue attachments, retain Angular base dialect options, and recover empty quoted script mounts.
+- Bind state-created changes to their document length, timestamp Collab origins, preserve running providers on completion restart, and use logical lines for Python folds and indentation.
+- Match initial signed skips in ranged line cursors and leave a stray equals in HTML and Vue content when an attribute has no value.
+- Add geometry-aware Delete Line and tooltip surface colors, and improve GFM bracketed URLs and Pug attributes with invalid `break` statements.
+- Resolve timestamps for state transaction spec batches before hooks and let configured HTML bases carry completion schemas.
+- Retain view gutter spacers across updates, resume pending completion providers, match raw CRLF anchors with bounded regexes, and match GFM delimiter whitespace.
+- Install configurable Jinja and Liquid completion and bare language extensions. Validate JavaScript jump targets in Pug and reject stale LSP hover after edits that cancel each other.
+- Keep PHP parser configuration and custom HTML routes across edits, and supply timestamps before installed Collab hooks.
+- Match mixed line endings in literal editor search, keep lint gutter tooltips through allowed updates, and enforce the pinned large-diff deadline checks. Recover Less subscripts missing `]` before `)`.
+- Wrap configured C++, Go, and Java bodies after YAML front matter. Preserve selection metadata when copying lines.
+- Wrap configured Rust bodies, route Rust quote input through front matter, preserve protected seams, and separate View viewport flags. Keep final HTML attribute values after a stray `<` and use pinned word clusters for LSP completion fallback ranges.
+- Resolve tooltip frames, arrow edges, and selected completion colors for light, dark, and One Dark appearance.
+- Keep rebase effect mapping aligned with wire deletion sections, recover crossed SQL closers, handle Unicode Markdown list continuations, and keep shared leading breaks outside merge chunks.
+- Resume completed permissive Lezer viewport work from one verified prefix after a late edit. Preserve CR in explicit-LF Search announcements and align Groovy delimiters in UTF-16.
+- Retain live Go, C++, Java, and Rust viewport work after unread-tail edits. Compare logical completion ranges, preserve shared breaks inside Merge chunks, and use exact CR and CRLF in Lint line queries.
+- Support ASCII and ASCII hex-digit properties in bounded Search expressions. Keep live YAML viewport work across unread-tail edits, preserve the pointer drag goal column, and align legacy R delimiters in UTF-16.
+- Keep live XML viewport parsing across edits in the unread tail. Allow read-only Basic Setup completion browsing without applying edits.
+- Use the editor line policy for YAML mounts. Match configured brackets and ECL alignment in UTF-16, and omit empty plain signature documentation.
+- Preserve physical CR bytes in outer YAML front matter syntax with explicit LF, without exposing split CRLF selections. Use the wrapper line policy for Java bodies, match fixed completion list prefixes in UTF-16, and keep mapping geometry in accepted same-text transaction specs. Do not paint a shared blank line for an empty Merge span at its break.
+- Expand selection through tracked YAML front matter and mounted stream tokens. Keep diagnostic LF marks under explicit CR, align FCL blocks by UTF-16 columns, and preserve later tab widths when a joiner absorbs a tab.
+- Expand Basic Setup selection through standalone program, stylesheet, template, and stream syntax. Preserve CR in the Find seed under explicit LF and respect legacy ASCII identity escapes in bounded stream regex classes.
+- Expand selection through Markdown template mounts. Match reverse text cursor rewind limits, fall back to the LSP completion label for empty `insertText`, and expose the Diagnostics active-range color.
+- Expand selection through mounted LR, stylesheet, and program syntax, including nested HTML scripts and styles, and then through enclosing Markdown nodes. Match Jinja2 line-statement continuation keyword columns, preserve logical CRLF in short uniform Merge chunk searches, and handle split scalars in bounded multiline Find Previous. Preserve scroll snapshots through empty mappings, honor explicit CR when dismissing Lint tooltips, and use UTF-16 for completion cutoff comparisons during Backspace.
+- Preserve explicit-LF comment ranges in mounted WAST, prepare standalone Collab receipt replacements before later hooks, accept a null LSP hover range as a point, and align legacy D delimiters in UTF-16 columns.
+- Preserve syntax content CR before explicit LF in WAST, bind standalone local Collab filter replacements before later hooks, preserve CRLF at the block-uncomment scan limit, and project light and dark snippet field fill.
+- Map stylesheet folds and in-segment indentation in quoted and list-nested Markdown. Use the pinned seek when rebuilding range-set layers and skip split scalars at linewise reverse regex window starts.
+- Route installed stylesheet completion sources to the active Markdown or YAML mount without replacing its parser. Match explicit-CR diagnostic navigation and tab-expanded Swift delimiter indentation after supplementary characters. Preserve unmoved scroll targets until the view clips them.
+- Map stock stylesheet services through contiguous Markdown fences and YAML bodies. Decline bracket-pair deletion in read-only state, retain covered merge collapse ranges without rendering extra rows, and queue explicit LSP flushes in order during initialization.
+- Match stock CSS, Sass, and SCSS editor line policy and recover one projected CSS string in an otherwise valid sheet. Fold stock JSON fences, match bounded regex right margins, and handle ASCII decimal escapes in short legacy stream classes.
+- Match stock Less editor line policy and repair one missing subscript bracket before a verified delimiter. Use published Lezer syntax for Enter, skip a split scalar at a linewise regex highlight's left margin, and use the first logical line for SQL statement folds.
+- Recognize Unicode escapes in Pug label definitions and jump targets during bounded syntax checks, without changing the original text.
+- Use CodeMirror character clusters for logical subword motion, and resolve projected selection handle paint from the editor or inherited host foreground.
+- Use host lines for Lezer grammar mounts and closer input. Resolve mounted quotes, seek RangeSet cursor endpoints by side, keep Lint marks on unmatched LF under explicit CRLF, and repair Markdown Setext continuation after references.
+- Use the editor line policy and published Lezer grammar services in viewport parsing. Retain verified unread-tail work, honor logical lines for word completion, scope unified Merge reject proposals, and leave supplementary Shell prefixes unstyled.
+- Resolve configured completion lists and callbacks in language-data order. Preserve explicit Auto Indent replacements in history, exclude split scalars at literal Find highlight margins, and match finite side bounds in `RangeSet::between`.
+- Query stock legacy completion lists from native snapshots and follow the host line policy for mounted stream parsers. Resolve the drop cursor color separately from the caret and end quoted Markdown reference blocks before unprefixed prose.
+- Close XML tags from bounded viewport input and scope schema completion and auto-close to XML front matter bodies. Match omitted default data rows for stock stream descriptions and One Dark shared-style fallback priority.
+- Use the host line policy for mounted XML and offer registered schema completion from published XML viewport syntax. Mirror stock completion ranges at other carets in UTF-16. Keep raw Lint panel key codes separate from editor aliases and recognize StreamParser backspace range endpoints in `v` classes. Recover bare Markdown reference destinations with unmatched opening parentheses.
+- Use the editor line policy for XML attachments and closing-tag indentation. Match caret affinity for raw selection replacement, UTF-16 delimiter columns in C-like legacy modes, View match cache updates, and One Dark focused selection fill.
+- Use the host line policy for mounted Rust syntax and input indentation, and retain the one-shot explicit completion delay until its timer fires. Keep identical transposes in undo history, preserve the Merge display alignment budget, and respect split UTF-16 pairs at literal reverse search boundaries.
+- Use published Rust syntax for editor queries, quote input, and bidi marks. Match explicit Rust line policy and stock input indentation. Keep next-line titles on duplicate Markdown references and legacy case folding in StreamParser classes with escaped punctuation. Retain unchanged lint snapshots and invalidate pending LSP signatures on explicit selection updates.
+- Match the Go editor line policy in top-level and mounted syntax and stock input indentation. Plan Go bidi marks from published trees, use tab-expanded UTF-16 columns for legacy SQL delimiters, and clip View bidi isolation marks to the effective editor line.
+- Use the host line policy for mounted C++ syntax. Preserve caret affinity after plain newline and caret-only tab insertion. Preserve completion timers when ordered providers are unchanged. Support bounded named backreferences to earlier closed groups from inside captures. Use logical UTF-16 units for the Merge chunk coarse-matching floor.
+- Match the editor line policy and input indentation in C and C++. Plan bidi marks from published C++ syntax. Match case-folded negated property classes in bounded StreamParser `v` patterns. Keep tag-only Markdown HTML blocks across blank quoted lines, ignore stale mappings for unused LSP jump results, and prefer layout-independent keys in the lint panel.
+- Match explicit editor line policy in top-level YAML, exact upper-bound skips in reverse text cursors, Common Lisp and Clojure indentation columns, canonical modifier handling in scoped key sequences, and historical collaboration wire offsets from retained origin revisions.
+- Use published YAML trees for indentation, folds, brackets, and isolation marks. Preserve snippet text on selection undo, use CodeMirror clusters in logical group deletion, respect literal search wrap limits that split a UTF-16 surrogate pair, and preserve inner line edit ranges in Merge chunks.
+- Use published XML trees for indentation, folding, bracket feedback, and bidi marks. Keep quoted Markdown HTML blocks across blank quote lines, restart lint delays on translation changes, match StreamParser Unicode set complement folding, and retain still-open LSP references.
+- Use published Go syntax for viewport editor services. Fix empty State events, legacy XML and HTML indentation columns, and pointer auto-scroll with crossed overlays. Expose confirmed Collab text for authority coordinates.
+- Use published C++ viewport syntax for indentation, folds, matching brackets, and quote input. Fix snippet line projection, YAML flow base indentation, terminal Merge collapse reset, and bounded references inside regex captures.
+- Split Java delimiter gaps in whole-document attachments and configured fences. Report accepted focus annotations, correct CoffeeScript UTF-16 indentation, timestamp standalone Collab replacements before publication, and replay queued LSP document lifecycle events after initialization.
+- Expand parent selections from supported synchronous and published LR syntax. Preserve lint decoration identity, deletion caret association, and quoted blank-code line boundaries, and handle literal range hyphens next to legacy regex class escapes.
+- Use published Java viewport syntax for quote input and bidi marks, honor configured XML delimiter indentation, restart pending autocomplete timers on publication, apply pane-local Merge expansion effects, and bind protected edits to their start length.
+- Read Java viewport indentation, folds, and bracket feedback from published syntax, and preserve the host line policy in Java fences. Add block wrapper ranges, align selection search with configured separators, and let late LSP rename replies skip inactive targets.
+- Apply the configured line policy to Java viewport jobs, correct YAML and legacy Python alignment, count CRLF as one unit at Merge chunk scan cutoffs, and reject altered Collab receipt bytes before state callbacks.
+- Resolve the stock fold widget frame, plan the first composition notification, route typed Java indentation through the snapshot's line policy, recover overlapping block comments, and fold raw HTML in standalone Markdown.
+- Fix legacy regex letter casing, literal Search line projection, Java separator policy in synchronous parsing, LSP signature anchor mapping, and installed Collab draft scope before hooks.
+- Project stock diagnostic marks and point widgets, honor editor line policy in YAML front matter services, count CRLF as one unit for Merge chunk word expansion, and cap positive reverse Text cursor skips.
+- Map LSP reference previews and activation through local edits, remember tooltip height across restrictions, recover Rust generic struct fields after a missing `>`, and keep UTF-16 Simple Mode dedent positions.
+- Retain view gutter spacers in both setup presets, requery word completion after punctuation, retain line-comment caret metadata, and preserve mounted XML auto-close and multiline Markdown reference ranges.
+- Register LSP hover timing and edit dismissal. Retain initial-only gutter spacers and idle Collab snapshots, report grouped State changes, and recover missing Sass declaration operands.
+- Scope Merge reverts and History replay proposals before hooks. Add direct regex candidate filtering, preserve Python headers on an empty dedented suite, and use UTF-16 indentation columns for SPARQL and Turtle.
+- Lock hover after diagnostic navigation, honor JSON selection restore and XML output policies, reuse LSP snippets, and count logical gaps in Merge chunks.
+- Expose completion popup rows and stock pointer picks, retain filtered lint identities, scope Collab group receipts, and match Sass missing operands and editor focus outlines.
+- Match Search surrogate properties, narrowed JSON folds, configurable catalog stream data, and stock View tooltip arrow lifetimes.
+- Align projected word boundaries and the simulated-break getter, honor LSP completion validity, and resolve stock button, tooltip section, and special-character paint.
+- Observe event-only autocomplete activity, isolate mounted YAML, align lint tooltip dismissal with explicit LF, and map collapsed Merge peers at empty chunks.
+- Resolve stock bracket paint, preserve top-level Markdown quote list structure and Cypher columns, and scope history callbacks to the source length.
+- Route Find field navigation, scope installed Collab publication, fix bounded duplicate-name references and Vue mounted folds, and route decoded LSP notifications.
+- Resolve stock Find fills, preserve explicit Lezer lines, fix backward subword extension, and retain mixed-ending Merge revert anchors.
+- Retain typed closer history, route View Tab focus, retain cumulative lint identities, preserve partial Merge collapses, and honor configured C++ closers.
+- Plan LSP window notifications, preserve unset Search capture slots, recover one missing Python `else` colon, and apply editor line policy to catalog streams.
+- Resolve stock text-field colors, preserve inner Vue expression folds, scope local Collab changes, and rank completion with the state's separators.
+- Plan selection-only native observations, resolve active-line colors, preserve legacy regex control classes, and recover qualified SQL names.
+- Respect effective Find overlay paint, preserve tabbed Markdown list ranges, skip lint reruns when batched edits cancel, and bind undo inverses to the edited length.
+- Drop blocked carets on line move, support stateful ECMAScript filename patterns, measure stock XML indentation on logical lines, and resolve One Dark selection and fold placeholder paint.
+- Expand selections through mounted WAST, resolve tooltip border edges, align legacy Go and PHP HTML indentation, and normalize LSP completion display fields.
+- Retain unread WAST viewport work, honor configured Java indentation delimiters, protect peer receipt policy, match case-insensitive negated Search properties, and plan pointer-drag scroll ticks.
+- Preserve mounted WAST line policy, map later sequential effects, retry pending completion after programmatic edits, plan large Merge deletion expansion, and recover missing Python loop colons.
+- Use published WAST for parent selection, Enter, and isolation; measure plain bracket motion in UTF-16 units, support custom Search cursor normalization, and recover stray HTML punctuation and missing Go selector fields.
+- Use published WAST for folds, bracket feedback and quote input; scope per-range State changes, plan LSP snippets and measured line-boundary moves, and recover SCSS value groups before `}`.
+- Honor WAST viewport line policy and published indentation, map Merge spacers, correct Diagnostics row clicks and PHP overlay folds, and route XML schema completion in Markdown.
+- Plan YAML header and JSON body isolation together, recover missing Python class colons, reset removed tooltip placements, scope empty Collab receipts, and preserve CMake token boundaries after supplementary characters.
+- Honor configured JSON Enter gaps, parse stock completion text with the editor separator, preserve literal CR in synchronous WAST, and improve legacy stream classes and disjoint regex capture names.
+- Expand selection through Markdown and mounted JSON, retain phrase facet identity, recover malformed HTML ancestor closes, resolve stock panel group paint, and plan host-driven LSP diagnostics sync timers.
+- Use mounted JSON quote syntax and Markdown quote-gap continuation; preserve selection replay replacements, rectangular drag line projections, and configured Rust delimiter indentation.
+- Retain recovering JSON parser work after unread-tail edits, preserve logical regex breaks with explicit separators, and correct script indentation, shared-start Merge pruning, and Collab grouped origins.
+- Retain unread-tail strict JSON parser work, sample custom line-number spacers on view updates, use completion labels for empty stock apply strings, and improve Python parameter and legacy Haskell literal recovery.
+- Preserve line policy in fenced JSON, correct crossed RangeSet point traversal and tab-nested fence endings, plan reused LSP completion edits, and expose plaintext unified Merge deletion rows.
+- Expand JSON selections and plan published bidi marks, enforce Collab update scope, preserve provider lifetime on Close Completion, bound stream indentation replay, and recover missing Angular attribute values.
+- Use JSON viewport syntax in Basic Setup indentation, match logical character movement, handle ECMAScript capture names, validate Collab outbound bases, and recover missing Python keyword values.
+- Preserve the YAML-mounted JSON line policy and quote geometry, bind resolved State specs to source length, retain Merge batch collapse boundaries, route deferred Go fence data, and reset View tooltip layout on reinstall.
+- Use published JSON syntax for folds, brackets, and quote input, align Markdown inline HTML whitespace, expose stock LSP completion validity, resolve gutter colors and separators, and preserve Pug attribute boundaries for invalid optional chains.
+- Use published JSON viewport syntax for indentation, preserve State protection boundaries, apply pinned character deletion clusters, retain explicit-LF lint marks through edits, and recover complete HTML and Vue attribute values after one stray `=`.
+- Preserve explicit JSON line policy in synchronous syntax, fix regex whole-word clusters, consume multi-unit bracket markers after a skip, retain new local Collab edits from replaced echo-only receipts, and recover one missing CSS binary operand.
+- Handle routed undo and redo input in both setups, map LSP signature anchors per accepted step, share identical Merge collapse rows, preserve indented quote continuations, and use saved stream state for EOF indentation.
+- Report measured view geometry, keep manual autocomplete choices when providers reuse their options, bind rejected changes to their source length, and recover one stray SQL qualifier opener, and preserve Pug attribute boundaries for invalid regular-expression flags.
+- Plan measured Merge revert controls, honor WAST delimiter indent fallback, skip empty optional Search iterations under existing limits, and validate Collab echoes before effect mapping.
+- Batch sequential view transactions atomically and expose per-step snapshots, including timestamped undo and redo. Code that constructs `ViewUpdate` directly must supply `transactions` (use `&[]` for reports without steps).
+- Join filtered State insertion sections, use logical lines for fold commands, match angle autolink whitespace, and restrict automatic LSP trigger characters to one UTF-16 unit.
+- Adapt legacy key codes and route host observers and handlers in precedence order. Keep configured plugin instances in that event order across changes, route stock Python quote syntax to Basic Setup, mark changed terminal empty lines in Merge, preserve grouped Collab origin times, and move visual selection endpoints from the correct edge.
+- Preserve exact-zero Search capture slots, restart resolved Lint sources, reject invalid Pug exponent bases, and retain Python members after a missing name.
+- Support valid negated Unicode sets with emoji string-property operands and choose the eligible HTML opening tag when folding.
+- Map effects for empty State protection, correct unmeasured completion page motion, and join adjacent Merge edits before context checks.
+- Plan ordinary host-detected input at atomic edges and across selections. Retain configured LSP word boundaries, recover terminal YAML flow folds, use logical StreamLanguage lines, and extend backward from undirectional selections.
+- Project measured panel margins, reset scroll padding on reinstall, and preserve logical linewise clipboard behavior in raw snapshots.
+- Map extender effects, recover SQL qualified names after one unknown scalar, and match explicit Merge collapse resets.
+- Project tab-width fallback widgets for hosts without native tab stops.
+- Fix bounded repeated Search captures, default completion reranking, Markdown Backspace on Unicode continuations, and PHP parser attachment identity.
+- Plan host-detected composition edits and preserve local effect sharing when a standalone Collab receipt is replaced with metadata. Detect duplicate JavaScript labels in Pug, retain Python function bodies after a missing header colon, and use logical line geometry for bare Lint.
+- Add literal Search candidate predicates, keep eligible pointer acceptance in disabled completion, and recover a missing Python call operand.
+- Keep duplicate Markdown reference definitions in verified single-line gaps. Rebuild match decorations when viewport ranges join or split.
+- Retain custom HTML routes and tag-input policy in five editor attachments. Recover a missing Sass or SCSS map closer, run gutter line callbacks in row order, timestamp standalone Collab edits before hooks, and match Unicode line anchors in bounded regex search.
+- Honor Java isolation overrides, recover stray delimiters in final HTML raw-tag attributes, and retain state range cursor exhaustion and LSP signature anchors.

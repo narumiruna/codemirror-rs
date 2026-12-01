@@ -58,8 +58,9 @@ impl LegacyPythonConfig {
 
 /// Build a legacy Python stream parser from `@codemirror/legacy-modes/mode/python`.
 /// This is separate from the modern Python parser and from the concrete legacy
-/// mode lookup. Tokens use UTF-8 byte ranges and columns count Unicode scalars
-/// (with tab expansion). Indentation cannot be negative.
+/// mode lookup. Tokens use UTF-8 byte ranges. Aligned bracket indentation
+/// counts UTF-16 code units and expands tabs as upstream does. Indentation
+/// cannot be negative.
 pub fn mk_python(config: LegacyPythonConfig) -> LegacyPython {
     LegacyPython(Arc::new(config))
 }

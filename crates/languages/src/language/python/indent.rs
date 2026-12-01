@@ -12,7 +12,7 @@ pub(super) fn indentation(
     settings: StreamSettings,
     options: IndentOptions<'_>,
 ) -> Option<usize> {
-    let cx = IndentContext::new(doc.text(), position, settings, options)?;
+    let cx = IndentContext::new(doc.editor_lines(), position, settings, options)?;
     let after = cx.text_after_pos(position, Assoc::After)?;
     let trimmed = trim_space(after);
     let inner = enter_unfinished(doc.path(position).last()?, position);

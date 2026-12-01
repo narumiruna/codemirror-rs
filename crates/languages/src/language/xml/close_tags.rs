@@ -81,17 +81,28 @@ pub(crate) fn close_tags_after(
     typed: &str,
     slash_assoc: Option<Assoc>,
 ) -> Result<Option<Transaction>, EditError> {
-    let complete =
-        state.change_by_range(|selection| close_tag(doc, offset, typed, selection, slash_assoc))?;
+    let complete = state.change_by_range(|selection| {
+        let Some(head) = selection.head().checked_sub(offset) else {
+            return Ok(RangeEdit {
+                changes: ChangeSet::default(),
+                selection,
+                effects: Vec::new(),
+            });
+        };
+        close_tag_at(doc, head, typed, selection, slash_assoc, |at| {
+            Some(offset + at)
+        })
+    })?;
     Ok((!complete.changes().is_empty()).then_some(complete))
 }
 
-fn close_tag(
+pub(crate) fn close_tag_at(
     doc: &XmlDocument,
-    offset: usize,
+    head: usize,
     typed: &str,
     selection: SelectionRange,
     slash_assoc: Option<Assoc>,
+    source_position: impl Fn(usize) -> Option<usize>,
 ) -> Result<RangeEdit, EditError> {
     let mut edit = RangeEdit {
         changes: ChangeSet::default(),
@@ -99,7 +110,6 @@ fn close_tag(
         effects: Vec::new(),
     };
     let source = doc.text().as_str();
-    let head = selection.head() - offset;
     if head
         .checked_sub(1)
         .and_then(|start| source.get(start..head))
@@ -129,7 +139,16 @@ fn close_tag(
         return Ok(edit);
     };
     let start = selection.head();
-    let end = start + usize::from(source.as_bytes().get(head) == Some(&b'>'));
+    let width = if typed == "/" { 2 } else { 1 };
+    // A compact mounted tree can join bytes separated by a host prefix.
+    // Both the typed delimiter and any replaced `>` must stay in one segment.
+    if head.checked_sub(width).and_then(&source_position) != start.checked_sub(width) {
+        return Ok(edit);
+    }
+    let local_end = head + usize::from(source.as_bytes().get(head) == Some(&b'>'));
+    let Some(end) = source_position(local_end) else {
+        return Ok(edit);
+    };
     let insert = if typed == "/" {
         let insert = format!("{name}>");
         let end = start + insert.len();

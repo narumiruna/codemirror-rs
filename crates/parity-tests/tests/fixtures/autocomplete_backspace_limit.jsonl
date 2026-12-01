@@ -1,0 +1,7 @@
+{"name":"ASCII at the limit","source":"a xyz","cursors":[1,5],"from":2,"explicit":false,"label":"xyz","before":["active",["xyz"]],"doc":" xy","afterCursors":[0,3],"after":["active",["xyz"]],"validations":[["xy",1,3]]}
+{"name":"remove a non-ASCII BMP character","source":"é xyz","cursors":[2,6],"from":3,"explicit":false,"label":"xyz","before":["active",["xyz"]],"doc":" xy","afterCursors":[0,3],"after":["active",["xyz"]],"validations":[["xy",1,3]]}
+{"name":"remove a supplementary character","source":"😀 wxyz","cursors":[4,9],"from":5,"explicit":false,"label":"wxyz","before":["active",["wxyz"]],"doc":" wxy","afterCursors":[0,4],"after":["active",["wxyz"]],"validations":[["wxy",1,4]]}
+{"name":"explicit at the limit","source":"é xy","cursors":[2,5],"from":3,"explicit":true,"label":"xy","before":["active",["xy"]],"doc":" x","afterCursors":[0,2],"after":["active",["xy"]],"validations":[["x",1,2]]}
+{"name":"below the limit","source":"é xy","cursors":[2,5],"from":3,"explicit":false,"label":"xy","before":["active",["xy"]],"doc":" x","afterCursors":[0,2],"after":[null,[]],"validations":[]}
+{"name":"below the limit with a non-ASCII prefix match","source":"a. éy","cursors":[2,6],"from":3,"explicit":false,"label":"éy","before":["active",["éy"]],"doc":"a é","afterCursors":[1,4],"after":[null,[]],"validations":[]}
+{"name":"back to the start of an implicit completion","source":"a x","cursors":[3],"from":2,"explicit":false,"label":"x","before":["active",["x"]],"doc":"a ","afterCursors":[2],"after":[null,[]],"validations":[]}

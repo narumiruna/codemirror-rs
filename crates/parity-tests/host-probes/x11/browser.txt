@@ -1,0 +1,80 @@
+paint=dark-root value=#282c34
+paint=dark-tooltip value=#353a42
+paint=light-root value=#ffffff
+paint=light-tooltip-top value=#8b542e
+paint=light-tooltip-bottom value=#104080
+paint=drawn-selection value=#d7d4f0
+paint=wrapped-selection value=#d7d4f0
+clipboard=copy value=copy:é
+clipboard=cut value=copy:é
+paint=search-panel value=#21252b
+paint=search-panel-edge value=#000000
+paint=search-field-edge value=#555555
+paint=search-seeded-outline value=#457dff
+paint=search-edited-outline value=#457dff
+paint=search-reset-background value=#282c34
+glyph=f7 value=#000000
+raster=f7/Link underline=false
+glyph=f8 value=#abb2bf
+raster=f8/Link underline=false
+glyph=f9 value=#e06c75
+raster=f9/Link underline=true
+glyph=f10 value=#e06c75
+raster=f10/Link underline=true
+glyph=f11 value=#000000
+raster=f11/Link underline=false
+event=f2 text=aéb anchor=4 head=4 undo=0
+event=mouse text=aéb anchor=3 head=3 undo=0
+event=left text=aéb anchor=3 head=1 undo=0
+event=backspace text=ab anchor=1 head=1 undo=1
+event=z text=aéb anchor=3 head=1 undo=0
+event=f3 text=aéb céd anchor=1 head=1 undo=0
+event=down text=aéb céd anchor=6 head=6 undo=0
+event=up text=aéb céd anchor=1 head=1 undo=0
+event=down text=aéb céd anchor=6 head=6 undo=0
+event=home text=aéb céd anchor=6 head=5 undo=0
+event=f4 text=aéb anchor=1 head=3 undo=0
+event=c text=aéb anchor=1 head=3 undo=0
+event=x text=ab anchor=1 head=1 undo=1
+event=v text=apaste:猫b anchor=10 head=10 undo=2
+event=z text=ab anchor=1 head=1 undo=1
+event=z text=aéb anchor=1 head=3 undo=0
+event=f5 text=aéb céd anchor=1 head=3 undo=0 panel=closed focus=editor query=é field=- marks=[]
+event=f text=aéb céd anchor=1 head=3 undo=0 panel=open focus=panel query=é field=0..2 marks=[1..3*,6..8]
+event=g text=aéb céd anchor=6 head=8 undo=0 panel=open focus=panel query=é field=0..2 marks=[1..3,6..8*]
+event=b text=aéb céd anchor=6 head=8 undo=0 panel=open focus=panel query=b field=1..1 marks=[3..4]
+event=enter text=aéb céd anchor=3 head=4 undo=0 panel=open focus=panel query=b field=0..1 marks=[3..4*]
+event=backspace text=aéb céd anchor=3 head=4 undo=0 panel=open focus=panel query= field=0..0 marks=[]
+event=escape text=aéb céd anchor=3 head=4 undo=0 panel=closed focus=editor query= field=- marks=[]
+event=f6 text=aé  anchor=4 head=4 undo=0
+event=type text=aé () anchor=5 head=5 undo=1 inserted=(
+event=type text=aé (x) anchor=6 head=6 undo=2 inserted=x
+event=type text=aé (x) anchor=7 head=7 undo=3 inserted=)
+event=z text=aé (x) anchor=6 head=6 undo=2
+event=z text=aé () anchor=5 head=5 undo=1
+event=z text=aé  anchor=4 head=4 undo=0
+event=f7 text=# Head **Bold** *Italic* [Link](https://example.invalid) anchor=56 head=56 undo=0
+style=f7/Head color=#000000 weight=400 italic=false decoration=none
+style=f7/Bold color=#000000 weight=400 italic=false decoration=none
+style=f7/Italic color=#000000 weight=400 italic=false decoration=none
+style=f7/Link color=#000000 weight=400 italic=false decoration=none
+event=f8 text=# Head **Bold** *Italic* [Link](https://example.invalid) anchor=56 head=56 undo=0
+style=f8/Head color=#abb2bf weight=400 italic=false decoration=none
+style=f8/Bold color=#abb2bf weight=400 italic=false decoration=none
+style=f8/Italic color=#abb2bf weight=400 italic=false decoration=none
+style=f8/Link color=#abb2bf weight=400 italic=false decoration=none
+event=f9 text=# Head **Bold** *Italic* [Link](https://example.invalid) anchor=56 head=56 undo=0
+style=f9/Head color=#e06c75 weight=700 italic=false decoration=none
+style=f9/Bold color=#e06c75 weight=700 italic=false decoration=none
+style=f9/Italic color=#e06c75 weight=700 italic=true decoration=none
+style=f9/Link color=#e06c75 weight=700 italic=false decoration=underline
+event=f10 text=# Head **Bold** *Italic* [Link](https://example.invalid) anchor=56 head=56 undo=0
+style=f10/Head color=#e06c75 weight=700 italic=false decoration=none
+style=f10/Bold color=#e06c75 weight=700 italic=false decoration=none
+style=f10/Italic color=#e06c75 weight=700 italic=true decoration=none
+style=f10/Link color=#e06c75 weight=700 italic=false decoration=underline
+event=f11 text=# Head **Bold** *Italic* [Link](https://example.invalid) anchor=56 head=56 undo=0
+style=f11/Head color=#000000 weight=400 italic=false decoration=none
+style=f11/Bold color=#000000 weight=400 italic=false decoration=none
+style=f11/Italic color=#000000 weight=400 italic=false decoration=none
+style=f11/Link color=#000000 weight=400 italic=false decoration=none

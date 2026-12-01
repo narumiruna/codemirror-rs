@@ -15,6 +15,10 @@ use super::{
     workspace::check_version,
 };
 
+mod rename_prompt;
+
+pub use rename_prompt::{RenamePrompt, RenamePromptAction, rename_symbol};
+
 type Decoder<T> = fn(&RequestSnapshot, &DocumentWorkspace, &Value) -> Result<T, FeatureError>;
 
 /// A prepared formatting or rename request. Keep it with the matching RPC ID.
@@ -104,23 +108,39 @@ pub fn formatting_request(
 
 /// Prepare a rename at the byte offset selected by the host. Send pending sync
 /// messages before this request. The host supplies the name and position; the
-/// pinned command uses the start of the selected word. No prompt, capability
-/// check, or `prepareRename` request is performed here.
+/// pinned command uses the start of the selected word. See [`rename_symbol`]
+/// for the prompt planner. No capability check or `prepareRename` request is
+/// performed here.
 ///
-/// Only documents open at request time can be edited. Map versionless edits
-/// through changes that do not touch their ranges. For versioned edits, the
-/// request and current versions must match and the draft must be synchronized.
-/// A stale source word or invalid edit rejects the full batch.
+/// Only documents still open from request time can be edited. In the stock
+/// `changes` form, skip empty batches and targets that are no longer open or
+/// were never opened. Do not apply edits to a target opened or reopened after
+/// the request. For `documentChanges`, require every target to still be open.
+///
+/// Map versionless edits through changes that do not touch their ranges. For
+/// versioned edits, the request and current versions must match and the draft
+/// must be synchronized. A stale source word or invalid edit rejects the full
+/// batch.
 pub fn rename_request(
     workspace: &DocumentWorkspace,
     uri: &str,
     byte_offset: usize,
     new_name: &str,
 ) -> Result<EditRequest<Vec<DocumentChanges>>, FeatureError> {
+    prepare_rename(workspace, uri, byte_offset, new_name, None)
+}
+
+fn prepare_rename(
+    workspace: &DocumentWorkspace,
+    uri: &str,
+    byte_offset: usize,
+    new_name: &str,
+    word: Option<ByteRange<usize>>,
+) -> Result<EditRequest<Vec<DocumentChanges>>, FeatureError> {
     let mut snapshot = RequestSnapshot::new(workspace, uri, true)?;
     let text = &snapshot.source().text;
     let position = PositionIndex::new(text).position(byte_offset)?;
-    snapshot.query = Some(word_at(text, byte_offset));
+    snapshot.query = Some(word.unwrap_or_else(|| word_at(text, byte_offset)));
     Ok(EditRequest {
         method: "textDocument/rename",
         capability: "renameProvider",
@@ -271,8 +291,12 @@ fn decode_rename(
     {
         return Err(stale(&snapshot.uri, version, workspace));
     }
+    let stock_changes = value.get("documentChanges").is_none();
     edit.documents
         .iter()
+        .filter(|batch| {
+            !stock_changes || (!batch.edits.is_empty() && workspace.file(&batch.uri).is_some())
+        })
         .map(|batch| snapshot.plan(workspace, &batch.uri, batch.version, &batch.edits))
         .collect()
 }

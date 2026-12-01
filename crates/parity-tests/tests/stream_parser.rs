@@ -89,6 +89,28 @@ fn columns_count_scalars_from_the_token_start_and_indentation_uses_ecmascript_sp
 }
 
 #[test]
+fn utf16_columns_keep_byte_positions_and_use_utf16_tab_stops() {
+    let mut stream = StringStream::new("ab🦀\t!", TAB, 2);
+    assert_eq!(stream.set_pos(3), Err(InvalidStreamPosition));
+    stream.set_pos(6).unwrap();
+    assert_eq!(stream.column_utf16(), 0);
+    stream.start_token();
+    assert_eq!(stream.column(), 3);
+    assert_eq!(stream.column_utf16(), 4);
+
+    assert_eq!(stream.next(), Some('\t'));
+    assert_eq!(stream.pos(), 7);
+    stream.start_token();
+    assert_eq!(stream.column_utf16(), 8);
+    assert_eq!(stream.column(), 4);
+    assert_eq!(stream.column_utf16(), 8);
+
+    stream.set_pos(2).unwrap();
+    stream.start_token();
+    assert_eq!(stream.column_utf16(), 2);
+}
+
+#[test]
 fn literal_and_regex_matches_use_the_cursor_and_can_leave_it_unchanged() {
     let mut stream = StringStream::new("KélAN 🦀123 a", TAB, 2);
     assert!(!stream.match_str("KÉLAN", true, false));

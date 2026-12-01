@@ -2,10 +2,11 @@
 //! bundled Lezer grammar. See `docs/licenses/codemirror-lang-wast.txt`.
 //!
 //! Ranges use UTF-8 bytes in the original [`Text`]. Indentation treats LF,
-//! CRLF, and lone CR as line breaks. The parser uses the published Lezer
-//! tables, with a local fallback when the runtime cannot finish. Error nodes
-//! can differ from upstream. This grammar describes expressions, not valid
-//! WebAssembly modules.
+//! CRLF, and lone CR as line breaks by default. Synchronous attachments keep
+//! lone CR as content when the state has a nonempty explicit line separator.
+//! The parser uses the published Lezer tables, with a local fallback when the
+//! runtime cannot finish. Error nodes can differ from upstream. This grammar
+//! describes expressions, not valid WebAssembly modules.
 
 use std::{ops::Range, sync::LazyLock};
 
@@ -20,6 +21,7 @@ use super::{
 
 mod brackets;
 mod data;
+mod editor_services;
 mod indent;
 mod isolation;
 mod job;
@@ -35,6 +37,9 @@ use super::lezer::ConfiguredHighlights;
 use data::WastDataNodes;
 pub(crate) use data::stock_data_facet;
 pub use data::{WastDataFacet, WastSublanguage, WastSublanguageMode};
+pub use editor_services::{
+    select_wast_parent_syntax, viewport_bidi_isolate_marks, viewport_bracket_gap,
+};
 pub use indent::{WastIndentContext, WastIndentStrategy};
 pub use job::{WastParseJob, WastParseOutput, WastParseStep};
 pub(crate) use node_props::WastNodeTypes;
@@ -319,11 +324,45 @@ impl<'a> WastNode<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WastLinePolicy {
+    Default,
+    Explicit,
+    ExplicitLf,
+}
+
+impl WastLinePolicy {
+    pub(crate) fn for_editor(separator: Option<&str>) -> Self {
+        match separator {
+            None | Some("") => Self::Default,
+            Some("\n") => Self::ExplicitLf,
+            _ => Self::Explicit,
+        }
+    }
+
+    pub(crate) fn lone_cr_breaks(self) -> bool {
+        self == Self::Default
+    }
+
+    fn input(self, source: &str) -> super::line_projection::NormalizedInput<'_> {
+        use super::line_projection::NormalizedInput;
+        if self == Self::ExplicitLf {
+            NormalizedInput {
+                text: source.into(),
+                offsets: Default::default(),
+            }
+        } else {
+            NormalizedInput::with_lone_cr_breaks(source, self.lone_cr_breaks())
+        }
+    }
+}
+
 /// One WebAssembly text document and its recovered syntax tree.
 #[derive(Debug)]
 pub struct WastDocument {
     text: Text,
     editor_lines: Option<Text>,
+    line_policy: WastLinePolicy,
     nodes: Vec<Node>,
     node_types: WastNodeTypes,
     isolate_ranges: IsolateRanges,
@@ -334,11 +373,19 @@ pub struct WastDocument {
 
 impl WastDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_node_types(text, WastNodeTypes::stock())
+        Self::parse_with_node_types(text, WastNodeTypes::stock(), WastLinePolicy::Default)
     }
 
-    pub(crate) fn parse_with_node_types(text: Text, node_types: WastNodeTypes) -> Self {
-        Self::build(text, None, node_types)
+    pub(crate) fn parse_with_node_types(
+        text: Text,
+        node_types: WastNodeTypes,
+        policy: WastLinePolicy,
+    ) -> Self {
+        Self::build(text, None, node_types, policy)
+    }
+
+    pub(crate) fn line_policy(&self) -> WastLinePolicy {
+        self.line_policy
     }
 
     /// Apply edits after line-ending normalization. Strict parsing can reuse
@@ -351,7 +398,12 @@ impl WastDocument {
             .published
             .as_ref()
             .map(|tree| NormalizedEdges::new(tree, self.text.len(), changes));
-        Ok(Self::build(text, reuse, self.node_types.clone()))
+        Ok(Self::build(
+            text,
+            reuse,
+            self.node_types.clone(),
+            self.line_policy,
+        ))
     }
 
     /// Published checkpoint statistics. The resume position uses original
@@ -370,14 +422,16 @@ impl WastDocument {
     pub(crate) fn parse_strict(
         text: Text,
         node_types: WastNodeTypes,
+        policy: WastLinePolicy,
     ) -> Result<Self, super::lezer::ParseError> {
-        let nodes = parser::parse_strict(text.as_str())?;
+        let nodes = parser::parse_strict(text.as_str(), policy)?;
         Ok(Self::from_nodes(
             text,
             nodes,
             node_types,
             None,
             ReuseStats::default(),
+            policy,
         ))
     }
 
@@ -385,9 +439,10 @@ impl WastDocument {
         text: Text,
         fragments: Option<NormalizedEdges<'_>>,
         node_types: WastNodeTypes,
+        policy: WastLinePolicy,
     ) -> Self {
-        let (nodes, published, reuse) = parser::parse(text.as_str(), fragments);
-        Self::from_nodes(text, nodes, node_types, published, reuse)
+        let (nodes, published, reuse) = parser::parse(text.as_str(), fragments, policy);
+        Self::from_nodes(text, nodes, node_types, published, reuse, policy)
     }
 
     fn from_nodes(
@@ -396,8 +451,9 @@ impl WastDocument {
         node_types: WastNodeTypes,
         published: Option<SyntaxTree>,
         reuse: ReuseStats,
+        policy: WastLinePolicy,
     ) -> Self {
-        let isolate_ranges = isolation::index(&nodes, &node_types);
+        let isolate_ranges = isolation::index(&nodes, &node_types, text.len());
         let configured_highlights = node_types.has_configured_styles().then(|| {
             ConfiguredHighlights::build(WastNode {
                 nodes: &nodes,
@@ -407,7 +463,11 @@ impl WastDocument {
             })
         });
         Self {
-            editor_lines: editor_lines(text.as_str()),
+            editor_lines: policy
+                .lone_cr_breaks()
+                .then(|| editor_lines(text.as_str()))
+                .flatten(),
+            line_policy: policy,
             text,
             nodes,
             node_types,
@@ -422,8 +482,8 @@ impl WastDocument {
         &self.text
     }
 
-    /// Text for syntax line queries. Lone CR is projected to LF so that it
-    /// ends a line, with no change to the original byte offsets.
+    /// Text for syntax line queries. Under the default line policy, lone CR
+    /// becomes LF without changing the original byte offsets.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }

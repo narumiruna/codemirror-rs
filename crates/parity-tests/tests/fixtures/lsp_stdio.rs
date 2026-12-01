@@ -74,6 +74,15 @@ fn managed(input: &mut impl BufRead, output: &mut impl Write) {
             write_frame(output, r#"{"jsonrpc":"2.0","method":"test/between"}"#);
         }
     }
+    let open = expect(input, "textDocument/didOpen");
+    assert!(
+        open.contains(r#""uri":"file:///transient""#)
+            && open.contains(r#""version":0"#)
+            && open.contains(r#""text":"unopened""#),
+        "{open}"
+    );
+    let close = expect(input, "textDocument/didClose");
+    assert!(close.contains(r#""uri":"file:///transient""#), "{close}");
     for i in 0..12 {
         let change = expect(input, "textDocument/didChange");
         assert!(
@@ -130,6 +139,15 @@ fn managed(input: &mut impl BufRead, output: &mut impl Write) {
 }
 
 fn deferred(input: &mut impl BufRead, output: &mut impl Write) {
+    let first = expect(input, "textDocument/didOpen");
+    assert!(
+        first.contains(r#""uri":"file:///deferred.rs""#)
+            && first.contains(r#""version":0"#)
+            && first.contains(r#""text":"a😀b""#),
+        "{first}"
+    );
+    let close = expect(input, "textDocument/didClose");
+    assert!(close.contains(r#""uri":"file:///deferred.rs""#), "{close}");
     let open = expect(input, "textDocument/didOpen");
     for field in [
         r#""uri":"file:///deferred.rs""#,

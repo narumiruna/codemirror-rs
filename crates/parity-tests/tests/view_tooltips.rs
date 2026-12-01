@@ -726,6 +726,93 @@ fn placement_and_reposition_request() {
 }
 
 #[test]
+fn horizontal_placement_retains_small_moves_like_pinned_chromium() {
+    let read_rect = |value: &Value| {
+        let edge = |i: usize| value[i].as_f64().unwrap();
+        rect(edge(0), edge(1), edge(2), edge(3))
+    };
+    let read_point = |value: &Value| TooltipPoint {
+        x: value[0].as_f64().unwrap(),
+        y: value[1].as_f64().unwrap(),
+    };
+    for line in include_str!("fixtures/view_tooltip_left_browser.jsonl").lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let position = match case["position"].as_str().unwrap() {
+            "fixed" => TooltipPosition::Fixed,
+            "absolute" => TooltipPosition::Absolute,
+            other => panic!("unknown positioning mode: {other}"),
+        };
+        let space = read_rect(&case["space"]);
+        let geometry = TooltipGeometry {
+            viewport: space,
+            visible: read_rect(&case["visible"]),
+            parent_origin: read_point(&case["parentOrigin"]),
+            scale: read_point(&case["scale"]),
+            fixed_left: space.left,
+            line_height: case["lineHeight"].as_f64().unwrap(),
+            right_to_left: false,
+            in_view: true,
+            force_absolute: false,
+        };
+        let size = read_point(&case["boxSize"]);
+        let slot = Compartment::new();
+        let mut tip = Tooltip::new(0);
+        tip.arrow = true;
+        let mut state = EditorState::with_extensions(
+            "abc",
+            Extension::group([
+                tooltips(TooltipConfig {
+                    position: Some(position),
+                    tooltip_space: Some(space),
+                    ..Default::default()
+                }),
+                slot.of(SHOW_TOOLTIP.of(None)),
+            ]),
+        )
+        .unwrap();
+        let mut layout = TooltipLayout::default();
+        let mut active = false;
+        for step in case["steps"].as_array().unwrap() {
+            let next_active = step["active"].as_bool().unwrap();
+            if next_active != active {
+                active = next_active;
+                state
+                    .update(Transaction::default().with_effects([
+                        slot.reconfigure(SHOW_TOOLTIP.of(active.then(|| tip.clone()))),
+                    ]))
+                    .unwrap();
+            }
+            let anchor = &step["anchor"];
+            let measured = layout.position(&state, geometry, |_| {
+                TooltipMeasurement::new(
+                    (!anchor.is_null()).then(|| read_rect(anchor)),
+                    size.x,
+                    size.y,
+                )
+            });
+            assert_eq!(measured.position, position);
+            assert_eq!(measured.placements.len(), usize::from(active));
+            let placement = measured.placements.first().and_then(|(id, placement)| {
+                assert_eq!(*id, tip.id());
+                placement.map(|p| {
+                    json!([
+                        number(p.origin.x),
+                        number(p.origin.y),
+                        p.arrow_left.map(number)
+                    ])
+                })
+            });
+            assert_eq!(
+                json!(placement),
+                step["placement"],
+                "{position:?}: {}",
+                step["name"]
+            );
+        }
+    }
+}
+
+#[test]
 fn removal_rejects_late_results_and_effects_follow_dispatch_order() {
     let compartment = Compartment::new();
     let source = hover_tooltip(HoverOptions::default());

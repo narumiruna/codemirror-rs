@@ -1,0 +1,4 @@
+{"operation":"initial","starts":["word"],"checks":[]}
+{"operation":"cancelled edits do not schedule a run","edits":[[0,0,"!"],[0,1,""]],"starts":[],"checks":[false]}
+{"operation":"a cancelled edit still checks selection refresh","edits":[[0,0,"!"],[0,1,""]],"selection":2,"starts":["word"],"checks":[false]}
+{"operation":"edits with a composed change schedule a run","edits":[[0,0,"!"],[2,5,"ave"]],"starts":["!wave"],"checks":[]}

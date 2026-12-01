@@ -3,7 +3,7 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
-    Assoc, Text,
+    Assoc, ChangeDesc, Text,
     language::{
         HighlightSpan, LanguageData,
         lezer::ParseError,
@@ -23,6 +23,15 @@ impl ViewportConfig for WastConfig {
 
     fn viewport_job(&self, text: Text) -> Self::Job {
         WastConfig::viewport_job(self, text)
+    }
+
+    fn rebind_viewport_job(
+        &self,
+        job: &mut WastParseJob,
+        text: &Text,
+        changes: &ChangeDesc,
+    ) -> bool {
+        job.rebind_tail(text, changes)
     }
 
     fn publication_output(publication: &WastPublication) -> &Arc<WastParseOutput> {

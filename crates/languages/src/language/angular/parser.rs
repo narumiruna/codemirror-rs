@@ -2,7 +2,8 @@ use std::{ops::Range, sync::LazyLock};
 
 use super::{AngularRegionKind, Node, tables};
 use crate::language::lezer::{
-    ExternalOptions, ExternalTokenizer, ParseError, Parser, SyntaxTree, TokenInput, Tokenizer,
+    ExternalOptions, ExternalTokenizer, ParseError, Parser, SyntaxNode, SyntaxTree, TokenInput,
+    Tokenizer,
 };
 
 fn parser(top_rule: [u16; 2]) -> Parser {
@@ -84,12 +85,24 @@ pub(super) fn parse(
     if input.len() <= 65_536
         && let ParseError::UnexpectedToken { offset, .. } = error
     {
-        let next = input.as_bytes().get(offset);
+        let empty_body = (input.ends_with("\"\"") || input.ends_with("''"))
+            && input.starts_with(['[', '(', '*', '#']);
+        let name_token_missing = match input.as_bytes().get(offset) {
+            Some(b'=') => {
+                input.starts_with(['[', '(', '*']) || (empty_body && input.starts_with('#'))
+            }
+            Some(b']') => input.starts_with("[("),
+            _ => false,
+        };
+        let missing_value = offset == input.len()
+            && input.starts_with(['[', '(', '*', '#'])
+            && input
+                .trim_end_matches([' ', '\t', '\r', '\n'])
+                .ends_with('=');
         if kind == AngularRegionKind::Attribute
-            && input.starts_with(['[', '('])
-            && (next == Some(&b'=') || next == Some(&b']') && input.starts_with("[("))
+            && (name_token_missing || empty_body || missing_value)
             && let Ok(tree) = parser.parse_recovering(input)
-            && has_missing_binding_closer(&tree, input, offset)
+            && verified_attribute_recovery(&tree, input, name_token_missing.then_some(offset))
         {
             return (collect(&tree, range), true);
         }
@@ -127,50 +140,107 @@ pub(super) fn parse(
     )
 }
 
-// Keep only the repair for one missing name closer before a quoted value.
-fn has_missing_binding_closer(tree: &SyntaxTree, input: &str, offset: usize) -> bool {
+// Keep a missing name token, an empty quoted script, or a missing value.
+// Do not publish a recovery branch that consumes or synthesizes other syntax.
+fn verified_attribute_recovery(tree: &SyntaxTree, input: &str, name_error: Option<usize>) -> bool {
     let mut children = tree.root().children();
     let (Some(name), Some(equals), Some(value)) =
         (children.next(), children.next(), children.next())
     else {
         return false;
     };
-    if !matches!(
-        (name.name(), value.name()),
-        ("BoundAttributeName", "ExpressionAttributeValue")
-            | ("EventName", "StatementAttributeValue")
-    ) || equals.name() != "Is"
-        || children.next().is_some()
-    {
+    if equals.name() != "Is" || children.next().is_some() {
         return false;
     }
-    // If `[(...` reaches `=`, the inner close paren must already exist.
-    let previous = if input.starts_with("[(") && input.as_bytes().get(offset) == Some(&b'=') {
-        ")"
-    } else {
-        "Identifier"
-    };
-    let missing = name
-        .children()
-        .zip(name.children().skip(1))
-        .any(|(prev, node)| {
-            node.is_error()
-                && node.range() == (offset..offset)
-                && prev.name() == previous
-                && input
-                    .get(prev.range().end..offset)
-                    .is_some_and(|gap| super::trim_space(gap).is_empty())
-        });
-    if !missing {
+    let empty = has_empty_quoted_script(value, input);
+    let missing =
+        name_error.is_some_and(|offset| has_missing_name_token(name, value, input, offset, empty));
+    let missing_value = value.is_error()
+        && value.range() == (input.len()..input.len())
+        && value.children().next().is_none()
+        && matches!(
+            name.name(),
+            "BoundAttributeName" | "EventName" | "ReferenceName" | "DirectiveName"
+        );
+    let expected = usize::from(missing) + usize::from(empty) + usize::from(missing_value);
+    if expected == 0 {
         return false;
     }
     let mut pending = vec![tree.root()];
     let mut count = 0;
     while let Some(node) = pending.pop() {
-        count += usize::from(node.is_error());
+        if node.is_error() {
+            count += 1;
+            if count > expected {
+                return false;
+            }
+        }
         pending.extend(node.children());
     }
-    count == 1
+    count == expected
+}
+
+fn has_empty_quoted_script(value: SyntaxNode<'_>, input: &str) -> bool {
+    let range = value.range();
+    if !matches!(
+        value.name(),
+        "ExpressionAttributeValue" | "StatementAttributeValue"
+    ) || !matches!(input.get(range.clone()), Some("\"\"" | "''"))
+    {
+        return false;
+    }
+    let at = range.start + 1;
+    let mut children = value.children();
+    let Some(script) = children.next() else {
+        return false;
+    };
+    children.next().is_none()
+        && script.name() == "AttributeInterpolation"
+        && script.range() == (at..at)
+        && script.children().len() == 1
+        && script
+            .children()
+            .next()
+            .is_some_and(|node| node.is_error() && node.range() == (at..at))
+}
+
+fn has_missing_name_token(
+    name: SyntaxNode<'_>,
+    value: SyntaxNode<'_>,
+    input: &str,
+    offset: usize,
+    empty: bool,
+) -> bool {
+    let previous = match (name.name(), value.name()) {
+        ("ReferenceName", "ExpressionAttributeValue") if empty => "#",
+        ("DirectiveName", "StatementAttributeValue") => "*",
+        ("EventName", "StatementAttributeValue") => "Identifier",
+        ("BoundAttributeName", "ExpressionAttributeValue") => {
+            // If `[(...` reaches `=`, the inner close paren must already exist.
+            if input.starts_with("[(") && input.as_bytes().get(offset) == Some(&b'=') {
+                ")"
+            } else {
+                "Identifier"
+            }
+        }
+        _ => return false,
+    };
+    name.children()
+        .zip(name.children().skip(1))
+        .any(|(prev, node)| {
+            node.is_error()
+                && node.range() == (offset..offset)
+                && (prev.name() == previous
+                    || (empty
+                        && match name.name() {
+                            "BoundAttributeName" => matches!(prev.name(), "[" | "("),
+                            "EventName" => prev.name() == "(",
+                            _ => false,
+                        }))
+                && input
+                    .get(prev.range().end..offset)
+                    .is_some_and(|gap| super::trim_space(gap).is_empty())
+        })
 }
 
 fn collect(tree: &SyntaxTree, source: Range<usize>) -> Vec<Node> {

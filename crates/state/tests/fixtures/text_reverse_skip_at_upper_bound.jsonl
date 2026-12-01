@@ -1,0 +1,5 @@
+{"id":"suffix-lands-at-upper-bound","source":"ab\ncd","upper":3,"from":3,"steps":[[1,"cd",false,false],[9,"\n",false,true],[0,"ab",false,false],[0,"",true,false]]}
+{"id":"rewind-lands-at-upper-bound","source":"abcd\nef","upper":4,"from":4,"steps":[[-1,"\n",false,true],[1,"abcd",false,false],[0,"",true,false],[0,"",true,false]]}
+{"id":"unicode-crlf-upper-bound","source":"α\r\n💡","upper":2,"from":4,"steps":[[1,"💡",false,false],[3,"\r\n",false,true],[0,"α",false,false],[0,"",true,false]]}
+{"id":"skip-below-upper-bound","source":"abcd\nef","upper":7,"from":7,"steps":[[1,"ef",false,false],[1,"abcd",false,false],[0,"",true,false],[0,"",true,false]]}
+{"id":"zero-skip-at-upper-bound","source":"ab\ncd","upper":3,"from":3,"steps":[[1,"cd",false,false],[0,"\n",false,true],[0,"ab",false,false],[0,"",true,false]]}

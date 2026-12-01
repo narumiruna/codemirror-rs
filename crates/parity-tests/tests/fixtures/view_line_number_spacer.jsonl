@@ -1,0 +1,12 @@
+{"step":"initial","calls":[["a",9,0]],"spacer":"a:9:0"}
+{"step":"read again","calls":[],"spacer":"a:9:0"}
+{"step":"selection","calls":[["a",9,3]],"spacer":"a:9:3"}
+{"step":"ten lines","calls":[["a",99,3]],"spacer":"a:99:3"}
+{"step":"empty transaction","calls":[["a",99,3]],"spacer":"a:99:3"}
+{"step":"replace formatter","calls":[["b",99,3]],"spacer":"b:99:3"}
+{"step":"remove","calls":[],"spacer":null}
+{"step":"reinstall","calls":[["a",99,3]],"spacer":"a:99:3"}
+{"step":"replace state","calls":[["a",9,0]],"spacer":"a:9:0"}
+{"step":"second view","calls":[["a",9,0]],"spacer":"a:9:0"}
+{"step":"first view changed","calls":[["a",9,2]],"spacer":"a:9:2"}
+{"step":"second view unchanged","calls":[],"spacer":"a:9:0"}

@@ -27,6 +27,7 @@ pub(super) fn data(data: LanguageData) -> LanguageData {
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
     frames: Vec<Scan>,
+    pending_word_tail: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +40,10 @@ enum Scan {
 
 impl State {
     pub(super) fn token(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {
+        if std::mem::take(&mut self.pending_word_tail) {
+            stream.eat_while(word_tail);
+            return assignment(stream).then_some("def");
+        }
         loop {
             match self.frames.last() {
                 Some(&Scan::Quoted { open, style }) => {
@@ -118,6 +123,13 @@ impl State {
                             self.frames.push(Scan::Heredoc(heredoc_delimiter(stream)));
                             return Some("string.special");
                         }
+                        ch if ch.len_utf16() == 2 => {
+                            // Stock scans the high surrogate as plain text. The low
+                            // surrogate starts a separate fallback word, which can
+                            // be a definition but cannot be a keyword or number.
+                            self.pending_word_tail = stream.peek().is_some_and(word_tail);
+                            return None;
+                        }
                         _ => return base_word(stream, ch),
                     }
                 }
@@ -167,9 +179,9 @@ fn base_word(stream: &mut StringStream<'_>, ch: char) -> Option<&'static str> {
             return Some("number");
         }
     }
-    stream.eat_while(|ch| word(ch) || ch == '-');
+    stream.eat_while(word_tail);
     let current = stream.current();
-    if stream.peek() == Some('=') && current.chars().any(word) {
+    if assignment(stream) {
         Some("def")
     } else if ATOMS.contains(&current) {
         Some("atom")
@@ -180,6 +192,14 @@ fn base_word(stream: &mut StringStream<'_>, ch: char) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn word_tail(ch: char) -> bool {
+    word(ch) || ch == '-'
+}
+
+fn assignment(stream: &StringStream<'_>) -> bool {
+    stream.peek() == Some('=') && stream.current().chars().any(word)
 }
 
 fn heredoc_delimiter(stream: &mut StringStream<'_>) -> Arc<str> {

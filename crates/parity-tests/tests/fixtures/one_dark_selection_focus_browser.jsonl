@@ -1,0 +1,9 @@
+{"name":"light-general","applied":["general"],"drawn":true,"dark":false,"fill":{"focused":"d7d4f0ff","blurred":"126846ff"}}
+{"name":"dark-general","applied":["general","dark"],"drawn":true,"dark":true,"fill":{"focused":"223333ff","blurred":"126846ff"}}
+{"name":"high-general-stock","applied":["general","stock"],"drawn":true,"dark":true,"fill":{"focused":"3e4451ff","blurred":"126846ff"}}
+{"name":"focus-before-stock","applied":["general","focus","stock"],"drawn":true,"dark":true,"fill":{"focused":"34567880","blurred":"126846ff"}}
+{"name":"focus-after-stock","applied":["combined","focus","general"],"drawn":true,"dark":true,"fill":{"focused":"3e4451ff","blurred":"126846ff"}}
+{"name":"transparent-focus","applied":["general","clear","dark"],"drawn":true,"dark":true,"fill":{"focused":"00000000","blurred":"126846ff"}}
+{"name":"draw-removed","applied":["general","clear","dark"],"drawn":false,"dark":true,"fill":{"focused":null,"blurred":null}}
+{"name":"draw-restored","applied":["general"],"drawn":true,"dark":false,"fill":{"focused":"d7d4f0ff","blurred":"126846ff"}}
+{"name":"all-paint-removed","applied":[],"drawn":true,"dark":false,"fill":{"focused":"d7d4f0ff","blurred":"d9d9d9ff"}}

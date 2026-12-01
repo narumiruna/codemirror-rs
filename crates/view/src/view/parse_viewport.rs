@@ -16,6 +16,18 @@ pub trait ViewportConfig: Sized + 'static {
     type Publication: StatePublication;
 
     fn viewport_job(&self, text: Text) -> Self::Job;
+
+    /// Retain live work after an edit, only if every input observed by the
+    /// job still matches. The view discards the old job on `false`.
+    fn rebind_viewport_job(
+        &self,
+        _job: &mut Self::Job,
+        _text: &Text,
+        _changes: &ChangeDesc,
+    ) -> bool {
+        false
+    }
+
     fn publication_output(publication: &Self::Publication) -> &Arc<Output<Self>>;
     fn publication(output: Arc<Output<Self>>) -> Self::Publication;
 }
@@ -30,6 +42,12 @@ pub trait ViewportJob {
 
     /// Return the current work frontier in document bytes, if available.
     fn in_flight_progress(&self) -> Option<usize> {
+        None
+    }
+
+    /// A private prefix that can seed a later edit to a completed document.
+    /// Return `None` while the job is active or if it cannot resume after EOF.
+    fn completed_prefix(&self) -> Option<usize> {
         None
     }
 
@@ -129,13 +147,24 @@ impl ViewportBinding<'_> {
             *self.next = current.map(|worker| worker as Box<dyn Any>);
             return;
         }
-        let restore = current.zip(self.changes).and_then(|(worker, changes)| {
-            worker.restore_through(
-                self.previous,
-                changes,
-                self.viewport_end,
-                self.state.text().len(),
-            )
+        let text = self.state.text();
+        let mut retained = None;
+        let mut resume_first = None;
+        let restore = current.zip(self.changes).and_then(|(mut worker, changes)| {
+            let restore =
+                worker.restore_through(self.previous, changes, self.viewport_end, text.len());
+            if let Some(through) = worker.restore_through(self.previous, changes, None, text.len())
+                && let Some(mut job) = worker.job.take()
+            {
+                let prefix = job
+                    .completed_prefix()
+                    .and_then(|at| changes.map_pos(at, Assoc::Before, MapMode::Simple));
+                if config.rebind_viewport_job(&mut job, text, changes) {
+                    retained = Some(job);
+                    resume_first = Some(prefix.unwrap_or(through));
+                }
+            }
+            restore
         });
         let incoming = published::<C>(self.state);
         let mut worker = ViewportWorker::new(
@@ -143,9 +172,10 @@ impl ViewportBinding<'_> {
             self.state.text(),
             incoming.is_some_and(|out| out.complete()),
             restore,
+            retained,
         );
         if incoming.is_none()
-            && let Some(initial) = worker.bootstrap()
+            && let Some(initial) = worker.bootstrap(resume_first)
         {
             self.state.seed_publication(C::publication(initial));
         }
@@ -212,8 +242,15 @@ pub struct ViewportWorker<C: ViewportConfig> {
 }
 
 impl<C: ViewportConfig> ViewportWorker<C> {
-    fn new(config: Arc<C>, text: &Text, complete: bool, restore: Option<usize>) -> Self {
-        let job = (!complete).then(|| config.viewport_job(text.clone()));
+    fn new(
+        config: Arc<C>,
+        text: &Text,
+        complete: bool,
+        restore: Option<usize>,
+        retained: Option<C::Job>,
+    ) -> Self {
+        let job =
+            (!complete).then(|| retained.unwrap_or_else(|| config.viewport_job(text.clone())));
         Self {
             config,
             generation: ParseIdleWork(Arc::new(())),
@@ -265,13 +302,12 @@ impl<C: ViewportConfig> ViewportWorker<C> {
         through.into_iter().chain(visible).max()
     }
 
-    fn bootstrap(&mut self) -> Option<Arc<Output<C>>> {
-        let start = self
-            .job
-            .as_ref()?
-            .cutoff_after(0, START)
-            .unwrap_or(self.len);
-        let first = self.restore.map_or(start, |through| through.min(start));
+    fn bootstrap(&mut self, resume_first: Option<usize>) -> Option<Arc<Output<C>>> {
+        let job = self.job.as_ref()?;
+        let first = resume_first.unwrap_or_else(|| {
+            let start = job.cutoff_after(0, START).unwrap_or(self.len);
+            self.restore.map_or(start, |through| through.min(start))
+        });
         let rounds = self.advance(first, START_ROUNDS).ok()?;
         let mut output = self.ready(first).cloned();
         if let Some(through) = self.restore.filter(|through| *through > first)
@@ -303,7 +339,7 @@ impl<C: ViewportConfig> ViewportWorker<C> {
         match job.advance(upto, rounds) {
             Ok((rounds, output)) => {
                 if let Some(output) = output {
-                    if output.complete() {
+                    if output.complete() && job.completed_prefix().is_none() {
                         self.job = None;
                     }
                     self.staged = Some(Arc::new(output));
@@ -604,7 +640,7 @@ mod tests {
         let mut state = EditorState::new("abcdef");
         let published = Arc::new(Prefix(4));
         state.seed_publication(Publication(Arc::clone(&published)));
-        let mut worker = ViewportWorker::new(Arc::new(Parser), state.text(), false, None);
+        let mut worker = ViewportWorker::new(Arc::new(Parser), state.text(), false, None, None);
         worker.advance(3, 1).unwrap();
         let shorter = worker.ready(3).unwrap().clone();
         assert!(worker.publish(shorter, &mut state).unwrap().is_none());

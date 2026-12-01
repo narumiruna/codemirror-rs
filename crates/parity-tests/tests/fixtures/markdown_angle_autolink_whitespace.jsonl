@@ -1,0 +1,21 @@
+{"packages":[{"name":"@codemirror/lang-markdown","version":"6.5.2","integrity":"sha512-AwBOdkWYuA//WcM0xO5PfHPUcmz/O2i5o0Nsg1U69SII/loCJlFI1Romd9xp2HYb1kYJRGZotyqRghuHH5n8Kw==","commit":"f90daf6e56a72f1cf8bbe10b07867f535d0ad2e4"},{"name":"@lezer/markdown","version":"1.8.2","integrity":"sha512-q0kGuKOFrKEMi8d3ExryIOAT5XwjW86x1JO5scQB7gcXr8LobgXP3l6Gq6ArpXUQLeDju9cwRHF2Axjk6VMhLQ==","commit":"8d0600bd5aaf3b16c54399c0c19aa833079a9534"}]}
+["commonmark: BOM interrupts a URL","commonmark","😀 <ab:前﻿後> then <ab:ok>","Document:0..32 Paragraph:0..32 Autolink:25..32 LinkMark:25..26 URL:26..31 LinkMark:31..32"]
+["extended: BOM interrupts a URL","extended","😀 <ab:前﻿後> then <ab:ok>","Document:0..32 Paragraph:0..32 Autolink:25..32 LinkMark:25..26 URL:26..31 LinkMark:31..32"]
+["commonmark: BOM before the closing bracket","commonmark","Text <https://example.com/path﻿>","Document:0..34 Paragraph:0..34"]
+["extended: BOM before the closing bracket","extended","Text <https://example.com/path﻿>","Document:0..34 Paragraph:0..34 URL:6..30"]
+["commonmark: BOM immediately after the scheme","commonmark","Text <ab:﻿data>","Document:0..17 Paragraph:0..17"]
+["extended: BOM immediately after the scheme","extended","Text <ab:﻿data>","Document:0..17 Paragraph:0..17"]
+["commonmark: NEL belongs to the URL","commonmark","😀 <ab:前後> and <ab:tail>","Document:0..34 Paragraph:0..34 Autolink:5..18 LinkMark:5..6 URL:6..17 LinkMark:17..18 Autolink:23..34 LinkMark:23..24 URL:24..33 LinkMark:33..34"]
+["extended: NEL belongs to the URL","extended","😀 <ab:前後> and <ab:tail>","Document:0..34 Paragraph:0..34 Autolink:5..18 LinkMark:5..6 URL:6..17 LinkMark:17..18 Autolink:23..34 LinkMark:23..24 URL:24..33 LinkMark:33..34"]
+["commonmark: NEL can be the entire destination","commonmark","Text <ab:>","Document:0..12 Paragraph:0..12 Autolink:5..12 LinkMark:5..6 URL:6..11 LinkMark:11..12"]
+["extended: NEL can be the entire destination","extended","Text <ab:>","Document:0..12 Paragraph:0..12 Autolink:5..12 LinkMark:5..6 URL:6..11 LinkMark:11..12"]
+["commonmark: ECMAScript Unicode whitespace still interrupts URLs","commonmark","Text <ab:one two> <ab:one two> <ab:one two> <ab:one two>","Document:0..63 Paragraph:0..63"]
+["extended: ECMAScript Unicode whitespace still interrupts URLs","extended","Text <ab:one two> <ab:one two> <ab:one two> <ab:one two>","Document:0..63 Paragraph:0..63"]
+["commonmark: ASCII spaces, tabs and vertical tabs interrupt URLs","commonmark","Text <ab:one two> <ab:one\ttwo> <ab:one\u000btwo>","Document:0..43 Paragraph:0..43"]
+["extended: ASCII spaces, tabs and vertical tabs interrupt URLs","extended","Text <ab:one two> <ab:one\ttwo> <ab:one\u000btwo>","Document:0..43 Paragraph:0..43"]
+["commonmark: Other ASCII control characters stay in URLs","commonmark","Text <ab:one\u0000two> <ab:one\u001ctwo>","Document:0..30 Paragraph:0..30 Autolink:5..17 LinkMark:5..6 URL:6..16 LinkMark:16..17 Autolink:18..30 LinkMark:18..19 URL:19..29 LinkMark:29..30"]
+["extended: Other ASCII control characters stay in URLs","extended","Text <ab:one\u0000two> <ab:one\u001ctwo>","Document:0..30 Paragraph:0..30 Autolink:5..17 LinkMark:5..6 URL:6..16 LinkMark:16..17 Autolink:18..30 LinkMark:18..19 URL:19..29 LinkMark:29..30"]
+["commonmark: Editor-normalized line ending interrupts the URL","commonmark","é <ab:one\r\ntwo> then <ab:ok>","Document:0..29 Paragraph:0..29 Autolink:22..29 LinkMark:22..23 URL:23..28 LinkMark:28..29"]
+["extended: Editor-normalized line ending interrupts the URL","extended","é <ab:one\r\ntwo> then <ab:ok>","Document:0..29 Paragraph:0..29 Autolink:22..29 LinkMark:22..23 URL:23..28 LinkMark:28..29"]
+["commonmark: Empty and short schemes stay rejected; email still works","commonmark","Text <ab:> <a:one> <a_b+1.-:two> <a.b+c@example.org>","Document:0..52 Paragraph:0..52 Autolink:19..32 LinkMark:19..20 URL:20..31 LinkMark:31..32 Autolink:33..52 LinkMark:33..34 URL:34..51 LinkMark:51..52"]
+["extended: Empty and short schemes stay rejected; email still works","extended","Text <ab:> <a:one> <a_b+1.-:two> <a.b+c@example.org>","Document:0..52 Paragraph:0..52 Autolink:19..32 LinkMark:19..20 URL:20..31 LinkMark:31..32 Autolink:33..52 LinkMark:33..34 URL:34..51 LinkMark:51..52"]

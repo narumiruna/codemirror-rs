@@ -1,0 +1,7 @@
+{"source":"🦀a\r\nnext","range":[0,5],"separator":"\n","edge":"line end","keep":false,"at":6,"outcomes":{"body":false,"gutter":false}}
+{"source":"🦀a\r\nnext","range":[0,5],"separator":"\n","edge":"next line","keep":false,"at":7,"outcomes":{"body":true,"gutter":true}}
+{"source":"🦀a\r\nnext","range":[0,5],"separator":"\n","edge":"line end","keep":true,"at":6,"outcomes":{"body":true,"gutter":true}}
+{"source":"🦀a\r\nnext","range":[0,5],"separator":null,"edge":"line end","keep":false,"at":5,"outcomes":{"body":false,"gutter":false}}
+{"source":"🦀a\r\nnext","range":[0,5],"separator":null,"edge":"next line","keep":false,"at":7,"outcomes":{"body":true,"gutter":true}}
+{"source":"🦀a\r\nnext","range":[0,5],"separator":"\r\n","edge":"line end","keep":false,"at":5,"outcomes":{"body":false,"gutter":false}}
+{"source":"🦀a\r\nnext","range":[0,5],"separator":"\r\n","edge":"next line","keep":false,"at":7,"outcomes":{"body":true,"gutter":true}}

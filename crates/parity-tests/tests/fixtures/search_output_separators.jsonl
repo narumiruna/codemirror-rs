@@ -1,0 +1,14 @@
+{"kind":"query","name":"default CRLF","source":"😀 first\r\nnext","separator":null,"literal":false,"search":"😀 first\\nnext"}
+{"kind":"query","name":"default lone CR","source":"😀 first\rnext","separator":null,"literal":false,"search":"😀 first\\nnext"}
+{"kind":"query","name":"explicit output preserves a content CR","source":"😀 first\rnext","separator":"::","literal":true,"search":"😀 first\rnext"}
+{"kind":"query","name":"custom output","source":"first\nnext","separator":"::","literal":false,"search":"first::next"}
+{"kind":"query","name":"literal CRLF output","source":"first\nnext","separator":"\r\n","literal":true,"search":"first\r\nnext"}
+{"kind":"query","name":"escape only LF in the output","source":"a\r\nb","separator":"\r\n","literal":false,"search":"a\r\\nb"}
+{"kind":"query","name":"custom expansion does not set the limit","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nb","separator":"::::","literal":true,"search":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::::b"}
+{"kind":"query","name":"cap counts logical units","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nb","separator":null,"literal":false,"search":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nb"}
+{"kind":"query","name":"over cap","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nb","separator":null,"literal":false,"search":""}
+{"kind":"query","name":"cap counts supplementary characters twice","source":"🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀a","separator":null,"literal":true,"search":""}
+{"kind":"announcement","name":"default logical excerpt","source":"start\r\né\r\nend","separator":null,"query":"é\\nend","range":[7,14],"message":"current match. é\nend on line 2."}
+{"kind":"announcement","name":"projected excerpt line number","source":"before\ré\rnext","separator":null,"query":"é\\nnext","range":[7,14],"message":"current match. é\nnext on line 2."}
+{"kind":"announcement","name":"replacement separator in excerpt","source":"first\nsecond","separator":"::","query":"first\\nsecond","range":[0,12],"message":"current match. first::second on line 1."}
+{"kind":"announcement","name":"excerpt margins before output conversion","source":"prefix word prefix word prefix word prefix word prefix word start\nend suffix word suffix word suffix word suffix word suffix word","separator":"\r\n","query":"start\\nend","range":[60,69],"message":"current match.  word prefix word prefix word start\r\nend suffix word suffix word on line 1."}

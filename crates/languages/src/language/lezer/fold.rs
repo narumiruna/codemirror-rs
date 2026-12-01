@@ -3,18 +3,22 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use crate::{EditorState, language_data::NativeSyntax};
+use crate::{Assoc, EditorState, language_data::NativeSyntax};
 
 use super::{
-    NodeProp, NodeTypes,
+    LrParseOutput, NodeProp, NodeTypes,
     service_node::{Coordinates, LrSyntaxNode, Syntax},
 };
 use crate::language::{
     cpp::{CppDocument, stock_node_types as stock_cpp_node_types},
     fold::fold_on_line,
-    line_projection::splits_crlf,
+    go::stock_node_types as stock_go_node_types,
+    java::stock_node_types as stock_java_node_types,
+    line_projection::{logical_editor_line_view, splits_crlf},
     markdown::MarkdownSourceMap,
     rust::stock_node_types as stock_rust_node_types,
+    xml::stock_node_types as stock_xml_node_types,
+    yaml::stock_node_types as stock_yaml_node_types,
 };
 
 /// An LR fold rule. It reads the current editor state and returns a range in
@@ -22,7 +26,7 @@ use crate::language::{
 pub type LrFoldCallback =
     Arc<dyn for<'a> Fn(LrFoldNode<'a>, &EditorState) -> Option<Range<usize>> + Send + Sync>;
 
-/// A fold rule on a verified C/C++, JSON, Lezer, or Rust grammar row. An explicit
+/// A fold rule on a verified C/C++, Go, Java, JSON, Lezer, Rust, XML, or YAML grammar row. An explicit
 /// `None` disables the stock rule. The WAST API uses its own `wast::FOLD` key.
 pub static FOLD: LazyLock<NodeProp<Option<LrFoldCallback>>> = LazyLock::new(NodeProp::new);
 
@@ -55,7 +59,12 @@ impl<'a> LrSyntaxNode<'a> {
         match self.syntax {
             Syntax::Lezer(node) => Some(self.source_fold(node.fold_range()?)),
             Syntax::Rust(_) => self.rust_fold_range(),
-            Syntax::Cpp(_) | Syntax::Json(_) => None,
+            Syntax::Xml(_) => self.xml_fold_range(),
+            Syntax::Cpp(_)
+            | Syntax::Go(_)
+            | Syntax::Java(..)
+            | Syntax::Json(_)
+            | Syntax::Yaml(_) => None,
         }
     }
 
@@ -74,7 +83,37 @@ impl<'a> LrSyntaxNode<'a> {
         let Syntax::Cpp(node) = self.syntax else {
             return None;
         };
-        node.fold_range()
+        Some(self.source_fold(node.fold_range()?))
+    }
+
+    pub(in crate::language) fn go_fold_range(self) -> Option<Range<usize>> {
+        let Syntax::Go(node) = self.syntax else {
+            return None;
+        };
+        Some(self.source_fold(node.fold_range()?))
+    }
+
+    pub(in crate::language) fn java_fold_range(self) -> Option<Range<usize>> {
+        let Syntax::Java(node, doc) = self.syntax else {
+            return None;
+        };
+        Some(self.source_fold(doc.fold_node_range(node)?))
+    }
+
+    pub(in crate::language) fn xml_fold_range(self) -> Option<Range<usize>> {
+        let Syntax::Xml(node) = self.syntax else {
+            return None;
+        };
+        Some(self.source_fold(node.fold_range()?))
+    }
+
+    pub(in crate::language) fn yaml_block_fold(self, state: &EditorState) -> Option<Range<usize>> {
+        let range = self.range();
+        let projected =
+            logical_editor_line_view(&state.context()).expect("valid editor line projection");
+        let lines = projected.as_ref().unwrap_or_else(|| state.text());
+        let start = lines.line_at(range.start)?.range.end;
+        (start < range.end).then_some(start..range.end)
     }
 
     fn fold_in_mount(
@@ -96,6 +135,16 @@ impl<'a> LrSyntaxNode<'a> {
         line: Range<usize>,
         contains: impl Fn(usize) -> bool,
     ) -> Option<Range<usize>> {
+        self.fold_on_line_filtered(state, line, contains, |_| true)
+    }
+
+    fn fold_on_line_filtered(
+        self,
+        state: &EditorState,
+        line: Range<usize>,
+        contains: impl Fn(usize) -> bool,
+        eligible: impl Fn(Self) -> bool,
+    ) -> Option<Range<usize>> {
         let text = state.text();
         let boundary = |at| text.is_char_boundary(at) && !splits_crlf(text.as_str(), at);
         if line.start > line.end || !boundary(line.start) || !boundary(line.end) {
@@ -107,6 +156,9 @@ impl<'a> LrSyntaxNode<'a> {
             line,
             Self::range,
             |node| {
+                if !eligible(node) {
+                    return None;
+                }
                 let range = node.configured_fold(state)?;
                 [range.start, range.end]
                     .into_iter()
@@ -115,6 +167,50 @@ impl<'a> LrSyntaxNode<'a> {
             },
         )
     }
+}
+
+pub(in crate::language) fn viewport_fold(
+    state: &EditorState,
+    syntax: &NativeSyntax,
+    output: &LrParseOutput,
+    line: Range<usize>,
+) -> Option<Range<usize>> {
+    let root = syntax.lr_editor_root()?;
+    let covers = |at| output.covers(at, state.text().len());
+    if !covers(line.end) {
+        return None;
+    }
+    root.fold_on_line_filtered(state, line, covers, |node| {
+        if output.complete {
+            return true;
+        }
+        let end = node.range().end;
+        let unfinished = node
+            .children()
+            .next_back()
+            .is_some_and(|child| child.is_error() && child.range().end == end);
+        !unfinished
+            || state
+                .text()
+                .slice(end..root.range().end)
+                .is_some_and(more_than_fifty_units)
+    })
+}
+
+// CodeMirror suppresses provisional folds in the last 50 logical UTF-16 units.
+pub(in crate::language) fn more_than_fifty_units(tail: &str) -> bool {
+    let mut chars = tail.chars().peekable();
+    let mut units = 0;
+    while let Some(ch) = chars.next() {
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            chars.next();
+        }
+        units += ch.len_utf16();
+        if units > 50 {
+            return true;
+        }
+    }
+    false
 }
 
 impl CppDocument {
@@ -160,16 +256,38 @@ impl NativeSyntax {
     pub(in crate::language) fn has_configured_folds(&self) -> bool {
         match self {
             Self::Wast(_) => true,
+            Self::Cpp(doc) => {
+                doc.service_root().is_some()
+                    && doc.node_types().has_different_folds(stock_cpp_node_types())
+            }
+            Self::Go(doc) => {
+                doc.configured_node_types()
+                    .is_some_and(|rows| rows.has_different_folds(stock_go_node_types()))
+                    && doc.service_root().is_some()
+            }
+            Self::Java(doc) => {
+                doc.service_root().is_some()
+                    && doc
+                        .node_types()
+                        .has_different_folds(stock_java_node_types())
+            }
             Self::Json(doc) => doc.has_configured_folds(),
             Self::LezerGrammar(doc) => doc.has_configured_folds(),
             Self::Rust(doc) => doc
                 .node_types()
                 .has_different_folds(stock_rust_node_types()),
+            Self::Xml(doc) => doc.node_types().has_different_folds(stock_xml_node_types()),
+            Self::Yaml(doc) => {
+                doc.service_root().is_some()
+                    && doc
+                        .node_types()
+                        .has_different_folds(stock_yaml_node_types())
+            }
             _ => false,
         }
     }
 
-    /// Query a configured JSON, Lezer, Rust, or WAST fold in a contiguous body
+    /// Query a configured C++, Go, Java, JSON, Lezer, Rust, WAST, XML, or YAML fold in a contiguous body
     /// that exactly matches this syntax snapshot. Use original parent byte offsets.
     /// Use [`crate::language::fold::foldable`] to run editor-wide services first.
     pub fn foldable_in_scope(
@@ -182,10 +300,7 @@ impl NativeSyntax {
             return doc.foldable_in_scope(state, body, line.start, line.end);
         }
         let configured = self.has_configured_folds();
-        let mut root = match self {
-            Self::Rust(doc) => LrSyntaxNode::rust(doc.root()),
-            _ => self.lr_root()?,
-        };
+        let mut root = self.lr_editor_root()?;
         if line.start < body.start
             || line.end > body.end
             || line.start > line.end
@@ -212,7 +327,30 @@ impl NativeSyntax {
             return doc.foldable_in_markdown(state, map, line.start, line.end);
         }
         let root = match self {
+            Self::Cpp(doc) => doc.service_root()?,
+            Self::Go(doc) => doc.service_root()?,
+            Self::Java(doc) => doc.service_root()?,
             Self::Rust(doc) => LrSyntaxNode::rust(doc.root()),
+            Self::Css(_) | Self::Less(_) | Self::Sass(_) => {
+                let (segment, local) = map.segment_at(line.end, Assoc::Before)?;
+                let from = local + line.start.saturating_sub(segment.start);
+                let to = local + (line.end - segment.start);
+                let fold = self.foldable(from, to)?;
+                // The indented Sass block ends before the prefix on the dedent line.
+                let end_side = if matches!(self, Self::Sass(doc) if doc.dialect() == crate::language::sass::SassDialect::Indented)
+                {
+                    Assoc::Before
+                } else {
+                    Assoc::After
+                };
+                let fold =
+                    map.source_offset(fold.start)..map.source_offset_with_side(fold.end, end_side);
+                return ((line.start..=line.end).contains(&fold.start)
+                    && line.end < fold.end
+                    && !splits_crlf(state.text().as_str(), fold.start)
+                    && !splits_crlf(state.text().as_str(), fold.end))
+                .then_some(fold);
+            }
             _ => self.lr_root()?,
         };
         root.fold_in_mount(state, map, line)

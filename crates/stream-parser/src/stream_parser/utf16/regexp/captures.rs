@@ -8,7 +8,7 @@ use std::{
 
 use regress::{Error, Flags, Regex};
 
-use super::compat::{Rewrite, after_braces, after_digits, ascii, hex};
+use super::compat::{Rewrite, after_braces, after_digits, ascii, hex, legacy_decimal_escape};
 
 #[derive(Debug)]
 pub(super) struct NamedCapture {
@@ -178,25 +178,6 @@ pub(super) fn resolve(pattern: &[u16], flags: Flags) -> Result<CapturePattern<'_
         source: rewrite.finish(),
         names,
     })
-}
-
-fn legacy_decimal_escape(pattern: &[u16], start: usize) -> (u8, usize) {
-    let first = ascii(pattern, start).unwrap();
-    let max_digits = match first {
-        b'8' | b'9' => return (first, start + 1),
-        b'4'..=b'7' => 2,
-        _ => 3,
-    };
-    let mut value = first - b'0';
-    let mut end = start + 1;
-    while end < start + max_digits {
-        let Some(digit @ b'0'..=b'7') = ascii(pattern, end) else {
-            break;
-        };
-        value = value * 8 + (digit - b'0');
-        end += 1;
-    }
-    (value, end)
 }
 
 fn read_name(pattern: &[u16], start: usize) -> Option<(String, usize)> {

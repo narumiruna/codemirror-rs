@@ -174,6 +174,7 @@ pub(super) fn precedence(data: &[u16], start: usize, max_term: u16) -> Result<Bo
     Err(data.len())
 }
 
+#[derive(Clone)]
 struct Cached {
     start: usize,
     mask: u32,
@@ -242,8 +243,42 @@ impl<'a> TokenCache<'a> {
         self.input.source()
     }
 
+    /// Copy cache entries after validating all input they observed.
+    pub(super) fn copy_for_input(&self, source: String) -> TokenCache<'static> {
+        TokenCache {
+            input: Input::new(Cow::Owned(source)),
+            slots: self.slots.clone(),
+            reduction_gotos: self.reduction_gotos.clone(),
+            reads: self.reads.clone(),
+            recover: self.recover,
+        }
+    }
+
     pub(super) fn utf16_offset(&self, byte: usize) -> usize {
         self.input.utf16_offset(byte)
+    }
+
+    // Call only after checking all observed input. Cached slots still refer
+    // to the same bytes, but the UTF-16 index must include the new tail.
+    pub(super) fn rebind_input(&mut self, source: Cow<'a, str>) {
+        self.input = Input::new(source);
+        self.prepare_input();
+    }
+
+    pub(super) fn at_eof(&self, at: usize) -> bool {
+        let eof = at == self.source().len();
+        ReadExtent::observe(self.reads.as_ref(), at, eof);
+        eof
+    }
+
+    pub(super) fn scalar_at(&self, start: usize) -> Option<char> {
+        let scalar = self.source()[start..].chars().next();
+        ReadExtent::observe(
+            self.reads.as_ref(),
+            start + scalar.map_or(0, char::len_utf8),
+            scalar.is_none(),
+        );
+        scalar
     }
 
     pub(super) fn prepare_input(&self) {
@@ -370,8 +405,7 @@ impl<'a> TokenCache<'a> {
                 }
             }
         }
-        if main.is_none() && start == self.source().len() {
-            ReadExtent::observe(self.reads.as_ref(), start, true);
+        if main.is_none() && self.at_eof(start) {
             main = Some(Token {
                 term: parser.eof,
                 end: start,

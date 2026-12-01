@@ -1,14 +1,23 @@
 //! Native diagnostic state adapted from `@codemirror/lint` 6.9.8.
 //!
 //! Positions are UTF-8 byte offsets into [`crate::Text`]. Invalid diagnostic
-//! ranges are skipped. Native range layers and line endings can differ from
-//! CodeMirror's. The host drives the clock and executes provider futures.
+//! ranges are skipped. By default, lint treats LF, CRLF, and lone CR as line
+//! breaks without changing the stored bytes. When LF, CR, or CRLF is the
+//! explicit separator, only that sequence is a line break for gutter grouping,
+//! mark classification, and tooltip dismissal. Other explicit separators still
+//! use native LF and CRLF boundaries. By default, a tooltip closes on edits
+//! from the anchor line's start through the later of the line end and the
+//! tooltip end.
+//! Native range layers can differ from CodeMirror's. The host drives the clock
+//! and executes provider futures.
 //!
-//! This module stores panel and gutter state but does not render it. The host
-//! handles focus, tooltips, diagnostic HTML, and UI events. See
-//! `docs/licenses/codemirror-lint.txt` for the upstream MIT notice.
+//! This module plans body decorations and stores panel and gutter state. The
+//! host draws decorations and renders the panel and tooltips. It supplies focus,
+//! accessibility attributes, list scrolling, and pointer and key event handling.
+//! See `docs/licenses/codemirror-lint.txt` for the upstream MIT notice.
 
 use std::{
+    borrow::Cow,
     collections::HashSet,
     fmt,
     ops::Range,
@@ -16,9 +25,11 @@ use std::{
 };
 
 use crate::{
-    Assoc, EditError, EditorSelection, EditorState, Extension, Facet, MapMode, RangeSet,
-    StateContext, StateEffect, StateEffectType, StateField, StateUpdate, Transaction,
-    line_projection::configured_editor_lines,
+    Assoc, ConfigurationError, EditError, EditorSelection, EditorState, Extension, Facet,
+    LINE_SEPARATOR, MapMode, RangeSet, StateContext, StateEffect, StateEffectType, StateField,
+    StateFieldOptions, StateUpdate, Text, Transaction,
+    line_projection::{logical_editor_line_view, splits_crlf},
+    view::decorations::DecorationSet,
 };
 
 mod gutter;
@@ -29,19 +40,25 @@ mod scheduler;
 mod tooltip;
 
 pub use gutter::{
-    LintGutterConfig, LintGutterMarker, LintGutterTooltip, lint_gutter, lint_gutter_markers,
+    ActiveLintGutterTooltip, LintGutterConfig, LintGutterMarker, LintGutterTooltip,
+    active_lint_gutter_tooltip, close_lint_gutter_tooltip, lint_gutter, lint_gutter_markers,
     lint_gutter_tooltip, lint_gutter_tooltip_at, lint_gutter_widget_marker,
+    open_lint_gutter_tooltip,
 };
-pub use markers::DiagnosticMarker;
-pub use panel::{LintCommand, close_lint_panel, lint_keymap, open_lint_panel};
+pub use markers::{DiagnosticMarker, lint_diagnostic_decorations};
+pub use panel::{
+    LintCommand, LintPanelKeyAction, close_lint_panel, lint_keymap, lint_panel_action_keys,
+    lint_panel_active_mark, lint_panel_key_action, lint_panel_legacy_key_action, open_lint_panel,
+};
 pub use providers::{
     DiagnosticFilter, LintBatch, LintConfig, LintConfiguration, LintFuture, LintResult,
     LintSession, LintSource, NeedsRefresh, force_linting, linter,
 };
-use scheduler::PublicationScope;
 pub use scheduler::{DEFAULT_LINT_DELAY, LintRun, LintScheduler};
+use scheduler::{DOCUMENT_VERSION, PublicationScope};
 pub use tooltip::{
     LintTooltip, LintTooltipHide, filter_tooltip_diagnostics, lint_hover_tooltip, lint_tooltip_at,
+    plan_lint_navigation_hover,
 };
 
 /// Diagnostic priority, from lowest to highest.
@@ -113,37 +130,28 @@ impl fmt::Debug for Action {
 }
 
 /// A diagnostic and its current range. Keep the `Arc` to identify the same
-/// diagnostic after edits. A replacement list creates new diagnostic identities.
+/// diagnostic after edits or across cumulative [`LintBatch`] publications.
 #[derive(Clone, Debug)]
 pub struct LocatedDiagnostic {
     pub range: Range<usize>,
     pub diagnostic: Arc<Diagnostic>,
 }
 
-#[derive(Clone, Debug)]
-struct DocumentVersion(Arc<()>);
-
-impl DocumentVersion {
-    fn new() -> Self {
-        Self(Arc::new(()))
-    }
-
-    fn matches(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
 /// Diagnostic state for one editor snapshot.
 #[derive(Clone, Debug)]
 pub struct LintState {
     markers: Arc<RangeSet<DiagnosticMarker>>,
+    // Map the render set as well, so a snapshot keeps its decoration identities and layers.
+    decorations: Arc<DecorationSet<&'static str>>,
     selected: Option<LocatedDiagnostic>,
     panel_open: bool,
-    version: DocumentVersion,
 }
 
 impl LintState {
     /// Read lint state, or return `None` if [`extension`] is not enabled.
+    /// The snapshot keeps its identity across unrelated transactions, including
+    /// document edits when there are no body markers. A diagnostic publication,
+    /// an edit with body markers, or a panel change replaces the snapshot.
     pub fn get(state: &EditorState) -> Option<Arc<Self>> {
         state
             .context()
@@ -157,6 +165,8 @@ impl LintState {
     }
 
     /// Get the selected lint-list entry, independently of the editor selection.
+    /// The panel range follows stored marker order. It can be shorter than the
+    /// full mapped diagnostic range used by [`run_action`].
     pub fn selected(&self) -> Option<&LocatedDiagnostic> {
         self.selected.as_ref()
     }
@@ -165,15 +175,22 @@ impl LintState {
         self.panel_open
     }
 
-    /// Get the panel entries in display order, without a placeholder when empty.
+    /// Get one panel row per diagnostic, in the order of the stored marker layers.
+    /// An edit can leave a point in a later layer even after it stops overlapping
+    /// an earlier layer. The host renders the rows and any empty placeholder.
     /// Use [`select_diagnostic`] to move to one of these entries.
     pub fn panel_diagnostics(&self) -> Vec<Arc<Diagnostic>> {
         let mut seen = HashSet::new();
-        markers::in_layer_order(&self.markers, 0)
-            .flat_map(|marker| marker.value.diagnostics())
-            .filter(|diagnostic| seen.insert(Arc::as_ptr(diagnostic)))
-            .cloned()
-            .collect()
+        let mut rows = Vec::new();
+        self.markers.between(0, self.markers.end(), |marker| {
+            for diagnostic in marker.value.diagnostics() {
+                if seen.insert(Arc::as_ptr(diagnostic)) {
+                    rows.push(diagnostic.clone());
+                }
+            }
+            true
+        });
+        rows
     }
 
     fn replace(
@@ -184,67 +201,82 @@ impl LintState {
     ) -> Result<(), crate::ConfigurationError> {
         if matches!(publication.scope, PublicationScope::Discard) {
             self.markers = Arc::new(RangeSet::empty());
+            self.decorations = Arc::new(DecorationSet::empty());
             self.selected = None;
             return Ok(());
         }
-        let mut filtered = std::borrow::Cow::Borrowed(publication.diagnostics);
-        for filter in providers::combine_callbacks(
+        let mut list_filters = providers::combine_callbacks(
             configs
                 .iter()
                 .filter_map(|input| input.config.marker_filter.as_ref()),
-        ) {
-            filtered = std::borrow::Cow::Owned(filter(filtered.into_owned(), state));
+        );
+        let mut diagnostics = if let Some(first) = list_filters.next() {
+            let mut filtered = first(publication.diagnostics.to_values(), state);
+            for filter in list_filters {
+                filtered = filter(filtered, state);
+            }
+            Cow::Owned(filtered.into_iter().map(Arc::new).collect())
+        } else {
+            publication.diagnostics.shared()
+        };
+        for filter in state.facet(&MARKER_LIST_FILTERS)?.iter() {
+            diagnostics = Cow::Owned(filter(diagnostics.into_owned(), state));
         }
         let filters = state.facet(&MARKER_FILTERS)?;
         let text = state.text();
-        let projected = configured_editor_lines(state)?;
+        let lines = lint_lines(state)?;
+        let line_separator = state.facet(&LINE_SEPARATOR)?;
         self.markers = Arc::new(markers::build(
-            projected.as_ref().as_ref().unwrap_or(text),
-            filtered.iter().filter(|d| {
+            &lines,
+            line_separator.as_deref(),
+            diagnostics.iter().filter(|d| {
                 publication.scope.accepts(&d.range)
                     && text.is_valid_range(d.range.clone())
                     && filters.iter().all(|keep| keep(d, state))
             }),
         ));
-        self.selected = markers::find(&self.markers, None, 0);
+        self.decorations = Arc::new(markers::decoration_set(text, &self.markers));
+        self.selected = markers::find_panel_selection(&self.markers, None, 0);
         Ok(())
     }
 
-    fn update(&self, update: &StateUpdate<'_>) -> Result<Self, crate::ConfigurationError> {
+    fn update(self: &Arc<Self>, update: &StateUpdate<'_>) -> Result<Arc<Self>, ConfigurationError> {
         let configs = update.state().facet(&providers::LINTERS)?;
         let auto_panel = configs.iter().any(|input| input.config.auto_panel);
         let mut next = self.clone();
-        if !update.changes().is_empty() {
-            next.version = DocumentVersion::new();
-            if !self.markers.is_empty() {
-                next.markers = Arc::new(self.markers.map(update.transaction().changes()));
-            }
+        if !update.changes().is_empty() && !self.markers.is_empty() {
+            let next = Arc::make_mut(&mut next);
+            let changes = update.transaction().changes();
+            next.markers = Arc::new(self.markers.map(changes));
+            next.decorations = Arc::new(self.decorations.map(changes));
             if let Some(selected) = &self.selected {
                 let after =
                     update
                         .changes()
                         .map_pos(selected.range.start, Assoc::After, MapMode::Simple);
                 next.selected = after.and_then(|after| {
-                    markers::find(&next.markers, Some(&selected.diagnostic), after)
-                        .or_else(|| markers::find(&next.markers, None, after))
+                    markers::find_panel_selection(&next.markers, Some(&selected.diagnostic), after)
+                        .or_else(|| markers::find_panel_selection(&next.markers, None, after))
                 });
             }
-            if auto_panel && !self.markers.is_empty() && next.markers.is_empty() {
+            if auto_panel && next.markers.is_empty() {
                 next.panel_open = false;
             }
         }
         for effect in update.transaction().effects() {
-            if let Some(publication) = published_diagnostics(effect, update, Some(self)) {
+            if let Some(publication) = published_diagnostics(effect, update) {
+                let next = Arc::make_mut(&mut next);
                 if auto_panel {
                     next.panel_open = !publication.diagnostics.is_empty();
                 }
                 next.replace(publication, update.state(), &configs)?;
             } else if let Some(open) = effect.get(&panel::TOGGLE_PANEL) {
-                next.panel_open = *open;
+                Arc::make_mut(&mut next).panel_open = *open;
             } else if let Some(diagnostic) = effect.get(&SELECT_DIAGNOSTIC)
-                && let Some(found) = markers::find(&next.markers, Some(diagnostic), 0)
+                && let Some(found) =
+                    markers::find_panel_selection(&next.markers, Some(diagnostic), 0)
             {
-                next.selected = Some(found);
+                Arc::make_mut(&mut next).selected = Some(found);
             }
         }
         Ok(next)
@@ -252,16 +284,17 @@ impl LintState {
 }
 
 static LINT_STATE: LazyLock<StateField<LintState>> = LazyLock::new(|| {
-    StateField::new(
+    StateField::define_shared(
         |_| {
-            Ok(LintState {
+            Ok(Arc::new(LintState {
                 markers: Arc::new(RangeSet::empty()),
+                decorations: Arc::new(DecorationSet::empty()),
                 selected: None,
                 panel_open: false,
-                version: DocumentVersion::new(),
-            })
+            }))
         },
         LintState::update,
+        StateFieldOptions::default(),
     )
 });
 static SET_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Diagnostic>>> =
@@ -271,11 +304,47 @@ static SELECT_DIAGNOSTIC: LazyLock<StateEffectType<Arc<Diagnostic>>> =
 type MarkerFilter = Arc<dyn Fn(&Diagnostic, &StateContext<'_>) -> bool + Send + Sync>;
 static MARKER_FILTERS: LazyLock<Facet<MarkerFilter, Vec<MarkerFilter>>> =
     LazyLock::new(Facet::collect);
+type MarkerListFilter =
+    Arc<dyn Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>> + Send + Sync>;
+static MARKER_LIST_FILTERS: LazyLock<Facet<MarkerListFilter, Vec<MarkerListFilter>>> =
+    LazyLock::new(Facet::collect);
 
 /// Install lint state and its hover source without configuring or running a
 /// provider. A host resolves and draws hover content.
 pub fn extension() -> Extension {
-    Extension::group([LINT_STATE.extension(), lint_hover_tooltip().extension()])
+    Extension::group([
+        LINT_STATE.extension(),
+        DOCUMENT_VERSION.extension(),
+        lint_hover_tooltip().extension(),
+    ])
+}
+
+fn lint_lines<'a>(state: &'a StateContext<'_>) -> Result<Cow<'a, Text>, ConfigurationError> {
+    let text = state.text();
+    Ok(logical_editor_line_view(state)?.map_or(Cow::Borrowed(text), Cow::Owned))
+}
+
+fn lint_line_at(text: &Text, separator: Option<&str>, position: usize) -> Option<Range<usize>> {
+    if let Some(separator @ ("\r" | "\r\n")) = separator {
+        let source = text.as_str();
+        if !source.is_char_boundary(position) {
+            return None;
+        }
+        // Both bytes of a configured CRLF belong to the preceding line.
+        let position = position - usize::from(separator == "\r\n" && splits_crlf(source, position));
+        let (before, after) = source.split_at(position);
+        let from = before.rfind(separator).map_or(0, |at| at + separator.len());
+        let to = after
+            .find(separator)
+            .map_or(source.len(), |at| position + at);
+        return Some(from..to);
+    }
+    let mut range = text.line_at(position)?.range;
+    if separator == Some("\n") && text.slice(range.end..range.end + 2) == Some("\r\n") {
+        // The native line excludes both bytes, but explicit LF makes CR content.
+        range.end += 1;
+    }
+    Some(range)
 }
 
 /// Add a predicate that determines which valid diagnostics produce markers.
@@ -285,6 +354,21 @@ pub fn marker_filter(
     keep: impl Fn(&Diagnostic, &StateContext<'_>) -> bool + Send + Sync + 'static,
 ) -> Extension {
     MARKER_FILTERS.of(Arc::new(keep))
+}
+
+/// Filter or reorder a new publication's body diagnostic list. Return the
+/// input `Arc`s unchanged to retain their panel row and action identities
+/// across cumulative publications. Return new `Arc`s to replace entries.
+/// Filters run in extension order after [`LintConfig::marker_filter`] and
+/// before range validation and [`marker_filter`] predicates. They do not
+/// affect the gutter. Do not read lint state from within a filter.
+pub fn marker_list_filter(
+    filter: impl Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    MARKER_LIST_FILTERS.of(Arc::new(filter))
 }
 
 /// Replace the current diagnostics. Ranges are measured in the transaction's
@@ -318,28 +402,61 @@ fn enable_lint(state: &EditorState, transaction: Transaction) -> Transaction {
     }
 }
 
+enum DiagnosticList<'a> {
+    Values(&'a [Diagnostic]),
+    Shared(&'a [Arc<Diagnostic>]),
+}
+
+impl DiagnosticList<'_> {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Values(values) => values.is_empty(),
+            Self::Shared(shared) => shared.is_empty(),
+        }
+    }
+
+    fn to_values(&self) -> Vec<Diagnostic> {
+        match self {
+            Self::Values(values) => values.to_vec(),
+            Self::Shared(shared) => shared.iter().map(|d| d.as_ref().clone()).collect(),
+        }
+    }
+
+    fn shared(&self) -> Cow<'_, [Arc<Diagnostic>]> {
+        match self {
+            Self::Values(values) => Cow::Owned(values.iter().cloned().map(Arc::new).collect()),
+            Self::Shared(shared) => Cow::Borrowed(shared),
+        }
+    }
+}
+
 struct PublishedDiagnostics<'a> {
-    diagnostics: &'a [Diagnostic],
+    diagnostics: DiagnosticList<'a>,
     scope: &'a PublicationScope,
 }
 
 fn published_diagnostics<'a>(
     effect: &'a StateEffect,
     update: &StateUpdate<'_>,
-    lint: Option<&LintState>,
 ) -> Option<PublishedDiagnostics<'a>> {
     if let Some(diagnostics) = effect.get(set_diagnostics_effect()) {
         return Some(PublishedDiagnostics {
-            diagnostics,
+            diagnostics: DiagnosticList::Values(diagnostics),
             scope: &PublicationScope::Document,
         });
     }
     let result = effect.get(&scheduler::PUBLISH_DIAGNOSTICS)?;
-    (update.changes().is_empty() && lint.is_some_and(|lint| lint.version.matches(&result.version)))
-        .then_some(PublishedDiagnostics {
-            diagnostics: &result.diagnostics,
-            scope: &result.scope,
-        })
+    if !update.changes().is_empty() {
+        return None;
+    }
+    let version = update
+        .start()
+        .field(&DOCUMENT_VERSION)
+        .expect("valid lint document version")?;
+    Arc::ptr_eq(&version, &result.version).then_some(PublishedDiagnostics {
+        diagnostics: DiagnosticList::Shared(&result.diagnostics),
+        scope: &result.scope,
+    })
 }
 
 /// Count the active marker segments, as upstream does. Overlap can split one
@@ -355,22 +472,26 @@ pub fn for_each_diagnostic(state: &EditorState, visit: impl FnMut(LocatedDiagnos
     }
 }
 
-/// Select the next diagnostic and request scrolling. Wrap at the end.
+/// Select the next diagnostic in stored marker layer order and request scrolling.
+/// The last matching marker sets the selection head, which can be before the
+/// anchor. Wrap at the end unless the destination is the current range.
+/// After applying it, call [`plan_lint_navigation_hover`] to show a locked hover.
 pub fn next_diagnostic(state: &EditorState) -> Option<Transaction> {
     let lint = LintState::get(state)?;
     let selection = state.selection().main().range();
-    let found = markers::find(&lint.markers, None, selection.end.saturating_add(1))
-        .or_else(|| markers::find(&lint.markers, None, 0).filter(|d| d.range != selection))?;
-    Some(selection_transaction(found.range))
+    let range = markers::find_next(&lint.markers, selection.end.saturating_add(1))
+        .or_else(|| markers::find_next(&lint.markers, 0).filter(|range| *range != selection))?;
+    Some(selection_transaction(range))
 }
 
 /// Select the previous marker segment and request scrolling. Wrap at the start.
+/// After applying it, call [`plan_lint_navigation_hover`] to show a locked hover.
 pub fn previous_diagnostic(state: &EditorState) -> Option<Transaction> {
     let lint = LintState::get(state)?;
     let selection = state.selection().main().range();
     let mut previous = None;
     let mut last = None;
-    for marker in markers::in_layer_order(&lint.markers, 0) {
+    lint.markers.between(0, state.text().len(), |marker| {
         if marker.to < selection.end
             && previous.is_none_or(|from: (usize, usize)| from.0 < marker.from)
         {
@@ -379,22 +500,29 @@ pub fn previous_diagnostic(state: &EditorState) -> Option<Transaction> {
         if last.is_none_or(|from: (usize, usize)| from.0 < marker.from) {
             last = Some((marker.from, marker.to));
         }
-    }
+        true
+    });
     let (from, to) = previous.or_else(|| last.filter(|(from, _)| *from != selection.start))?;
     Some(selection_transaction(from..to))
 }
 
-/// Select a lint-list entry and move the editor selection to its current range.
-/// Return `None` if the diagnostic is no longer active.
+/// Select a lint-list entry, move the editor selection, and request scrolling.
+/// Use the first start and last end of its matching markers in stored layer
+/// order. If the end precedes the start, place a caret at the start instead.
+/// Return `None` if the diagnostic is no longer active. An open panel with no
+/// selected row also ignores selection requests, even if other rows remain.
 pub fn select_diagnostic(state: &EditorState, diagnostic: &Arc<Diagnostic>) -> Option<Transaction> {
     let lint = LintState::get(state)?;
-    let found = markers::find(&lint.markers, Some(diagnostic), 0)?;
+    if lint.panel_open() && lint.selected().is_none() {
+        return None;
+    }
+    let found = markers::find_panel_selection(&lint.markers, Some(diagnostic), 0)?;
     Some(
         selection_transaction(found.range).with_effects([SELECT_DIAGNOSTIC.of(diagnostic.clone())]),
     )
 }
 
-/// Build a transaction for an action using the diagnostic's current range.
+/// Build a transaction for an action using the full mapped range of the diagnostic's markers.
 /// Return `None` if the diagnostic is no longer active or the index is invalid.
 pub fn run_action(
     state: &EditorState,
@@ -404,8 +532,8 @@ pub fn run_action(
     let Some((action, lint)) = diagnostic.actions.get(index).zip(LintState::get(state)) else {
         return Ok(None);
     };
-    markers::find(&lint.markers, Some(diagnostic), 0)
-        .map(|found| (action.apply)(state, found.range))
+    markers::full_range(&lint.markers, diagnostic)
+        .map(|range| (action.apply)(state, range))
         .transpose()
 }
 

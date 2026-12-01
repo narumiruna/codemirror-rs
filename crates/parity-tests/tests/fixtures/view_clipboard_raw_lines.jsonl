@@ -1,0 +1,6 @@
+{"source":"a\r猫\r\nend","initial":[5],"kind":"cut","text":null,"clipboard":"猫","after":"a\rend","edits":[[2,7,""]],"event":"delete.cut","cursors":[[2,0]],"scroll":true}
+{"source":"👋\rbbb\r\nzzz","initial":[6],"kind":"paste","text":"猫","clipboard":null,"after":"👋\r猫\nbbb\r\nzzz","edits":[[5,5,"猫\n"]],"event":"input.paste","cursors":[[10,-1]],"scroll":true}
+{"source":"a\r海\r\n星\rrest","initial":[2,7],"kind":"copy","text":null,"clipboard":"海\n星","after":"a\r海\r\n星\rrest","edits":[],"event":null,"cursors":[[2,0],[7,0]],"scroll":false}
+{"source":"🐋\rx\ry\nrest","initial":[6,8],"kind":"paste","text":"海\r星","clipboard":null,"after":"🐋\r海\nx\r星\ny\nrest","edits":[[5,5,"海\n"],[7,7,"星\n"]],"event":"input.paste","cursors":[[10,-1],[16,-1]],"scroll":true}
+{"source":"☃\r\n二\rthree\r\nlast","initial":[5,8,11],"kind":"copy","text":null,"clipboard":"二\nthree","after":"☃\r\n二\rthree\r\nlast","edits":[],"event":null,"cursors":[[5,0],[8,0],[11,0]],"scroll":false}
+{"source":"🌙\r\nAA\rBBB","initial":[7,8,10],"kind":"paste","text":"二\nthree","clipboard":null,"after":"🌙\r\n二\nthree\nAA\r二\nthree\nBBB","edits":[[6,6,"二\nthree\n"],[9,9,"二\nthree\n"]],"event":"input.paste","cursors":[[17,-1],[18,0],[30,-1]],"scroll":true}

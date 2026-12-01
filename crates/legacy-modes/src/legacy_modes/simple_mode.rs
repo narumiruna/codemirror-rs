@@ -2,13 +2,13 @@
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
 //! Patterns use `regress` ECMAScript syntax and retain only the ignore-case
-//! and Unicode options, as upstream does. They always read Unicode scalars
-//! from UTF-8, even without the Unicode option. Thus patterns cannot match
-//! part of a surrogate pair, and length-sensitive matches can differ from
-//! JavaScript's non-Unicode mode. Engine differences include some legacy
-//! escapes (such as `\x` without two hex digits), Unicode ignore-case word
-//! classes, and duplicate names in disjoint alternatives. Use trusted
-//! patterns: the engine can backtrack.
+//! and Unicode options, as upstream does. Non-Unicode patterns match UTF-16
+//! units. Native tokens use UTF-8 byte ranges, so a token that ends inside a
+//! surrogate pair takes the full scalar; the next rule starts after it.
+//! Dedent lookahead uses exact UTF-16 offsets, including inside surrogate pairs.
+//! Engine differences include legacy escapes such as `\x` without two hex
+//! digits, Unicode ignore-case word classes, and duplicate names in disjoint
+//! alternatives. Use trusted patterns: the engine can backtrack.
 //!
 //! A rule that matches no text must change the state or stack. Other empty
 //! matches are skipped so a rule cannot stall the stream at a line separator.
@@ -20,16 +20,17 @@ use std::{
     fmt,
 };
 
-use regress::{Flags, Match, Regex};
-
 use crate::{
     language::{LanguageData, StreamLanguage},
     stream_parser::{StreamParser, StringStream},
 };
 
 mod bundled;
+mod pattern;
 
 pub(super) use bundled::{bundled, data};
+pub use pattern::SimpleMatch;
+use pattern::{Found, Input, Pattern};
 
 /// Metadata and parser options for [`simple_mode`].
 pub struct SimpleModeOptions {
@@ -107,38 +108,6 @@ pub enum SimpleTokenValue {
     Groups(Vec<Option<String>>),
 }
 
-/// Captures passed to a token callback. Group zero is the full match.
-#[derive(Clone, Copy)]
-pub struct SimpleMatch<'a> {
-    input: &'a str,
-    matched: &'a Match,
-}
-
-impl<'a> SimpleMatch<'a> {
-    /// The input suffix at the cursor before the rule matched.
-    pub fn input(&self) -> &'a str {
-        self.input
-    }
-
-    pub fn get(&self, index: usize) -> Option<&'a str> {
-        self.matched
-            .group(index)
-            .and_then(|range| self.input.get(range))
-    }
-
-    pub fn named(&self, name: &str) -> Option<&'a str> {
-        self.matched
-            .named_group(name)
-            .and_then(|range| self.input.get(range))
-    }
-
-    pub fn captures(&self) -> impl ExactSizeIterator<Item = Option<&'a str>> + '_ {
-        self.matched
-            .groups()
-            .map(|range| range.and_then(|range| self.input.get(range)))
-    }
-}
-
 /// A mode definition is invalid.
 #[derive(Debug)]
 pub enum SimpleModeError {
@@ -196,7 +165,7 @@ struct RuleSet {
 }
 
 struct Rule {
-    regex: Regex,
+    pattern: Pattern,
     token: SimpleToken,
     transition: Transition,
     sol: bool,
@@ -269,22 +238,15 @@ pub fn simple_mode(
                     } else {
                         Transition::Stay
                     };
-                    let regex = Regex::with_flags(
-                        &format!("^(?:{})", rule.regex),
-                        Flags {
-                            icase: rule.ignore_case,
-                            unicode: rule.unicode,
-                            ..Flags::default()
-                        },
-                    )
-                    .map_err(|source| SimpleModeError::InvalidRegex {
-                        state: name.clone(),
-                        rule: index,
-                        source,
-                    })?;
+                    let pattern = Pattern::new(&rule.regex, rule.ignore_case, rule.unicode)
+                        .map_err(|source| SimpleModeError::InvalidRegex {
+                            state: name.clone(),
+                            rule: index,
+                            source,
+                        })?;
                     has_indentation |= rule.indent || rule.dedent;
                     Ok(Rule {
-                        regex,
+                        pattern,
                         token: normalize(rule.token),
                         transition,
                         sol: rule.sol,
@@ -355,12 +317,12 @@ impl StreamParser for SimpleMode {
             advance(stream, pending.bytes);
             return pending.style.map(Cow::Owned);
         }
-        let input = &stream.line()[stream.pos()..];
+        let input = Input::new(&stream.line()[stream.pos()..]);
         for rule in &self.states[state.active].rules {
             if rule.sol && !stream.sol() {
                 continue;
             }
-            let Some(matched) = rule.regex.find(input) else {
+            let Some(matched) = rule.pattern.find(&input) else {
                 continue;
             };
             let before = (state.active, state.stack.len());
@@ -389,14 +351,7 @@ impl StreamParser for SimpleMode {
             if rule.dedent {
                 state.indent.pop();
             }
-            return rule.read_style(
-                stream,
-                state,
-                SimpleMatch {
-                    input,
-                    matched: &matched,
-                },
-            );
+            return rule.read_style(stream, state, &matched);
         }
         stream.next();
         None
@@ -405,7 +360,7 @@ impl StreamParser for SimpleMode {
     fn indent(
         &self,
         state: &SimpleModeState,
-        mut text_after: &str,
+        text_after: &str,
         _indent_unit: usize,
     ) -> Option<usize> {
         let active = &self.states[state.active];
@@ -413,24 +368,24 @@ impl StreamParser for SimpleMode {
             return None;
         }
         let mut depth = state.indent.len();
-        // Upstream scans repeated dedents in the current state's rules. It
-        // does not apply a dedent rule's state transition in an indent query.
-        while depth > 0 {
-            let Some(bytes) = active
+        if depth == 0 {
+            return Some(0);
+        }
+        let units: Vec<_> = text_after.encode_utf16().collect();
+        let mut remaining = units.as_slice();
+        // Pinned simpleMode scans repeated dedents in the active rule list
+        // without applying the rules' state transitions.
+        while depth > 0 && !remaining.is_empty() {
+            let Some(len) = active
                 .rules
                 .iter()
                 .filter(|rule| rule.scan_dedent)
-                .find_map(|rule| {
-                    rule.regex
-                        .find(text_after)
-                        .map(|matched| matched.end())
-                        .filter(|&end| end != 0)
-                })
+                .find_map(|rule| rule.pattern.indent_match_len(remaining))
             else {
                 break;
             };
             depth -= 1;
-            text_after = &text_after[bytes..];
+            remaining = &remaining[len..];
         }
         Some(depth.checked_sub(1).map_or(0, |index| state.indent[index]))
     }
@@ -445,14 +400,14 @@ impl Rule {
         &'a self,
         stream: &mut StringStream<'_>,
         state: &mut SimpleModeState,
-        matched: SimpleMatch<'_>,
+        matched: &Found<'_>,
     ) -> Option<Cow<'a, str>> {
-        let split = matched.matched.captures.len() > 1;
+        let split = matched.split_groups();
         match &self.token {
             SimpleToken::Groups(groups) if split => read_groups(stream, state, matched, groups),
             // Upstream reads later styles from the callback itself, not its result.
             SimpleToken::Callback(_) if split => read_groups(stream, state, matched, &[]),
-            _ => advance(stream, matched.matched.end()),
+            _ => advance(stream, matched.end()),
         }
         match &self.token {
             SimpleToken::None => None,
@@ -460,7 +415,7 @@ impl Rule {
             SimpleToken::Groups(groups) => {
                 groups.first().and_then(Option::as_deref).map(Cow::Borrowed)
             }
-            SimpleToken::Callback(callback) => match callback(matched) {
+            SimpleToken::Callback(callback) => match callback(matched.as_match()) {
                 SimpleTokenValue::None => None,
                 SimpleTokenValue::Style(style) if split => {
                     style.chars().next().map(|ch| Cow::Owned(ch.to_string()))
@@ -477,22 +432,25 @@ impl Rule {
 fn read_groups(
     stream: &mut StringStream<'_>,
     state: &mut SimpleModeState,
-    matched: SimpleMatch<'_>,
+    matched: &Found<'_>,
     groups: &[Option<String>],
 ) {
-    for (index, capture) in matched.captures().skip(2).enumerate() {
-        if let Some(capture) = capture.filter(|capture| !capture.is_empty()) {
+    let mut ends = matched.group_ends();
+    let first = ends.next().unwrap_or(0);
+    let mut prev = first;
+    for (index, end) in ends.enumerate() {
+        if end > prev {
             state.pending.push_back(Pending {
-                bytes: capture.len(),
+                bytes: end - prev,
                 style: groups.get(index + 1).cloned().flatten(),
             });
         }
+        prev = end;
     }
-    advance(stream, matched.get(1).map_or(0, str::len));
+    advance(stream, first);
 }
 
 fn advance(stream: &mut StringStream<'_>, bytes: usize) {
-    // Upstream consumes capture lengths in order, not the capture offsets.
     // Contiguous captures partitioned across tokens already end on boundaries.
     let line = stream.line();
     let mut pos = stream.pos().saturating_add(bytes).min(line.len());

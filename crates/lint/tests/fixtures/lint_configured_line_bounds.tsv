@@ -1,0 +1,11 @@
+gutter	default	🦀start\rinside\nmore\r\nwarn\npiece\r\nend\rtrail	trail,piece,warn,inside,more,start	0:start;10:inside;17:more;23:warn;28:piece;39:trail
+gutter	lf	🦀start\rinside\nmore\r\nwarn\npiece\r\nend\rtrail	trail,piece,warn,inside,more,start	0:inside,start;17:more;23:warn;28:piece;35:trail
+gutter	cr	🦀start\rinside\nmore\r\nwarn\npiece\r\nend\rtrail	trail,piece,warn,inside,more,start	0:start;10:inside,more;22:piece,warn;39:trail
+gutter	crlf	🦀start\rinside\nmore\r\nwarn\npiece\r\nend\rtrail	trail,piece,warn,inside,more,start	0:inside,more,start;23:piece,warn;35:trail
+hover	body	prior line	🦀left\r\nbefore\nwarn\nafter\r\nright	5	17..21	19..23
+hover	body	same line before lone LF	🦀left\r\nbefore\nwarn\nafter\r\nright	11	17..21	-
+hover	body	same line after lone LF	🦀left\r\nbefore\nwarn\nafter\r\nright	23	17..21	-
+hover	body	anchor line end	🦀left\r\nbefore\nwarn\nafter\r\nright	27	17..21	-
+hover	body	later line	🦀left\r\nbefore\nwarn\nafter\r\nright	30	17..21	17..21
+hover	gutter	same line after lone LF	warn\n🦀detail\r\nright	10	0..0	-
+hover	gutter	later line	warn\n🦀detail\r\nright	18	0..0	0..0

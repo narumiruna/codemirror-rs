@@ -1,0 +1,6 @@
+{"id":"edit-bmp","source":"FUNCTION_BLOCK β FUZZIFY speed\r\nTERM low := 0;\r\nend_fuzzify\r\nend_function_block","tabSize":4,"unit":2,"indents":[0,18,17,0]}
+{"id":"edit-supplementary","source":"FUNCTION_BLOCK 🧪 FUZZIFY speed\r\nTERM low := 0;\r\nend_fuzzify\r\nend_function_block","tabSize":4,"unit":2,"indents":[0,19,18,0]}
+{"id":"same-tab-stop","source":"🧪\tfuzzify speed\nterm low := 0;\nend_fuzzify","tabSize":4,"unit":2,"indents":[0,5,4]}
+{"id":"next-tab-stop","source":"name 🧪 \tfuzzify speed\nterm low := 0;\nend_fuzzify","tabSize":8,"unit":3,"indents":[0,17,16]}
+{"id":"unaligned","source":"\t🧪 fuzzify (* comment *)\nterm low := 0;\nend_fuzzify","tabSize":8,"unit":3,"indents":[0,11,8]}
+{"id":"comment-state","source":"🧪 fuzzify speed\n(* comment\nstill a comment *)\nend_fuzzify","tabSize":4,"unit":2,"indents":[0,4,0,3]}

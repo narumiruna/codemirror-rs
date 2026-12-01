@@ -101,6 +101,7 @@ enum Resume {
     Comment,
 }
 
+// Common Lisp and Clojure use UTF-16 columns for list indentation.
 #[derive(Clone, Debug, Default)]
 struct Contexts(Vec<Context>);
 
@@ -134,7 +135,7 @@ impl Contexts {
                     Align::Column(ctx.start.saturating_add(stream.indent_unit()))
                 }
                 Align::Unset if first => Align::Next,
-                Align::Next => Align::Column(stream.column()),
+                Align::Next => Align::Column(stream.column_utf16()),
                 indent => indent,
             };
         }
@@ -143,7 +144,7 @@ impl Contexts {
     fn bracket(&mut self, stream: &StringStream<'_>, kind: Kind) {
         match kind {
             Kind::Open => self.0.push(Context {
-                start: stream.column(),
+                start: stream.column_utf16(),
                 indent: Align::Unset,
             }),
             Kind::Close => {

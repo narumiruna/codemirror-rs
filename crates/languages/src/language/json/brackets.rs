@@ -1,31 +1,160 @@
-use crate::Assoc;
+use std::ops::Range;
+
+use crate::{
+    Assoc, EditorState, autocomplete::brackets::CloseBracketSyntax, language_data::NativeSyntax,
+};
 
 use super::{
     super::{
         brackets::{
             BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
-            bracket_pairs, directional_bracket_near, editor_bracket_index,
-            match_configured_editor_text, match_editor_siblings, match_editor_text,
+            bracket_pairs, directional_bracket_near, match_configured_editor_text,
         },
-        lezer::{LrSyntaxNode, match_lr_marked},
+        lezer::{CLOSED_BY, LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
         line_projection::splits_crlf,
+        markdown::markdown_snapshot,
+        yaml::frontmatter_language::YamlFrontmatterDocument,
     },
-    JsonDocument, JsonNodeKind,
+    JsonDocument,
 };
 
-impl JsonDocument {
-    /// Find a bracket next to this UTF-8 caret. Prefer the bracket on the
-    /// left. Structural delimiters match siblings; other brackets can match
-    /// only characters in the same syntax type.
-    pub fn bracket_near(&self, head: usize) -> Option<BracketMatch> {
-        if !self.text().is_char_boundary(head) {
+/// Return a verified JSON gap from the YAML front matter body or a Markdown
+/// fence. The whole gap must be in one source segment. This does no parse work.
+pub fn mounted_bracket_gap(state: &EditorState, at: usize) -> Option<Range<usize>> {
+    if !state.text().is_char_boundary(at) || splits_crlf(state.text().as_str(), at) {
+        return None;
+    }
+    if let Some(snapshot) = YamlFrontmatterDocument::state_snapshot(state)
+        && let Some(document) = &*snapshot
+        && let NativeSyntax::Json(body) = document.body()
+    {
+        let origin = document.body_range().start;
+        let gap = body.bracket_gap_for_indent(at.checked_sub(origin)?)?;
+        return Some(origin + gap.start..origin + gap.end);
+    }
+    let snapshot = markdown_snapshot(state)?;
+    snapshot.markdown_mounts().find_map(|mount| {
+        let NativeSyntax::Json(doc) = mount.syntax() else {
+            return None;
+        };
+        let map = mount.source_map();
+        let (segment, local) = map
+            .segment_at(at, Assoc::After)
+            .or_else(|| map.segment_at(at, Assoc::Before))?;
+        let gap = doc.bracket_gap_for_indent(local + (at - segment.start))?;
+        if gap.start < local || gap.end - local > segment.len() {
             return None;
         }
-        let bytes = self.text().as_str().as_bytes();
-        [head.checked_sub(1), Some(head)]
-            .into_iter()
-            .flatten()
-            .find_map(|at| self.match_bracket(at, editor_bracket_index(*bytes.get(at)?)?))
+        Some(segment.start + (gap.start - local)..segment.start + (gap.end - local))
+    })
+}
+
+/// Return the gap between adjacent verified JSON delimiters in the
+/// published viewport syntax. A staged parse does not supply a gap.
+pub fn viewport_bracket_gap(state: &EditorState, at: usize) -> Option<Range<usize>> {
+    let (doc, output) = LrPublication::json_document(state)?;
+    doc.covered_bracket_gap(at, |pos| output.covers(pos, state.text().len()))
+}
+
+pub(crate) fn published_quote_syntax(
+    state: &EditorState,
+    use_syntax: &mut dyn FnMut(&dyn CloseBracketSyntax),
+) {
+    if let Some((doc, output)) = LrPublication::json_document(state) {
+        use_syntax(&QuoteSyntax {
+            doc,
+            origin: 0,
+            output: Some(output),
+        });
+    }
+}
+
+struct QuoteSyntax<'a> {
+    doc: &'a JsonDocument,
+    origin: usize,
+    output: Option<&'a LrParseOutput>,
+}
+
+impl QuoteSyntax<'_> {
+    fn covers(&self, at: usize) -> bool {
+        self.output
+            .is_none_or(|output| output.covers(at, self.doc.text().len()))
+    }
+
+    fn covered_node(&self, node: usize) -> Option<usize> {
+        self.covers(self.doc.range(node).end).then_some(node)
+    }
+}
+
+impl CloseBracketSyntax for QuoteSyntax<'_> {
+    fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
+        let at = pos.checked_sub(self.origin)?;
+        if !self.covers(at) || splits_crlf(self.doc.text().as_str(), at) {
+            return None;
+        }
+        self.covered_node(self.doc.resolve(at, side)?)
+    }
+
+    fn range(&self, node: usize) -> std::ops::Range<usize> {
+        let mut range = self.doc.range(node);
+        if let Some(output) = self.output {
+            range.end = range.end.min(output.parsed_to);
+        }
+        self.origin + range.start..self.origin + range.end
+    }
+
+    fn parent(&self, node: usize) -> Option<usize> {
+        // The parent of a covered token can be an unfinished container.
+        self.doc.parent(node)
+    }
+
+    fn first_child(&self, node: usize) -> Option<usize> {
+        self.covered_node(self.doc.first_child(node)?)
+    }
+}
+
+impl JsonDocument {
+    pub(crate) fn bracket_gap_for_indent(&self, at: usize) -> Option<Range<usize>> {
+        self.covered_bracket_gap(at, |_| true)
+    }
+
+    fn covered_bracket_gap(
+        &self,
+        at: usize,
+        covers: impl Fn(usize) -> bool,
+    ) -> Option<Range<usize>> {
+        if !covers(at) || splits_crlf(self.text().as_str(), at) {
+            return None;
+        }
+        let node = self.node_at(at, None)?;
+        let before = node
+            .children()
+            .rev()
+            .find(|child| child.range().start < at)?;
+        let after = node.children().find(|child| child.range().end > at)?;
+        let gap = before.range().end..after.range().start;
+        let closes = before.node_type().prop(&CLOSED_BY)?;
+        (gap.start <= at
+            && at <= gap.end
+            && covers(after.range().end)
+            && closes.iter().any(|name| name == after.node_type().name()))
+        .then_some(gap)
+    }
+
+    /// Adapt the body tree for quote input in a host document at `origin`.
+    pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
+        QuoteSyntax {
+            doc: self,
+            origin,
+            output: None,
+        }
+    }
+
+    /// Match at this UTF-8 caret with default editor options and the current
+    /// grammar's bracket roles and handles. Return `None` for a caret inside
+    /// a UTF-8 scalar or CRLF.
+    pub fn bracket_near(&self, head: usize) -> Option<BracketMatch> {
+        self.bracket_near_with_config(head, BracketConfig::default())
     }
 
     /// Find a bracket next to this UTF-8 caret using explicit matching options.
@@ -79,37 +208,5 @@ impl JsonDocument {
                     .is_some_and(|candidate| candidate.kind() == start.kind())
         })
         .filter(|hit| !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end))
-    }
-
-    fn match_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {
-        let forward = index.is_multiple_of(2);
-        let (position, side) = if forward {
-            (at, Assoc::After)
-        } else {
-            (at + 1, Assoc::Before)
-        };
-        let node = self.node_at(position, Some(side))?;
-        if delimiter(node.kind()) == Some(index) {
-            let siblings = node
-                .parent()?
-                .children()
-                .filter_map(|sibling| Some((sibling.range(), delimiter(sibling.kind())?)));
-            return Some(match_editor_siblings(node.range(), index, siblings));
-        }
-        match_editor_text(self.syntax_lines(), at..at + 1, index, |other| {
-            self.node_at(other, Some(Assoc::After))
-                .is_some_and(|candidate| candidate.kind() == node.kind())
-        })
-    }
-}
-
-// The pinned grammar's openedBy and closedBy properties.
-fn delimiter(kind: JsonNodeKind) -> Option<usize> {
-    match kind {
-        JsonNodeKind::OpenBracket => Some(2),
-        JsonNodeKind::CloseBracket => Some(3),
-        JsonNodeKind::OpenBrace => Some(4),
-        JsonNodeKind::CloseBrace => Some(5),
-        _ => None,
     }
 }

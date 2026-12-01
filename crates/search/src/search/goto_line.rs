@@ -1,5 +1,6 @@
 use crate::{
     EditorSelection, EditorState, Text, Transaction,
+    line_projection::command_line_projection,
     view::{SCROLL_INTO_VIEW, ScrollStrategy, ScrollTarget},
 };
 
@@ -75,12 +76,14 @@ pub fn goto_line(text: &Text, head: usize, input: &str) -> Option<usize> {
 }
 
 /// Resolve a Go to line submission against the editor snapshot from when
-/// the dialog opened. Set a single cursor and request vertical centering.
-/// The host closes the dialog. If the document changed while it was open,
+/// the dialog opened. Use its configured editor line projection when present.
+/// Set a single cursor and request vertical centering. The host closes the dialog. If the document changed while it was open,
 /// the host must map the result or choose not to apply it.
 pub fn goto_line_transaction(opening: &EditorState, input: &str) -> Option<Transaction> {
     let head = opening.selection().main().head();
-    let position = goto_line(opening.text(), head, input)?;
+    let projected = command_line_projection(opening);
+    let text = projected.as_ref().unwrap_or_else(|| opening.text());
+    let position = goto_line(text, head, input)?;
     let target = ScrollTarget {
         y: ScrollStrategy::Center,
         ..ScrollTarget::at(position)

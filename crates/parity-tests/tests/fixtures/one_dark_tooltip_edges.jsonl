@@ -1,0 +1,6 @@
+{"name":"light","edges":[[1,"bbbbbbff"],[1,"bbbbbbff"],[1,"bbbbbbff"],[1,"bbbbbbff"]]}
+{"name":"recolor","edges":[[1,"8b542eff"],[1,"10408080"],[1,"bbbbbbff"],[1,"bbbbbbff"]]}
+{"name":"dark","edges":[null,null,null,null]}
+{"name":"one dark","edges":[null,null,null,null]}
+{"name":"light again","edges":[[1,"8b542eff"],[1,"10408080"],[1,"bbbbbbff"],[1,"bbbbbbff"]]}
+{"name":"remove override","edges":[[1,"bbbbbbff"],[1,"bbbbbbff"],[1,"bbbbbbff"],[1,"bbbbbbff"]]}

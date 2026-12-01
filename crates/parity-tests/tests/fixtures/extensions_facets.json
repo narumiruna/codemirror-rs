@@ -36,5 +36,16 @@
     {"value":{"n":1,"tag":"one"},"reused":true,"list":[1],"listReused":false,"calls":[]},
     {"value":{"n":0,"tag":"zero"},"reused":false,"list":[1],"listReused":true,"calls":[["combine","zero"],["compare","zero","one"]]},
     {"value":{"n":0,"tag":""},"reused":false,"list":[],"listReused":false,"calls":[]}
+  ],
+  "readOnly": [
+    ["é",false,1],
+    ["é",false,1],
+    ["é",false,1],
+    ["é",true,2],
+    ["é",true,2],
+    ["é🦊",true,2],
+    ["a🦊",false,3],
+    ["b🦊",false,3],
+    ["b🦊",false,3]
   ]
 }

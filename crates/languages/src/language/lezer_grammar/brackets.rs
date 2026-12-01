@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use crate::{
-    Assoc, autocomplete::brackets::CloseBracketSyntax, language::line_projection::splits_crlf,
+    Assoc, EditorState, autocomplete::brackets::CloseBracketSyntax,
+    language::line_projection::splits_crlf,
 };
 
 use super::{
@@ -11,7 +12,7 @@ use super::{
             bracket_pairs, directional_bracket_near, editor_bracket_index,
             match_configured_editor_text, match_editor_siblings, match_editor_text,
         },
-        lezer::{LrSyntaxNode, match_lr_marked},
+        lezer::{CLOSED_BY, LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
     },
     LezerDocument, LezerNode, LezerNodeKind,
 };
@@ -120,9 +121,21 @@ impl LezerDocument {
     }
 
     /// Find the gap between adjacent grammar delimiters at a byte offset.
+    /// Use the configured delimiter pairs when the opener has a verified row.
     /// The newline command checks line boundaries and whitespace.
     pub fn bracket_gap_for_indent(&self, position: usize) -> Option<Range<usize>> {
-        if !self.text.is_char_boundary(position) {
+        self.covered_bracket_gap(position, |_| true)
+    }
+
+    fn covered_bracket_gap(
+        &self,
+        position: usize,
+        covers: impl Fn(usize) -> bool,
+    ) -> Option<Range<usize>> {
+        if !self.text.is_char_boundary(position)
+            || splits_crlf(self.text.as_str(), position)
+            || !covers(position)
+        {
             return None;
         }
         let node = self.resolve_at(position, None);
@@ -130,18 +143,30 @@ impl LezerDocument {
             .children()
             .rev()
             .find(|child| child.range().start < position)?;
-        let close = node
-            .children()
-            .find(|child| child.range().start >= position)?;
-        let start = open.range().end;
-        (start <= position && open.kind().closed_by() == Some(close.kind()))
-            .then(|| start..close.range().start)
+        let close = node.children().find(|child| child.range().end > position)?;
+        let gap = open.range().end..close.range().start;
+        if gap.start > position || position > gap.end || !covers(close.range().end) {
+            return None;
+        }
+        let matched = match open.node_type() {
+            Some(row) => row
+                .prop(&CLOSED_BY)?
+                .iter()
+                .any(|name| name == close.kind().name()),
+            // Local recovery keeps delimiter names but does not have verified terms.
+            None => open.kind().closed_by() == Some(close.kind()),
+        };
+        matched.then_some(gap)
     }
 
     /// Adapt this tree to quote input in a host document. `origin` is the
     /// byte offset of the grammar body in that document.
     pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
-        QuoteSyntax { doc: self, origin }
+        QuoteSyntax {
+            doc: self,
+            origin,
+            output: None,
+        }
     }
 
     pub(in crate::language) fn resolve_at(&self, at: usize, side: Option<Assoc>) -> LezerNode<'_> {
@@ -191,23 +216,78 @@ impl LezerDocument {
     }
 }
 
+impl CloseBracketSyntax for LezerDocument {
+    fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
+        self.quote_syntax_in(0).resolve(pos, side)
+    }
+
+    fn range(&self, node: usize) -> Range<usize> {
+        self.quote_syntax_in(0).range(node)
+    }
+
+    fn parent(&self, node: usize) -> Option<usize> {
+        self.quote_syntax_in(0).parent(node)
+    }
+
+    fn first_child(&self, node: usize) -> Option<usize> {
+        self.quote_syntax_in(0).first_child(node)
+    }
+}
+
+/// Return a delimiter gap for Enter from the published Lezer viewport tree.
+/// The caller checks same-line whitespace. The caret and closer must be covered.
+pub fn viewport_bracket_gap(state: &EditorState, position: usize) -> Option<Range<usize>> {
+    let (doc, output) = LrPublication::lezer_document(state)?;
+    doc.covered_bracket_gap(position, |at| output.covers(at, state.text().len()))
+}
+
+pub(crate) fn published_quote_syntax(
+    state: &EditorState,
+    visit: &mut dyn FnMut(&dyn CloseBracketSyntax),
+) -> bool {
+    let Some((doc, output)) = LrPublication::lezer_document(state) else {
+        return false;
+    };
+    visit(&QuoteSyntax {
+        doc,
+        origin: 0,
+        output: Some(output),
+    });
+    true
+}
+
 struct QuoteSyntax<'a> {
     doc: &'a LezerDocument,
     origin: usize,
+    output: Option<&'a LrParseOutput>,
+}
+
+impl QuoteSyntax<'_> {
+    fn covers(&self, at: usize) -> bool {
+        self.output
+            .is_none_or(|output| output.covers(at, self.doc.text().len()))
+    }
 }
 
 impl CloseBracketSyntax for QuoteSyntax<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        self.doc
-            .text
-            .is_char_boundary(at)
-            .then(|| self.doc.resolve_at(at, side).id)
+        if !self.doc.text.is_char_boundary(at)
+            || !self.covers(at)
+            || (self.output.is_some() && splits_crlf(self.doc.text.as_str(), at))
+        {
+            return None;
+        }
+        let node = self.doc.resolve_at(at, side);
+        self.covers(node.range().end).then_some(node.id)
     }
 
     fn range(&self, node: usize) -> Range<usize> {
         let range = &self.doc.nodes[node].range;
-        self.origin + range.start..self.origin + range.end
+        let end = self
+            .output
+            .map_or(range.end, |output| range.end.min(output.parsed_to));
+        self.origin + range.start..self.origin + end
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
@@ -215,6 +295,10 @@ impl CloseBracketSyntax for QuoteSyntax<'_> {
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].children.first().copied()
+        self.doc.nodes[node]
+            .children
+            .first()
+            .copied()
+            .filter(|&child| self.covers(self.doc.nodes[child].range.end))
     }
 }

@@ -3,7 +3,9 @@ use std::{cmp::Ordering, collections::HashMap, ops::Range};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{
-    Change, ChangeSet, EditError, EditorState, RangeEdit, SelectionRange, Text, Transaction,
+    Change, ChangeSet, EditError, EditorState, LINE_SEPARATOR, RangeEdit, SelectionRange, Text,
+    Transaction,
+    line_projection::{EditorOffsets, NormalizedInput},
 };
 
 use super::matcher::{CompletionMatcher, MatchMode};
@@ -18,7 +20,7 @@ pub struct Completion<'a> {
     pub detail: Option<&'a str>,
     pub kind: Option<&'a str>,
     pub info: Option<&'a str>,
-    /// Text to insert. If absent, insert `label`.
+    /// Text for stock application. If absent or empty, insert `label`.
     pub insert: Option<&'a str>,
     /// Adjust the score for a filtered match. Use values from -99 through 99.
     pub boost: i32,
@@ -38,6 +40,12 @@ impl<'a> Completion<'a> {
             boost: 0,
             section: None,
         }
+    }
+
+    pub(super) fn insertion_text(self) -> &'a str {
+        self.insert
+            .filter(|text| !text.is_empty())
+            .unwrap_or(self.label)
     }
 
     fn sort_key(self) -> &'a str {
@@ -103,12 +111,7 @@ pub struct RankedCompletion<'a> {
 impl RankedCompletion<'_> {
     /// Build a transaction to apply this text completion to the current document.
     pub fn transaction(&self, state: &EditorState) -> Result<Transaction, EditError> {
-        let completion = self.completion;
-        insert_completion_text(
-            state,
-            self.range.clone(),
-            completion.insert.unwrap_or(completion.label),
-        )
+        insert_completion_text(state, self.range.clone(), self.completion.insertion_text())
     }
 }
 
@@ -131,11 +134,17 @@ pub fn rank_completions_by<'a>(
     mode: MatchMode,
     compare: impl FnMut(&Completion<'a>, &Completion<'a>) -> Ordering,
 ) -> Result<Vec<RankedCompletion<'a>>, EditError> {
-    rank(text, results, mode, compare, |_, _| Vec::new())
+    rank(
+        |range| text.slice(range),
+        results,
+        mode,
+        compare,
+        |_, _| Vec::new(),
+    )
 }
 
-pub(super) fn rank<'a>(
-    text: &Text,
+pub(super) fn rank<'a, S: AsRef<str>>(
+    slice_query: impl Fn(Range<usize>) -> Option<S>,
     results: &[CompletionResult<'a>],
     mode: MatchMode,
     mut compare: impl FnMut(&Completion<'a>, &Completion<'a>) -> Ordering,
@@ -145,10 +154,10 @@ pub(super) fn rank<'a>(
     let mut section_indices = HashMap::new();
     let mut sections = Vec::new();
     for result in results {
-        let query = text
-            .slice(result.range.clone())
-            .ok_or(EditError::InvalidRange)?;
-        let matcher = result.filter.then(|| CompletionMatcher::new(query, mode));
+        let query = slice_query(result.range.clone()).ok_or(EditError::InvalidRange)?;
+        let matcher = result
+            .filter
+            .then(|| CompletionMatcher::new(query.as_ref(), mode));
         let mut previous_word_match = false;
         for completion in result.options {
             let (score, match_ranges) = if let Some(matcher) = &matcher {
@@ -336,9 +345,13 @@ fn sort_sections(sections: &mut [SectionScore<'_>]) {
     }
 }
 
-/// Replace the source range, and replace the corresponding range at other
-/// selections when it contains the same text. If the range ends at the start
-/// of the main selection, also replace the selected text at each applicable range.
+/// Replace the source range. For each other selection, use the same relative
+/// UTF-16 offsets in the editor document. Skip ranges that cannot be expressed
+/// as valid UTF-8 byte ranges or that do not contain the same text. With the
+/// default line separator, LF, CRLF, and lone CR compare as the same break.
+/// If the source range ends at the start of the main selection, also replace
+/// the selected text at each applicable range. Parse the inserted string with
+/// the state's line separator before mapping carets.
 pub fn insert_completion_text(
     state: &EditorState,
     source: Range<usize>,
@@ -349,16 +362,40 @@ pub fn insert_completion_text(
         .text()
         .slice(source.clone())
         .ok_or(EditError::InvalidRange)?;
+    let insert = state.to_text(insert);
+    let offsets =
+        (state.selection().ranges().len() > 1).then(|| EditorOffsets::new(state.text().as_str()));
+    let logical_pattern = if offsets.is_some()
+        && pattern.contains(['\r', '\n'])
+        && state
+            .context()
+            .facet(&LINE_SEPARATOR)?
+            .as_deref()
+            .is_none_or(str::is_empty)
+    {
+        Some(NormalizedInput::new(pattern).text)
+    } else {
+        None
+    };
     let transaction = state.change_by_range(|selection| {
         let selected = selection.range();
-        let rebase = |pos| {
-            if pos >= main.start {
-                selected.start.checked_add(pos - main.start)
-            } else {
-                selected.start.checked_sub(main.start - pos)
-            }
+        let target = if selected == main {
+            Some((source.start, source.end))
+        } else {
+            let offsets = offsets.as_ref().expect("secondary selection");
+            let main_start = offsets.editor(main.start);
+            let selected_start = offsets.editor(selected.start);
+            let rebase = |byte| {
+                let pos = offsets.editor(byte);
+                let mapped = if pos >= main_start {
+                    selected_start.checked_add(pos - main_start)
+                } else {
+                    selected_start.checked_sub(main_start - pos)
+                }?;
+                Some(offsets.source(mapped))
+            };
+            rebase(source.start).zip(rebase(source.end))
         };
-        let target = rebase(source.start).zip(rebase(source.end));
         let no_edit = RangeEdit {
             changes: ChangeSet::default(),
             selection,
@@ -367,7 +404,14 @@ pub fn insert_completion_text(
         let Some((start, end)) = target else {
             return Ok(no_edit);
         };
-        if state.text().slice(start..end) != Some(pattern) {
+        let Some(candidate) = state.text().slice(start..end) else {
+            return Ok(no_edit);
+        };
+        if candidate != pattern
+            && !logical_pattern
+                .as_ref()
+                .is_some_and(|query| *query == NormalizedInput::new(candidate).text)
+        {
             return Ok(no_edit);
         }
         let end = if source.end == main.start {
@@ -379,7 +423,7 @@ pub fn insert_completion_text(
             .checked_add(insert.len())
             .ok_or(EditError::InvalidRange)?;
         Ok(RangeEdit {
-            changes: ChangeSet::single(Change::new(start..end, insert))?,
+            changes: ChangeSet::single(Change::new(start..end, insert.as_str()))?,
             selection: SelectionRange::new(cursor, cursor),
             effects: Vec::new(),
         })

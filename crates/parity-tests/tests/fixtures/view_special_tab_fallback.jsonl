@@ -1,0 +1,7 @@
+{"name":"stock","source":"a\t\t\u0000\r\ná\t👩‍💻\t\rz\t","tabSize":4,"marks":[[1,2,"tab",3],[2,3,"tab",4],[3,4,"char",0],[9,10,"tab",3],[21,22,"tab",3],[24,25,"tab",3]]}
+{"name":"stock","source":"a\t\t\u0000\r\ná\t👩‍💻\t\rz\t","tabSize":8,"marks":[[1,2,"tab",7],[2,3,"tab",8],[3,4,"char",0],[9,10,"tab",7],[21,22,"tab",7],[24,25,"tab",7]]}
+{"name":"joiner-before-tab","source":"😀‍\tb\tc\t\r\n\t‍\t‍\tX\t","tabSize":4,"marks":[[7,8,"tab",3],[9,10,"tab",2],[11,12,"tab",3],[14,15,"tab",4],[18,19,"tab",3],[22,23,"tab",3],[24,25,"tab",2]]}
+{"name":"joiner-before-tab","source":"😀‍\tb\tc\t\r\n\t‍\t‍\tX\t","tabSize":8,"marks":[[7,8,"tab",7],[9,10,"tab",6],[11,12,"tab",7],[14,15,"tab",8],[18,19,"tab",7],[22,23,"tab",7],[24,25,"tab",6]]}
+{"name":"exact-tab-wins","source":"a\t字a\tx\t字","tabSize":4,"marks":[[1,2,"tab",3],[2,5,"char",23383],[6,7,"tab",2],[7,9,"char",120],[9,12,"char",23383]]}
+{"name":"sources-not-flags","source":"Y\t猫y\t","tabSize":3,"marks":[[1,2,"tab",2],[5,6,"char",121],[6,7,"tab",1]]}
+{"name":"inactive","source":"a\t\u0000","tabSize":4,"marks":[]}

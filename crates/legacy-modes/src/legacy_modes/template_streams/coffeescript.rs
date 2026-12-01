@@ -160,7 +160,8 @@ impl State {
             offset,
             closer,
             align: if closer.is_none() { Some(false) } else { None },
-            align_offset: stream.column() + stream.current().chars().count(),
+            // The stock stream counts UTF-16 units; each opener is one unit.
+            align_offset: closer.map_or(0, |_| stream.column_utf16() + 1),
         });
     }
 

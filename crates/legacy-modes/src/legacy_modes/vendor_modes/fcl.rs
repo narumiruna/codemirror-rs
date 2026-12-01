@@ -67,8 +67,9 @@ impl State {
 
         let current = stream.current().to_lowercase();
         if listed(START_BLOCKS, &current) {
+            // Stock FCL stores the opener's tab-expanded UTF-16 column.
             self.contexts
-                .push(Context::new((), self.indented, stream.column()));
+                .push(Context::new((), self.indented, stream.column_utf16()));
             Some("keyword")
         } else if listed(END_BLOCKS, &current) {
             if self.contexts.len() > 1 {

@@ -1,8 +1,10 @@
 use std::ops::Range;
 
 use codemirror_rs::{
-    Change, ChangeSet, Text,
-    language::{cpp::CppDocument, go::GoDocument},
+    Change, ChangeSet, EditorState, Text, Transaction,
+    language::{cpp::CppDocument, fold::foldable_in_state, go::GoDocument},
+    language_data::{cpp_language, go_language},
+    view::EditorView,
 };
 use serde_json::Value;
 
@@ -38,6 +40,46 @@ fn check(
             "{source:?} line {}",
             index + 1
         );
+    }
+}
+
+#[test]
+fn published_cpp_and_go_comments_match_pinned_fold_ranges() {
+    for raw in include_str!("fixtures/c_go_comment_folds.jsonl").lines() {
+        let row: Value = serde_json::from_str(raw).unwrap();
+        let extension = match row["language"].as_str().unwrap() {
+            "Cpp" => cpp_language().viewport_extension(),
+            "Go" => go_language().viewport_extension(),
+            name => panic!("unknown language {name}"),
+        };
+        let source = row["source"].as_str().unwrap();
+        let state = EditorState::with_extensions(source, extension).unwrap();
+        let mut view = EditorView::<()>::new(state);
+        let check = |state: &EditorState, expected: &Value| {
+            for line in expected["lines"].as_array().unwrap() {
+                let range = byte_range(&line[0]).unwrap();
+                assert_eq!(
+                    foldable_in_state(state, range.start, range.end),
+                    byte_range(&line[1]),
+                    "{source:?}: {range:?}"
+                );
+            }
+        };
+        let original = view.state().clone();
+        check(view.state(), &row);
+        if let Some(deleted) = row.get("deleted") {
+            let end = source.len() - 2;
+            for (range, text, expected) in [
+                (end..source.len(), "", deleted),
+                (end..end, "*/", &row["repaired"]),
+            ] {
+                let edit = ChangeSet::single(Change::new(range, text)).unwrap();
+                view.update(Transaction::new(edit), (), |_| (None, ()))
+                    .unwrap();
+                check(view.state(), expected);
+            }
+        }
+        check(&original, &row);
     }
 }
 

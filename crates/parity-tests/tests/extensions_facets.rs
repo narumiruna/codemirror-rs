@@ -7,7 +7,7 @@ use std::sync::{
 
 use codemirror_rs::{
     Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorSelection, EditorState,
-    Extension, Facet, StateEffectType, StateField, StateFieldOptions, Transaction,
+    Extension, Facet, READ_ONLY, StateEffectType, StateField, StateFieldOptions, Transaction,
 };
 use serde_json::{Value, json};
 
@@ -404,6 +404,60 @@ fn field_comparison_can_invalidate_without_changing_identity() {
         &state.context().field(&field).unwrap().unwrap()
     ));
     assert_eq!(calls.load(Relaxed), 2);
+}
+
+#[test]
+fn read_only_dependents_track_value_not_provider_identity() {
+    let slot = Compartment::new();
+    let derived = Facet::collect();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = derived.compute_with_dependencies(|deps| deps.facet(&READ_ONLY), {
+        let calls = calls.clone();
+        move |_| Ok(calls.fetch_add(1, Relaxed) + 1)
+    });
+    let mut state = EditorState::with_extensions(
+        "é",
+        Extension::group([slot.of(READ_ONLY.of(false)), provider]),
+    )
+    .unwrap();
+    let read = |state: &EditorState| {
+        json!([
+            state.text().as_str(),
+            state.read_only(),
+            state.context().facet(&derived).unwrap()[0]
+        ])
+    };
+    let reconfigure =
+        |extension| Transaction::default().with_effects([slot.reconfigure(extension)]);
+    let mut steps = vec![read(&state)];
+    for tr in [
+        reconfigure(READ_ONLY.of(false)),
+        reconfigure(Extension::default()),
+        reconfigure(READ_ONLY.of(true)),
+        reconfigure(READ_ONLY.compute_with_dependencies(
+            |deps| deps.document(),
+            |s| Ok(s.text().as_str().starts_with('é')),
+        )),
+        edit(2..2, "🦊"),
+        edit(0..2, "a"),
+        edit(0..1, "b"),
+        reconfigure(Extension::default()),
+    ] {
+        state.update(tr).unwrap();
+        steps.push(read(&state));
+    }
+    assert_eq!(json!(steps), fixture()["readOnly"]);
+
+    let old = state.context().facet(&derived).unwrap();
+    let selection = state.selection().clone();
+    assert_eq!(
+        state.update(edit(2..3, "x").with_effects([slot.reconfigure(READ_ONLY.of(true))])),
+        Err(EditError::InvalidRange)
+    );
+    assert_eq!(read(&state), steps[steps.len() - 1]);
+    assert_eq!(state.selection(), &selection);
+    assert!(Arc::ptr_eq(&old, &state.context().facet(&derived).unwrap()));
+    assert_eq!(calls.load(Relaxed), 3);
 }
 
 #[test]

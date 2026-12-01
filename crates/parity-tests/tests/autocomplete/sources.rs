@@ -4,10 +4,12 @@ use codemirror_rs::{
     EditorSelection, EditorState, Transaction,
     autocomplete::session::{
         CompletionConfig, CompletionItem, CompletionNode, CompletionQuery, CompletionSession,
-        QueryMatch, QueryToken, SourceId, SourceResult, complete_any_word, if_in, if_not_in,
+        CompletionStatus, QueryMatch, QueryToken, SourceId, SourceResult, complete_any_word, if_in,
+        if_not_in,
     },
     word_characters,
 };
+use serde_json::{Value, json};
 
 fn query_at(
     state: &mut EditorState,
@@ -163,36 +165,73 @@ fn document_words_escape_language_chars_and_bound_the_prefix_and_result_size() {
     assert_eq!(result.options.last().unwrap().label, "w2000");
 }
 
-#[test]
-fn document_word_result_reuses_its_candidates_while_text_starts_with_a_word() {
-    let mut state = EditorState::new("f\nfar foo");
-    let (mut session, query) = query_at(&mut state, 1, false);
-    let now = Duration::from_millis(100);
-    session
-        .finish_query(&query, complete_any_word(&query), now)
-        .unwrap();
-    let type_text = |state: &mut EditorState, session: &mut CompletionSession, text| {
-        let transaction = state
-            .replace_selection(text)
-            .unwrap()
-            .with_user_event("input.type");
-        let changes = transaction.changes().desc(state.text().len()).unwrap();
-        state.update(transaction).unwrap();
-        session
-            .update(state, &changes, true, Some("input.type"), now)
-            .unwrap();
+fn snapshot(session: &CompletionSession) -> Value {
+    let status = match session.status() {
+        CompletionStatus::Inactive => None,
+        CompletionStatus::Pending => Some("pending"),
+        CompletionStatus::Active => Some("active"),
     };
-    type_text(&mut state, &mut session, "o");
-    assert_eq!(session.deadline(), None);
     let options = session.options().unwrap();
-    let [option] = options.as_slice() else {
-        panic!("expected one completion")
-    };
-    assert_eq!(option.item.label, "foo");
-    assert_eq!(option.range, 0..2);
+    let labels: Vec<_> = options.iter().map(|option| &option.item.label).collect();
+    json!([status, labels])
+}
 
-    // The upstream `validFor` accepts `fo.` even though filtering finds no option.
-    type_text(&mut state, &mut session, ".");
-    assert!(session.options().unwrap().is_empty());
-    assert_eq!(session.deadline(), None);
+#[test]
+fn document_word_results_are_reused_only_while_the_whole_query_is_a_word() {
+    // Captured with the pinned @codemirror/autocomplete and the browser fixture runner.
+    for row in include_str!("../fixtures/autocomplete_word_validity.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let source = row["source"].as_str().unwrap();
+        let word_chars = row["wordChars"].as_str().map(Arc::<str>::from);
+        let mut state =
+            EditorState::with_extensions(source, word_characters(move |_, _| word_chars.clone()))
+                .unwrap();
+        let caret: usize = serde_json::from_value(row["caret"].clone()).unwrap();
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(caret, caret)))
+            .unwrap();
+        let delay = Duration::from_millis(row["typingDelay"].as_u64().unwrap());
+        let mut session = CompletionSession::new(
+            &state,
+            CompletionConfig {
+                typing_delay: delay,
+                ..CompletionConfig::default()
+            },
+            [SourceId(1)],
+        );
+        for (index, step) in row["steps"].as_array().unwrap().iter().enumerate() {
+            let now = Duration::from_millis(100 * index as u64);
+            let insert = step["insert"].as_str().unwrap();
+            let transaction = state
+                .replace_selection(insert)
+                .unwrap()
+                .with_user_event("input.type");
+            let changes = transaction.changes().desc(state.text().len()).unwrap();
+            state.update(transaction).unwrap();
+            session
+                .update(&state, &changes, true, Some("input.type"), now)
+                .unwrap();
+            assert_eq!(
+                snapshot(&session),
+                step["immediate"],
+                "{source:?} + {insert:?}"
+            );
+            let mut calls = Vec::new();
+            for query in session.take_queries(now + delay) {
+                let result = complete_any_word(&query);
+                calls.push(json!([
+                    query.position,
+                    query.explicit,
+                    result.as_ref().map(|found| found.from)
+                ]));
+                assert!(session.finish_query(&query, result, now + delay).unwrap());
+            }
+            assert_eq!(json!(calls), step["calls"], "{source:?} + {insert:?}");
+            assert_eq!(
+                snapshot(&session),
+                step["settled"],
+                "{source:?} + {insert:?}"
+            );
+        }
+    }
 }

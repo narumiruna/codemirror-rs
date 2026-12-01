@@ -1,0 +1,7 @@
+{"doc":"alpha beta","selection":{"anchor":0,"head":5},"hostColor":"#246880","overrideColor":"#b28154"}
+{"name":"light","handles":[["start","rgb(36, 104, 128)"],["end","rgb(36, 104, 128)"]]}
+{"name":"one-dark","handles":[["start","rgb(171, 178, 191)"],["end","rgb(171, 178, 191)"]]}
+{"name":"editor-override","handles":[["start","rgb(178, 129, 84)"],["end","rgb(178, 129, 84)"]]}
+{"name":"theme-removed","handles":[["start","rgb(36, 104, 128)"],["end","rgb(36, 104, 128)"]]}
+{"name":"handles-disabled","handles":[]}
+{"name":"draw-removed","handles":[]}

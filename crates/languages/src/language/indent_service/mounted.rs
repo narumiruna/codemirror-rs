@@ -59,11 +59,17 @@ impl<'a> MarkdownCodeIndent<'a> {
         let NativeSyntax::Markdown(doc) = snapshot.syntax() else {
             return None;
         };
+        let mount = snapshot.markdown_code_body(&body, parser)?;
+        let lines = if mount.keeps_literal_cr() {
+            state.text()
+        } else {
+            doc.projected_lines().unwrap_or_else(|| state.text())
+        };
         Some(Self {
             state,
-            mount: snapshot.markdown_code_body(&body, parser)?,
+            mount,
             body,
-            lines: doc.projected_lines().unwrap_or_else(|| state.text()),
+            lines,
             services: IndentServices::new(state).ok()?,
         })
     }

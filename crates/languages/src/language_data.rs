@@ -5,7 +5,12 @@
 //! [`LanguageDescription::built_in`] for bundled native languages, or use
 //! [`NativeLoaders`] to register additional implementations.
 
-use std::{collections::HashMap, fmt, ops::Range, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    fmt,
+    ops::Range,
+    sync::{LazyLock, Mutex},
+};
 
 use regex::Regex;
 
@@ -38,7 +43,7 @@ use crate::{
         yaml::{self, YamlDocument},
     },
     legacy_modes::{LegacyMode, asn1, asn1::Asn1},
-    stream_parser::TokenizeError,
+    stream_parser::{TokenizeError, utf16::RegExp},
 };
 
 mod async_load;
@@ -49,18 +54,28 @@ pub mod viewport;
 pub use crate::language::java::JavaTop;
 pub use async_load::{LanguageLoadFuture, NativeAsyncLanguageLoad};
 pub use load::NativeLanguageLoad;
-pub use support::plan_catalog_markdown_markup;
+pub(crate) use support::HtmlProjection;
 pub use support::{
-    CloseBracketData, CppLanguage, GoCompletionSource, GoLanguage, JavaLanguage, JsonLanguage,
-    LezerLanguage, LrDataFacet, NativeLanguageSupport, RustLanguage, ScriptCompletionSource,
+    CloseBracketData, CppLanguage, GoCompletionSource, GoLanguage, JavaLanguage,
+    JinjaSupportConfig, JsonLanguage, LezerLanguage, LiquidSupportConfig, LrDataFacet,
+    NativeLanguageSupport, PhpBase, PhpSupportConfig, RustLanguage, ScriptCompletionSource,
     SqlCompletionSource, StylesheetCompletionSource, SupportedDocument, SyntaxUpdateError,
-    WastLanguage, XmlCompletionSource, YamlLanguage, attached_language_snapshot, cpp_language,
-    go_extension, go_language, go_language_extension, java_language, json_language, lezer_language,
-    rust_language, wast_language, xml_extension, yaml_language,
+    TemplatePropertySource, WastLanguage, XmlCompletionSource, XmlLanguage, YamlLanguage,
+    angular_extension, angular_language_extension, angular_with_html_base,
+    angular_with_html_options, attached_language_snapshot, cpp_language, go_extension, go_language,
+    go_language_extension, html_with_base, java_language, jinja_configured,
+    jinja_language_extension, jinja_with_html_base, json_language, lezer_language,
+    liquid_configured, liquid_language_extension, liquid_with_html_base, php_configured,
+    php_language_extension, rust_language, vue_extension, vue_language_extension,
+    vue_with_html_base, wast_language, xml_auto_close_tags_extension, xml_extension, xml_language,
+    xml_language_extension, xml_schema_source, yaml_language,
 };
 pub(crate) use support::{
     LrConfig, WastConfig, active_lr_viewport, active_wast_viewport, fold_catalog_markdown_html,
     indent_catalog_markdown_html,
+};
+pub use support::{
+    plan_catalog_markdown_markup, reindent_json_viewport_input, reindent_lr_viewport_input,
 };
 
 /// Attach the stock Java language without installing input handlers or keys.
@@ -212,6 +227,10 @@ impl NativeLanguage {
         )
     }
 
+    pub(crate) fn is_stylesheet(self) -> bool {
+        matches!(self, Self::Css | Self::Less | Self::Sass(_))
+    }
+
     /// Additional word characters in the outer language, if configured.
     pub fn word_characters(self) -> Option<&'static str> {
         use crate::language::{css, html, javascript, less, php, sass};
@@ -284,11 +303,24 @@ impl NativeLanguage {
         text: Text,
         settings: StreamSettings,
     ) -> Result<NativeSyntax, TokenizeError> {
+        self.parse_with_stream_line_policy(text, settings, true)
+    }
+
+    pub(crate) fn parse_with_stream_line_policy(
+        self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<NativeSyntax, TokenizeError> {
         Ok(match self {
             Self::Angular => NativeSyntax::Angular(AngularDocument::parse(text)),
-            Self::Asn1 => {
-                NativeSyntax::Asn1(Box::new(asn1::default_language().parse(text, settings)?))
-            }
+            Self::Asn1 => NativeSyntax::Asn1(Box::new(
+                asn1::default_language().parse_with_lone_cr_breaks(
+                    text,
+                    settings,
+                    lone_cr_breaks,
+                )?,
+            )),
             Self::Cpp => NativeSyntax::Cpp(CppDocument::parse(text)),
             Self::Java => NativeSyntax::Java(JavaDocument::parse(text)),
             Self::Less => NativeSyntax::Less(LessDocument::parse(text)),
@@ -312,9 +344,10 @@ impl NativeLanguage {
             Self::Wast => NativeSyntax::Wast(WastDocument::parse(text)),
             Self::Xml => NativeSyntax::Xml(XmlDocument::parse(text)),
             Self::Yaml => NativeSyntax::Yaml(YamlDocument::parse(text)),
-            Self::Legacy(mode) => {
-                NativeSyntax::Legacy(Box::new(mode.language().parse(text, settings)?))
-            }
+            Self::Legacy(mode) => NativeSyntax::Legacy(Box::new(
+                mode.language()
+                    .parse_with_lone_cr_breaks(text, settings, lone_cr_breaks)?,
+            )),
         })
     }
 }
@@ -388,6 +421,7 @@ impl NativeSyntax {
             Self::LezerGrammar(doc) => doc.syntax_lines(),
             Self::Rust(doc) => doc.syntax_lines(),
             Self::Wast(doc) => doc.syntax_lines(),
+            Self::Xml(doc) => doc.editor_lines(),
             Self::Yaml(doc) => doc.syntax_lines(),
             _ => return None,
         };
@@ -403,23 +437,12 @@ impl NativeSyntax {
     /// Check for a gap between adjacent syntax delimiters. The newline
     /// command validates whitespace, line bounds, and the selection.
     pub fn bracket_gap_for_indent(&self, position: usize) -> Option<Range<usize>> {
-        use crate::language::json::JsonNodeKind::*;
         match self {
             Self::Go(doc) => doc.bracket_gap_for_indent(position),
+            Self::Java(doc) => doc.bracket_gap_for_indent(position),
             Self::LezerGrammar(doc) => doc.bracket_gap_for_indent(position),
             Self::Wast(doc) => doc.bracket_gap_for_indent(position),
-            Self::Json(doc) => {
-                let node = doc.node_at(position, None)?;
-                let mut children = node.children();
-                let open = children.next()?;
-                let close = children.next()?;
-                (children.len() == 0
-                    && matches!(
-                        (open.kind(), close.kind()),
-                        (OpenBrace, CloseBrace) | (OpenBracket, CloseBracket)
-                    ))
-                .then(|| open.range().end..close.range().start)
-            }
+            Self::Json(doc) => doc.bracket_gap_for_indent(position),
             _ => None,
         }
     }
@@ -635,8 +658,10 @@ impl LanguageDescription {
         })
     }
 
-    /// Return the first filename pattern match, or the first case-sensitive
-    /// extension match. Use the input as given; do not extract a basename.
+    /// Test filename patterns in order. Return the first pattern match, or
+    /// the first case-sensitive extension match if all patterns fail. A
+    /// stateful pattern can update its index even if the lookup falls back to
+    /// an extension. Use the input as given; do not extract a basename.
     pub fn match_filename<'a>(descriptions: &'a [Self], filename: &str) -> Option<&'a Self> {
         if let Some(description) = descriptions
             .iter()
@@ -716,11 +741,17 @@ fn fuzzy_match(name: &str, alias: &str) -> bool {
 pub struct FilenamePattern {
     source: &'static str,
     flags: &'static str,
-    regex: &'static LazyLock<Regex>,
+    matcher: FilenameMatcher,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FilenameMatcher {
+    Rust(&'static LazyLock<Regex>),
+    EcmaScript(&'static LazyLock<Mutex<RegExp>>),
 }
 
 impl FilenamePattern {
-    /// Define a filename pattern and its corresponding native matcher.
+    /// Use a stateless Rust matcher. `source` and `flags` are metadata only.
     pub const fn new(
         source: &'static str,
         flags: &'static str,
@@ -729,7 +760,23 @@ impl FilenamePattern {
         Self {
             source,
             flags,
-            regex,
+            matcher: FilenameMatcher::Rust(regex),
+        }
+    }
+
+    /// Use a trusted ECMAScript expression and its shared state. Pass the
+    /// `source` and `flags` used to compile `regex`. Global (`g`) and sticky
+    /// (`y`) matching read and update [`RegExp::last_index`] in UTF-16 units.
+    /// Reuse the same lock to share this index between descriptions.
+    pub const fn from_ecmascript(
+        source: &'static str,
+        flags: &'static str,
+        regex: &'static LazyLock<Mutex<RegExp>>,
+    ) -> Self {
+        Self {
+            source,
+            flags,
+            matcher: FilenameMatcher::EcmaScript(regex),
         }
     }
 
@@ -744,7 +791,16 @@ impl FilenamePattern {
     }
 
     pub fn is_match(self, filename: &str) -> bool {
-        self.regex.is_match(filename)
+        match self.matcher {
+            FilenameMatcher::Rust(regex) => regex.is_match(filename),
+            FilenameMatcher::EcmaScript(regex) => {
+                let filename: Vec<u16> = filename.encode_utf16().collect();
+                regex
+                    .lock()
+                    .expect("filename expression state not poisoned")
+                    .test(&filename)
+            }
+        }
     }
 }
 

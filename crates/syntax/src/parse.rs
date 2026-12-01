@@ -45,7 +45,7 @@ struct ReductionGoto {
     target: u16,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ReductionGotos([Option<ReductionGoto>; REDUCTION_GOTO_SLOTS]);
 
 #[derive(Clone, Copy)]

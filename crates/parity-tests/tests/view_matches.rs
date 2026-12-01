@@ -3,15 +3,21 @@
 //! MatchDecorator with supplied geometry and the real special character and
 //! placeholder plugins in headless Chrome 142.0.7444.175. Offsets are converted
 //! from UTF-16 to UTF-8, preserving the source's CRLF byte lengths.
+//! The viewport lifecycle fixture uses the same pins in headless Chrome 159.0.8154.6.
 
-use std::{cell::RefCell, ops::Range as ByteRange, rc::Rc};
+use std::{
+    cell::RefCell,
+    ops::Range as ByteRange,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use codemirror_rs::{
     Change, ChangeSet, Compartment, EditError, EditorSelection, EditorState, Extension, Precedence,
     RangeValue, Text, Transaction,
     view::{
         EditorView, MarkDecoration, MatchDecorator, ViewPlugin, ViewUpdate, Viewport,
-        decorations::{DecorationKind, DecorationSet},
+        decorations::{Decoration, DecorationKind, DecorationSet},
         highlight_special_chars, placeholder, placeholder_extension, placeholder_projection,
     },
 };
@@ -86,10 +92,13 @@ fn check_matches(case: &Value) {
             changes: &desc,
             effects: &[],
             input_steps: &[],
+            transactions: &[],
             start_viewport: &start_viewport,
             viewport: &viewport,
             selection_set: false,
             viewport_changed: start_viewport != viewport,
+            height_changed: false,
+            layout_changed: false,
             focus_changed: false,
             focused: false,
         };
@@ -227,6 +236,76 @@ impl ViewPlugin for MatchPlugin {
     fn update(&mut self, update: &ViewUpdate<'_>) {
         let mut decorations = self.1.borrow_mut();
         *decorations = self.0.update_deco(update, &decorations).unwrap();
+    }
+}
+
+#[test]
+fn rebuilds_match_decorations_when_visible_ranges_join_after_an_edit() {
+    let mut rows = include_str!("fixtures/view_match_viewport.jsonl")
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap());
+    let initial = rows.next().unwrap();
+    let mut view = EditorView::<()>::new(EditorState::new(initial["doc"].as_str().unwrap()));
+    view.set_viewport_geometry(viewport(view.state().text(), &initial))
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let matcher = MatchDecorator::with_decoration(Regex::new("ab|needle").unwrap(), {
+        let calls = calls.clone();
+        move |context| {
+            let role = if context.viewport.visible_ranges().len() == 1 {
+                "joined"
+            } else {
+                "split"
+            };
+            let matched = context.captures.get(0).unwrap().as_str();
+            calls.lock().unwrap().push((matched.to_owned(), role));
+            Some(Decoration::mark(MarkDecoration::new(role)))
+        }
+    })
+    .with_max_length(0);
+    let live = Rc::new(RefCell::new(
+        matcher
+            .create_state_deco(view.state(), view.viewport())
+            .unwrap(),
+    ));
+    view.add_plugin(MatchPlugin(matcher, live.clone()));
+    // The browser's viewportMoved flag is reflected in which matches it rescans.
+    let check = |row: &Value, view: &EditorView<()>| {
+        let step = &row["step"];
+        assert_eq!(view.state().text().as_str(), row["doc"], "{step}: text");
+        assert_eq!(
+            view.viewport(),
+            &viewport(view.state().text(), row),
+            "{step}: viewport"
+        );
+        assert_eq!(marks(&live.borrow()), row["marks"], "{step}: marks");
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(json!(calls), row["calls"], "{step}: callbacks");
+    };
+    check(&initial, &view);
+    for row in rows {
+        let transaction = match row["step"].as_str().unwrap() {
+            "joined by showing" | "split by hiding" => {
+                view.set_viewport_geometry(viewport(view.state().text(), &row))
+                    .unwrap();
+                check(&row, &view);
+                continue;
+            }
+            "mapped split ranges" => {
+                Transaction::new(ChangeSet::single(Change::new(0..0, "字")).unwrap())
+            }
+            "joined by deletion" => {
+                const GAP: &str = "------------------------";
+                let from = view.state().text().as_str().find(GAP).unwrap();
+                Transaction::new(
+                    ChangeSet::single(Change::new(from..from + GAP.len(), "")).unwrap(),
+                )
+            }
+            "unchanged" => Transaction::default(),
+            step => panic!("unknown fixture step: {step}"),
+        };
+        view.update(transaction, (), |_| (None, ())).unwrap();
+        check(&row, &view);
     }
 }
 

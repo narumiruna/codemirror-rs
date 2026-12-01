@@ -1,0 +1,10 @@
+{"id":"edit-bmp","source":"# prior line 🐚\r\nβkey=42\r\necho \"$key\"","tokens":[[0,17,"comment"],[19,24,"def"],[24,25,"operator"],[25,27,"number"],[29,33,"builtin"],[33,34,null],[34,35,"string"],[35,39,"def"],[39,40,"string"]]}
+{"id":"edit-supplementary","source":"# prior line 🐚\r\n🧪key=42\r\necho \"$key\"","tokens":[[0,17,"comment"],[19,23,null],[23,26,"def"],[26,27,"operator"],[27,29,"number"],[31,35,"builtin"],[35,36,null],[36,37,"string"],[37,41,"def"],[41,42,"string"]]}
+{"id":"two-scalars","source":"🧪🐚key=42","tokens":[[0,4,null],[4,8,null],[8,11,"def"],[11,12,"operator"],[12,14,"number"]]}
+{"id":"after-tab","source":"export\t🧪key=value","tokens":[[0,6,"keyword"],[6,7,null],[7,11,null],[11,14,"def"],[14,15,"operator"],[15,20,null]]}
+{"id":"hyphenated-suffix","source":"🧪-key=value","tokens":[[0,4,null],[4,8,"def"],[8,9,"operator"],[9,14,null]]}
+{"id":"hyphen-only-suffix","source":"🧪-=value","tokens":[[0,4,null],[4,5,null],[5,6,"operator"],[6,11,null]]}
+{"id":"unassigned-word","source":"🧪echo value","tokens":[[0,4,null],[4,8,null],[8,9,null],[9,14,null]]}
+{"id":"numeric-suffix","source":"🧪42","tokens":[[0,4,null],[4,6,null]]}
+{"id":"no-suffix","source":"🧪=42\n🧪","tokens":[[0,4,null],[4,5,"operator"],[5,7,"number"],[8,12,null]]}
+{"id":"quoted-control","source":"echo \"🧪key=42\"","tokens":[[0,4,"builtin"],[4,5,null],[5,17,"string"]]}

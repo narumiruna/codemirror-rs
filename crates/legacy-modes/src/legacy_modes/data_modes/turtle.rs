@@ -40,10 +40,11 @@ impl State {
         {
             context.align.get_or_insert(true);
         }
+        // Like the upstream StringStream, use UTF-16 columns for alignment.
         match punct {
-            Some('(') => self.push(Kind::Close(')'), stream.column()),
-            Some('[') => self.push(Kind::Close(']'), stream.column()),
-            Some('{') => self.push(Kind::Close('}'), stream.column()),
+            Some('(') => self.push(Kind::Close(')'), stream.column_utf16()),
+            Some('[') => self.push(Kind::Close(']'), stream.column_utf16()),
+            Some('{') => self.push(Kind::Close('}'), stream.column_utf16()),
             Some(ch @ (']' | '}' | ')')) => {
                 while self.in_pattern() {
                     self.pop();
@@ -60,10 +61,10 @@ impl State {
             _ if matches!(style, Some("atom" | "string" | "variableName.special")) => {
                 if let Some(context) = self.contexts.last_mut() {
                     match context.kind {
-                        Kind::Close(']' | '}') => self.push(Kind::Pattern, stream.column()),
+                        Kind::Close(']' | '}') => self.push(Kind::Pattern, stream.column_utf16()),
                         Kind::Pattern if context.align != Some(true) => {
                             context.align = Some(true);
-                            context.column = stream.column();
+                            context.column = stream.column_utf16();
                         }
                         _ => {}
                     }

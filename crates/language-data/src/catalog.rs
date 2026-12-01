@@ -1,8 +1,15 @@
 // Generated from the SRI-verified @codemirror/language-data 6.5.2 dist/index.js.
 // See docs/codemirror-upstream.json and docs/licenses/codemirror-language-data.txt.
 
-use std::{future::ready, ptr, sync::OnceLock};
+use std::{
+    ptr,
+    sync::{Arc, OnceLock},
+};
 
+use codemirror_languages::language::{
+    lezer::LanguageFacet,
+    markdown::{MarkdownCodeLanguages, MarkdownCodeParser, MarkdownCodeSelection},
+};
 use codemirror_state::Extension;
 
 use super::{
@@ -14,36 +21,67 @@ pub type SupportLoad = NativeAsyncLanguageLoad<'static, NativeLanguageSupport, U
 
 pub trait CatalogLanguageExt {
     /// Get the shared async load handle for this [`LANGUAGES`] entry.
-    /// This caches the attempt and its result for the life of the catalog.
+    /// This shares pending attempts and caches successful support. The host
+    /// must poll the attempt before the bundled loader composes its support.
     /// Return `None` for custom descriptions and copies of catalog entries.
     fn catalog_support_load(&self) -> Option<&'static SupportLoad>;
 }
 
 impl CatalogLanguageExt for LanguageDescription {
     fn catalog_support_load(&self) -> Option<&'static SupportLoad> {
-        // Cache by catalog position, not by recipe. Multiple descriptions
-        // can use the same recipe without sharing their loading state.
-        static LOADS: [OnceLock<SupportLoad>; LANGUAGES.len()] =
-            [const { OnceLock::new() }; LANGUAGES.len()];
-        static EXTENSIONS: [OnceLock<Extension>; LANGUAGES.len()] =
-            [const { OnceLock::new() }; LANGUAGES.len()];
-        let id = LANGUAGES.iter().position(|entry| ptr::eq(entry, self))?;
-        Some(LOADS[id].get_or_init(|| {
-            NativeAsyncLanguageLoad::new(&LANGUAGES[id], move |description| {
-                ready(
-                    description
-                        .built_in()
-                        .map(|language| {
-                            NativeLanguageSupport::for_catalog(language, &EXTENSIONS[id])
-                        })
-                        .ok_or(UnavailableLanguage {
-                            name: description.name,
-                            source: description.source,
-                        }),
-                )
-            })
-        }))
+        catalog_load(self).map(Arc::as_ref)
     }
+}
+
+/// Select stock catalog languages for Markdown fences, loading them on demand.
+/// Set this as `MarkdownParserConfig::code_languages` to use the same name
+/// matching and shared handles as the stock catalog. The fallback applies
+/// only when no catalog entry matches, not while a matched load is pending.
+///
+/// Parsing starts or joins attempts but does not poll them. The host can find
+/// unfinished attempts with [`CatalogLanguageExt::catalog_support_load`] and
+/// [`SupportLoad::pending_load`]. After polling, use
+/// [`plan_markdown_refresh`](codemirror_languages::language::markdown::plan_markdown_refresh)
+/// to plan a checked update for an existing Markdown state.
+pub fn deferred_catalog_code_languages(
+    fallback: Option<MarkdownCodeParser>,
+) -> MarkdownCodeLanguages {
+    MarkdownCodeLanguages::Deferred {
+        resolve: Arc::new(|name| {
+            let description = LanguageDescription::match_name(LANGUAGES, name, true)?;
+            let load = catalog_load(description)?;
+            Some(MarkdownCodeSelection::Load(Arc::clone(load)))
+        }),
+        fallback,
+    }
+}
+
+fn catalog_load(description: &LanguageDescription) -> Option<&'static Arc<SupportLoad>> {
+    // Cache by catalog position, not by recipe. Multiple descriptions
+    // can use the same recipe without sharing their loading state.
+    static LOADS: [OnceLock<Arc<SupportLoad>>; LANGUAGES.len()] =
+        [const { OnceLock::new() }; LANGUAGES.len()];
+    static STREAM_BUNDLES: [OnceLock<(Extension, LanguageFacet)>; LANGUAGES.len()] =
+        [const { OnceLock::new() }; LANGUAGES.len()];
+    let id = LANGUAGES
+        .iter()
+        .position(|entry| ptr::eq(entry, description))?;
+    Some(LOADS[id].get_or_init(|| {
+        Arc::new(NativeAsyncLanguageLoad::new(
+            &LANGUAGES[id],
+            move |description| async move {
+                description
+                    .built_in()
+                    .map(|language| {
+                        NativeLanguageSupport::for_catalog(language, &STREAM_BUNDLES[id])
+                    })
+                    .ok_or(UnavailableLanguage {
+                        name: description.name,
+                        source: description.source,
+                    })
+            },
+        ))
+    }))
 }
 
 macro_rules! package {

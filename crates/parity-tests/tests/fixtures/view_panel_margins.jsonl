@@ -1,0 +1,7 @@
+{"name":"built-in","step":0,"outside":[],"top":[0,0,784,21],"bottom":[0,121,784,138],"edges":[21,121]}
+{"name":"built-in","step":1,"outside":[],"top":[0,0,784,9],"bottom":[0,109,784,126],"edges":[9,109]}
+{"name":"built-in","step":2,"outside":[],"top":null,"bottom":[0,100,784,117],"edges":[null,100]}
+{"name":"built-in","step":3,"outside":[],"top":null,"bottom":null,"edges":null}
+{"name":"outside-top","step":0,"outside":["top"],"top":[0,-13,784,0],"bottom":[0,100,784,117],"edges":[null,100]}
+{"name":"outside-bottom","step":0,"outside":["bottom"],"top":[0,0,784,13],"bottom":[0,-17,784,0],"edges":[13,null]}
+{"name":"outside-both","step":0,"outside":["top","bottom"],"top":[0,-30,784,-17],"bottom":[0,-17,784,0],"edges":null}

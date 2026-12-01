@@ -5,7 +5,9 @@ use std::{borrow::Cow, cmp::Reverse};
 mod case_fold;
 mod composite_string_sets;
 
-/// Adapt legacy escapes and simple character classes.
+const MAX_LEGACY_FOLD_PATTERN_UNITS: usize = 256;
+
+/// Adapt legacy escapes, standalone letter atoms, and simple character classes.
 pub(super) fn legacy_pattern(
     pattern: &[u16],
     mut icase: bool,
@@ -13,11 +15,20 @@ pub(super) fn legacy_pattern(
     let mut result = Rewrite::new(pattern);
     // Valid patterns this short have room for an extra group at any nesting
     // level. Length also bounds the work and output of the range rewrite.
-    let ascii_classes = pattern.len() <= 256;
+    let small_pattern = pattern.len() <= MAX_LEGACY_FOLD_PATTERN_UNITS;
     let mut saved_flags = Vec::new();
     let mut class = false;
     let mut i = 0;
     while i < pattern.len() {
+        if small_pattern
+            && icase
+            && !class
+            && let Some((end, atom)) = legacy_letter_atom(pattern, i)
+        {
+            result.replace(i, end, atom.encode_utf16());
+            i = end;
+            continue;
+        }
         match ascii(pattern, i) {
             Some(b'\\') => {
                 let end = (i + 2).min(pattern.len());
@@ -25,6 +36,12 @@ pub(super) fn legacy_pattern(
                     Some(b'b' | b'B') if !class => check_boundary_quantifier(pattern, end)?,
                     Some(word @ (b'w' | b'W')) if !class => {
                         result.replace(i, end, legacy_word_atom(word).encode_utf16());
+                    }
+                    Some(b'c')
+                        if ascii(pattern, i + 2).is_some_and(|byte| byte.is_ascii_alphabetic()) =>
+                    {
+                        i += 3;
+                        continue;
                     }
                     Some(b'x') if hex(pattern, i + 2, 2).is_none() => {
                         // A failed hex escape does not consume trailing characters.
@@ -54,7 +71,7 @@ pub(super) fn legacy_pattern(
                     i = end;
                     continue;
                 }
-                if ascii_classes
+                if small_pattern
                     && icase
                     && let Some((end, atom)) = legacy_ascii_class(pattern, i + 1)
                 {
@@ -65,13 +82,15 @@ pub(super) fn legacy_pattern(
                 class = true;
             }
             Some(b']') => class = false,
-            Some(b'(') if ascii_classes && !class => {
+            Some(b'(') if small_pattern && !class => {
                 saved_flags.push(icase);
-                if let Some(value) = modified_icase(pattern, i + 1) {
-                    icase = value;
+                if let Some((body, value)) = modifier_group(pattern, i + 1) {
+                    icase = value.unwrap_or(icase);
+                    i = body;
+                    continue;
                 }
             }
-            Some(b')') if ascii_classes && !class => {
+            Some(b')') if small_pattern && !class => {
                 if let Some(value) = saved_flags.pop() {
                     icase = value;
                 }
@@ -81,6 +100,31 @@ pub(super) fn legacy_pattern(
         i += 1;
     }
     Ok(result.finish())
+}
+
+fn legacy_letter_atom(pattern: &[u16], start: usize) -> Option<(usize, &'static str)> {
+    let (unit, end) = if pattern[start] == u16::from(b'\\') {
+        match ascii(pattern, start + 1)? {
+            b'x' => (hex(pattern, start + 2, 2)?, start + 4),
+            b'u' => (hex(pattern, start + 2, 4)?, start + 6),
+            letter @ (b'i' | b'I' | b'k' | b'K') => (u16::from(letter), start + 2),
+            _ => return None,
+        }
+    } else {
+        (pattern[start], start + 1)
+    };
+    // Keep only the two ASCII cases. Long s, dotless i, and Kelvin sign
+    // remain distinct in legacy canonicalization; Unicode modes differ.
+    let replacement = match unit {
+        0x49 | 0x69 => "(?-i:[Ii])",
+        0x4b | 0x6b => "(?-i:[Kk])",
+        0x53 | 0x73 => "(?-i:[Ss])",
+        0x131 => r"(?-i:\u0131)",
+        0x17f => r"(?-i:\u017f)",
+        0x212a => r"(?-i:\u212a)",
+        _ => return None,
+    };
+    Some((end, replacement))
 }
 
 fn legacy_word_atom(escape: u8) -> &'static str {
@@ -108,46 +152,55 @@ fn simple_word_class(pattern: &[u16], start: usize) -> Option<(u8, usize)> {
 }
 
 fn legacy_ascii_class(pattern: &[u16], start: usize) -> Option<(usize, String)> {
+    use LegacyClassAtom::{Escape, Literal};
+
     let negated = ascii(pattern, start) == Some(b'^');
     let mut at = start + usize::from(negated);
     let mut members = [false; 128];
+    let mut class_escapes = String::new();
+    let mut has_word_escape = false;
     while ascii(pattern, at)? != b']' {
-        if ascii(pattern, at) == Some(b'\\')
-            && let Some(escape @ (b'd' | b'w')) = ascii(pattern, at + 1)
-        {
-            for (code, present) in members.iter_mut().enumerate() {
-                let code = code as u8;
-                *present |= code.is_ascii_digit()
-                    || escape == b'w' && (code.is_ascii_alphabetic() || code == b'_');
-            }
-            at += 2;
-            // A class escape used as a range endpoint has Annex B rules.
-            if ascii_range_separator(pattern, at) {
+        let (first, end) = ascii_class_atom(pattern, at)?;
+        let (last, end) = if ascii_range_separator(pattern, end) {
+            let (last, end) = ascii_class_atom(pattern, end + 1)?;
+            (Some(last), end)
+        } else {
+            (None, end)
+        };
+        if let (Literal(first), Some(Literal(last))) = (&first, &last) {
+            if first > last {
                 return None;
             }
-            continue;
-        }
-        let (first, end) = ascii_class_literal(pattern, at)?;
-        let (last, end) = if ascii_range_separator(pattern, end) {
-            ascii_class_literal(pattern, end + 1)?
+            for value in *first..=*last {
+                include_ascii_case_pair(&mut members, value);
+            }
         } else {
-            (first, end)
-        };
-        if first > last {
-            return None;
-        }
-        for value in first..=last {
-            members[usize::from(value.to_ascii_lowercase())] = true;
-            members[usize::from(value.to_ascii_uppercase())] = true;
+            // Annex B: if either endpoint is a class escape, the hyphen is
+            // literal. Consume both endpoints, including a second hyphen.
+            if last.is_some() {
+                members[usize::from(b'-')] = true;
+            }
+            for atom in std::iter::once(first).chain(last) {
+                match atom {
+                    Literal(value) => include_ascii_case_pair(&mut members, value),
+                    Escape(escape) => {
+                        // Class escapes need no folding with the case flag off.
+                        class_escapes.push('\\');
+                        class_escapes.push(char::from(escape));
+                        has_word_escape |= matches!(escape, b'w' | b'W');
+                    }
+                }
+            }
         }
         at = end;
     }
-    if !members[usize::from(b'A')..=usize::from(b'Z')].contains(&true) {
+    if !has_word_escape && !members[usize::from(b'A')..=usize::from(b'Z')].contains(&true) {
         return None;
     }
     // Legacy canonicalization cannot fold non-ASCII units to ASCII. Apply
     // only ASCII case pairs, then disable backend folding for this class.
     let mut atom = if negated { "(?-i:[^" } else { "(?-i:[" }.to_owned();
+    atom.push_str(&class_escapes);
     let mut code = 0;
     while code < members.len() {
         if !members[code] {
@@ -168,8 +221,28 @@ fn legacy_ascii_class(pattern: &[u16], start: usize) -> Option<(usize, String)> 
     Some((at + 1, atom))
 }
 
+fn include_ascii_case_pair(members: &mut [bool; 128], value: u8) {
+    members[usize::from(value.to_ascii_lowercase())] = true;
+    members[usize::from(value.to_ascii_uppercase())] = true;
+}
+
 fn ascii_range_separator(pattern: &[u16], at: usize) -> bool {
     ascii(pattern, at) == Some(b'-') && ascii(pattern, at + 1) != Some(b']')
+}
+
+enum LegacyClassAtom {
+    Literal(u8),
+    Escape(u8),
+}
+
+fn ascii_class_atom(pattern: &[u16], at: usize) -> Option<(LegacyClassAtom, usize)> {
+    if ascii(pattern, at) == Some(b'\\')
+        && let Some(escape @ (b'd' | b'D' | b's' | b'S' | b'w' | b'W')) = ascii(pattern, at + 1)
+    {
+        return Some((LegacyClassAtom::Escape(escape), at + 2));
+    }
+    let (value, end) = ascii_class_literal(pattern, at)?;
+    Some((LegacyClassAtom::Literal(value), end))
 }
 
 fn ascii_class_literal(pattern: &[u16], at: usize) -> Option<(u8, usize)> {
@@ -179,14 +252,64 @@ fn ascii_class_literal(pattern: &[u16], at: usize) -> Option<(u8, usize)> {
         b'\\' => match ascii(pattern, at + 1)? {
             escape @ (b'x' | b'u') => {
                 let digits = if escape == b'x' { 2 } else { 4 };
-                let code = u8::try_from(hex(pattern, at + 2, digits)?).ok()?;
+                let Some(code) = hex(pattern, at + 2, digits) else {
+                    // A malformed hex escape is an identity escape in legacy mode.
+                    return Some((escape, at + 2));
+                };
+                let code = u8::try_from(code).ok()?;
                 code.is_ascii().then_some((code, at + 2 + digits))
             }
-            escaped @ (b'\\' | b'[' | b']' | b'-' | b'^') => Some((escaped, at + 2)),
+            b'0'..=b'9' => {
+                // Inside a legacy class, decimal escapes are never backreferences.
+                let (code, end) = legacy_decimal_escape(pattern, at + 1);
+                code.is_ascii().then_some((code, end))
+            }
+            b'b' => Some((0x08, at + 2)),
+            b'c' => match ascii(pattern, at + 2) {
+                // Annex B permits digits and underscore in a legacy class only.
+                Some(byte @ (b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_')) => {
+                    Some((byte % 32, at + 3))
+                }
+                // A malformed escape is a literal backslash. The c remains a
+                // separate member and can start a range such as [\c-z].
+                _ => Some((b'\\', at + 1)),
+            },
+            b't' => Some((b'\t', at + 2)),
+            b'n' => Some((b'\n', at + 2)),
+            b'v' => Some((0x0b, at + 2)),
+            b'f' => Some((0x0c, at + 2)),
+            b'r' => Some((b'\r', at + 2)),
+            // Remaining ASCII letters and punctuation are identity escapes.
+            // Capture resolution already rejects \k in a class if a named
+            // capture exists anywhere in the pattern.
+            escaped if escaped.is_ascii_alphabetic() || escaped.is_ascii_punctuation() => {
+                Some((escaped, at + 2))
+            }
             _ => None,
         },
         _ => Some((byte, at + 1)),
     }
+}
+
+/// Decode a legacy decimal escape after ruling out a backreference.
+/// `start` points to the first digit, after the backslash.
+pub(super) fn legacy_decimal_escape(pattern: &[u16], start: usize) -> (u8, usize) {
+    let first = ascii(pattern, start).unwrap();
+    let max_digits = match first {
+        b'8' | b'9' => return (first, start + 1),
+        b'4'..=b'7' => 2,
+        _ => 3,
+    };
+    let mut value = first - b'0';
+    let mut end = start + 1;
+    while end < start + max_digits {
+        let Some(digit @ b'0'..=b'7') = ascii(pattern, end) else {
+            break;
+        };
+        value = value * 8 + (digit - b'0');
+        end += 1;
+    }
+    (value, end)
 }
 
 pub(super) fn hex(pattern: &[u16], start: usize, digits: usize) -> Option<u16> {
@@ -228,6 +351,30 @@ pub(super) fn unicode_escapes(pattern: &[u16]) -> Result<Cow<'_, [u16]>, regress
         }
     }
     Ok(result.finish())
+}
+
+/// Give the backend a literal backspace for `\b` inside a `v` class before it
+/// checks range ordering. Outside classes, `\b` remains a word boundary.
+pub(super) fn unicode_set_backspaces(pattern: &[u16]) -> Cow<'_, [u16]> {
+    let mut result = Rewrite::new(pattern);
+    let mut depth = 0_usize;
+    let mut i = 0;
+    while i < pattern.len() {
+        match ascii(pattern, i) {
+            Some(b'[') => depth += 1,
+            Some(b']') => depth = depth.saturating_sub(1),
+            Some(b'\\') => {
+                if depth != 0 && ascii(pattern, i + 1) == Some(b'b') {
+                    result.replace(i, i + 2, [0x08]);
+                }
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    result.finish()
 }
 
 // ECMAScript WordCharacters in Unicode mode with IgnoreCase. Both sets are
@@ -278,6 +425,12 @@ impl ClassSet {
     }
 }
 
+const MAX_NEGATED_PROPERTY_PATTERN_UNITS: usize = 4096;
+
+fn property_is(name: &[u16], property: &str) -> bool {
+    name.iter().copied().eq(property.encode_utf16())
+}
+
 fn is_string_property(name: &[u16]) -> bool {
     [
         "Basic_Emoji",
@@ -289,7 +442,74 @@ fn is_string_property(name: &[u16]) -> bool {
         "RGI_Emoji",
     ]
     .iter()
-    .any(|property| name.iter().copied().eq(property.encode_utf16()))
+    .any(|property| property_is(name, property))
+}
+
+fn string_property_code_points(name: &[u16]) -> &'static str {
+    if property_is(name, "Basic_Emoji") || property_is(name, "RGI_Emoji") {
+        // Their singleton members are emoji-presentation characters other
+        // than the regional indicators. All other string properties contain
+        // sequences only. See the pinned Unicode-property replay.
+        r"[\p{Emoji_Presentation}--\p{Regional_Indicator}]"
+    } else {
+        "[]"
+    }
+}
+
+/// Nest direct string property operands that the backend refuses in a
+/// negated class. The outer operation still receives exactly the same set.
+/// This pass does not validate syntax or allow string-containing results:
+/// validate the nested pattern in the backend, then run `unicode_pattern`
+/// to check the outer class's MayContainStrings rule.
+pub(super) fn wrap_negated_string_properties(pattern: &[u16]) -> Cow<'_, [u16]> {
+    if pattern.len() > MAX_NEGATED_PROPERTY_PATTERN_UNITS {
+        return Cow::Borrowed(pattern);
+    }
+    let mut result = Rewrite::new(pattern);
+    let mut negated = Vec::new();
+    let mut i = 0;
+    while i < pattern.len() {
+        match ascii(pattern, i) {
+            Some(b'[') => negated.push(ascii(pattern, i + 1) == Some(b'^')),
+            Some(b']') => {
+                negated.pop();
+            }
+            Some(b'\\') => {
+                let escape = ascii(pattern, i + 1);
+                let open = (i + 2).min(pattern.len());
+                if matches!(escape, Some(b'p' | b'P' | b'q' | b'u'))
+                    && ascii(pattern, open) == Some(b'{')
+                {
+                    let end = after_braces(pattern, open);
+                    if escape == Some(b'p')
+                        && negated.last() == Some(&true)
+                        && ascii(pattern, end - 1) == Some(b'}')
+                        && is_string_property(&pattern[open + 1..end - 1])
+                    {
+                        result.replace(
+                            i,
+                            end,
+                            std::iter::once(u16::from(b'['))
+                                .chain(pattern[i..end].iter().copied())
+                                .chain(std::iter::once(u16::from(b']'))),
+                        );
+                    }
+                    i = end;
+                } else {
+                    i = open;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let wrapped = result.finish();
+    if wrapped.len() <= MAX_NEGATED_PROPERTY_PATTERN_UNITS {
+        wrapped
+    } else {
+        Cow::Borrowed(pattern)
+    }
 }
 
 /// Adapt Unicode ignore-case word escapes and some `v` class characters.
@@ -303,7 +523,7 @@ pub(super) fn unicode_pattern(
     let mut result = Rewrite::new(pattern);
     let mut saved_flags = Vec::new();
     let mut classes = Vec::<ClassSet>::new();
-    let composite_strings = sets && composite_string_sets::has_string_operand(pattern);
+    let composite_sets = sets && composite_string_sets::may_rewrite_pattern(pattern);
     let mut folded_budget = composite_string_sets::MAX_FOLDED_OUTPUT_UNITS;
     let mut i = 0;
     while i < pattern.len() {
@@ -345,20 +565,63 @@ pub(super) fn unicode_pattern(
                             result.replace(start, i, singleton_set(members));
                             continue;
                         }
-                        for offset in escape_offsets(body) {
-                            if ascii(body, offset + 1) == Some(b'b') {
-                                let start = end + offset;
-                                result.replace(start, start + 2, r"\x08".encode_utf16());
-                            }
-                        }
                         continue;
                     }
                     Some(b'p' | b'P') if sets && ascii(pattern, end) == Some(b'{') => {
+                        let start = i;
                         i = after_braces(pattern, end);
-                        let strings =
-                            escape == Some(b'p') && is_string_property(&pattern[end + 1..i - 1]);
+                        if escape == Some(b'P')
+                            && icase
+                            && pattern.len() <= MAX_NEGATED_PROPERTY_PATTERN_UNITS
+                        {
+                            // The backend folds a top-level class before applying its `^`,
+                            // but inverts a property escape before folding. Move the
+                            // complement to the class, or cancel it if the class has `^`.
+                            let replacement = match classes.as_slice() {
+                                [] => Some((start, i, r"[^\p")),
+                                [class]
+                                    if class.may_contain_strings.is_none()
+                                        && ascii(pattern, i) == Some(b']') =>
+                                {
+                                    let from = start - 1 - usize::from(class.negated);
+                                    let prefix = if class.negated { r"[\p" } else { r"[^\p" };
+                                    Some((from, i + 1, prefix))
+                                }
+                                _ => None,
+                            };
+                            if let Some((from, to, prefix)) = replacement {
+                                result.replace(
+                                    from,
+                                    to,
+                                    prefix
+                                        .encode_utf16()
+                                        .chain(pattern[end..i].iter().copied())
+                                        .chain([u16::from(b']')]),
+                                );
+                                classes.pop();
+                                i = to;
+                                continue;
+                            }
+                        }
+                        let name = &pattern[end + 1..i - 1];
+                        let strings = escape == Some(b'p') && is_string_property(name);
                         if let Some(class) = classes.last_mut() {
                             class.add(strings);
+                        }
+                        if strings
+                            && pattern.len() <= MAX_NEGATED_PROPERTY_PATTERN_UNITS
+                            && classes.iter().any(|class| class.negated)
+                        {
+                            // A valid negation's result contains only code
+                            // points. The backend can leave singleton strings
+                            // in a separate, non-inverted alternative. Use
+                            // the code-point subset without changing the
+                            // syntactic check that rejects string results.
+                            result.replace(
+                                start,
+                                i,
+                                string_property_code_points(name).encode_utf16(),
+                            );
                         }
                         continue;
                     }
@@ -374,10 +637,6 @@ pub(super) fn unicode_pattern(
                                 .into_iter()
                                 .flat_map(str::encode_utf16),
                         );
-                    }
-                    Some(b'b') if sets && !classes.is_empty() => {
-                        // In a class, \b is a backspace, not an assertion.
-                        result.replace(i, end, r"\x08".encode_utf16());
                     }
                     Some(b'b' | b'B') if classes.is_empty() => {
                         check_boundary_quantifier(pattern, end)?;
@@ -423,7 +682,7 @@ pub(super) fn unicode_pattern(
                 continue;
             }
             Some(b'[') if sets || classes.is_empty() => {
-                if composite_strings
+                if composite_sets
                     && classes.is_empty()
                     && (!icase
                         || saved_flags.len() <= composite_string_sets::MAX_FOLDED_SCOPE_DEPTH)
@@ -686,6 +945,10 @@ pub(super) fn after_braces(pattern: &[u16], mut i: usize) -> usize {
 }
 
 fn modified_icase(pattern: &[u16], start: usize) -> Option<bool> {
+    modifier_group(pattern, start).and_then(|(_, value)| value)
+}
+
+fn modifier_group(pattern: &[u16], start: usize) -> Option<(usize, Option<bool>)> {
     if ascii(pattern, start) != Some(b'?') {
         return None;
     }
@@ -696,7 +959,7 @@ fn modified_icase(pattern: &[u16], start: usize) -> Option<bool> {
             Some(b'i') => icase = Some(enabled),
             Some(b'-') => enabled = false,
             Some(b'm' | b's') => {}
-            Some(b':') => return icase,
+            Some(b':') => return Some((i + 1, icase)),
             _ => break,
         }
     }
@@ -753,5 +1016,45 @@ impl<'a> Rewrite<'a> {
         }
         self.output.extend_from_slice(&self.pattern[self.written..]);
         Cow::Owned(self.output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_class_identity_escapes_keep_the_pattern_length_cap() {
+        let source = r"[\kZ]";
+        let pad = "x".repeat(MAX_LEGACY_FOLD_PATTERN_UNITS - source.len());
+        let mut pattern: Vec<_> = [source, &pad].concat().encode_utf16().collect();
+        assert!(matches!(legacy_pattern(&pattern, true), Ok(Cow::Owned(_))));
+        pattern.push(u16::from(b'!'));
+        assert!(matches!(
+            legacy_pattern(&pattern, true),
+            Ok(Cow::Borrowed(_))
+        ));
+    }
+
+    #[test]
+    fn v_negated_property_rewrites_keep_the_pattern_length_cap() {
+        for (source, replacement) in [
+            (r"\P{Ll}", r"[^\p{Ll}]"),
+            (r"[\P{Ll}]", r"[^\p{Ll}]"),
+            (r"[^\P{Ll}]", r"[\p{Ll}]"),
+        ] {
+            let tail = "x".repeat(MAX_NEGATED_PROPERTY_PATTERN_UNITS - source.len());
+            let mut pattern: Vec<_> = [source, &tail].concat().encode_utf16().collect();
+            let rewritten = unicode_pattern(&pattern, true, true).unwrap();
+            assert_eq!(
+                String::from_utf16(&rewritten).unwrap(),
+                [replacement, &tail].concat()
+            );
+            pattern.push(u16::from(b'x'));
+            assert!(matches!(
+                unicode_pattern(&pattern, true, true),
+                Ok(Cow::Borrowed(_))
+            ));
+        }
     }
 }

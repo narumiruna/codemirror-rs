@@ -1,0 +1,8 @@
+{"name":"implicit on default lines","source":"x\ry","explicit":false,"separator":null,"results":[{"from":2,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]}],"match":null}
+{"name":"implicit with a literal CR","source":"x\ry","explicit":false,"separator":"||","results":[{"from":0,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]}],"match":[0,3,"x\ry"]}
+{"name":"explicit on default lines","source":"x\ry","explicit":true,"separator":null,"results":[{"from":2,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]}],"match":null}
+{"name":"explicit with a literal CR","source":"x\ry","explicit":true,"separator":"||","results":[{"from":0,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]}],"match":[0,3,"x\ry"]}
+{"name":"explicit after CRLF","source":"x\r\ny","explicit":true,"separator":"||","results":[{"from":3,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]}],"match":null}
+{"name":"mixed values","source":"😀x","explicit":true,"separator":null,"results":[{"from":4,"to":null,"options":[["xWord","keyword","answer",0],["xOther",null,null,4]]},null,{"from":5,"to":null,"options":[["callable","text",null,0]]},{"from":4,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]}],"match":null}
+{"name":"mixed values reversed","source":"😀x","explicit":true,"separator":null,"results":[{"from":4,"to":null,"options":[["x\ry",null,null,0],["xq",null,null,0]]},{"from":5,"to":null,"options":[["callable","text",null,0]]},null,{"from":4,"to":null,"options":[["xWord","keyword","answer",0],["xOther",null,null,4]]}],"match":null}
+{"name":"no values","source":"x","explicit":true,"separator":null,"results":[],"match":null}

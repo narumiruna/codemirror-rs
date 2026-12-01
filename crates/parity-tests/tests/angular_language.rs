@@ -140,6 +140,120 @@ fn binding_name_recovery_does_not_keep_other_malformed_values() {
     }
 }
 
+#[test]
+fn matches_upstream_recovery_of_a_missing_directive_name() {
+    let fixtures: Vec<Value> = include_str!("fixtures/angular_directive_recovery.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for fixture in &fixtures {
+        let doc = AngularDocument::parse(Text::new(fixture["input"].as_str().unwrap()));
+        assert_fixture(&doc, fixture);
+        let directive = &doc.regions()[0];
+        assert_eq!(
+            directive.is_recovered(),
+            fixture["name"] != "named directive control",
+            "{}: directive recovery",
+            fixture["name"],
+        );
+        assert_eq!(directive.scripts().len(), 1, "{}: mount", fixture["name"]);
+        let script = &directive.scripts()[0];
+        assert_eq!(script.document().root().kind().name(), "Script");
+        assert_eq!(
+            script.document().text().as_str(),
+            &doc.text().as_str()[script.range()],
+        );
+    }
+
+    let control = fixtures.last().unwrap();
+    let doc = AngularDocument::parse(Text::new(control["input"].as_str().unwrap()));
+    let start = doc.text().as_str().find("ngIf").unwrap();
+    let deleted = ChangeSet::single(Change::new(start..start + "ngIf".len(), "")).unwrap();
+    let doc = doc.reparse(&deleted).unwrap();
+    assert_fixture(&doc, &fixtures[0]);
+    assert!(doc.regions()[0].is_recovered());
+    let inserted = ChangeSet::single(Change::new(start..start, "ngIf")).unwrap();
+    let doc = doc.reparse(&inserted).unwrap();
+    assert_fixture(&doc, control);
+    assert!(!doc.regions()[0].is_recovered());
+}
+
+#[test]
+fn missing_directive_name_recovery_requires_a_quoted_value() {
+    for source in ["<comp *=run></comp>", "<comp *=\"run()"] {
+        let doc = AngularDocument::parse(Text::new(source));
+        let [directive] = doc.regions() else {
+            panic!("{source:?}: expected one region");
+        };
+        assert!(directive.is_recovered(), "{source:?}");
+        assert!(directive.scripts().is_empty(), "{source:?}");
+    }
+}
+
+#[test]
+fn empty_quoted_script_mounts_match_the_pin() {
+    let check = |doc: &AngularDocument, snapshot: &Value| {
+        assert_fixture(doc, snapshot);
+        let scripts: Vec<_> = doc
+            .regions()
+            .iter()
+            .flat_map(AngularRegion::scripts)
+            .map(|script| {
+                let span = script.range();
+                assert_eq!(
+                    doc.text().slice(span.clone()).unwrap(),
+                    script.document().text().as_str()
+                );
+                json!([script.document().root().kind().name(), span.start, span.end])
+            })
+            .collect();
+        assert_eq!(json!(scripts), snapshot["scripts"]);
+    };
+    for line in include_str!("fixtures/angular_empty_scripts.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let source = row["input"].as_str().unwrap();
+        let doc = AngularDocument::parse(Text::new(source));
+        check(&doc, &row);
+        if let Some(edit) = row.get("edit") {
+            let [from, to]: [usize; 2] = serde_json::from_value(edit["range"].clone()).unwrap();
+            let remove = ChangeSet::single(Change::new(from..to, "")).unwrap();
+            let empty = doc.reparse(&remove).unwrap();
+            check(&empty, &edit["empty"]);
+            let restore = ChangeSet::single(Change::new(from..from, &source[from..to])).unwrap();
+            check(&empty.reparse(&restore).unwrap(), &row);
+            check(&doc, &row);
+        }
+    }
+}
+
+#[test]
+fn missing_angular_attribute_value_preserves_the_name_and_equals() {
+    for line in include_str!("fixtures/angular_missing_attribute_value.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let before = &row["before"];
+        let after = &row["after"];
+        let doc = AngularDocument::parse(Text::new(before["input"].as_str().unwrap()));
+        assert_fixture(&doc, before);
+        let at = usize::try_from(row["at"].as_u64().unwrap()).unwrap();
+        let value = row["value"].as_str().unwrap();
+        let remove = ChangeSet::single(Change::new(at..at + value.len(), "")).unwrap();
+        let restore = ChangeSet::single(Change::new(at..at, value)).unwrap();
+        let incremental = doc.reparse(&remove).unwrap();
+        let fresh = AngularDocument::parse(Text::new(after["input"].as_str().unwrap()));
+        for missing in [&incremental, &fresh] {
+            assert_fixture(missing, after);
+            let mut recovered = missing
+                .regions()
+                .iter()
+                .filter(|region| region.is_recovered());
+            assert!(recovered.next().unwrap().scripts().is_empty());
+            assert!(recovered.next().is_none());
+        }
+        assert_fixture(&incremental.reparse(&restore).unwrap(), before);
+        assert_fixture(&doc, before);
+    }
+}
+
 fn assert_fixture(doc: &AngularDocument, fixture: &Value) {
     let name = fixture["name"].as_str().unwrap();
     let source = fixture["input"].as_str().unwrap();

@@ -88,7 +88,7 @@ impl State {
                     Marker::Open(close) => self.stack.push(Context {
                         kind: Kind::Close(close),
                         indented: self.indented,
-                        column: stream.column(),
+                        column: stream.column_utf16(),
                         align: None,
                     }),
                     Marker::Case => ctx.kind = Kind::Case,

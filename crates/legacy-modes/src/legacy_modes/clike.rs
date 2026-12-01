@@ -1,9 +1,10 @@
 //! Concrete streams and the native `clike` factory from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the MIT notice.
 //!
-//! These are lexical modes, not syntax parsers. Byte ranges and columns follow
-//! the Rust scalar stream. Ceylon keeps pending interpolation in document state
-//! and advances when its number pattern would otherwise match no characters.
+//! These are lexical modes, not syntax parsers. Token ranges use UTF-8 bytes.
+//! Delimiter alignment uses tab-expanded UTF-16 columns, as in the pinned modes.
+//! Ceylon keeps pending interpolation in document state and advances when its
+//! number pattern would otherwise match no characters.
 
 use std::sync::{LazyLock, OnceLock};
 
@@ -385,7 +386,7 @@ impl State {
             info,
             skip_indent,
             align: None,
-            column: stream.column(),
+            column: stream.column_utf16(),
             indented,
         });
     }

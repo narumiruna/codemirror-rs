@@ -1,10 +1,11 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
 
 use crate::{
-    ConfigurationError, EditError, EditorState, Extension, Facet, Range, Text,
-    line_projection::configured_editor_lines,
+    Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, Range, Text, count_column,
+    find_cluster_break,
+    line_projection::{configured_editor_lines, logical_editor_line_view},
 };
 
 use super::{DEFAULT_CONTEXT, Viewport, for_line_fragment, make_set, match_ranges};
@@ -75,28 +76,29 @@ pub fn highlight_special_chars(
     text: &Text,
     viewport: &Viewport,
 ) -> Result<DecorationSet<SpecialChar>, EditError> {
-    project(text, viewport, &SPECIALS)
+    project(text, viewport, &SPECIALS, ordinary_widget)
 }
 
-fn project(
+fn ordinary_widget(character: char, _: usize) -> Option<SpecialChar> {
+    (character != '\t').then_some(SpecialChar { character })
+}
+
+fn project<W: PartialEq>(
     text: &Text,
     viewport: &Viewport,
     pattern: &Regex,
-) -> Result<DecorationSet<SpecialChar>, EditError> {
+    mut widget: impl FnMut(char, usize) -> Option<W>,
+) -> Result<DecorationSet<W>, EditError> {
     let mut ranges = Vec::new();
     for range in match_ranges(text, viewport, DEFAULT_CONTEXT)? {
         for_line_fragment(text, range, |start, fragment| {
             ranges.extend(pattern.find_iter(fragment).filter_map(|found| {
                 let character = found.as_str().chars().next()?;
-                if character == '\t' {
-                    return None;
-                }
-                let widget =
-                    Decoration::replace(Some(SpecialChar { character }), ReplaceSpec::default());
+                let widget = widget(character, start + found.start())?;
                 Some(Range::new(
                     start + found.start(),
                     start + found.end(),
-                    widget,
+                    Decoration::replace(Some(widget), ReplaceSpec::default()),
                 ))
             }));
             Ok(())
@@ -123,6 +125,7 @@ pub struct SpecialCharConfig {
 #[derive(Clone)]
 struct Configured {
     pattern: Regex,
+    tab_pattern: Arc<OnceLock<Result<Regex, ConfigurationError>>>,
     render: Option<SpecialCharRender>,
 }
 
@@ -155,7 +158,11 @@ static RESOLVE_CONFIG: LazyLock<Extension> = LazyLock::new(|| {
             } else {
                 pattern.clone()
             };
-            Ok(Configured { pattern, render })
+            Ok(Configured {
+                pattern,
+                tab_pattern: Arc::default(),
+                render,
+            })
         },
     )
 });
@@ -196,7 +203,81 @@ pub fn special_char_decorations(
     };
     let projected = configured_editor_lines(&context)?;
     let lines = projected.as_ref().as_ref().unwrap_or(context.text());
-    project(lines, viewport, &config.pattern)
+    project(lines, viewport, &config.pattern, ordinary_widget)
+}
+
+/// A replacement for a special character or a tab that the host cannot lay out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpecialCharWidget {
+    Character(SpecialChar),
+    /// Draw this many default character widths. Divide by the horizontal view
+    /// scale if the supplied character width is in scaled coordinates.
+    Tab {
+        columns: usize,
+    },
+}
+
+/// Project special-character replacements with an explicit tab fallback.
+/// If the special-character extension is not installed, return an empty set.
+/// A tab branch precedes the configured pattern, as in CodeMirror when CSS
+/// tab stops are unavailable. Earlier matches can still include a tab. Widths
+/// use the line's text columns: a tab joined to the preceding cluster by a
+/// zero-width joiner does not reset the column for later tabs. Show a tab
+/// replacement as blank space, not a control glyph or an interactive widget.
+/// This function does not measure, draw, or add an accessibility node.
+pub fn special_char_fallback_decorations(
+    state: &EditorState,
+    viewport: &Viewport,
+) -> Result<DecorationSet<SpecialCharWidget>, EditError> {
+    let context = state.context();
+    let options = context.facet(&CONFIG)?;
+    let Some(config) = options.as_ref() else {
+        return Ok(DecorationSet::empty());
+    };
+    let pattern = config.tab_pattern.get_or_init(|| {
+        Regex::new(&format!("\\t|(?:{})", config.pattern.as_str()))
+            .map_err(|_| ConfigurationError::InvalidFieldData)
+    });
+    let pattern = pattern.as_ref().map_err(Clone::clone)?;
+    let projected = logical_editor_line_view(&context)?;
+    let lines = projected.as_ref().unwrap_or(context.text());
+    let size = state.tab_size();
+    let mut line: Option<crate::Line<'_>> = None;
+    let mut from = 0;
+    let mut column = 0;
+    project(lines, viewport, pattern, |character, at| {
+        if character != '\t' {
+            return Some(SpecialCharWidget::Character(SpecialChar { character }));
+        }
+        if !line.as_ref().is_some_and(|line| line.range.contains(&at)) {
+            line = Some(lines.line_at(at)?);
+            from = 0;
+            column = 0;
+        }
+        let line = line.as_ref()?;
+        let at = at - line.range.start;
+        while from < at {
+            let end = line.text[from..at].find('\t').map_or(at, |i| from + i);
+            if end == from {
+                // A tab at a column boundary advances to a tab stop.
+                column = 0;
+                from += 1;
+            } else {
+                let prefix = &line.text[from..end];
+                column += count_column(prefix, size, prefix.len())?;
+                from = if prefix.ends_with('\u{200d}') {
+                    // This tab is already counted as part of the cluster. The
+                    // scan may pass later matches within the same cluster.
+                    find_cluster_break(line.text, end, Assoc::After, true)?
+                } else {
+                    end
+                };
+            }
+        }
+        Some(SpecialCharWidget::Tab {
+            columns: size.get() - column % size,
+        })
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

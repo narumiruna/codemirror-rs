@@ -3,37 +3,66 @@
 //!
 //! The parser uses published tables, bounded GLR, and a shift context on
 //! each branch to insert semicolons. Deterministic LR parses can reuse an
-//! unchanged prefix, including after bounded recovery. GLR and recovery run
-//! from scratch. If bounded recovery fails, a local fallback keeps a parseable
-//! prefix and marks missing syntax or the unparsed suffix.
+//! unchanged prefix, including after bounded recovery. GLR and local repairs
+//! run from scratch. When bounded recovery fails, a single missing selector
+//! field in a call can keep the full editor tree. If that repair does not
+//! apply, a fallback keeps a parseable prefix and marks the unparsed suffix.
 //! Ranges use UTF-8 bytes. Completion includes the fixed snippets and
 //! keywords and syntax-scoped local names.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use crate::{
-    Assoc, ChangeSet, EditError, Text, commands::CommentTokens, language_data::CloseBracketData,
+    Assoc, ChangeSet, EditError, EditorState, RangeSet, Text,
+    commands::CommentTokens,
+    language_data::CloseBracketData,
+    view::{MarkDecoration, Viewport},
 };
 
 use super::{
-    HighlightSpan, IndentOptions, LanguageData, StreamSettings,
-    lezer::{NodeType, NodeTypes, ParseError, ReuseStats},
+    BidiIsolateOptions, HighlightSpan, IndentContext, IndentOptions, LanguageData, StreamSettings,
+    bidi::IsolateRanges,
+    lezer::{
+        ConfiguredHighlights, ISOLATE, LrPublication, LrSyntaxNode, NodeType, NodeTypes,
+        ParseError, ReuseStats, StyledNode,
+    },
+    line_projection::splits_crlf,
 };
 
 mod brackets;
 mod completion;
 mod highlight;
 mod indent;
+mod job;
 mod kind;
 mod parser;
 mod tables;
 mod tokens;
 
+pub(crate) use brackets::published_quote_syntax;
 pub use completion::{
     GoSnippet, SNIPPETS, go_completion_snippet, go_local_completion, go_snippet_completion,
 };
+pub use job::{GoParseJob, GoParseOutput, GoParseStep};
 pub use kind::GoNodeKind;
 pub(crate) use parser::{parse_raw, stock_data_facet, stock_node_types};
+
+/// Plan Go isolation marks from published viewport syntax. Configured rows
+/// apply, but a private stage or uncovered node cannot supply a mark.
+/// The host supplies the visible ranges and paints the result.
+pub fn viewport_bidi_isolate_marks(
+    state: &EditorState,
+    viewport: &Viewport,
+    options: BidiIsolateOptions,
+) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
+    let Some((doc, output)) = LrPublication::go_document(state) else {
+        return Ok(Arc::new(RangeSet::empty()));
+    };
+    output.covered_bidi_marks(doc.bidi_isolate_marks(viewport, options))
+}
 
 /// The upstream language name.
 pub const NAME: &str = "go";
@@ -112,6 +141,10 @@ impl<'a> GoNode<'a> {
         self.data().range.clone()
     }
 
+    pub(super) fn same_tree(self, other: Self) -> bool {
+        std::ptr::eq(self.nodes, other.nodes)
+    }
+
     pub fn parent(self) -> Option<Self> {
         self.data().parent.map(|id| Self { id, ..self })
     }
@@ -147,16 +180,7 @@ impl<'a> GoNode<'a> {
             return (before_end.len() >= 2)
                 .then(|| range.start + 2..range.start + before_end.len());
         }
-        if !matches!(
-            self.kind(),
-            Block
-                | SwitchBlock
-                | SelectBlock
-                | LiteralValue
-                | InterfaceType
-                | StructType
-                | SpecList
-        ) {
+        if !has_inside_fold(self.kind().name()) {
             return None;
         }
         let first = self.children().next()?;
@@ -172,32 +196,93 @@ impl<'a> GoNode<'a> {
     }
 }
 
+fn has_inside_fold(name: &str) -> bool {
+    matches!(
+        name,
+        "Block"
+            | "SwitchBlock"
+            | "SelectBlock"
+            | "LiteralValue"
+            | "InterfaceType"
+            | "StructType"
+            | "SpecList"
+    )
+}
+
+impl<'a> StyledNode<'a> for GoNode<'a> {
+    fn child(self, index: usize) -> Option<Self> {
+        self.data()
+            .children
+            .get(index)
+            .map(|&id| Self { id, ..self })
+    }
+
+    fn range(self) -> Range<usize> {
+        self.range()
+    }
+
+    fn name(self) -> &'a str {
+        self.node_type().name()
+    }
+
+    fn node_type(self) -> Option<&'a NodeType> {
+        Some(self.node_type())
+    }
+}
+
 /// One Go document and its native syntax tree.
 #[derive(Debug)]
 pub struct GoDocument {
     text: Text,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
+    configured_highlights: OnceLock<Option<ConfiguredHighlights>>,
+    isolate_ranges: OnceLock<IsolateRanges>,
     recovered: bool,
+    verified: bool,
+    ordered: OnceLock<bool>,
     cache: Option<Box<parser::Cache>>,
     editor_lines: Option<Text>,
+    lone_cr_breaks: bool,
     // Standalone and mounted parses keep their existing data routing.
     node_types: Option<NodeTypes>,
 }
 
 impl GoDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_prefix(text, None)
+        Self::parse_editor(text, true)
     }
 
-    pub(crate) fn parse_editor_strict(text: Text) -> Result<Self, ParseError> {
-        let nodes = parser::parse_editor_strict(text.as_str())?;
-        Ok(Self::from_nodes(text, nodes, false, None))
+    pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        Self::parse_with_prefix(text, None, lone_cr_breaks)
+    }
+
+    pub(crate) fn parse_editor_strict(
+        text: Text,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
+        let nodes = parser::parse_editor_strict(text.as_str(), lone_cr_breaks)?;
+        Ok(Self::from_parse(
+            text,
+            parser::Parsed {
+                nodes,
+                recovered: false,
+                verified: true,
+                cache: None,
+            },
+            lone_cr_breaks,
+        ))
     }
 
     pub(crate) fn with_node_types(mut self, node_types: NodeTypes) -> Self {
         self.node_types = Some(node_types);
+        self.configured_highlights.take();
+        self.isolate_ranges.take();
         self
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     pub(crate) fn configured_node_types(&self) -> Option<&NodeTypes> {
@@ -216,7 +301,7 @@ impl GoDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.cache.as_deref().map(|cache| (cache, end));
-        let mut next = Self::parse_with_prefix(text, prefix);
+        let mut next = Self::parse_with_prefix(text, prefix, self.lone_cr_breaks);
         next.node_types = self.node_types.clone();
         Ok(next)
     }
@@ -230,32 +315,60 @@ impl GoDocument {
             .map_or_else(ReuseStats::default, |cache| cache.reuse)
     }
 
-    fn parse_with_prefix(text: Text, prefix: Option<(&parser::Cache, usize)>) -> Self {
-        let (nodes, recovered, cache) = parser::parse(text.as_str(), prefix);
-        Self::from_nodes(text, nodes, recovered, cache)
+    fn parse_with_prefix(
+        text: Text,
+        prefix: Option<(&parser::Cache, usize)>,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        let parsed = parser::parse(text.as_str(), prefix, lone_cr_breaks);
+        Self::from_parse(text, parsed, lone_cr_breaks)
     }
 
-    fn from_nodes(
-        text: Text,
-        nodes: Vec<Node>,
-        recovered: bool,
-        cache: Option<parser::Cache>,
-    ) -> Self {
+    fn from_parse(text: Text, parsed: parser::Parsed, lone_cr_breaks: bool) -> Self {
         let highlights = highlight::collect(GoNode {
-            nodes: &nodes,
+            nodes: &parsed.nodes,
             node_types: None,
             source: text.as_str(),
             id: 0,
         });
         Self {
-            editor_lines: super::line_projection::editor_lines(text.as_str()),
+            editor_lines: lone_cr_breaks
+                .then(|| super::line_projection::editor_lines(text.as_str()))
+                .flatten(),
+            lone_cr_breaks,
             text,
-            nodes,
+            nodes: parsed.nodes,
             highlights,
-            recovered,
-            cache: cache.map(Box::new),
+            configured_highlights: OnceLock::new(),
+            isolate_ranges: OnceLock::new(),
+            recovered: parsed.recovered,
+            verified: parsed.verified,
+            ordered: OnceLock::new(),
+            cache: parsed.cache.map(Box::new),
             node_types: None,
         }
+    }
+
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &super::lezer::SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self::from_parse(
+            text,
+            parser::Parsed {
+                nodes: parser::published_nodes(tree),
+                recovered: false,
+                verified: true,
+                cache: None,
+            },
+            lone_cr_breaks,
+        )
+        .with_node_types(
+            tree.configured_node_types()
+                .expect("configured viewport rows")
+                .clone(),
+        )
     }
 
     /// Whether the native LR and GLR parser needed recovery.
@@ -267,7 +380,8 @@ impl GoDocument {
         &self.text
     }
 
-    /// Logical editor lines with lone CR mapped to LF at the same byte offset.
+    /// Logical editor lines in original bytes. A default policy maps lone CR
+    /// to LF at the same byte offset; an explicit policy keeps it as content.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
@@ -287,13 +401,75 @@ impl GoDocument {
         (0..self.nodes.len()).map(|id| GoNode { id, ..self.root() })
     }
 
-    /// Highlight spans clipped to a UTF-8 byte range. Return `None` for an
-    /// invalid endpoint or reversed range.
+    /// Collect bidi isolation marks on verified Go nodes in the viewport.
+    /// The configured `ISOLATE` property controls direction and removal.
+    /// The host installs and draws these marks in the original byte ranges.
+    pub fn bidi_isolate_marks(
+        &self,
+        viewport: &Viewport,
+        options: BidiIsolateOptions,
+    ) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
+        let ranges = self.isolate_ranges.get_or_init(|| {
+            IsolateRanges::new(self.nodes().filter_map(|node| {
+                let rows = if self.verified {
+                    node.node_type()
+                } else {
+                    stock_node_types().get(node.term())?
+                };
+                let direction = (*rows.prop(&ISOLATE)?)?;
+                Some((node.range(), direction))
+            }))
+        });
+        ranges.marks(&self.text, self.syntax_lines(), viewport, options)
+    }
+
+    fn verified_layout(&self) -> bool {
+        self.verified
+            && *self.ordered.get_or_init(|| {
+                self.nodes.iter().all(|node| {
+                    let mut end = node.range.start;
+                    node.children.iter().all(|&id| {
+                        let range = &self.nodes[id].range;
+                        let valid = end <= range.start && range.end <= node.range.end;
+                        end = range.end;
+                        valid
+                    })
+                })
+            })
+    }
+
+    pub(super) fn service_root(&self) -> Option<LrSyntaxNode<'_>> {
+        self.verified_layout()
+            .then(|| LrSyntaxNode::go(self.root()))
+    }
+
+    fn configured_highlights(&self) -> Option<&ConfiguredHighlights> {
+        self.configured_highlights
+            .get_or_init(|| {
+                (self
+                    .node_types
+                    .as_ref()?
+                    .has_different_styles(stock_node_types())
+                    && self.verified_layout())
+                .then(|| ConfiguredHighlights::build(self.root()))
+            })
+            .as_ref()
+    }
+
+    /// Highlight spans clipped to a UTF-8 byte range. Use configured rows on
+    /// verified ordered trees. Keep stock paint during syntax fallback.
+    /// Return `None` for an invalid endpoint, reversed range, or split CRLF.
     pub fn highlights(
         &self,
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
+        if splits_crlf(self.text.as_str(), range.start)
+            || splits_crlf(self.text.as_str(), range.end)
+        {
+            return None;
+        }
+        let configured = self.configured_highlights();
         let first = self
             .highlights
             .partition_point(|span| span.range.end <= range.start);
@@ -303,13 +479,20 @@ impl GoDocument {
             self.highlights
                 .partition_point(|span| span.range.start < range.end)
         };
+        let stock = if configured.is_some() {
+            &self.highlights[..0]
+        } else {
+            &self.highlights[first..end]
+        };
+        let clip = range.clone();
         Some(
-            self.highlights[first..end]
-                .iter()
-                .map(move |span| HighlightSpan {
+            configured
+                .into_iter()
+                .flat_map(move |highlights| highlights.clipped(clip.clone()))
+                .chain(stock.iter().map(move |span| HighlightSpan {
                     range: span.range.start.max(range.start)..span.range.end.min(range.end),
                     tags: span.tags,
-                }),
+                })),
         )
     }
 
@@ -341,6 +524,26 @@ impl GoDocument {
         options: IndentOptions<'_>,
     ) -> Option<usize> {
         indent::indentation(self, position, settings, options)
+    }
+
+    pub(super) fn indentation_in_state(
+        &self,
+        state: &EditorState,
+        context: &IndentContext<'_>,
+    ) -> Option<usize> {
+        let at = context.position();
+        if splits_crlf(self.text.as_str(), at) {
+            return None;
+        }
+        if self
+            .node_types
+            .as_ref()
+            .is_some_and(|rows| super::lezer::indent::changed_indent_rows(rows, stock_node_types()))
+            && let Some(root) = self.service_root()
+        {
+            return super::lezer::indent::indentation(root, Some(state), context, Some(0));
+        }
+        self.indentation(at, context.settings(), context.options())
     }
 
     /// Candidate indentation gap between adjacent matching syntax tokens.

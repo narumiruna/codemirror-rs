@@ -6,6 +6,9 @@ use std::ops::Range;
 use super::{SqlNodeKind, dialect::LexConfig, tables::WHITESPACE};
 use crate::language::lezer::{ExternalToken, ParseError, TokenInput};
 
+#[cfg(test)]
+mod tests;
+
 const SPACE: &[u8] = b" \t\r\n";
 
 pub(super) fn external(
@@ -147,7 +150,9 @@ fn scan(input: &mut Input<'_, '_>, d: &LexConfig) -> Result<Option<u16>, ParseEr
             && input.at(b'-')?
             && (!d.space_after_dashes || input.peek(1)? == Some(u16::from(b' ')))
     {
-        input.eat_while(|c| c != u16::from(b'\n'))?;
+        // The pinned editor presents LF for CRLF and bare CR. Stop before
+        // either byte so the native comment excludes the original line break.
+        input.eat_while(|c| c != u16::from(b'\r') && c != u16::from(b'\n'))?;
         LineComment
     } else if ch == b'/' && input.at(b'*')? {
         input.advance(1)?;

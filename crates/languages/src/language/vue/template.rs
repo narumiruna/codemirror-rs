@@ -4,7 +4,7 @@ use super::{
     super::{
         HighlightTag,
         html::{HtmlNode, HtmlNodeKind},
-        lezer::Parser,
+        lezer::{ParseError, SyntaxTree},
     },
     HighlightSpan, HtmlDocument, JavascriptDocument, JavascriptOptions, Text, VueExpression,
     VueExpressionKind, tables,
@@ -17,6 +17,7 @@ pub(super) struct Template {
     overlays: Vec<Range<usize>>,
     markup: Vec<HighlightSpan<'static>>,
     pub(super) expressions: Vec<VueExpression>,
+    pub(super) syntax: Vec<(usize, SyntaxTree)>,
 }
 
 impl Template {
@@ -51,12 +52,7 @@ impl Template {
                 continue;
             }
             template.overlays.push(range.clone());
-            let parser = if directive {
-                tables::attribute()
-            } else {
-                tables::content()
-            };
-            if !template.parse_fragment(parser, fragment, range.start) {
+            if !template.parse_fragment(fragment, range.start, directive) {
                 if directive {
                     recovery::attribute(&mut template, source, node);
                 } else {
@@ -67,8 +63,19 @@ impl Template {
         template
     }
 
-    fn parse_fragment(&mut self, parser: &Parser, source: &str, offset: usize) -> bool {
-        let Ok(tree) = parser.parse(source) else {
+    fn parse_fragment(&mut self, source: &str, offset: usize, directive: bool) -> bool {
+        let tree = if directive {
+            let parser = tables::attribute();
+            match parser.parse(source) {
+                // Recovery can insert quotes or keep a name token inside an
+                // error. The search stays within this HTML attribute.
+                Err(ParseError::UnexpectedToken { .. }) => parser.parse_recovering(source),
+                result => result,
+            }
+        } else {
+            tables::content().parse(source)
+        };
+        let Ok(tree) = tree else {
             return false;
         };
         let mut pending = vec![tree.root()];
@@ -86,12 +93,18 @@ impl Template {
                     self.expression(&source[local], range.start, context);
                 }
                 "ScriptAttributeValue" => {
-                    if node.children().len() == 0 {
-                        self.push(range, Tag::Value);
+                    if let Some(script) = node
+                        .children()
+                        .find(|child| child.name() == "AttributeScript")
+                    {
+                        // Highlight only the portions outside the mounted
+                        // script. Inserted quotes have no source width.
+                        let script_range = script.range();
+                        self.push(range.start..offset + script_range.start, Tag::Value);
+                        pending.push(script);
+                        self.push(offset + script_range.end..range.end, Tag::Value);
                     } else {
-                        self.push(range.start..range.start + 1, Tag::Value);
-                        pending.extend(node.children().rev());
-                        self.push(range.end - 1..range.end, Tag::Value);
+                        self.push(range, Tag::Value);
                     }
                 }
                 "Text" => self.push(range, Tag::Content),
@@ -115,6 +128,7 @@ impl Template {
                 _ => pending.extend(node.children().rev()),
             }
         }
+        self.syntax.push((offset, tree));
         true
     }
 

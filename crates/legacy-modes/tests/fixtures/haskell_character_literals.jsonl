@@ -1,0 +1,10 @@
+{"id":"ascii","source":"x = 'a'","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,7,"string"]]}
+{"id":"bmp","source":"x = 'β'","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,8,"string"]]}
+{"id":"escapes","source":"x = ['\\n', '\\'', '\\\\']","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,5,null],[5,9,"string"],[9,10,null],[10,11,null],[11,15,"string"],[15,16,null],[16,17,null],[17,21,"string"],[21,22,null]]}
+{"id":"non-bmp","source":"x = '🧪'","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,9,"error"],[9,10,"error"]]}
+{"id":"escaped-non-bmp","source":"x = '\\🧪'","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,10,"error"],[10,11,"error"]]}
+{"id":"quote-recovery","source":"x = '🧪'a'","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,9,"error"],[9,12,"string"]]}
+{"id":"no-closer","source":"x = '🧪 next","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,9,"error"],[9,10,null],[10,14,"variable"]]}
+{"id":"double-quoted","source":"x = \"🧪\\🧪\"","tokens":[[0,1,"variable"],[1,2,null],[2,3,"keyword"],[3,4,null],[4,15,"string"]]}
+{"id":"edit-bmp","source":"-- 🧪\r\nvalue = 'β' -- note\r\nnext = 42","tokens":[[0,7,"comment"],[9,14,"variable"],[14,15,null],[15,16,"keyword"],[16,17,null],[17,21,"string"],[21,22,null],[22,29,"comment"],[31,35,"variable"],[35,36,null],[36,37,"keyword"],[37,38,null],[38,40,"number"]]}
+{"id":"edit-non-bmp","source":"-- 🧪\r\nvalue = '🧪' -- note\r\nnext = 42","tokens":[[0,7,"comment"],[9,14,"variable"],[14,15,null],[15,16,"keyword"],[16,17,null],[17,22,"error"],[22,24,"error"],[24,31,"comment"],[33,37,"variable"],[37,38,null],[38,39,"keyword"],[39,40,null],[40,42,"number"]]}

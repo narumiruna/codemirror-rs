@@ -1,0 +1,11 @@
+{"name":"initial unconstrained height","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,100,80,110],"size":[60,60],"placement":[40,null]}
+{"name":"hidden for too little space does not save height","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,3,80,13],"size":[60,68],"placement":null}
+{"name":"use current height before the first constraint","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,100,80,110],"size":[60,74],"placement":[26,null]}
+{"name":"resize and save the pre-resize height","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,36,80,46],"size":[60,74],"placement":[0,36]}
+{"name":"grow again from the constrained measurement","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,55,80,65],"size":[60,36],"placement":[0,55]}
+{"name":"no anchor hides the same box","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":null,"size":[60,55],"placement":null}
+{"name":"restore unrestricted size after hiding","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,100,80,110],"size":[60,55],"placement":[26,null]}
+{"name":"same box uses its saved height after content shrinks","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,100,80,110],"size":[60,28],"placement":[26,null]}
+{"name":"same box can be constrained using its saved height again","box":1,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,44,80,54],"size":[60,28],"placement":[0,44]}
+{"name":"remove without measuring","box":null}
+{"name":"new box measures its own current height","box":2,"space":[0,0,240,200],"visible":[8,8,792,34.1875],"lineHeight":18.1875,"anchor":[80,44,80,54],"size":[60,28],"placement":[16,null]}

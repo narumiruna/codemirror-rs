@@ -3,8 +3,10 @@
 //!
 //! The parser uses the published Lezer tables and native token hooks. Ranges
 //! use UTF-8 byte offsets. Strict LR parses can reuse prefix checkpoints.
-//! The shared LR and GLR work limits apply. Recovery can retain a complete
-//! prefix but does not reproduce Lezer's full recovery. The HTML parse uses a
+//! The shared LR and GLR work limits apply. For inputs of at most 64 KiB after
+//! line ending normalization, the parser can recover template syntax and plain
+//! PHP with missing syntax at EOF. It can otherwise retain a complete prefix.
+//! This does not reproduce Lezer's full recovery. The HTML parse uses a
 //! separate, mapped projection with optional HTML dialects and nesting rules.
 //! Fold and indentation queries use both native trees.
 
@@ -113,7 +115,7 @@ impl<'a> PhpNode<'a> {
         &self.doc.nodes[self.id]
     }
 
-    /// The name from the pinned grammar. `⚠` marks a native recovery region.
+    /// The name from the pinned grammar. `⚠` marks missing or skipped syntax.
     pub fn name(self) -> &'static str {
         self.data().name()
     }
@@ -319,6 +321,7 @@ impl PhpDocument {
     }
 
     /// Find a fold that starts on this line and continues past its end.
+    /// HTML folds can span PHP gaps and use byte ranges in the original text.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
         let mut found = None;
@@ -339,8 +342,9 @@ impl PhpDocument {
         found.or_else(|| self.html()?.foldable(line_start, line_end))
     }
 
-    /// Compute indentation in columns. Return `None` for an invalid position
-    /// or when the syntax rule keeps the current indentation.
+    /// Compute indentation in columns. HTML host rules measure the original
+    /// PHP template lines. Return `None` for an invalid position or when the
+    /// syntax rule keeps the current indentation.
     pub fn indentation(
         &self,
         position: usize,
@@ -353,7 +357,7 @@ impl PhpDocument {
         let php = indent::indentation(self, position, settings, options);
         let html = self
             .html()
-            .and_then(|html| html.indentation(position, settings, options));
+            .and_then(|html| html.indentation(&self.text, position, settings, options));
         if let Some((start, columns)) = html
             && php.is_none_or(|(php_start, _)| php_start < start)
         {

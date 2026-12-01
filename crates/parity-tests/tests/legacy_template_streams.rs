@@ -12,7 +12,7 @@ use codemirror_rs::{
     commands::CommentTokens,
     language::StreamSettings,
     legacy_modes::{LegacyMode, LegacyState},
-    stream_parser::{StreamParser, StringStream, Tokenizer},
+    stream_parser::{StreamParser, StringStream, Tokenizer, read_token},
 };
 use serde_json::{Value, json};
 
@@ -54,12 +54,24 @@ fn matches_the_pinned_template_stream_oracle() {
         }
         assert!(tokens.next().is_none(), "{export} ({label}): extra tokens");
 
-        let doc = mode.language().parse(Text::new(source), settings).unwrap();
-        let positions =
-            std::iter::once(0).chain(source.match_indices('\n').map(|(pos, _)| pos + 1));
-        let indents: Vec<_> = positions
-            .map(|pos| doc.indentation(pos, Default::default()).unwrap())
-            .collect();
+        // This is a raw StringStream fixture. It splits LF and CRLF, but
+        // passes lone CR to the mode as content, unlike StreamLanguage.
+        let text = Text::new(source);
+        let mut mode_state = mode.start_state(settings.indent_unit);
+        let mut indents = Vec::new();
+        for number in 1..=text.line_count() {
+            let line = text.line(number).unwrap();
+            indents.push(mode.indent(&mode_state, line.text.trim_start(), settings.indent_unit));
+            if line.text.is_empty() {
+                mode.blank_line(&mut mode_state, settings.indent_unit);
+            } else {
+                let mut stream =
+                    StringStream::new(line.text, settings.tab_size, settings.indent_unit);
+                while !stream.eol() {
+                    read_token(&mode, &mut mode_state, line.range.start, &mut stream).unwrap();
+                }
+            }
+        }
         assert_eq!(
             json!(indents),
             case["indents"],

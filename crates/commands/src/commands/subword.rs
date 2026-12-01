@@ -1,14 +1,17 @@
 //! Logical subword motion from `@codemirror/commands` 6.11.2.
 //!
-//! Motion follows document order, not visual BiDi order, and does not consult
-//! wrapping, cursor affinity, or atomic view ranges. The native commands do
-//! not use the optional `Intl.Segmenter` pass or its platform dictionaries.
+//! Motion walks CodeMirror character clusters in document order, not visual
+//! BiDi order. It does not consult wrapping, cursor affinity, or atomic view
+//! ranges or use the optional `Intl.Segmenter` pass and its dictionaries.
 
 use super::{
-    Backward, CommandResult, Direction, EditorState, Forward, GraphemeCursor, SelectionRange,
-    caret, select, selection_by,
+    Backward, CommandResult, Direction, EditorState, Forward, SelectionRange, caret,
+    motion::{extension_endpoints, logical_char_step},
+    select, selection_by,
 };
-use crate::{CharCategorizer, CharCategory};
+use crate::{
+    CharCategorizer, CharCategory, Text, language::line_projection::command_line_projection,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -58,12 +61,15 @@ fn is_lower_word(categorizer: &CharCategorizer, unit: u16) -> bool {
         && char::from_u32(unit.into()).is_none_or(|ch| ch.to_lowercase().eq(std::iter::once(ch)))
 }
 
-fn boundary(state: &EditorState, range: SelectionRange, direction: Direction) -> usize {
-    let start = range.range().start;
+fn boundary(
+    state: &EditorState,
+    lines: &Text,
+    start: usize,
+    mut pos: usize,
+    direction: Direction,
+) -> usize {
     let categorizer = state.char_categorizer(start);
     let source = state.text().as_str();
-    let mut pos = range.head();
-    let mut cursor = GraphemeCursor::new(pos, source.len(), true);
     let edge = direction.edge(&(0..source.len()));
     let mut category = Category::Space;
     let mut previous_lower = None;
@@ -71,7 +77,7 @@ fn boundary(state: &EditorState, range: SelectionRange, direction: Direction) ->
     // from the lower selection endpoint by the traversed UTF-16 length.
     let mut ahead = logical_code_units(&source[start..]).peekable();
     while pos != edge {
-        let next = direction.step(source, &mut cursor);
+        let next = logical_char_step(lines, pos, direction);
         let cluster = &source[pos.min(next)..pos.max(next)];
         let current = Category::of(&categorizer, cluster);
         if category == Category::Space {
@@ -105,11 +111,18 @@ fn boundary(state: &EditorState, range: SelectionRange, direction: Direction) ->
 }
 
 fn subword(state: &EditorState, direction: Direction, extend: bool) -> CommandResult {
+    let projection = command_line_projection(state);
+    let lines = projection.as_ref().unwrap_or(state.text());
     let selection = selection_by(state, |range| {
         if extend {
-            SelectionRange::new(range.anchor(), boundary(state, range, direction))
-        } else if range.range().is_empty() {
-            caret(boundary(state, range, direction))
+            let (anchor, head) = extension_endpoints(range, direction);
+            SelectionRange::new(
+                anchor,
+                boundary(state, lines, anchor.min(head), head, direction),
+            )
+        } else if range.is_empty() {
+            let pos = range.head();
+            caret(boundary(state, lines, pos, pos, direction))
         } else {
             caret(direction.edge(&range.range()))
         }
@@ -131,12 +144,14 @@ pub fn cursor_subword_backward(state: &EditorState) -> CommandResult {
     subword(state, Backward, false)
 }
 
-/// Move each selection head forward by a logical subword, keeping its anchor.
+/// Move each selection head forward by a logical subword. For an
+/// undirectional range, move its end and keep its start fixed.
 pub fn select_subword_forward(state: &EditorState) -> CommandResult {
     subword(state, Forward, true)
 }
 
-/// Move each selection head backward by a logical subword, keeping its anchor.
+/// Move each selection head backward by a logical subword. For an
+/// undirectional range, move its start and keep its end fixed.
 pub fn select_subword_backward(state: &EditorState) -> CommandResult {
     subword(state, Backward, true)
 }

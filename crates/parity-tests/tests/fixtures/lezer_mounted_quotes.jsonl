@@ -1,0 +1,16 @@
+{"mode":"markdown","name":"parsed opener","source":"# 説明 😀\r\n\r\n```lezer\r\n@top Main { \"😀\" }\r\n```\n","separator":null,"heads":[39],"next":"# 説明 😀\r\n\r\n```lezer\r\n@top Main { \"\"\"😀\" }\r\n```\n","afterHeads":[40]}
+{"mode":"markdown","name":"parsed opener","source":"# 説明 😀\r\n\r\n```lezer\r\n@top Main { \"😀\" }\r\n```\n","separator":"||","heads":[39],"next":"# 説明 😀\r\n\r\n```lezer\r\n@top Main { \"\"\"😀\" }\r\n```\n","afterHeads":[40]}
+{"mode":"markdown","name":"inside literal","source":"```lezer\r\n@top Main { \"😀  \" }\r\n```\n","separator":null,"heads":[28],"next":null,"afterHeads":null}
+{"mode":"markdown","name":"inside literal","source":"```lezer\r\n@top Main { \"😀  \" }\r\n```\n","separator":"||","heads":[28],"next":null,"afterHeads":null}
+{"mode":"markdown","name":"two mounts","source":"```lezer\r\n@top Main { \"字\" }\r\n```\n\n```lezer\r\n@top Other { \"😀\" }\r\n```\n","separator":null,"heads":[22,59],"next":"```lezer\r\n@top Main { \"\"\"字\" }\r\n```\n\n```lezer\r\n@top Other { \"\"\"😀\" }\r\n```\n","afterHeads":[23,62]}
+{"mode":"markdown","name":"two mounts","source":"```lezer\r\n@top Main { \"字\" }\r\n```\n\n```lezer\r\n@top Other { \"😀\" }\r\n```\n","separator":"||","heads":[22,59],"next":"```lezer\r\n@top Main { \"\"\"字\" }\r\n```\n\n```lezer\r\n@top Other { \"\"\"😀\" }\r\n```\n","afterHeads":[23,62]}
+{"mode":"markdown","name":"after lone CR","source":"```lezer\r\n@top Main {\r\n  // 😀\r  \"x\"\r\n  \"tail\"\n}\r\n```\n","separator":null,"heads":[35],"next":"```lezer\r\n@top Main {\r\n  // 😀\r  \"\"\"x\"\r\n  \"tail\"\n}\r\n```\n","afterHeads":[36]}
+{"mode":"markdown","name":"after lone CR","source":"```lezer\r\n@top Main {\r\n  // 😀\r  \"x\"\r\n  \"tail\"\n}\r\n```\n","separator":"||","heads":[35],"next":null,"afterHeads":null}
+{"mode":"frontmatter","name":"parsed opener","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"😀\" }","separator":null,"heads":[41],"next":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"\"\"😀\" }","afterHeads":[42]}
+{"mode":"frontmatter","name":"parsed opener","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"😀\" }","separator":"||","heads":[41],"next":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"\"\"😀\" }","afterHeads":[42]}
+{"mode":"frontmatter","name":"inside literal","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"😀  \" }","separator":null,"heads":[47],"next":null,"afterHeads":null}
+{"mode":"frontmatter","name":"inside literal","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"😀  \" }","separator":"||","heads":[47],"next":null,"afterHeads":null}
+{"mode":"frontmatter","name":"after lone CR","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main {\r\n  // 😀\r  \"x\"\r\n  \"tail\"\n}","separator":null,"heads":[54],"next":"---\r\ntitle: 説明 😀\n---\r\n@top Main {\r\n  // 😀\r  \"\"\"x\"\r\n  \"tail\"\n}","afterHeads":[55]}
+{"mode":"frontmatter","name":"after lone CR","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main {\r\n  // 😀\r  \"x\"\r\n  \"tail\"\n}","separator":"||","heads":[54],"next":null,"afterHeads":null}
+{"mode":"frontmatter","name":"header caret","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"😀\" }","separator":null,"heads":[15],"next":null,"afterHeads":null}
+{"mode":"frontmatter","name":"header caret","source":"---\r\ntitle: 説明 😀\n---\r\n@top Main { \"😀\" }","separator":"||","heads":[15],"next":null,"afterHeads":null}

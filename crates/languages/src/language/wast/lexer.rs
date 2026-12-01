@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use super::WastNodeKind::{self, *};
+use super::{
+    WastLinePolicy,
+    WastNodeKind::{self, *},
+};
 
 /// Fallback scanner based on the pinned `src/wast.grammar`. Return the longest
 /// accepted prefix, even when the next byte is not a separator.
@@ -9,15 +12,17 @@ pub(super) struct Lexer<'a> {
     position: usize,
     no_block_end: bool,
     no_string_end: bool,
+    line_policy: WastLinePolicy,
 }
 
 impl<'a> Lexer<'a> {
-    pub(super) fn new(source: &'a str) -> Self {
+    pub(super) fn new(source: &'a str, line_policy: WastLinePolicy) -> Self {
         Self {
             source,
             position: 0,
             no_block_end: false,
             no_string_end: false,
+            line_policy,
         }
     }
 
@@ -36,11 +41,18 @@ impl<'a> Lexer<'a> {
             }
             b')' => (CloseParen, 1),
             b';' if rest.starts_with(b";;") => {
-                // The editor normalizes CRLF and CR before parsing. Stop at
-                // the line ending without changing the original bytes.
+                // Stop at the start of a logical break in the original bytes.
                 let end = rest
                     .iter()
-                    .position(|&ch| matches!(ch, b'\r' | b'\n'))
+                    .enumerate()
+                    .find_map(|(at, &ch)| {
+                        (ch == b'\n'
+                            || ch == b'\r'
+                                && (self.line_policy.lone_cr_breaks()
+                                    || self.line_policy == WastLinePolicy::Explicit
+                                        && rest.get(at + 1) == Some(&b'\n')))
+                        .then_some(at)
+                    })
                     .unwrap_or(rest.len());
                 (LineComment, end)
             }

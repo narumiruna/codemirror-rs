@@ -1,0 +1,10 @@
+{"doc":"😀 alpha beta .","diagnostics":[[5,10,"alpha"],[11,15,"beta"],[16,16,"point"]]}
+{"name":"before-open","dark":false,"panel":false,"row":null,"selection":[0,0],"marks":[]}
+{"name":"light","dark":false,"panel":true,"row":"alpha","selection":[0,0],"marks":[[5,10,"ffdd9980"]]}
+{"name":"dark-only","dark":true,"panel":true,"row":"alpha","selection":[0,0],"marks":[[5,10,"86714a80"]]}
+{"name":"one-dark","dark":true,"panel":true,"row":"alpha","selection":[0,0],"marks":[[5,10,"86714a80"]]}
+{"name":"point-row","dark":true,"panel":true,"row":"point","selection":[16,16],"marks":[]}
+{"name":"range-row","dark":true,"panel":true,"row":"beta","selection":[11,15],"marks":[[11,15,"86714a80"]]}
+{"name":"cursor-away","dark":true,"panel":true,"row":"beta","selection":[0,0],"marks":[[11,15,"86714a80"]]}
+{"name":"highlight-only","dark":false,"panel":true,"row":"beta","selection":[0,0],"marks":[[11,15,"ffdd9980"]]}
+{"name":"closed","dark":false,"panel":false,"row":null,"selection":[0,0],"marks":[]}

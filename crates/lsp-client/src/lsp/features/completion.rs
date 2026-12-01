@@ -1,14 +1,16 @@
-use std::ops::Range as ByteRange;
+use std::{
+    ops::Range as ByteRange,
+    sync::{Arc, LazyLock},
+};
 
 use serde_json::{Value, json};
 
-use crate::{Change, ChangeSet};
+use crate::{Assoc, Change, ChangeDesc, ChangeSet, EditorState, Extension, Facet, MapMode, Text};
 
 use super::super::{Range, TextEdit};
 use super::{
     DocumentWorkspace, Documentation, FeatureError, FeatureRequest, LspError, PositionIndex,
     RequestDocument, byte_range, documentation, mapped_range, position_request, string_field,
-    word_at,
 };
 
 /// Why the host requests completions.
@@ -20,8 +22,14 @@ pub enum CompletionTrigger {
 }
 
 impl CompletionTrigger {
-    /// The pinned automatic trigger rule. Explicit requests use `Invoked`.
+    /// Choose the automatic trigger from the scalar immediately before the
+    /// caret. CodeMirror reads one UTF-16 code unit, so a supplementary
+    /// character cannot match a configured trigger. Explicit requests use
+    /// `Invoked`.
     pub fn automatic(character: char, server_capabilities: &Value) -> Option<Self> {
+        if character.len_utf16() != 1 {
+            return None;
+        }
         let triggers = server_capabilities
             .get("completionProvider")
             .and_then(|provider| provider.get("triggerCharacters"))
@@ -48,9 +56,33 @@ impl CompletionTrigger {
     }
 }
 
+pub(super) type ValidityPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+static COMPLETION_VALIDITY: LazyLock<Facet<ValidityPredicate, Option<ValidityPredicate>>> =
+    LazyLock::new(|| {
+        Facet::new(|inputs: &[&ValidityPredicate]| inputs.first().map(|&input| Arc::clone(input)))
+    });
+
+/// Set a custom filter rule for complete LSP results from an attached editor,
+/// like CodeMirror's `serverCompletion({validFor})`. The predicate must test
+/// the whole filter text without side effects. For example, pass
+/// `|text| text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')`
+/// to allow ASCII letters, digits, and hyphens.
+///
+/// The first rule in extension precedence order wins. Requests capture that
+/// rule at preparation time. An incomplete list never has a reuse rule. This
+/// extension does not register a completion source or start requests.
+pub fn completion_valid_for(predicate: impl Fn(&str) -> bool + Send + Sync + 'static) -> Extension {
+    COMPLETION_VALIDITY.of(Arc::new(predicate))
+}
+
 /// Prepare a completion request for a synchronized document. Rebase untouched
-/// ranges in the reply onto the current draft. A touched filter range makes
-/// the reply stale.
+/// ranges in the reply onto the current draft. For a nonempty list with no
+/// default or first-item range, use the request snapshot's word at the cursor.
+/// An attached editor supplies its word and [`completion_valid_for`] rules at
+/// request time. A file opened without an editor uses default rules. If there
+/// is no word or the list is empty, use an empty range at the cursor. A touched
+/// filter range makes the reply stale.
 pub fn completion_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -65,6 +97,19 @@ pub fn completion_request(
         "completionProvider",
         decode_completion,
     )?;
+    let file = workspace.file(uri).expect("the request file is open");
+    request.document.completion_word = match file.editor_state() {
+        Some(state) => {
+            request.document.completion_validity = state
+                .context()
+                .facet(&COMPLETION_VALIDITY)
+                .expect("typed LSP completion validity facet")
+                .as_ref()
+                .clone();
+            state.word_range_at(byte_offset)
+        }
+        None => EditorState::from_text(file.synced().clone()).word_range_at(byte_offset),
+    };
     request.params["context"] = trigger.params();
     Ok(request)
 }
@@ -82,22 +127,60 @@ pub enum CompletionEditMode {
     Replace,
 }
 
-/// One completion item. No commands or resolve tokens are run or interpreted.
+/// One completion item. Presentation metadata does not change how edits are
+/// planned. No commands or resolve tokens are run or interpreted.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompletionItem {
+    /// The original label to display, even when the filter label differs.
     pub label: String,
+    /// Nonempty text to match instead of the display label.
     pub filter_text: Option<String>,
+    /// Nonempty text for sorting.
     pub sort_text: Option<String>,
+    /// The original LSP kind. See [`Self::option_kind`] for the stock icon kind.
     pub kind: Option<u32>,
+    /// Nonempty detail text.
     pub detail: Option<String>,
+    /// An empty plain string is absent. Structured markup stays inert data.
     pub documentation: Option<Documentation>,
     /// Use the list's commit characters when this field is `None`.
     pub commit_characters: Option<Vec<String>>,
+    /// Insertion text from an explicit edit field or a nonempty `insertText`.
+    /// Otherwise use the original display label, not the filter label.
     pub insert_text: String,
     pub insert_text_format: InsertTextFormat,
     ranges: EditRanges,
     additional: Vec<ByteEdit>,
     invalid_additional_edits: usize,
+}
+
+impl CompletionItem {
+    /// The label to match against the input. Use `label` for display.
+    pub fn filter_label(&self) -> &str {
+        self.filter_text
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .unwrap_or(&self.label)
+    }
+
+    /// The option type used by CodeMirror's stock completion icon. An absent
+    /// or unmapped LSP kind has no icon type.
+    pub fn option_kind(&self) -> Option<&'static str> {
+        Some(match self.kind? {
+            1 => "text",
+            2 => "method",
+            3 => "function",
+            4 | 7 | 22 => "class",
+            5 | 10 => "property",
+            6 => "variable",
+            8 => "interface",
+            9 => "namespace",
+            11 | 14 => "keyword",
+            12 | 13 | 16 | 20 | 21 => "constant",
+            25 => "type",
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -107,6 +190,13 @@ struct EditRanges {
 }
 
 impl EditRanges {
+    fn for_mode(&self, mode: CompletionEditMode) -> ByteRange<usize> {
+        match mode {
+            CompletionEditMode::Insert => self.insert.clone(),
+            CompletionEditMode::Replace => self.replace.clone(),
+        }
+    }
+
     fn single(range: ByteRange<usize>) -> Self {
         Self {
             insert: range.clone(),
@@ -158,7 +248,15 @@ pub struct CompletionList {
     pub is_incomplete: bool,
     pub commit_characters: Option<Vec<String>>,
     items: Vec<CompletionItem>,
+    request_range: ByteRange<usize>,
+    validity_prefixes: Vec<String>,
     document: RequestDocument,
+}
+
+#[derive(Clone, Copy)]
+enum PrimaryRange {
+    Exact(CompletionEditMode),
+    Reused,
 }
 
 /// Edits for the current draft. Apply the batch only to that same draft.
@@ -171,9 +269,42 @@ pub struct CompletionEditPlan {
     pub stale_additional_edits: usize,
 }
 
+/// A template and its replacement range in the current draft. Use this only
+/// with the draft and editor for which it was planned.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CompletionSnippetPlan {
+    pub range: ByteRange<usize>,
+    /// A CodeMirror autocomplete snippet template, not raw LSP snippet text.
+    pub template: String,
+}
+
 impl CompletionList {
     pub fn items(&self) -> &[CompletionItem] {
         &self.items
+    }
+
+    /// Test the current filter text against the request's reuse rule.
+    /// A complete list uses [`completion_valid_for`] if configured. Otherwise,
+    /// it accepts ASCII word characters with an optional literal prefix
+    /// sampled from the results. An incomplete list returns `None`.
+    ///
+    /// This tests text only. It does not map an edited range, bypass the
+    /// stale-range checks in [`Self::plan`], or select an item.
+    pub fn valid_for(&self, text: &str) -> Option<bool> {
+        if self.is_incomplete {
+            return None;
+        }
+        if let Some(valid) = &self.document.completion_validity {
+            return Some(valid(text));
+        }
+        let word = |text: &str| text.bytes().all(is_word_byte);
+        Some(
+            word(text)
+                || self
+                    .validity_prefixes
+                    .iter()
+                    .any(|prefix| text.strip_prefix(prefix).is_some_and(word)),
+        )
     }
 
     /// Plan one item's edits. Recheck against edits made after the reply.
@@ -187,10 +318,96 @@ impl CompletionList {
         item: usize,
         mode: CompletionEditMode,
     ) -> Result<CompletionEditPlan, FeatureError> {
-        let item = self
-            .items
-            .get(item)
-            .ok_or(LspError::InvalidFormat("completion item index"))?;
+        self.plan_with_range(workspace, item, PrimaryRange::Exact(mode))
+    }
+
+    /// Plan an explicit snippet insertion or replacement. Return `None` for a
+    /// plain-text item. Rebase only an untouched range, as with [`Self::plan`].
+    ///
+    /// Pass the template and range to autocomplete's `Snippet` with the current
+    /// editor state and indentation. The conversion handles bare `$n` tab stops
+    /// and pinned escape rules, not a general LSP snippet grammar. As in the
+    /// pinned client, this path skips additional text edits. It does not run
+    /// commands, retain active completion lists, or install snippet state.
+    pub fn plan_snippet(
+        &self,
+        workspace: &DocumentWorkspace,
+        item: usize,
+        mode: CompletionEditMode,
+    ) -> Result<Option<CompletionSnippetPlan>, FeatureError> {
+        self.plan_snippet_with_range(workspace, item, PrimaryRange::Exact(mode))
+    }
+
+    /// Plan a snippet from a complete list that the host has kept active after
+    /// typing or backspace. Use the same filter and range checks as
+    /// [`Self::plan_reused_insert`]. Return `None` for a plain-text item.
+    /// Apply to the current draft with autocomplete's `Snippet` as for
+    /// [`Self::plan_snippet`]. This plan does not include additional text edits.
+    pub fn plan_reused_snippet(
+        &self,
+        workspace: &DocumentWorkspace,
+        item: usize,
+    ) -> Result<Option<CompletionSnippetPlan>, FeatureError> {
+        self.plan_snippet_with_range(workspace, item, PrimaryRange::Reused)
+    }
+
+    fn plan_snippet_with_range(
+        &self,
+        workspace: &DocumentWorkspace,
+        item: usize,
+        primary: PrimaryRange,
+    ) -> Result<Option<CompletionSnippetPlan>, FeatureError> {
+        let item = self.item_at(item)?;
+        let doc = &self.document;
+        let changes = doc.changes(workspace)?;
+        if item.insert_text_format != InsertTextFormat::Snippet {
+            return Ok(None);
+        }
+        let draft = workspace
+            .file(&doc.uri)
+            .ok_or_else(|| doc.stale(workspace))?
+            .draft();
+        let range = self
+            .primary_range(item, &changes, draft, &PositionIndex::new(draft), primary)
+            .ok_or_else(|| doc.stale(workspace))?;
+        Ok(Some(CompletionSnippetPlan {
+            range,
+            template: snippet_template(&item.insert_text),
+        }))
+    }
+
+    /// Plan insertion from a complete list that the host has kept active after
+    /// edits such as typing or backspace. Include edits at both filter range
+    /// boundaries and test the mapped text with [`Self::valid_for`]. The item
+    /// must use the shared insert range. An invalid filter, a deleted boundary,
+    /// or an incomplete list is stale. Additional edits still use the original
+    /// snapshot and are skipped if touched, as in [`Self::plan`].
+    ///
+    /// The host must confirm that the list is still active for its editor and
+    /// apply the plan only to the current draft. This method does not track the
+    /// selection or accept replace-mode edits. For snippets, use
+    /// [`Self::plan_reused_snippet`].
+    pub fn plan_reused_insert(
+        &self,
+        workspace: &DocumentWorkspace,
+        item: usize,
+    ) -> Result<CompletionEditPlan, FeatureError> {
+        self.plan_with_range(workspace, item, PrimaryRange::Reused)
+    }
+
+    fn item_at(&self, index: usize) -> Result<&CompletionItem, LspError> {
+        self.items
+            .get(index)
+            .ok_or(LspError::InvalidFormat("completion item index"))
+    }
+
+    fn plan_with_range(
+        &self,
+        workspace: &DocumentWorkspace,
+        item: usize,
+        primary: PrimaryRange,
+    ) -> Result<CompletionEditPlan, FeatureError> {
+        let item = self.item_at(item)?;
         let doc = &self.document;
         let changes = doc.changes(workspace)?;
         let draft = workspace
@@ -198,17 +415,9 @@ impl CompletionList {
             .ok_or_else(|| doc.stale(workspace))?
             .draft();
         let index = PositionIndex::new(draft);
-        let map = |range| {
-            let bytes = mapped_range(&changes, range)?;
-            index.position(bytes.start).ok()?;
-            index.position(bytes.end).ok()?;
-            Some(bytes)
-        };
-        let range = match mode {
-            CompletionEditMode::Insert => &item.ranges.insert,
-            CompletionEditMode::Replace => &item.ranges.replace,
-        };
-        let primary = map(range.clone()).ok_or_else(|| doc.stale(workspace))?;
+        let primary = self
+            .primary_range(item, &changes, draft, &index, primary)
+            .ok_or_else(|| doc.stale(workspace))?;
         if item.insert_text_format == InsertTextFormat::Snippet {
             return Err(FeatureError::Unsupported("completion snippet expansion"));
         }
@@ -218,7 +427,7 @@ impl CompletionList {
         }];
         let mut stale_additional_edits = 0;
         for edit in &item.additional {
-            if let Some(range) = map(edit.range.clone()) {
+            if let Some(range) = map_edit_range(&changes, &index, edit.range.clone()) {
                 edits.push(ByteEdit {
                     range,
                     text: edit.text.clone(),
@@ -251,6 +460,65 @@ impl CompletionList {
             stale_additional_edits,
         })
     }
+
+    fn primary_range(
+        &self,
+        item: &CompletionItem,
+        changes: &ChangeDesc,
+        draft: &Text,
+        index: &PositionIndex<'_>,
+        primary: PrimaryRange,
+    ) -> Option<ByteRange<usize>> {
+        if let PrimaryRange::Exact(mode) = primary {
+            return map_edit_range(changes, index, item.ranges.for_mode(mode));
+        }
+        if item.ranges.insert != self.request_range {
+            return None;
+        }
+        let start = changes.map_pos(self.request_range.start, Assoc::Before, MapMode::TrackDel)?;
+        let end = changes.map_pos(self.request_range.end, Assoc::After, MapMode::TrackDel)?;
+        if index.position(start).ok()?.line != index.position(end).ok()?.line {
+            return None;
+        }
+        let range = start..end;
+        (self.valid_for(draft.slice(range.clone())?) == Some(true)).then_some(range)
+    }
+}
+
+fn map_edit_range(
+    changes: &ChangeDesc,
+    index: &PositionIndex<'_>,
+    range: ByteRange<usize>,
+) -> Option<ByteRange<usize>> {
+    let bytes = mapped_range(changes, range)?;
+    index.position(bytes.start).ok()?;
+    index.position(bytes.end).ok()?;
+    Some(bytes)
+}
+
+/// Match the pinned `lspToSnippet` conversion in one pass. Do not process
+/// an escaped dollar as the start of a tab stop.
+fn snippet_template(text: &str) -> String {
+    let mut template = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => template.push(
+                chars
+                    .next_if(|next| matches!(next, '$' | '}' | '\\'))
+                    .unwrap_or(ch),
+            ),
+            '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                template.push_str("${");
+                while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                    template.push(digit);
+                }
+                template.push('}');
+            }
+            _ => template.push(ch),
+        }
+    }
+    template
 }
 
 fn decode_completion(
@@ -292,7 +560,13 @@ fn decode_completion(
                 Ok(ranges.clone())
             } else {
                 item_ranges(first, &index, doc.cursor).map(|ranges| {
-                    ranges.unwrap_or_else(|| EditRanges::single(word_at(&doc.text, doc.cursor)))
+                    ranges.unwrap_or_else(|| {
+                        let range = doc
+                            .completion_word
+                            .clone()
+                            .unwrap_or(doc.cursor..doc.cursor);
+                        EditRanges::single(range)
+                    })
                 })
             }
         })
@@ -300,17 +574,53 @@ fn decode_completion(
         .unwrap_or_else(|| EditRanges::single(doc.cursor..doc.cursor));
     let range =
         mapped_range(&changes, fallback.insert.clone()).ok_or_else(|| doc.stale(workspace))?;
-    let items = items
+    let decoded_items = items
         .iter()
         .map(|item| decode_item(item, &index, doc.cursor, &fallback, default_format))
         .collect::<Result<Vec<_>, _>>()?;
+    let validity_prefixes = if is_incomplete || doc.completion_validity.is_some() {
+        Vec::new()
+    } else {
+        collect_validity_prefixes(items)
+    };
     Ok(CompletionList {
         range,
         is_incomplete,
         commit_characters,
-        items,
+        items: decoded_items,
+        request_range: fallback.insert,
+        validity_prefixes,
         document: doc.clone(),
     })
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn collect_validity_prefixes(items: &[Value]) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    for item in items.iter().step_by(items.len().div_ceil(50).max(1)) {
+        // Upstream uses the first nonempty insertion field for its reuse rule.
+        // Keep empty explicit edits intact in the separate edit planner.
+        let text = [
+            item.get("textEdit").and_then(|edit| edit.get("newText")),
+            item.get("textEditText"),
+            item.get("insertText"),
+            item.get("label"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|text| !text.is_empty())
+        .unwrap_or_default();
+        let end = text.bytes().position(is_word_byte).unwrap_or(text.len());
+        let prefix = &text[..end];
+        if !prefix.is_empty() && !prefixes.iter().any(|existing| existing == prefix) {
+            prefixes.push(prefix.to_owned());
+        }
+    }
+    prefixes
 }
 
 fn item_ranges(
@@ -346,7 +656,7 @@ fn decode_item(
         .transpose()?;
     let insert_text = edit_text
         .or(field("textEditText")?)
-        .or(field("insertText")?)
+        .or(field("insertText")?.filter(|text| !text.is_empty()))
         .unwrap_or(label);
     let kind = item
         .get("kind")
@@ -376,14 +686,16 @@ fn decode_item(
             }
         }
     }
+    let metadata = |key| field(key).map(|text| text.filter(|s| !s.is_empty()).map(str::to_owned));
     Ok(CompletionItem {
         label: label.into(),
-        filter_text: field("filterText")?.map(str::to_owned),
-        sort_text: field("sortText")?.map(str::to_owned),
+        filter_text: metadata("filterText")?,
+        sort_text: metadata("sortText")?,
         kind,
-        detail: field("detail")?.map(str::to_owned),
+        detail: metadata("detail")?,
         documentation: item
             .get("documentation")
+            .filter(|value| value.as_str() != Some(""))
             .map(|value| documentation(value, false))
             .transpose()?,
         commit_characters: characters(item.get("commitCharacters"))?,

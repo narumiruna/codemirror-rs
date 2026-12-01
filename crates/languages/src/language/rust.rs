@@ -4,7 +4,9 @@
 //! Strict LR parses of the pinned grammar can reuse a validated prefix
 //! checkpoint. GLR and bounded recovery start from scratch. For syntax errors
 //! in inputs of at most 16 KiB, recovery can keep strict prefix checkpoints for
-//! a later edit. A local token tree serves as the fallback. Recovery can differ
+//! a later edit. At the same size limit, synchronous recovery can preserve a
+//! struct with one missing `>` before its field list, without keeping
+//! checkpoints. A local token tree serves as the fallback. Recovery can differ
 //! from upstream. Ranges are UTF-8 bytes in the original text.
 
 use std::{
@@ -13,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    Assoc, ChangeSet, EditError, RangeSet, Text,
+    Assoc, ChangeSet, EditError, EditorState, RangeSet, Text,
     commands::CommentTokens,
     language_data::CloseBracketData,
     view::{MarkDecoration, Viewport},
@@ -22,20 +24,41 @@ use crate::{
 use super::{
     BidiIsolateOptions, HighlightSpan, IndentOptions, LanguageData, StreamSettings,
     bidi::IsolateRanges,
-    lezer::{ISOLATE, NodeType, NodeTypes, ParseError, ReuseStats},
+    lezer::{
+        ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, ParseError, ReuseStats,
+        StyledNode, SyntaxTree,
+    },
+    line_projection::splits_crlf,
 };
 
 mod brackets;
 mod highlight;
 pub(super) mod indent;
+mod job;
 mod kind;
 mod lr;
 mod recovery;
 mod tables;
 mod tokens;
 
+pub(crate) use brackets::published_quote_syntax;
+pub use job::{RustParseJob, RustParseOutput, RustParseStep};
 pub use kind::RustNodeKind;
 pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types};
+
+/// Plan Rust isolation marks from the published viewport syntax and its
+/// configured rows. A private stage or uncovered node cannot supply a mark.
+/// The host supplies visible ranges and draws the result.
+pub fn viewport_bidi_isolate_marks(
+    state: &EditorState,
+    viewport: &Viewport,
+    options: BidiIsolateOptions,
+) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
+    let Some((doc, output)) = LrPublication::rust_document(state) else {
+        return Ok(Arc::new(RangeSet::empty()));
+    };
+    output.covered_bidi_marks(doc.bidi_isolate_marks(viewport, options))
+}
 
 /// The upstream language name.
 pub const NAME: &str = "rust";
@@ -161,22 +184,50 @@ impl<'a> RustNode<'a> {
     }
 }
 
+impl<'a> StyledNode<'a> for RustNode<'a> {
+    fn child(self, index: usize) -> Option<Self> {
+        self.data()
+            .children
+            .get(index)
+            .map(|&id| Self { id, ..self })
+    }
+
+    fn range(self) -> Range<usize> {
+        self.range()
+    }
+
+    fn name(self) -> &'a str {
+        self.node_type()
+            .map_or_else(|| self.kind().name(), NodeType::name)
+    }
+
+    fn node_type(self) -> Option<&'a NodeType> {
+        self.node_type()
+    }
+}
+
 /// A Rust document and its native syntax tree.
 #[derive(Debug)]
 pub struct RustDocument {
     text: Text,
     editor_lines: Option<Text>,
+    lone_cr_breaks: bool,
     nodes: Vec<Node>,
     node_types: NodeTypes,
     isolate_ranges: OnceLock<IsolateRanges>,
     highlights: Vec<HighlightSpan<'static>>,
+    configured_highlights: OnceLock<Option<ConfiguredHighlights>>,
     recovered: bool,
     checkpoint: Option<Box<lr::Cache>>,
 }
 
 impl RustDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_prefix(text, None)
+        Self::parse_editor(text, true)
+    }
+
+    pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        Self::parse_with_prefix(text, None, lone_cr_breaks)
     }
 
     /// Apply byte edits and parse the result. Reuse a validated LR checkpoint
@@ -190,7 +241,8 @@ impl RustDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.checkpoint.as_deref().map(|cache| (cache, end));
-        Ok(Self::parse_with_prefix(text, prefix).with_node_types(self.node_types.clone()))
+        Ok(Self::parse_with_prefix(text, prefix, self.lone_cr_breaks)
+            .with_node_types(self.node_types.clone()))
     }
 
     /// LR reuse in the last parse. The resume offset is in original UTF-8 bytes,
@@ -202,9 +254,16 @@ impl RustDocument {
             .map_or_else(ReuseStats::default, |cache| cache.reuse)
     }
 
-    pub(crate) fn parse_editor_strict(text: Text) -> Result<Self, ParseError> {
-        let parsed = lr::parse(text.as_str(), None, true)?;
-        Ok(Self::from_parse(text, parsed, false))
+    pub(crate) fn parse_editor_strict(
+        text: Text,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
+        let parsed = lr::parse(text.as_str(), None, true, lone_cr_breaks)?;
+        Ok(Self::from_parse(text, parsed, false, lone_cr_breaks))
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     pub(crate) fn node_types(&self) -> &NodeTypes {
@@ -214,12 +273,17 @@ impl RustDocument {
     pub(crate) fn with_node_types(mut self, rows: NodeTypes) -> Self {
         self.node_types = rows;
         self.isolate_ranges.take();
+        self.configured_highlights.take();
         self
     }
 
-    fn parse_with_prefix(text: Text, prefix: Option<(&lr::Cache, usize)>) -> Self {
+    fn parse_with_prefix(
+        text: Text,
+        prefix: Option<(&lr::Cache, usize)>,
+        lone_cr_breaks: bool,
+    ) -> Self {
         let source = text.as_str();
-        let (parsed, local) = match lr::parse(source, prefix, false) {
+        let (parsed, local) = match lr::parse(source, prefix, false, lone_cr_breaks) {
             Ok(parsed) => (parsed, false),
             Err(_) => (
                 lr::Parsed {
@@ -230,21 +294,47 @@ impl RustDocument {
                 true,
             ),
         };
-        Self::from_parse(text, parsed, local)
+        Self::from_parse(text, parsed, local, lone_cr_breaks)
     }
 
-    fn from_parse(text: Text, parsed: lr::Parsed, local: bool) -> Self {
+    fn from_parse(text: Text, parsed: lr::Parsed, local: bool, lone_cr_breaks: bool) -> Self {
         let highlights = highlight::collect(&parsed.nodes, local);
         Self {
-            editor_lines: super::line_projection::editor_lines(text.as_str()),
+            editor_lines: lone_cr_breaks
+                .then(|| super::line_projection::editor_lines(text.as_str()))
+                .flatten(),
+            lone_cr_breaks,
             text,
             nodes: parsed.nodes,
             node_types: stock_node_types().clone(),
             isolate_ranges: OnceLock::new(),
             highlights,
+            configured_highlights: OnceLock::new(),
             recovered: parsed.recovered,
             checkpoint: parsed.cache.map(Box::new),
         }
+    }
+
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self::from_parse(
+            text,
+            lr::Parsed {
+                nodes: lr::published_nodes(tree),
+                cache: None,
+                recovered: false,
+            },
+            false,
+            lone_cr_breaks,
+        )
+        .with_node_types(
+            tree.configured_node_types()
+                .expect("configured viewport rows")
+                .clone(),
+        )
     }
 
     /// Whether the parser used bounded syntax recovery or the local token fallback.
@@ -256,7 +346,8 @@ impl RustDocument {
         &self.text
     }
 
-    /// Logical editor lines with lone CR mapped to LF at the same byte offset.
+    /// Logical editor lines in original UTF-8 bytes. With an explicit line
+    /// separator, lone CR stays in line content.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
@@ -293,13 +384,30 @@ impl RustDocument {
         ranges.marks(&self.text, self.syntax_lines(), viewport, options)
     }
 
-    /// Highlight spans clipped to a byte range. Return `None` if either
-    /// endpoint is invalid or if the range is reversed.
+    fn configured_highlights(&self) -> Option<&ConfiguredHighlights> {
+        self.configured_highlights
+            .get_or_init(|| {
+                (self.node_types.has_different_styles(stock_node_types())
+                    && highlight::ordered_tree(&self.nodes, &self.text))
+                .then(|| ConfiguredHighlights::build(self.root()))
+            })
+            .as_ref()
+    }
+
+    /// Highlight spans clipped to a byte range. Use the configured rules on
+    /// ordered grammar rows. Keep stock highlights for a rowless local fallback
+    /// or overlapping recovery nodes. Reject split scalars and split CRLF.
     pub fn highlights(
         &self,
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
+        if splits_crlf(self.text.as_str(), range.start)
+            || splits_crlf(self.text.as_str(), range.end)
+        {
+            return None;
+        }
+        let configured = self.configured_highlights();
         let first = self
             .highlights
             .partition_point(|span| span.range.end <= range.start);
@@ -309,13 +417,20 @@ impl RustDocument {
             self.highlights
                 .partition_point(|span| span.range.start < range.end)
         };
+        let stock = if configured.is_some() {
+            &self.highlights[..0]
+        } else {
+            &self.highlights[first..end]
+        };
+        let clip = range.clone();
         Some(
-            self.highlights[first..end]
-                .iter()
-                .map(move |span| HighlightSpan {
+            configured
+                .into_iter()
+                .flat_map(move |highlights| highlights.clipped(clip.clone()))
+                .chain(stock.iter().map(move |span| HighlightSpan {
                     range: span.range.start.max(range.start)..span.range.end.min(range.end),
                     tags: span.tags,
-                }),
+                })),
         )
     }
 

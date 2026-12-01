@@ -1,0 +1,32 @@
+{"name":"stock spaced array","context":"root","config":"stock","source":"[    ]","output":"[\n  \n]","head":3,"after":4}
+{"name":"stock string content","context":"root","config":"stock","source":"{\"名\": \"[    ]\"}","output":"{\"名\": \"[  \n  ]\"}","head":12,"after":15}
+{"name":"empty closer list","context":"root","config":"empty","source":"[    ]","output":"[  \n]","head":3,"after":4}
+{"name":"plain adjacent pair still splits","context":"root","config":"empty","source":"[]","output":"[\n  \n]","head":1,"after":4}
+{"name":"custom property closer","context":"root","config":"property","source":"{  \"猫\": 2 }","output":"{\n  \n\"猫\": 2 }","head":2,"after":4}
+{"name":"custom multi-byte string closer","context":"root","config":"string","source":"[    \"💡\"]","output":"[\n  \n\"💡\"]","head":3,"after":4}
+{"name":"role must match next child","context":"root","config":"property","source":"{    }","output":"{  \n}","head":3,"after":4}
+{"name":"no split across existing line breaks","context":"root","config":"string","source":"[\n    \"💡\"]","output":"[\n   \n  \"💡\"]","head":5,"after":8}
+{"name":"stock spaced array","context":"Markdown","config":"stock","source":"猫\n\n```json\n[    ]\n```\n","output":"猫\n\n```json\n[\n  \n]\n```\n","head":16,"after":17}
+{"name":"stock string content","context":"Markdown","config":"stock","source":"猫\n\n```json\n{\"名\": \"[    ]\"}\n```\n","output":"猫\n\n```json\n{\"名\": \"[  \n  ]\"}\n```\n","head":25,"after":28}
+{"name":"empty closer list","context":"Markdown","config":"empty","source":"猫\n\n```json\n[    ]\n```\n","output":"猫\n\n```json\n[  \n]\n```\n","head":16,"after":17}
+{"name":"plain adjacent pair still splits","context":"Markdown","config":"empty","source":"猫\n\n```json\n[]\n```\n","output":"猫\n\n```json\n[\n  \n]\n```\n","head":14,"after":17}
+{"name":"custom property closer","context":"Markdown","config":"property","source":"猫\n\n```json\n{  \"猫\": 2 }\n```\n","output":"猫\n\n```json\n{\n  \n\"猫\": 2 }\n```\n","head":15,"after":17}
+{"name":"custom multi-byte string closer","context":"Markdown","config":"string","source":"猫\n\n```json\n[    \"💡\"]\n```\n","output":"猫\n\n```json\n[\n  \n\"💡\"]\n```\n","head":16,"after":17}
+{"name":"role must match next child","context":"Markdown","config":"property","source":"猫\n\n```json\n{    }\n```\n","output":"猫\n\n```json\n{  \n}\n```\n","head":16,"after":17}
+{"name":"no split across existing line breaks","context":"Markdown","config":"string","source":"猫\n\n```json\n[\n    \"💡\"]\n```\n","output":"猫\n\n```json\n[\n   \n  \"💡\"]\n```\n","head":18,"after":21}
+{"name":"stock spaced array","context":"quoted Markdown","config":"stock","source":"猫\n\n> ```json\n> [    ]\n> ```\n","output":"猫\n\n> ```json\n> [\n  \n]\n> ```\n","head":20,"after":21}
+{"name":"stock string content","context":"quoted Markdown","config":"stock","source":"猫\n\n> ```json\n> {\"名\": \"[    ]\"}\n> ```\n","output":"猫\n\n> ```json\n> {\"名\": \"[  \n  ]\"}\n> ```\n","head":29,"after":32}
+{"name":"empty closer list","context":"quoted Markdown","config":"empty","source":"猫\n\n> ```json\n> [    ]\n> ```\n","output":"猫\n\n> ```json\n> [  \n]\n> ```\n","head":20,"after":21}
+{"name":"plain adjacent pair still splits","context":"quoted Markdown","config":"empty","source":"猫\n\n> ```json\n> []\n> ```\n","output":"猫\n\n> ```json\n> [\n  \n]\n> ```\n","head":18,"after":21}
+{"name":"custom property closer","context":"quoted Markdown","config":"property","source":"猫\n\n> ```json\n> {  \"猫\": 2 }\n> ```\n","output":"猫\n\n> ```json\n> {\n  \n\"猫\": 2 }\n> ```\n","head":19,"after":21}
+{"name":"custom multi-byte string closer","context":"quoted Markdown","config":"string","source":"猫\n\n> ```json\n> [    \"💡\"]\n> ```\n","output":"猫\n\n> ```json\n> [\n  \n\"💡\"]\n> ```\n","head":20,"after":21}
+{"name":"role must match next child","context":"quoted Markdown","config":"property","source":"猫\n\n> ```json\n> {    }\n> ```\n","output":"猫\n\n> ```json\n> {  \n}\n> ```\n","head":20,"after":21}
+{"name":"no split across existing line breaks","context":"quoted Markdown","config":"string","source":"猫\n\n> ```json\n> [\n>     \"💡\"]\n> ```\n","output":"猫\n\n> ```json\n> [\n>    \n  \"💡\"]\n> ```\n","head":24,"after":27}
+{"name":"stock spaced array","context":"front matter","config":"stock","source":"---\nname: 猫\n---\n[    ]","output":"---\nname: 猫\n---\n[\n  \n]","head":21,"after":22}
+{"name":"stock string content","context":"front matter","config":"stock","source":"---\nname: 猫\n---\n{\"名\": \"[    ]\"}","output":"---\nname: 猫\n---\n{\"名\": \"[  \n  ]\"}","head":30,"after":33}
+{"name":"empty closer list","context":"front matter","config":"empty","source":"---\nname: 猫\n---\n[    ]","output":"---\nname: 猫\n---\n[  \n]","head":21,"after":22}
+{"name":"plain adjacent pair still splits","context":"front matter","config":"empty","source":"---\nname: 猫\n---\n[]","output":"---\nname: 猫\n---\n[\n  \n]","head":19,"after":22}
+{"name":"custom property closer","context":"front matter","config":"property","source":"---\nname: 猫\n---\n{  \"猫\": 2 }","output":"---\nname: 猫\n---\n{\n  \n\"猫\": 2 }","head":20,"after":22}
+{"name":"custom multi-byte string closer","context":"front matter","config":"string","source":"---\nname: 猫\n---\n[    \"💡\"]","output":"---\nname: 猫\n---\n[\n  \n\"💡\"]","head":21,"after":22}
+{"name":"role must match next child","context":"front matter","config":"property","source":"---\nname: 猫\n---\n{    }","output":"---\nname: 猫\n---\n{  \n}","head":21,"after":22}
+{"name":"no split across existing line breaks","context":"front matter","config":"string","source":"---\nname: 猫\n---\n[\n    \"💡\"]","output":"---\nname: 猫\n---\n[\n   \n  \"💡\"]","head":23,"after":26}

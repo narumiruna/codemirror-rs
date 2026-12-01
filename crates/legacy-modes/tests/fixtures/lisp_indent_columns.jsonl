@@ -1,0 +1,12 @@
+{"mode":"commonlisp","id":"edit-bmp","source":"(combineβ first\nsecond)\nafter","indents":[[0,0],[17,10],[25,0]]}
+{"mode":"commonlisp","id":"edit-supplementary","source":"(combine🧪 first\nsecond)\nafter","indents":[[0,0],[19,11],[27,0]]}
+{"mode":"commonlisp","id":"nested-fallback","source":"(combine \"🧪\" (call\r\nfirst)\r\nlast)\r\nafter","indents":[[0,0],[23,15],[31,9],[38,0]]}
+{"mode":"commonlisp","id":"nested-body","source":"(combine \"🧪\" (when enabled\nx)\nlast)\nafter","indents":[[0,0],[30,16],[33,9],[39,0]]}
+{"mode":"commonlisp","id":"tab-crosses-stop","source":"(f🧪\tfirst\nsecond)","indents":[[0,0],[13,8]]}
+{"mode":"commonlisp","id":"tab-absorbs-width","source":"(🧪\tfirst\nsecond)","indents":[[0,0],[12,4]]}
+{"mode":"clojure","id":"edit-bmp","source":"(combineβ first\nsecond)\nafter","indents":[[0,0],[17,10],[25,0]]}
+{"mode":"clojure","id":"edit-supplementary","source":"(combine🧪 first\nsecond)\nafter","indents":[[0,0],[19,11],[27,0]]}
+{"mode":"clojure","id":"nested-fallback","source":"(combine \"🧪\" (call\r\nfirst)\r\nlast)\r\nafter","indents":[[0,0],[23,15],[31,9],[38,0]]}
+{"mode":"clojure","id":"nested-body","source":"(combine \"🧪\" (when enabled\nx)\nlast)\nafter","indents":[[0,0],[30,16],[33,9],[39,0]]}
+{"mode":"clojure","id":"tab-crosses-stop","source":"(f🧪\tfirst\nsecond)","indents":[[0,0],[13,8]]}
+{"mode":"clojure","id":"tab-absorbs-width","source":"(🧪\tfirst\nsecond)","indents":[[0,0],[12,4]]}

@@ -71,25 +71,26 @@ pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     }
 }
 
-pub(super) fn parse_strict(source: &str) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::new(source);
+pub(super) fn parse_strict(source: &str, lone_cr_breaks: bool) -> Result<Vec<Node>, ParseError> {
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
     let tree = parse_raw(&input.text, true)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
-    Ok(nodes(&tree, &input))
+    Ok(nodes(&tree, |at| input.original_byte(at)))
 }
 
 pub(super) fn parse(
     source: &str,
     reuse: Option<NormalizedEdges<'_>>,
+    lone_cr_breaks: bool,
 ) -> (Vec<Node>, Option<Cache>) {
-    let input = NormalizedInput::new(source);
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
     let fragments = reuse.map_or_else(Vec::new, |edges| {
         edges.fragments(source, input.text.len(), |at| input.normalized_byte(at))
     });
     if let Ok(tree) = PARSER.parse_incremental_recovering(&input.text, &fragments) {
         let mut reuse = tree.reuse_stats();
         reuse.resumed_at = input.original_byte(reuse.resumed_at);
-        let nodes = nodes(&tree, &input);
+        let nodes = nodes(&tree, |at| input.original_byte(at));
         (
             nodes,
             tree.has_incremental_state()
@@ -104,7 +105,7 @@ pub(super) fn parse(
     }
 }
 
-fn nodes(tree: &SyntaxTree, input: &NormalizedInput<'_>) -> Vec<Node> {
+pub(super) fn nodes(tree: &SyntaxTree, byte: impl Fn(usize) -> usize) -> Vec<Node> {
     let mut stack = vec![(tree.root(), None::<usize>)];
     let mut nodes: Vec<Node> = Vec::new();
     while let Some((syntax, parent)) = stack.pop() {
@@ -116,7 +117,7 @@ fn nodes(tree: &SyntaxTree, input: &NormalizedInput<'_>) -> Vec<Node> {
         nodes.push(Node {
             kind: LezerNodeKind::from_name(syntax.name()),
             term: Some(syntax.term()),
-            range: input.original_byte(range.start)..input.original_byte(range.end),
+            range: byte(range.start)..byte(range.end),
             parent,
             children: Vec::new(),
         });
@@ -131,7 +132,7 @@ mod tests {
     fn published_tables_parse_specialized_tokens() {
         use super::LezerNodeKind::*;
         let source = "// 😀\r\n@top Main { @digit+ }\r\n@external propSource p from 'src'";
-        let (nodes, cache) = super::parse(source, None);
+        let (nodes, cache) = super::parse(source, None, true);
         assert!(cache.is_some());
         let leaves: Vec<_> = nodes
             .iter()

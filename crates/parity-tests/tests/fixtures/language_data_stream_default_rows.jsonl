@@ -1,0 +1,7 @@
+{"streams":110,"withoutDefault":["APL","PGP","Brainfuck","Cobol","CMake","Cypher","diff","EBNF","Forth","Fortran","Gherkin","HTTP","LiveScript","mIRC","MUMPS","NTriples","Properties files","Pug","Puppet","RPM Changes","RPM Spec","Solr","Spreadsheet","Textile","TiddlyWiki","Tiki wiki","Troff","VBScript","Z80"]}
+{"stage":"initial","probes":[[],[],[],[]]}
+{"stage":"empty","probes":[[null],[null],[null],[null]]}
+{"stage":"configured","probes":[["custom"],["custom"],["custom"],["custom"]]}
+{"stage":"edited","probes":[["custom"],["custom"],["custom"],["custom"]]}
+{"stage":"unconfigured","probes":[[],[],[],[]]}
+{"stage":"detached","probes":[[],[],[],[]]}

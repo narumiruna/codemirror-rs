@@ -197,7 +197,7 @@ fn copies_active_state_without_sharing_mutations() {
 }
 
 #[test]
-fn r_uses_scalar_token_boundaries_and_columns() {
+fn r_keeps_scalar_token_boundaries_and_indents_in_utf16_columns() {
     let mode = LegacyMode::R;
     let settings = StreamSettings::default();
     let tokens = Tokenizer::new(&mode, "\"\\🙂\"", settings.tab_size, settings.indent_unit)
@@ -224,7 +224,7 @@ fn r_uses_scalar_token_boundaries_and_columns() {
     let second = source.find('\n').unwrap() + 1;
     assert_eq!(
         doc.indentation(second, Default::default()).unwrap(),
-        Some(4)
+        Some(5)
     );
 }
 

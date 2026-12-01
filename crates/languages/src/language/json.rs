@@ -24,6 +24,7 @@ use super::{
     BidiIsolateOptions, HighlightSpan, HighlightTag, IndentContext, IndentOptions, LanguageData,
     StreamSettings,
     bidi::IsolateRanges,
+    fold::fold_on_line,
     lezer::{
         ConfiguredHighlights, ISOLATE, Isolation, NodeType, NodeTypes, NormalizedEdges, ParseError,
         ReuseStats, StyleTags, StyledNode, SyntaxTree, TreeFragment, select_tags,
@@ -33,12 +34,16 @@ use super::{
 };
 
 mod brackets;
+mod editor_services;
 mod job;
 mod lexer;
 mod linter;
 mod lr;
 mod parser;
 
+pub(crate) use brackets::published_quote_syntax;
+pub use brackets::{mounted_bracket_gap, viewport_bracket_gap};
+pub use editor_services::{select_json_parent_syntax, viewport_bidi_isolate_marks};
 pub use job::{JsonParseJob, JsonParseOutput, JsonParseStep};
 pub use lr::parse_raw;
 pub(crate) use lr::{stock_data_facet, stock_node_types};
@@ -263,6 +268,7 @@ pub struct JsonDocument {
     diagnostic: OnceLock<Option<Diagnostic>>,
     incremental: Option<Box<SyntaxTree>>,
     editor_offsets: Option<NormalizedOffsets>,
+    lone_cr_breaks: bool,
     editor_lines: OnceLock<Option<Text>>,
     isolate_ranges: OnceLock<IsolateRanges>,
     node_types: Option<NodeTypes>,
@@ -277,18 +283,30 @@ impl JsonDocument {
         Self::parse_with_fragments(text, &[])
     }
 
-    pub(crate) fn parse_editor(text: Text) -> Self {
-        Self::parse_editor_with_reuse(text, None)
+    pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        Self::parse_editor_with_reuse(text, None, lone_cr_breaks)
     }
 
-    pub(crate) fn parse_editor_strict(text: Text) -> Result<Self, ParseError> {
+    pub(crate) fn parse_editor_strict(
+        text: Text,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
         let (tree, offsets) = {
-            let input = NormalizedInput::new(text.as_str());
+            let input = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
             let tree = parse_raw(&input.text, true)
                 .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
             (tree, input.offsets)
         };
-        Ok(Self::finish_parse(text, Ok(tree), Some(offsets)))
+        Ok(Self::finish_parse(
+            text,
+            Ok(tree),
+            Some(offsets),
+            lone_cr_breaks,
+        ))
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     /// Apply edits and parse the result. Reuse an unchanged strict prefix and
@@ -304,7 +322,7 @@ impl JsonDocument {
                 .incremental
                 .as_deref()
                 .map(|tree| NormalizedEdges::new(tree, old_len, changes));
-            let mut document = Self::parse_editor_with_reuse(text, reuse);
+            let mut document = Self::parse_editor_with_reuse(text, reuse, self.lone_cr_breaks);
             document.node_types = self.node_types.clone();
             return Ok(document);
         }
@@ -348,12 +366,16 @@ impl JsonDocument {
 
     fn parse_with_fragments(text: Text, fragments: &[TreeFragment<'_>]) -> Self {
         let tree = lr::PARSER.parse_incremental_json_recovering(text.as_str(), fragments);
-        Self::finish_parse(text, tree, None)
+        Self::finish_parse(text, tree, None, true)
     }
 
-    fn parse_editor_with_reuse(text: Text, reuse: Option<NormalizedEdges<'_>>) -> Self {
+    fn parse_editor_with_reuse(
+        text: Text,
+        reuse: Option<NormalizedEdges<'_>>,
+        lone_cr_breaks: bool,
+    ) -> Self {
         let (tree, offsets) = {
-            let input = NormalizedInput::new(text.as_str());
+            let input = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
             let fragments = reuse.map_or_else(Vec::new, |edges| {
                 edges.fragments(text.as_str(), input.text.len(), |at| {
                     input.normalized_byte(at)
@@ -362,13 +384,14 @@ impl JsonDocument {
             let tree = lr::PARSER.parse_incremental_json_recovering(&input.text, &fragments);
             (tree, input.offsets)
         };
-        Self::finish_parse(text, tree, Some(offsets))
+        Self::finish_parse(text, tree, Some(offsets), lone_cr_breaks)
     }
 
     fn finish_parse(
         text: Text,
         tree: Result<SyntaxTree, ParseError>,
         editor_offsets: Option<NormalizedOffsets>,
+        lone_cr_breaks: bool,
     ) -> Self {
         let (nodes, diagnostic, incremental) = if let Ok(tree) = tree {
             let mut nodes = lr::nodes(&tree);
@@ -390,12 +413,51 @@ impl JsonDocument {
             let (nodes, diagnostic) = parser::parse(text.as_str());
             (nodes, OnceLock::from(diagnostic), None)
         };
+        Self::from_nodes(
+            text,
+            nodes,
+            diagnostic,
+            incremental,
+            editor_offsets,
+            lone_cr_breaks,
+        )
+    }
+
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        let document = Self::from_nodes(
+            text,
+            lr::nodes(tree),
+            OnceLock::new(),
+            None,
+            None,
+            lone_cr_breaks,
+        );
+        document.with_node_types(
+            tree.configured_node_types()
+                .expect("configured viewport rows")
+                .clone(),
+        )
+    }
+
+    fn from_nodes(
+        text: Text,
+        nodes: Vec<Node>,
+        diagnostic: OnceLock<Option<Diagnostic>>,
+        incremental: Option<Box<SyntaxTree>>,
+        editor_offsets: Option<NormalizedOffsets>,
+        lone_cr_breaks: bool,
+    ) -> Self {
         Self {
             text,
             nodes,
             diagnostic,
             incremental,
             editor_offsets,
+            lone_cr_breaks,
             editor_lines: OnceLock::new(),
             isolate_ranges: OnceLock::new(),
             node_types: None,
@@ -426,9 +488,13 @@ impl JsonDocument {
         &self.text
     }
 
-    /// Text for syntax line queries. Treat lone CR as a break without changing
-    /// the original byte offsets. [`Self::text`] retains all source bytes.
+    /// Text for syntax line queries. Treat lone CR as a break unless the
+    /// editor attachment uses an explicit separator. [`Self::text`] retains
+    /// all source bytes; either line view keeps the original byte offsets.
     pub fn syntax_lines(&self) -> &Text {
+        if !self.lone_cr_breaks {
+            return &self.text;
+        }
         self.editor_lines
             .get_or_init(|| editor_lines(self.text.as_str()))
             .as_ref()
@@ -531,31 +597,41 @@ impl JsonDocument {
         viewport: &Viewport,
         options: BidiIsolateOptions,
     ) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
-        let ranges = self.isolate_ranges.get_or_init(|| {
-            let configured = self
-                .node_types
-                .as_ref()
-                .is_some_and(|types| !types.same_set(stock_node_types()));
-            IsolateRanges::new(self.nodes().filter_map(|node| {
-                let direction = if configured {
-                    (*node.node_type().prop(&ISOLATE)?)?
-                } else {
-                    node.kind()
-                        .isolates_direction()
-                        .then_some(Isolation::Auto)?
-                };
-                Some((node.range(), direction))
-            }))
-        });
+        let ranges = self
+            .isolate_ranges
+            .get_or_init(|| IsolateRanges::new(self.isolate_nodes()));
         ranges.marks(&self.text, self.syntax_lines(), viewport, options)
     }
 
-    /// Find a fold that begins on the supplied line and continues past its end.
+    pub(super) fn isolate_nodes(&self) -> impl Iterator<Item = (Range<usize>, Isolation)> + '_ {
+        let configured = self
+            .node_types
+            .as_ref()
+            .is_some_and(|types| !types.same_set(stock_node_types()));
+        self.nodes().filter_map(move |node| {
+            let direction = if configured {
+                (*node.node_type().prop(&ISOLATE)?)?
+            } else {
+                node.kind()
+                    .isolates_direction()
+                    .then_some(Isolation::Auto)?
+            };
+            Some((node.range(), direction))
+        })
+    }
+
+    /// Find a stock fold that begins in the supplied line bounds and continues
+    /// past their end. Keep an inner fold if its ancestor begins before the
+    /// supplied start, even if that ancestor's fold begins within the bounds.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
-        self.path(line_end, |node| line_end < node.range.end)
-            .filter_map(JsonNode::fold_range)
-            .find(|range| (line_start..=line_end).contains(&range.start) && range.end > line_end)
+        let inner = self.node_at(line_end, Some(Assoc::After))?;
+        fold_on_line(
+            std::iter::successors(Some(inner), |node| node.parent()),
+            line_start..line_end,
+            JsonNode::range,
+            JsonNode::fold_range,
+        )
     }
 
     /// Query syntax indentation at a UTF-8 byte position, including configured
@@ -660,7 +736,17 @@ pub fn json_parse_linter(text: &Text) -> Vec<Diagnostic> {
 /// [`json_parse_linter`], only the validator supplies a diagnostic position,
 /// never source text quoted in a message.
 pub fn json_editor_linter(text: &Text) -> Vec<Diagnostic> {
-    let input = NormalizedInput::new(text.as_str());
+    lint_normalized(NormalizedInput::new(text.as_str()))
+}
+
+/// Validate the logical document of an editor state. Use LF for stored line
+/// breaks and preserve content CR when the state has an explicit separator.
+/// The diagnostic range is in byte offsets into [`EditorState::text`].
+pub fn json_state_linter(state: &EditorState) -> Vec<Diagnostic> {
+    lint_normalized(NormalizedInput::for_state(state))
+}
+
+fn lint_normalized(input: NormalizedInput<'_>) -> Vec<Diagnostic> {
     linter::diagnostic(&input.text)
         .map(|mut diagnostic| {
             let range = diagnostic.range;

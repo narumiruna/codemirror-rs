@@ -97,7 +97,7 @@ impl State {
         };
         if let Some(kind) = push {
             self.contexts
-                .push(Context::new(kind, self.indented, stream.column()));
+                .push(Context::new(kind, self.indented, stream.column_utf16()));
         }
         self.start_of_line = false;
         style

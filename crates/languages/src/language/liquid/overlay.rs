@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::{Assoc, Text};
 
 use super::{
-    super::html::{HtmlDocument, HtmlNesting, HtmlOptions},
+    super::html::{HtmlDocument, HtmlNesting, HtmlOptions, projected_html_fold},
     HighlightSpan, IndentOptions,
     LiquidNodeKind::*,
     Node, StreamSettings,
@@ -157,13 +157,12 @@ impl LiquidHtmlMount {
     }
 
     pub(super) fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
-        let end = self.to_html(line_end)?;
-        let fold = self
-            .document
-            .foldable(self.compact_offset(line_start), end)?;
-        let start = self.to_source(fold.start, Assoc::Before)?;
-        let end = self.to_source(fold.end, Assoc::After)?;
-        (line_start <= start && start <= line_end && line_end < end).then_some(start..end)
+        projected_html_fold(
+            &self.document,
+            line_start..line_end,
+            self.compact_offset(line_start)..self.compact_offset(line_end),
+            |at, side| self.to_source(at, side),
+        )
     }
 
     pub(super) fn indentation(
@@ -172,14 +171,14 @@ impl LiquidHtmlMount {
         position: usize,
         settings: StreamSettings,
         options: IndentOptions<'_>,
-    ) -> Option<usize> {
+    ) -> Option<Option<usize>> {
         let html = self.to_html(position)?;
         let context = super::super::IndentContext::new(text, position, settings, options)?;
         let over = |at| {
             let at = self.to_source(at, Assoc::After)?;
             context.line_indent(at, Assoc::After)
         };
-        self.document.indentation(
+        self.document.indentation_rule(
             html,
             settings,
             IndentOptions {

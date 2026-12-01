@@ -200,7 +200,7 @@ impl Recovery<'_, '_> {
                 continue;
             }
             if self.dead_end(&branch) {
-                if restarted && position < self.tokens.source().len() {
+                if restarted && !self.tokens.at_eof(position) {
                     continue;
                 }
                 if !restarted {
@@ -213,7 +213,7 @@ impl Recovery<'_, '_> {
                     }
                 }
             }
-            if position == self.tokens.source().len() {
+            if self.tokens.at_eof(position) {
                 let depth = branch.stack.frames.len();
                 let trial = self.trial(&mut branch)?;
                 if finished
@@ -268,7 +268,7 @@ impl Recovery<'_, '_> {
                     (usize::from(token.term) < self.parser.names.len()).then_some(token.term),
                 ),
                 None => {
-                    let scalar = self.tokens.source()[position..].chars().next().unwrap();
+                    let scalar = self.tokens.scalar_at(position).unwrap();
                     branch.delete_tail = scalar.len_utf16() == 2;
                     (position + scalar.len_utf8(), None)
                 }
@@ -519,7 +519,7 @@ impl Recovery<'_, '_> {
         let position = branch.stack.pos;
         self.work.spend(position, 1)?;
         let state = self.state(branch);
-        if !before_scan && position == self.tokens.source().len() && state.is_accepting() {
+        if !before_scan && self.tokens.at_eof(position) && state.is_accepting() {
             return Ok(false);
         }
         let Some(action) = state.forced_reduce else {
@@ -584,13 +584,16 @@ impl Recovery<'_, '_> {
 
     fn keep(&self, branch: Branch, advanced: &mut Vec<Branch>) -> Result<(), ParseError> {
         let position = branch.stack.pos;
-        let compare_starts = self
-            .parser
-            .context_tracker
-            .as_ref()
-            .is_some_and(|tracker| tracker.reduce_reads_start);
+        let tracker = self.parser.context_tracker.as_ref();
+        let compare_starts = tracker.is_some_and(|tracker| tracker.reduce_reads_start);
+        let compare_states = tracker.is_some_and(|tracker| tracker.recovery_state_dedup);
         for other in advanced.iter_mut() {
-            if branch.equivalent(other, position, self.work, compare_starts)? {
+            let same = if compare_states {
+                branch.same_recovery_state(other, self.work)?
+            } else {
+                branch.equivalent(other, position, self.work, compare_starts)?
+            };
+            if same {
                 if branch.score > other.score {
                     *other = branch;
                 }

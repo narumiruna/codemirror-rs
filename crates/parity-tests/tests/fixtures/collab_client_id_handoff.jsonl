@@ -1,0 +1,6 @@
+{"name":"first local edit","action":{"changes":[4,[0,"!"]],"time":11},"client":"old","version":7,"doc":"é🦊x!","authority":"é🦊x","pending":[["old",[4,[0,"!"]],11]],"remote":false}
+{"name":"second local edit","action":{"changes":[[0,"?"],5],"time":12},"client":"old","version":7,"doc":"?é🦊x!","authority":"é🦊x","pending":[["old",[4,[0,"!"]],11],["old",[[0,"?"],5],12]],"remote":false}
+{"name":"adopt an unused local ID","action":{"client":"new","startVersion":99},"client":"new","version":7,"doc":"?é🦊x!","authority":"é🦊x","pending":[["old",[4,[0,"!"]],11],["old",[[0,"?"],5],12]],"remote":false}
+{"name":"empty receipt does not relabel","action":{"batch":[]},"client":"new","version":7,"doc":"?é🦊x!","authority":"é🦊x","pending":[["old",[4,[0,"!"]],11],["old",[[0,"?"],5],12]],"remote":false}
+{"name":"historical peer edit and old head echo","action":{"batch":[["new",[[0,"β"],4]],["old",[5,[0,"!"]]]]},"client":"new","version":9,"doc":"β?é🦊x!","authority":"βé🦊x!","pending":[["new",[1,[0,"?"],5],12]],"remote":true}
+{"name":"acknowledge the relabeled tail","action":{"echo":true},"client":"new","version":10,"doc":"β?é🦊x!","authority":"β?é🦊x!","pending":[],"remote":false}

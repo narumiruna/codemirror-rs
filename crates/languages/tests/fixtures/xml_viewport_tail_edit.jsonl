@@ -1,0 +1,2 @@
+{"strict":false,"prefix":"<root>\n<é>💡</é>\n","item":"<p id=\"a\">v</p>\n","count":1800,"tail":"<tail>old</tail>\n</root>","requested":24004,"initial":3005,"pending":10674,"edit":[28827,28830,"猫😀"],"through":10674,"published":10675,"rootTail":"CloseTag","retained":true}
+{"strict":true,"prefix":"<root>\n<é>💡</é>\n","item":"<p id=\"a\">v</p>\n","count":1800,"tail":"<tail>old</tail>\n</root>","requested":24004,"initial":3005,"pending":10674,"edit":[28827,28830,"猫😀"],"through":10674,"published":10675,"rootTail":"CloseTag","retained":true}

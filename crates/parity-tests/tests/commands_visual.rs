@@ -1,4 +1,4 @@
-//! The fixture records real EditorView scenarios in Google Chrome Headless
+//! Two fixtures record real EditorView scenarios in Google Chrome Headless
 //! 158.0.8127.37. The SHA-512 hashes of the downloaded `commands` 6.11.2,
 //! `view` 6.44.0, `state` 6.7.6, and `language` 6.13.1 tarballs matched
 //! `docs/codemirror-upstream.json`. Calls and raw geometry results come from a
@@ -9,6 +9,8 @@
 //!
 //! The tests replay geometry and check typed scroll requests. They do not test
 //! measurement or rendering. Deletion does not retain browser cursor affinity.
+//! The line-selection fixture uses the same pins with scripted geometry.
+//! Replay: `node crates/parity-tests/tests/fixtures/commands_visual_line_selection.mjs <archives>`.
 
 use std::{
     cell::Cell,
@@ -45,7 +47,7 @@ fn cursor(value: &Value) -> VisualCursor {
             1 => Some(Assoc::After),
             assoc => panic!("unexpected affinity: {assoc}"),
         },
-        bidi_level: None,
+        bidi_level: value[3].as_u64().map(|level| level.try_into().unwrap()),
         goal_column: value[2].as_f64(),
     }
 }
@@ -64,7 +66,14 @@ fn selection(value: &Value) -> EditorSelection {
         .as_array()
         .unwrap()
         .iter()
-        .map(|pair| SelectionRange::new(number(&pair[0]), number(&pair[1])))
+        .map(|pair| {
+            let (anchor, head) = (number(&pair[0]), number(&pair[1]));
+            if pair[2] == true {
+                EditorSelection::undirectional_range(anchor, head)
+            } else {
+                SelectionRange::new(anchor, head)
+            }
+        })
         .collect();
     EditorSelection::new(ranges, number(&value["main"])).unwrap()
 }
@@ -293,10 +302,20 @@ impl VisualSyntax for ReplaySyntax<'_> {
 
 #[test]
 fn visual_commands_replay_pinned_chrome() {
-    for case in include_str!("fixtures/commands_visual.jsonl")
-        .lines()
-        .chain(include_str!("fixtures/commands_visual_horizontal.jsonl").lines())
-    {
+    replay_visual_cases(
+        include_str!("fixtures/commands_visual.jsonl")
+            .lines()
+            .chain(include_str!("fixtures/commands_visual_horizontal.jsonl").lines()),
+    );
+}
+
+#[test]
+fn visual_line_selection_uses_the_pinned_edge_of_undirectional_ranges() {
+    replay_visual_cases(include_str!("fixtures/commands_visual_line_selection.jsonl").lines());
+}
+
+fn replay_visual_cases<'a>(cases: impl Iterator<Item = &'a str>) {
+    for case in cases {
         let case: Value = serde_json::from_str(case).unwrap();
         let name = case["name"].as_str().unwrap();
         let mut state = fixture_state(&case);
@@ -455,11 +474,15 @@ fn visual_commands_replay_pinned_chrome() {
                 json!([])
             };
             assert_eq!(events, step["events"], "{name}: events");
-            assert_eq!(
-                state.selection(),
-                &selection(&step["after"]),
-                "{name}: selection"
-            );
+            let expected = selection(&step["after"]);
+            assert_eq!(state.selection(), &expected, "{name}: selection");
+            for (actual, expected) in state.selection().ranges().iter().zip(expected.ranges()) {
+                assert_eq!(
+                    actual.undirectional(),
+                    expected.undirectional(),
+                    "{name}: undirectional flag"
+                );
+            }
             if let Some(units) = step["utf16"].as_array() {
                 // The browser deletes one UTF-16 unit, leaving a lone low surrogate.
                 assert_eq!(name, "delete-at-wrap-edge-before-astral-scalar");

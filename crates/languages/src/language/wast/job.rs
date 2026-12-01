@@ -1,18 +1,18 @@
-use crate::Text;
+use crate::{ChangeDesc, Text};
 
 use super::{
     super::{
-        lezer::{ParseError, SyntaxTree, session::RecoveringSession},
+        lezer::{ParseError, SyntaxTree, rebind_normalized_tail, session::RecoveringSession},
         line_projection::{NormalizedInput, NormalizedOffsets, splits_crlf},
     },
-    WastNodeTypes,
+    WastLinePolicy, WastNodeTypes,
     parser::PARSER,
 };
 
 #[cfg(test)]
 mod tests;
 
-/// An owned, cold WAST recovery parse of one editor text snapshot.
+/// An owned, cold WAST parse of one editor text snapshot.
 ///
 /// This job does not publish output or supply edit checkpoints. It returns
 /// native recovery errors without the synchronous WAST parser's strict-first
@@ -22,6 +22,7 @@ pub struct WastParseJob {
     offsets: NormalizedOffsets,
     session: RecoveringSession,
     node_types: WastNodeTypes,
+    policy: WastLinePolicy,
     in_flight: bool,
 }
 
@@ -54,22 +55,45 @@ impl WastParseJob {
     /// Normalize and index the input once, before the first work call. This
     /// setup can scan and copy the entire document.
     pub fn new(text: Text) -> Self {
-        Self::with_node_types(text, WastNodeTypes::stock())
+        Self::configured(text, WastNodeTypes::stock(), false, WastLinePolicy::Default)
     }
 
-    pub(crate) fn with_node_types(text: Text, node_types: WastNodeTypes) -> Self {
+    pub(crate) fn configured(
+        text: Text,
+        node_types: WastNodeTypes,
+        strict: bool,
+        policy: WastLinePolicy,
+    ) -> Self {
         let NormalizedInput {
             text: normalized,
             offsets,
-        } = NormalizedInput::new(text.as_str());
-        let session = RecoveringSession::new_wast(PARSER.raw(), normalized.into_owned());
+        } = policy.input(text.as_str());
+        let start = if strict {
+            RecoveringSession::new_wast_strict
+        } else {
+            RecoveringSession::new_wast
+        };
+        let session = start(PARSER.raw(), normalized.into_owned());
         Self {
             text,
             offsets,
             session,
             node_types,
+            policy,
             in_flight: false,
         }
+    }
+
+    pub(crate) fn rebind_tail(&mut self, text: &Text, changes: &ChangeDesc) -> bool {
+        let policy = self.policy;
+        rebind_normalized_tail(
+            &mut self.session,
+            &mut self.text,
+            &mut self.offsets,
+            text,
+            changes,
+            |source| policy.input(source),
+        )
     }
 
     /// Add normalized UTF-16 units to a raw byte position and map back to

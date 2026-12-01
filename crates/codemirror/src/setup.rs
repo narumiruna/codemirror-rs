@@ -8,8 +8,9 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::{
-    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, ConfigurationError, EditError, EditorState,
-    Extension, Precedence, RangeEdit, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, ConfigurationError, EditError,
+    EditorSelection, EditorState, Extension, HISTORY_INFER_SELECTION, Precedence, RangeEdit,
+    Transaction,
     autocomplete::{
         AutocompleteCommand,
         brackets::{close_brackets, close_brackets_enabled, delete_bracket_pair, insert_bracket},
@@ -30,13 +31,17 @@ use crate::{
     },
     language_data::{
         NativeLanguageSupport, NativeSyntax, attached_language_snapshot,
-        plan_catalog_markdown_markup,
+        plan_catalog_markdown_markup, reindent_lr_viewport_input,
     },
     lint::LintCommand,
-    search::{SearchActionResult, SearchPanelInput, selection_match_extension},
+    search::{
+        SearchAction, SearchActionResult, SearchPanelInput, search_panel_open,
+        selection_match_extension,
+    },
     transaction_filter,
     view::{
         ViewHighlight,
+        events::history_before_input,
         keymap::{
             KeyBinding, KeyEvent, KeyPlatform, KeyResult, KeySequence, Keymap, KeymapInputs,
             keymap_input, keymap_inputs,
@@ -51,6 +56,7 @@ use crate::{
 pub use crate::view::EditorView;
 
 mod bindings;
+mod completion;
 mod editor_commands;
 mod render;
 pub use bindings::{SetupCommand, basic_setup_keymap, minimal_setup_keymap};
@@ -82,7 +88,9 @@ pub struct SetupGeometry<'a> {
 }
 
 /// The caller owns completion sources, timers, and the visible option count.
-/// Forward accepted state changes to the session before passing it here.
+/// Forward accepted state changes before passing the session here. Setup
+/// forwards picks made by the commit-character rule itself; do not replay
+/// those picks a second time.
 pub struct SetupCompletion<'a> {
     pub session: &'a mut CompletionSession,
     pub visible_options: usize,
@@ -117,12 +125,20 @@ impl Default for SetupKeyContext<'_> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupHostAction {
     FocusSearchPanel,
+    /// Select all text in the main Find field without moving focus.
+    SelectSearchInput,
     OpenGotoLine,
     FocusLintPanel,
+    /// After applying the selection, use `lint::plan_lint_navigation_hover`.
+    ActivateLintHover {
+        from: usize,
+        to: usize,
+    },
 }
 
 pub struct SetupKeyResult<M> {
     pub key: KeyResult,
+    /// A commit character can apply a completion without handling the key.
     pub metadata: Option<M>,
     pub host_action: Option<SetupHostAction>,
     /// Retain this for the next visual movement. Reset it after unrelated
@@ -147,23 +163,23 @@ pub fn try_minimal_setup<M: Clone>(
 }
 
 fn minimal_extensions() -> Extension {
-    Extension::group([
-        minimal_view_extensions(),
-        setup_keymap(minimal_setup_keymap()),
-    ])
+    Extension::group([common_extensions(), setup_keymap(minimal_setup_keymap())])
 }
 
-fn minimal_view_extensions() -> Extension {
+fn common_extensions() -> Extension {
     Extension::group([
         editor_line_extension(),
+        EditorState::history_config(None, None),
+        history_before_input(),
+        HISTORY_INFER_SELECTION.of(()),
         draw_selection(Default::default()),
         special_char_extension(Default::default()),
     ])
 }
 
 /// Construct the basic preset, including reindentation for the current
-/// synchronous language attachment. Attaching or removing a language later
-/// changes the input rule without replacing the preset.
+/// synchronous language attachment or a JSON or Lezer grammar viewport.
+/// Attaching or removing a language changes the rule without replacing the preset.
 pub fn basic_setup<M: Clone>(
     state: EditorState,
     platform: KeyPlatform,
@@ -195,13 +211,13 @@ fn basic<M: Clone>(
         } else if let Some(document) = attached_language_snapshot(state) {
             document.reindent_input(state, transaction, Indentation::for_state(state))
         } else {
-            Ok(transaction)
+            reindent_lr_viewport_input(state, transaction)
         }
     });
     let extensions = Extension::group(
         render::gutter_extensions().into_iter().chain([
             code_folding(),
-            minimal_view_extensions(),
+            common_extensions(),
             ViewHighlight::ActiveLine.extension(),
             bracket_matching(Default::default()),
             selection_match_extension(Default::default()),
@@ -209,6 +225,7 @@ fn basic<M: Clone>(
             ALLOW_MULTIPLE_SELECTIONS.of(true),
             indent_on_input,
             close_brackets(),
+            completion::commit_characters(),
             rectangular_selection(Default::default()),
             setup_keymap(bindings::highest_setup_bindings().collect())
                 .with_precedence(Precedence::Highest),
@@ -287,6 +304,9 @@ impl<M: Clone> SetupEditor<M> {
 
     /// Dispatch a shortcut with the supplied host services. State edits and
     /// history replay return metadata. Some keys request a host action instead.
+    /// In basic setup, a commit character can apply a completion before the
+    /// keymap runs. A later shortcut error does not undo the accepted pick.
+    /// If the key remains unhandled, pass its text to [`Self::insert_text`].
     pub fn key_event_with(
         &mut self,
         event: KeyEvent<'_>,
@@ -302,6 +322,25 @@ impl<M: Clone> SetupEditor<M> {
         };
         if context.scope == "editor" && self.tab_focus.bypass_key_bindings(event, now) {
             return Ok(output);
+        }
+        let committed = if context.scope == "editor"
+            && let Some(completion) = &mut context.completion
+        {
+            completion::commit_key(
+                &mut self.view,
+                completion.session,
+                event,
+                self.platform,
+                now,
+                &metadata,
+            )?
+        } else {
+            None
+        };
+        if committed.is_some() {
+            // The caller's layout and syntax motion data describe the old snapshot.
+            context.geometry = None;
+            context.visual_syntax = None;
         }
         let inputs = keymap_inputs(self.view.state())?;
         if !self
@@ -366,15 +405,45 @@ impl<M: Clone> SetupEditor<M> {
                     }
                 }
             });
+        if error.is_none()
+            && !output.key.handled
+            && scope == "search-panel"
+            && context.search_panel_input == SearchPanelInput::Focused
+            && search_panel_open(view.state())
+            && event.name == "Enter"
+        {
+            let action = if event.modifiers.shift {
+                SearchAction::FindPrevious
+            } else {
+                SearchAction::FindNext
+            };
+            dispatch(
+                SetupCommand::Search(action),
+                view,
+                KeyDispatch {
+                    tab_focus,
+                    platform,
+                    context: &mut context,
+                    now,
+                    metadata: &metadata,
+                    output: &mut output,
+                },
+            )?;
+            // The panel suppresses the field's default Enter even without a match.
+            output.key.handled = true;
+        }
         if scope == "editor" && !output.key.handled {
             self.tab_focus.handle_unhandled_key(event, now);
         }
+        output.metadata = output.metadata.or(committed);
         error.map_or(Ok(output), Err)
     }
 
     /// Handle ordinary typed text. Do not use this for uncommitted IME text.
     /// Use automatic pairs when their input extension is installed. Only the
-    /// basic preset installs it by default. Both presets record history.
+    /// basic preset installs it by default. Typing a tracked closer keeps its
+    /// same-text replacement in history. For ordinary input, each caret stays
+    /// on the preceding side of its insertion. Both presets record history.
     pub fn insert_text(
         &mut self,
         text: &str,
@@ -391,14 +460,17 @@ impl<M: Clone> SetupEditor<M> {
             None
         };
         let transaction = match paired {
-            Some(transaction) => transaction,
+            Some(transaction) => transaction.with_preserved_replacements(),
             None => state
                 .change_by_range(|selection| {
                     let range = selection.range();
-                    let cursor = range.start + text.len();
+                    let cursor = range
+                        .start
+                        .checked_add(text.len())
+                        .ok_or(EditError::InvalidRange)?;
                     Ok(RangeEdit {
                         changes: ChangeSet::single(Change::new(range, text))?,
-                        selection: SelectionRange::new(cursor, cursor),
+                        selection: EditorSelection::cursor(cursor, Some(Assoc::Before), None, None),
                         effects: Vec::new(),
                     })
                 })?
@@ -481,7 +553,15 @@ fn dispatch<M: Clone>(
         Markdown(command) => plan_catalog_markdown_markup(state, command)?,
         Search(action) => match action.run(state, context.search_panel_input) {
             SearchActionResult::Unhandled => None,
-            SearchActionResult::Update(transaction) => Some(transaction),
+            SearchActionResult::Update(transaction) => {
+                if matches!(action, SearchAction::FindNext | SearchAction::FindPrevious)
+                    && context.search_panel_input == SearchPanelInput::Focused
+                    && search_panel_open(state)
+                {
+                    output.host_action = Some(SetupHostAction::SelectSearchInput);
+                }
+                Some(transaction)
+            }
             SearchActionResult::OpenSearchPanel(transaction) => {
                 output.host_action = Some(SetupHostAction::FocusSearchPanel);
                 transaction
@@ -510,7 +590,7 @@ fn dispatch<M: Clone>(
                 return Ok(false);
             }
             match command {
-                StartCompletion => return Ok(!state.read_only() && session.start_completion(now)),
+                StartCompletion => return Ok(session.start_completion(now)),
                 CloseCompletion => return Ok(session.close_completion()),
                 NextCompletion | PreviousCompletion => {
                     return session.move_selection(
@@ -543,10 +623,22 @@ fn dispatch<M: Clone>(
             fold.run_on_lines(state, lines, syntax_fallback(syntax))
         }
         Lint(command) => {
-            if command == LintCommand::OpenPanel {
-                output.host_action = Some(SetupHostAction::FocusLintPanel);
+            let transaction = command.transaction(state);
+            match command {
+                LintCommand::OpenPanel => {
+                    output.host_action = Some(SetupHostAction::FocusLintPanel)
+                }
+                LintCommand::NextDiagnostic => {
+                    if let Some(selection) = transaction.as_ref().and_then(Transaction::selection) {
+                        let main = selection.main();
+                        output.host_action = Some(SetupHostAction::ActivateLintHover {
+                            from: main.anchor(),
+                            to: main.head(),
+                        });
+                    }
+                }
             }
-            command.transaction(state)
+            transaction
         }
     };
     if let Some(transaction) = transaction {

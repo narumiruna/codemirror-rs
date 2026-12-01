@@ -1,0 +1,12 @@
+{"name":"light-blurred","applied":[],"enabled":true,"focused":false,"active":[[6,"cceeff44"],[17,"cceeff44"]]}
+{"name":"light-focused","applied":[],"enabled":true,"focused":true,"active":[[6,"cceeff44"],[17,"cceeff44"]]}
+{"name":"dark-only","applied":["dark"],"enabled":true,"focused":true,"active":[[6,"99eeff33"],[17,"99eeff33"]]}
+{"name":"one-dark-focused","applied":["dark","theme"],"enabled":true,"focused":true,"active":[[6,"6699ff0b"],[17,"6699ff0b"]]}
+{"name":"one-dark-blurred","applied":["dark","theme"],"enabled":true,"focused":false,"active":[[6,"6699ff0b"],[17,"6699ff0b"]]}
+{"name":"lower-override","applied":["lower","theme"],"enabled":true,"focused":false,"active":[[6,"6699ff0b"],[17,"6699ff0b"]]}
+{"name":"higher-override","applied":["theme","higher"],"enabled":true,"focused":false,"active":[[6,"40628480"],[17,"40628480"]]}
+{"name":"transparent-override","applied":["theme","transparent"],"enabled":true,"focused":true,"active":[[6,"00000000"],[17,"00000000"]]}
+{"name":"active-lines-removed","applied":["theme"],"enabled":false,"focused":true,"active":[]}
+{"name":"one-dark-view-removed","applied":["dark"],"enabled":true,"focused":false,"active":[[6,"99eeff33"],[17,"99eeff33"]]}
+{"name":"highlighting-only","applied":["highlight"],"enabled":true,"focused":false,"active":[[6,"cceeff44"],[17,"cceeff44"]]}
+{"name":"all-theme-layers-removed","applied":[],"enabled":true,"focused":false,"active":[[6,"cceeff44"],[17,"cceeff44"]]}

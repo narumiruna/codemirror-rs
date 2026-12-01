@@ -13,7 +13,7 @@ use crate::{
         css, go, html,
         html::{HtmlEmbeddedDocument, HtmlEmbeddedLanguage},
         java, javascript, jinja, json, language_data_provider, less,
-        lezer::{LrSyntaxNode, ParseError},
+        lezer::{LanguageFacet, LrSyntaxNode, ParseError},
         lezer_grammar,
         line_projection::splits_crlf,
         liquid,
@@ -23,9 +23,10 @@ use crate::{
         },
         php, python, rust, sass,
         sql::SqlDialect,
+        wast::WastLinePolicy,
         xml,
     },
-    legacy_modes::asn1,
+    legacy_modes::{LegacyMode, asn1},
     stream_parser::TokenizeError,
 };
 
@@ -34,14 +35,18 @@ use route::HtmlHost;
 
 mod completion;
 mod go_install;
+mod html_base;
 mod html_install;
 mod indent_input;
+pub use indent_input::{reindent_json_viewport_input, reindent_lr_viewport_input};
 mod input;
 mod javascript_regions;
 mod jinja_liquid_install;
 mod lr_data;
 mod markdown_install;
+mod php_install;
 mod projection;
+pub(crate) use projection::HtmlProjection;
 mod route;
 mod script_install;
 mod selection;
@@ -53,22 +58,37 @@ mod update;
 mod xml_install;
 
 pub use go_install::{GoCompletionSource, go_extension, go_language_extension};
+pub use html_install::html_with_base;
+pub use jinja_liquid_install::{
+    JinjaSupportConfig, LiquidSupportConfig, TemplatePropertySource, jinja_configured,
+    jinja_language_extension, jinja_with_html_base, liquid_configured, liquid_language_extension,
+    liquid_with_html_base,
+};
 pub use lr_data::LrDataFacet;
 pub use markdown_install::plan_markup as plan_catalog_markdown_markup;
 pub(crate) use markdown_install::{
     mounted_fold as fold_catalog_markdown_html, mounted_indent as indent_catalog_markdown_html,
 };
+pub use php_install::{PhpBase, PhpSupportConfig, php_configured, php_language_extension};
 pub use script_install::ScriptCompletionSource;
 pub use sql_install::SqlCompletionSource;
 pub use stylesheet_install::StylesheetCompletionSource;
+pub use template_install::{
+    angular_extension, angular_language_extension, angular_with_html_base,
+    angular_with_html_options, vue_extension, vue_language_extension, vue_with_html_base,
+};
 pub use tracked::{
     CppLanguage, GoLanguage, JavaLanguage, JsonLanguage, LezerLanguage, RustLanguage, WastLanguage,
-    YamlLanguage, attached_language_snapshot, cpp_language, go_language, java_language,
-    json_language, lezer_language, rust_language, wast_language, yaml_language,
+    XmlLanguage, YamlLanguage, attached_language_snapshot, cpp_language, go_language,
+    java_language, json_language, lezer_language, rust_language, wast_language, xml_language,
+    yaml_language,
 };
 pub(crate) use tracked::{LrConfig, WastConfig, active_lr_viewport, active_wast_viewport};
 pub use update::SyntaxUpdateError;
-pub use xml_install::{XmlCompletionSource, xml_extension};
+pub use xml_install::{
+    XmlCompletionSource, xml_auto_close_tags_extension, xml_extension, xml_language_extension,
+    xml_schema_source,
+};
 
 /// The bundled parser configuration and the native default language services.
 /// Embedded syntax reuses the same defaults. This does not install a UI or
@@ -103,8 +123,42 @@ enum CatalogBundle {
     Yaml,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct StreamBundle(&'static OnceLock<Extension>);
+#[derive(Clone, Copy)]
+struct StreamBundle(&'static OnceLock<(Extension, LanguageFacet)>);
+
+impl std::fmt::Debug for StreamBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("StreamBundle")
+            .field(&std::ptr::from_ref(self.0))
+            .finish()
+    }
+}
+
+impl StreamBundle {
+    fn get(self, support: NativeLanguageSupport) -> &'static (Extension, LanguageFacet) {
+        self.0.get_or_init(|| {
+            (
+                support.tracked_syntax_extension(),
+                LanguageFacet::new(catalog_stream_metadata(support.language)),
+            )
+        })
+    }
+}
+
+fn catalog_stream_metadata(language: NativeLanguage) -> Option<LanguageData> {
+    // These modes omit `languageData` in the pinned legacy-modes exports.
+    // An omitted row is not the same as a row with no keys.
+    use LegacyMode::*;
+    match language {
+        NativeLanguage::Legacy(
+            Apl | AsciiArmor | Brainfuck | Cobol | CMake | Cypher | Diff | Ebnf | Forth | Fortran
+            | Gherkin | Http | LiveScript | Mirc | Mumps | NTriples | Properties | Pug | Puppet
+            | RpmChanges | RpmSpec | Solr | Spreadsheet | Textile | TiddlyWiki | Tiki | Troff
+            | VbScript | Z80,
+        ) => None,
+        _ => Some(metadata(language)),
+    }
+}
 
 impl PartialEq for StreamBundle {
     fn eq(&self, other: &Self) -> bool {
@@ -123,7 +177,10 @@ impl NativeLanguageSupport {
     }
 
     #[doc(hidden)]
-    pub fn for_catalog(language: NativeLanguage, cache: &'static OnceLock<Extension>) -> Self {
+    pub fn for_catalog(
+        language: NativeLanguage,
+        cache: &'static OnceLock<(Extension, LanguageFacet)>,
+    ) -> Self {
         let catalog_bundle = match language {
             NativeLanguage::Legacy(_) | NativeLanguage::Asn1 => {
                 Some(CatalogBundle::Stream(StreamBundle(cache)))
@@ -157,17 +214,32 @@ impl NativeLanguageSupport {
         }
     }
 
+    /// Get the root metadata facet for a loaded legacy catalog stream mode.
+    /// Each catalog description has its own facet, even if it uses the same
+    /// mode as another description. When this catalog attachment is active,
+    /// data installed with [`LanguageFacet::of`] precedes the stock row, if any.
+    /// A mode without stock data has no default row, but still has a facet.
+    /// This does not change standalone parses or Markdown fence data.
+    /// Return `None` for other support, including modern catalog entries.
+    pub fn stream_data_facet(&self) -> Option<&'static LanguageFacet> {
+        let CatalogBundle::Stream(bundle) = self.catalog_bundle? else {
+            return None;
+        };
+        Some(&bundle.get(*self).1)
+    }
+
     /// Install an audited stock catalog bundle: the active parser, its metadata,
     /// and the default support extensions for this entry. Repeated calls for the
     /// same entry return the same extension.
+    ///
+    /// Installed stream modes use the editor's native line model. A nonempty
+    /// `LINE_SEPARATOR` makes lone CR content; LF and CRLF remain line breaks.
     ///
     /// Return `None` if the bundle is not implemented or was not loaded through
     /// the catalog's `CatalogLanguageExt::catalog_support_load` method.
     pub fn extension(&self) -> Option<Extension> {
         Some(match self.catalog_bundle? {
-            CatalogBundle::Stream(StreamBundle(cache)) => cache
-                .get_or_init(|| self.tracked_syntax_extension())
-                .clone(),
+            CatalogBundle::Stream(bundle) => bundle.get(*self).0.clone(),
             CatalogBundle::Cpp => cpp_language().extension(),
             CatalogBundle::Go => {
                 static GO: LazyLock<Extension> = LazyLock::new(go_extension);
@@ -181,15 +253,7 @@ impl NativeLanguageSupport {
             }
             CatalogBundle::Json => json_language().extension(),
             CatalogBundle::Markdown => markdown_install::extension(),
-            CatalogBundle::Php => {
-                static PHP: LazyLock<Extension> = LazyLock::new(|| {
-                    Extension::group([
-                        NativeLanguage::Php.support().tracked_syntax_extension(),
-                        html_install::support(),
-                    ])
-                });
-                PHP.clone()
-            }
+            CatalogBundle::Php => php_install::extension(),
             CatalogBundle::Python => script_install::python_extension(),
             CatalogBundle::Rust => rust_language().extension(),
             CatalogBundle::Sql(dialect) => sql_install::sql_extension(dialect),
@@ -245,13 +309,25 @@ impl NativeLanguageSupport {
             )
             .expect("catalog mounts do not use strict parsers"));
         }
+        self.parse_with_stream_line_policy(text, settings, true)
+    }
+
+    pub(crate) fn parse_with_stream_line_policy(
+        self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<SupportedDocument, TokenizeError> {
         Ok(SupportedDocument {
             language: self.language,
-            syntax: self.language.parse_with_stream_settings(text, settings)?,
+            syntax: self
+                .language
+                .parse_with_stream_line_policy(text, settings, lone_cr_breaks)?,
             settings,
             markdown_parser: None,
             markdown_mounts: Vec::new(),
             strict_parser: None,
+            html_base: None,
         })
     }
 }
@@ -266,6 +342,7 @@ pub struct SupportedDocument {
     markdown_parser: Option<Arc<MarkdownParserConfig>>,
     markdown_mounts: Vec<MarkdownMount>,
     strict_parser: Option<StrictParser>,
+    html_base: Option<Arc<crate::language::html::HtmlBase>>,
 }
 
 #[derive(Clone)]
@@ -282,17 +359,58 @@ enum LrGrammar {
     Json,
     Lezer,
     Rust,
+    Xml,
     Yaml,
 }
 
 impl SupportedDocument {
+    pub(crate) fn parse_stylesheet_for_editor(
+        language: NativeLanguage,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        let syntax = match language {
+            NativeLanguage::Css => {
+                NativeSyntax::Css(css::CssDocument::parse_in_editor(text, lone_cr_breaks))
+            }
+            NativeLanguage::Less => {
+                NativeSyntax::Less(less::LessDocument::parse_in_editor(text, lone_cr_breaks))
+            }
+            NativeLanguage::Sass(dialect) => NativeSyntax::Sass(
+                sass::SassDocument::parse_in_editor(text, dialect, lone_cr_breaks),
+            ),
+            _ => unreachable!("stylesheet with editor line policy"),
+        };
+        Self {
+            language,
+            syntax,
+            settings,
+            markdown_parser: None,
+            markdown_mounts: Vec::new(),
+            strict_parser: None,
+            html_base: None,
+        }
+    }
+
     pub(crate) fn parse_markdown(
         text: Text,
         settings: StreamSettings,
         parser: Arc<MarkdownParserConfig>,
     ) -> Result<Self, ParseError> {
-        let mut syntax =
-            NativeSyntax::Markdown(MarkdownDocument::parse_with_dialect(text, parser.base));
+        Self::parse_markdown_with_mount_lines(text, settings, parser, WastLinePolicy::Default)
+    }
+
+    pub(crate) fn parse_markdown_with_mount_lines(
+        text: Text,
+        settings: StreamSettings,
+        parser: Arc<MarkdownParserConfig>,
+        mount_line_policy: WastLinePolicy,
+    ) -> Result<Self, ParseError> {
+        let mut syntax = NativeSyntax::Markdown(
+            MarkdownDocument::parse_with_dialect(text, parser.base)
+                .with_mounted_line_policy(mount_line_policy),
+        );
         let markdown_mounts = markdown_mounts(&mut syntax, settings, Some(&parser))?;
         Ok(Self {
             language: NativeLanguage::Markdown,
@@ -301,14 +419,22 @@ impl SupportedDocument {
             markdown_parser: Some(parser),
             markdown_mounts,
             strict_parser: None,
+            html_base: None,
         })
     }
 
-    pub(crate) fn refresh_markdown_mounts(&self) -> Result<Option<Self>, ParseError> {
+    pub(crate) fn refresh_markdown_mounts(
+        &self,
+        policy: WastLinePolicy,
+    ) -> Result<Option<Self>, ParseError> {
         let NativeSyntax::Markdown(doc) = &self.syntax else {
             return Ok(None);
         };
-        let Some((doc, mut mounts)) = doc.refresh_mounts(self.settings)? else {
+        let Some((doc, mut mounts)) = doc
+            .clone()
+            .with_mounted_line_policy(policy)
+            .refresh_mounts(self.settings)?
+        else {
             return Ok(None);
         };
         mounts.extend(self.markdown_mounts.iter().cloned());
@@ -320,6 +446,7 @@ impl SupportedDocument {
             markdown_parser: self.markdown_parser.clone(),
             markdown_mounts: mounts,
             strict_parser: self.strict_parser.clone(),
+            html_base: None,
         }))
     }
 
@@ -376,7 +503,10 @@ impl SupportedDocument {
                 side,
             ));
         }
-        let row = site.lr_root_type()?;
+        if let Some(facet) = site.language.stylesheet_data_facet() {
+            return Some(facet.read(state));
+        }
+        let row = site.data_root_type()?;
         Some(
             row.data_facet()
                 .map_or_else(Vec::new, |facet| facet.read(state)),
@@ -395,7 +525,7 @@ impl SupportedDocument {
         }
         self.markdown_mounts
             .iter()
-            .filter(|mount| mount.has_configured_folds())
+            .filter(|mount| mount.has_mounted_folds())
             .find_map(|mount| {
                 mount
                     .syntax()
@@ -431,12 +561,26 @@ impl SupportedDocument {
         })
     }
 
+    pub(crate) fn markdown_mounts(&self) -> impl Iterator<Item = &MarkdownMount> {
+        self.markdown_mounts.iter()
+    }
+
     pub(crate) fn has_markdown_lr_mounts(&self) -> bool {
         self.markdown_mounts.iter().any(|mount| {
             matches!(
                 mount.syntax(),
                 NativeSyntax::Json(_) | NativeSyntax::LezerGrammar(_)
-            ) || matches!(mount.code_parser(), Some(MarkdownCodeParser::Rust(_)))
+            ) || matches!(
+                mount.code_parser(),
+                Some(
+                    MarkdownCodeParser::Cpp(_)
+                        | MarkdownCodeParser::Go(_)
+                        | MarkdownCodeParser::Java(_)
+                        | MarkdownCodeParser::Rust(_)
+                        | MarkdownCodeParser::Xml(_)
+                        | MarkdownCodeParser::Yaml(_)
+                )
+            )
         })
     }
 
@@ -458,17 +602,51 @@ impl SupportedDocument {
         if splits_crlf(self.text().as_str(), position) {
             return None;
         }
-        let mount = self
-            .site(position, Assoc::Before)?
-            .markdown_mount
-            .or_else(|| {
-                let mount = self.site(position, Assoc::After)?.markdown_mount?;
-                // A Rust query can start after a Markdown prefix on a later line.
-                (mount.has_rust_indentation() && position > mount.source_map().bounds().start)
-                    .then_some(mount)
-            })?;
-        mount.source_map().segment_at(position, Assoc::After)?;
-        mount.code_indentation(state, lines)
+        let at = |position, side| self.site(position, side)?.markdown_mount;
+        let run = |mount: &MarkdownMount| {
+            let map = mount.source_map();
+            let in_overlay = map
+                .segment_at(position, Assoc::After)
+                .is_some_and(|(segment, _)| position > segment.start);
+            // The indentation walk can also enter from the left, through
+            // the end of a segment that is followed by another segment.
+            let from_left =
+                position < map.bounds().end && map.segment_at(position, Assoc::Before).is_some();
+            if mount.accepts_prefix_indent()
+                && !in_overlay
+                && !from_left
+                && let NativeSyntax::Markdown(markdown) = self.syntax()
+                && !markdown.indent_overlay_at(position, map.bounds())
+            {
+                return None;
+            }
+            mount.code_indentation(state, lines)
+        };
+        let mount = at(position, Assoc::Before).or_else(|| {
+            let mount = at(position, Assoc::After)?;
+            // A mounted indentation query can start just after a Markdown prefix.
+            (mount.accepts_prefix_indent()
+                || (mount.has_rust_indentation() && position > mount.source_map().bounds().start))
+                .then_some(mount)
+        });
+        if let Some(mount) = mount {
+            let map = mount.source_map();
+            if map.segment_at(position, Assoc::After).is_some()
+                || (mount.accepts_prefix_indent()
+                    && position < map.bounds().end
+                    && map.segment_at(position, Assoc::Before).is_some())
+            {
+                return run(mount);
+            }
+        }
+        // Some mounted indentation rules also see the host's blockquote prefix.
+        let end = lines.text().line_at(position)?.range.end;
+        let mount = at(end, Assoc::Before)?;
+        let (segment, _) = mount.source_map().segment_at(end, Assoc::Before)?;
+        if position < segment.start && mount.accepts_prefix_indent() {
+            return run(mount);
+        }
+        None
     }
 
     /// Return WAST regions in original UTF-8 bytes and source order. A WAST
@@ -739,6 +917,7 @@ fn metadata(language: NativeLanguage) -> LanguageData {
         Go => return go::language_data(),
         Java => return java::language_data(),
         Rust => return rust::language_data(),
+        Xml => return xml::language_data(),
         Legacy(mode) => mode.language().language_data().clone(),
         _ => LanguageData::default(),
     };
@@ -772,7 +951,6 @@ fn metadata(language: NativeLanguage) -> LanguageData {
         Less => Some(less::indent_on_input),
         Python => Some(python::indent_on_input),
         Sass(_) => Some(sass::indent_on_input),
-        Xml => Some(xml::indent_on_input),
         _ => None,
     };
     if let Some(indent) = indent {

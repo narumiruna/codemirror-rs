@@ -1,0 +1,6 @@
+{"step":"initial","doc":"lead\n😀a------------------------b\nneedle","interval":[0,42],"visible":[[0,10],[34,42]],"updateFlags":null,"calls":[["needle","split"]],"marks":[[36,42,"split"]]}
+{"step":"joined by showing","doc":"lead\n😀a------------------------b\nneedle","interval":[0,42],"visible":[[0,42]],"updateFlags":[true,true],"calls":[["needle","joined"]],"marks":[[36,42,"joined"]]}
+{"step":"split by hiding","doc":"lead\n😀a------------------------b\nneedle","interval":[0,42],"visible":[[0,10],[34,42]],"updateFlags":[true,true],"calls":[["needle","split"]],"marks":[[36,42,"split"]]}
+{"step":"mapped split ranges","doc":"字lead\n😀a------------------------b\nneedle","interval":[0,45],"visible":[[0,13],[37,45]],"updateFlags":[true,false],"calls":[],"marks":[[39,45,"split"]]}
+{"step":"joined by deletion","doc":"字lead\n😀ab\nneedle","interval":[0,21],"visible":[[0,21]],"updateFlags":[true,true],"calls":[["ab","joined"],["needle","joined"]],"marks":[[12,14,"joined"],[15,21,"joined"]]}
+{"step":"unchanged","doc":"字lead\n😀ab\nneedle","interval":[0,21],"visible":[[0,21]],"updateFlags":[false,false],"calls":[],"marks":[[12,14,"joined"],[15,21,"joined"]]}

@@ -12,8 +12,11 @@ use crate::{
 };
 
 use super::{
-    IndentContext, IndentOptions, lezer::indent::rust_indentation, line_projection::splits_crlf,
+    IndentContext, IndentOptions,
+    lezer::{LrParseOutput, LrPublication, indent::rust_indentation},
+    line_projection::splits_crlf,
     markdown::markdown_snapshot,
+    wast::WastPublication,
 };
 
 mod mounted;
@@ -27,8 +30,8 @@ pub use mounted::{MarkdownCodeIndent, MarkdownWastIndent};
 
 /// Get indentation at a byte position. Consult services in priority order,
 /// then current explicit or attached syntax, including installed Markdown code
-/// mounts with WAST, JSON, Lezer, or configured Rust syntax. A matching syntax projection
-/// supplies logical line bounds. Ignore stale syntax.
+/// mounts. A matching syntax projection supplies logical line bounds. Ignore
+/// stale syntax.
 pub fn get_indentation(
     state: &EditorState,
     position: usize,
@@ -59,10 +62,12 @@ struct StockIndent<'a> {
     explicit: Option<&'a NativeSyntax>,
     tracked: Option<Arc<SupportedDocument>>,
     markdown: Option<Arc<SupportedDocument>>,
+    lr_viewport: Option<(&'a NativeSyntax, &'a LrParseOutput)>,
+    wast_viewport: Option<(&'a WastPublication, &'a Text)>,
 }
 
 impl<'a> StockIndent<'a> {
-    fn new(state: &EditorState, syntax: Option<&'a NativeSyntax>) -> Self {
+    fn new(state: &'a EditorState, syntax: Option<&'a NativeSyntax>) -> Self {
         let explicit = syntax.filter(|syntax| syntax.text() == state.text());
         let tracked = if let Some(explicit) = explicit {
             matches!(explicit, NativeSyntax::Rust(_))
@@ -75,10 +80,19 @@ impl<'a> StockIndent<'a> {
         let markdown = (explicit.is_none() && tracked.is_none())
             .then(|| markdown_snapshot(state))
             .flatten();
+        let viewport = explicit.is_none() && tracked.is_none() && markdown.is_none();
+        let lr_viewport = viewport
+            .then(|| LrPublication::editor_syntax(state))
+            .flatten();
+        let wast_viewport = viewport
+            .then(|| WastPublication::syntax_lines(state))
+            .flatten();
         Self {
             explicit,
             tracked,
             markdown,
+            lr_viewport,
+            wast_viewport,
         }
     }
 
@@ -92,6 +106,11 @@ impl IndentSource for StockIndent<'_> {
     fn projected_lines(&self) -> Option<&Text> {
         self.syntax()
             .and_then(NativeSyntax::projected_lines)
+            .or_else(|| {
+                self.lr_viewport
+                    .and_then(|(syntax, _)| syntax.syntax_lines())
+            })
+            .or_else(|| self.wast_viewport.map(|(_, lines)| lines))
             .or_else(|| match self.markdown.as_ref()?.syntax() {
                 NativeSyntax::Markdown(doc) => doc.projected_lines(),
                 _ => None,
@@ -104,12 +123,31 @@ impl IndentSource for StockIndent<'_> {
         context: &IndentContext<'_>,
         options: IndentOptions<'_>,
     ) -> IndentDecision {
-        let Some(syntax) = self.syntax() else {
-            return IndentDecision::Defer;
-        };
         let position = context.position();
         let settings = context.settings();
+        let syntax = if let Some(syntax) = self.syntax() {
+            syntax
+        } else if let Some((syntax, output)) = self.lr_viewport
+            && output.covers(position, state.text().len())
+        {
+            syntax
+        } else {
+            return match self.wast_viewport {
+                Some((publication, _))
+                    if publication.output.covers(position, state.text().len())
+                        && !splits_crlf(state.text().as_str(), position) =>
+                {
+                    publication
+                        .indentation(state, context)
+                        .map_or(IndentDecision::Inherit, IndentDecision::Column)
+                }
+                _ => IndentDecision::Defer,
+            };
+        };
         let column = match syntax {
+            NativeSyntax::Cpp(doc) => doc.indentation_in_state(state, context),
+            NativeSyntax::Go(doc) => doc.indentation_in_state(state, context),
+            NativeSyntax::Java(doc) => doc.indentation_in_state(state, context),
             NativeSyntax::Wast(doc) => doc.indentation_with_context(Some(state), context),
             NativeSyntax::Json(doc) => {
                 doc.indentation_with_state(Some(state), position, settings, options)
@@ -117,8 +155,15 @@ impl IndentSource for StockIndent<'_> {
             NativeSyntax::LezerGrammar(doc) => {
                 doc.indentation_with_state(Some(state), position, settings, options)
             }
+            NativeSyntax::Xml(doc) => {
+                doc.indentation_with_state(Some(state), position, settings, options)
+            }
+            NativeSyntax::Yaml(doc) => {
+                doc.indentation_with_state(Some(state), position, settings, options)
+            }
             NativeSyntax::Rust(doc)
-                if self.tracked.is_some() && !splits_crlf(doc.text().as_str(), position) =>
+                if (self.tracked.is_some() || self.lr_viewport.is_some())
+                    && !splits_crlf(doc.text().as_str(), position) =>
             {
                 rust_indentation(doc, state, context)
             }
@@ -130,15 +175,5 @@ impl IndentSource for StockIndent<'_> {
             _ => syntax.indentation(position, settings, options),
         };
         column.map_or(IndentDecision::Inherit, IndentDecision::Column)
-    }
-
-    fn fallback_indentation(
-        &self,
-        state: &EditorState,
-        context: &IndentContext<'_>,
-    ) -> Option<usize> {
-        self.markdown
-            .as_ref()
-            .and_then(|snapshot| snapshot.markdown_code_indentation(state, context))
     }
 }

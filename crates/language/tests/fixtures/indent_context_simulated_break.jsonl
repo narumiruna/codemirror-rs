@@ -1,0 +1,11 @@
+{"name":"no simulation","source":"\t😀x\r\n  本","position":0,"breakAt":null,"bias":1,"double":false,"expected":{"exposedBreak":null,"from":0,"line":"\t😀x","after":"\t😀x","indent":4,"column":0}}
+{"name":"origin before","source":"\t😀x\r\n  本","position":0,"breakAt":0,"bias":-1,"double":false,"expected":{"exposedBreak":null,"from":0,"line":"","after":"","indent":0,"column":0}}
+{"name":"origin after","source":"\t😀x\r\n  本","position":0,"breakAt":0,"bias":1,"double":false,"expected":{"exposedBreak":null,"from":0,"line":"\t😀x","after":"\t😀x","indent":4,"column":0}}
+{"name":"origin double before","source":"\t😀x\r\n  本","position":0,"breakAt":0,"bias":-1,"double":true,"expected":{"exposedBreak":null,"from":0,"line":"","after":"","indent":0,"column":0}}
+{"name":"origin double after","source":"\t😀x\r\n  本","position":0,"breakAt":0,"bias":1,"double":true,"expected":{"exposedBreak":null,"from":0,"line":"","after":"","indent":0,"column":0}}
+{"name":"past origin","source":"\t😀x\r\n  本","position":5,"breakAt":0,"bias":-1,"double":false,"expected":{"exposedBreak":null,"from":0,"line":"\t😀x","after":"x","indent":4,"column":5}}
+{"name":"mid-line before","source":"\t😀x\r\n  本","position":5,"breakAt":5,"bias":-1,"double":false,"expected":{"exposedBreak":5,"from":0,"line":"\t😀","after":"","indent":4,"column":5}}
+{"name":"mid-line after","source":"\t😀x\r\n  本","position":5,"breakAt":5,"bias":1,"double":false,"expected":{"exposedBreak":5,"from":5,"line":"x","after":"x","indent":0,"column":0}}
+{"name":"mid-line double","source":"\t😀x\r\n  本","position":5,"breakAt":5,"bias":1,"double":true,"expected":{"exposedBreak":5,"from":5,"line":"","after":"","indent":0,"column":0}}
+{"name":"next line start after CRLF","source":"\t😀x\r\n  本","position":8,"breakAt":8,"bias":-1,"double":false,"expected":{"exposedBreak":8,"from":8,"line":"","after":"","indent":0,"column":0}}
+{"name":"next line unaffected","source":"\t😀x\r\n  本","position":10,"breakAt":0,"bias":1,"double":true,"expected":{"exposedBreak":null,"from":8,"line":"  本","after":"本","indent":2,"column":2}}

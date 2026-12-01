@@ -1,9 +1,12 @@
 use std::{
+    cell::OnceCell,
     fmt,
     ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+use crate::line_projection::NormalizedInput;
 
 #[path = "presentable.rs"]
 mod presentable;
@@ -28,12 +31,15 @@ pub struct Diff {
     pub precise: bool,
 }
 
-/// Limits for the native diff. Large regions are searched in Unicode scalars.
-/// Short regions can use UTF-16 units to match the upstream alignment.
+/// Limits for the native diff. Search uses UTF-16 coordinates for upstream
+/// alignment and returns UTF-8 byte ranges. When the timeout is disabled, a
+/// capped scalar probe can align nearby revisions before the seed search.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiffConfig {
     /// Number of changed characters to search per unmatched region before using
-    /// a coarser search. The default is 500.
+    /// a coarser search. Chunk diff size cutoffs count CRLF as one UTF-16 unit,
+    /// including the 300-unit minimum for trying coarse matches. Raw string
+    /// diffs count CRLF as two units. The default is 500.
     pub scan_limit: usize,
 }
 
@@ -49,8 +55,16 @@ pub fn diff(a: &str, b: &str) -> Diff {
 }
 
 /// Compute a diff and align changes to words and lines for display.
+/// A shift to a word boundary does not increase the context available for
+/// a subsequent line shift of the same insertion or deletion.
 pub fn presentable_diff(a: &str, b: &str) -> Diff {
     DiffConfig::default().presentable_diff(a, b)
+}
+
+enum DiffMode {
+    Raw,
+    Display,
+    ChunkDisplay,
 }
 
 impl DiffConfig {
@@ -64,21 +78,44 @@ impl DiffConfig {
 
     /// Compute a diff with an optional elapsed time limit. Zero disables it.
     /// The main search checks the limit periodically and can use a coarser diff
-    /// after it expires. This does not set a maximum run time.
+    /// after it expires. A nonzero limit skips the untimed shortcut for large
+    /// nearby revisions. This does not set a maximum run time.
     pub fn diff_with_timeout(self, a: &str, b: &str, timeout: Duration) -> Diff {
-        self.compute(a, b, false, timeout, &Instant::now)
+        self.compute(a, b, DiffMode::Raw, timeout, &Instant::now)
     }
 
     /// Compute a display diff with the same limit as [`Self::diff_with_timeout`].
     pub fn presentable_diff_with_timeout(self, a: &str, b: &str, timeout: Duration) -> Diff {
-        self.compute(a, b, true, timeout, &Instant::now)
+        self.compute(a, b, DiffMode::Display, timeout, &Instant::now)
+    }
+
+    pub(super) fn presentable_chunk_diff(self, a: &str, b: &str, timeout: Duration) -> Diff {
+        const MAX_PROJECTED_BYTES: usize = 512;
+        if a.len().max(b.len()) <= MAX_PROJECTED_BYTES
+            && a != b
+            && (a.contains('\r') || b.contains('\r'))
+            && [a, b].into_iter().all(only_crlf)
+        {
+            // Compact short uniform windows before searching. Keep the native
+            // large-window alignment for repeated blocks and incremental edits.
+            // Map back before grouping so chunks use the original bytes.
+            let [a, b] = [a, b].map(|text| NormalizedInput::with_lone_cr_breaks(text, false));
+            let mut diff =
+                self.compute(&a.text, &b.text, DiffMode::Display, timeout, &Instant::now);
+            for change in &mut diff.changes {
+                change.a = a.original_byte(change.a.start)..a.original_byte(change.a.end);
+                change.b = b.original_byte(change.b.start)..b.original_byte(change.b.end);
+            }
+            return diff;
+        }
+        self.compute(a, b, DiffMode::ChunkDisplay, timeout, &Instant::now)
     }
 
     fn compute(
         self,
         a: &str,
         b: &str,
-        presentable: bool,
+        mode: DiffMode,
         timeout: Duration,
         now: &dyn Fn() -> Instant,
     ) -> Diff {
@@ -89,7 +126,8 @@ impl DiffConfig {
                 precise: true,
             };
         }
-        let (a, b) = (Input::new(a), Input::new(b));
+        let logical_crlf = matches!(mode, DiffMode::ChunkDisplay);
+        let (a, b) = (Input::new(a, logical_crlf), Input::new(b, logical_crlf));
         let depth = self.scan_limit / 2;
         let mut budget = Budget(
             (a.len() + b.len())
@@ -98,12 +136,16 @@ impl DiffConfig {
         );
         let mut result = find_diff(&a, &b, depth, &mut budget, deadline.as_ref());
         normalize(&mut result.changes, &a, &b);
-        if presentable {
-            presentable::make_presentable(&mut result.changes, &a.chars, &b.chars);
+        if let DiffMode::Display | DiffMode::ChunkDisplay = mode {
+            presentable::make_presentable(&mut result.changes, &a, &b.chars, logical_crlf);
         }
         to_byte_ranges(&mut result.changes, &a, &b);
         result
     }
+}
+
+fn only_crlf(text: &str) -> bool {
+    text.split("\r\n").all(|line| !line.contains(['\r', '\n']))
 }
 
 /// A custom diff that bypasses the native search and its limits.
@@ -168,14 +210,31 @@ impl DiffOverride {
     /// Check the ranges, then apply display normalization only. This skips
     /// the raw normalization that follows the native search.
     pub fn presentable_diff(&self, a: &str, b: &str) -> Result<Diff, InvalidDiffOverride> {
+        self.display_diff(a, b, false)
+    }
+
+    pub(super) fn presentable_chunk_diff(
+        &self,
+        a: &str,
+        b: &str,
+    ) -> Result<Diff, InvalidDiffOverride> {
+        self.display_diff(a, b, true)
+    }
+
+    fn display_diff(
+        &self,
+        a: &str,
+        b: &str,
+        logical_crlf: bool,
+    ) -> Result<Diff, InvalidDiffOverride> {
         let mut result = self.diff(a, b)?;
         if !result.changes.is_empty() {
-            let (a, b) = (Input::new(a), Input::new(b));
+            let (a, b) = (Input::new(a, logical_crlf), Input::new(b, false));
             for change in &mut result.changes {
                 change.a = a.char_index(change.a.start)..a.char_index(change.a.end);
                 change.b = b.char_index(change.b.start)..b.char_index(change.b.end);
             }
-            presentable::make_presentable(&mut result.changes, &a.chars, &b.chars);
+            presentable::make_presentable(&mut result.changes, &a, &b.chars, logical_crlf);
             to_byte_ranges(&mut result.changes, &a, &b);
         }
         Ok(result)
@@ -193,18 +252,29 @@ struct Input<'a> {
     text: &'a str,
     chars: Vec<char>,
     offsets: Vec<usize>,
-    supplementary: Vec<usize>,
+    // Each supplementary scalar introduces one extra UTF-16 code unit.
+    supplementary: Vec<(usize, usize)>,
+    // Scalar indices of the LF in each CRLF, collected only for chunk search.
+    crlfs: Vec<usize>,
+    utf16: OnceCell<Vec<u16>>,
 }
 
 impl<'a> Input<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, logical_crlf: bool) -> Self {
         let mut supplementary = Vec::new();
+        let mut crlfs = Vec::new();
         let (chars, mut offsets): (Vec<_>, Vec<_>) = text
             .char_indices()
             .enumerate()
             .map(|(index, (byte, ch))| {
                 if ch.len_utf16() == 2 {
-                    supplementary.push(index);
+                    supplementary.push((index, index + supplementary.len()));
+                } else if logical_crlf
+                    && ch == '\n'
+                    && byte != 0
+                    && text.as_bytes()[byte - 1] == b'\r'
+                {
+                    crlfs.push(index);
                 }
                 (ch, byte)
             })
@@ -215,6 +285,8 @@ impl<'a> Input<'a> {
             chars,
             offsets,
             supplementary,
+            crlfs,
+            utf16: OnceCell::new(),
         }
     }
 
@@ -231,7 +303,38 @@ impl<'a> Input<'a> {
     }
 
     fn utf16_at(&self, index: usize) -> usize {
-        index + self.supplementary.partition_point(|&i| i < index)
+        index + self.supplementary.partition_point(|&(i, _)| i < index)
+    }
+
+    fn logical_size(&self, range: Range<usize>) -> usize {
+        let units = self.utf16_at(range.end) - self.utf16_at(range.start);
+        self.scan_size(&range, units)
+    }
+
+    // Only count a CRLF as one unit if both of its characters are in the window.
+    fn scan_size(&self, range: &Range<usize>, utf16_len: usize) -> usize {
+        let first = self.crlfs.partition_point(|&lf| lf <= range.start);
+        let breaks = self.crlfs[first..].partition_point(|&lf| lf < range.end);
+        utf16_len - breaks
+    }
+
+    // Return the scalar index, or the next boundary if the unit splits a pair.
+    fn scalar_boundary(&self, unit: usize) -> Result<usize, usize> {
+        let extra = self
+            .supplementary
+            .partition_point(|&(_, start)| start < unit);
+        let index = unit - extra;
+        if extra > 0 && self.supplementary[extra - 1].1 + 1 == unit {
+            Err(index + 1)
+        } else {
+            Ok(index)
+        }
+    }
+
+    fn units(&self, range: Range<usize>) -> &[u16] {
+        &self
+            .utf16
+            .get_or_init(|| self.text.encode_utf16().collect())[range]
     }
 
     fn char_index(&self, offset: usize) -> usize {
@@ -317,7 +420,9 @@ fn find_diff(
     let mut frontiers = [Frontier::default(), Frontier::default()];
     while let Some(mut change) = pending.pop() {
         trim(&mut change, a, b);
-        let (len_a, len_b) = (change.a.len(), change.b.len());
+        let units_a = a.utf16_at(change.a.start)..a.utf16_at(change.a.end);
+        let units_b = b.utf16_at(change.b.start)..b.utf16_at(change.b.end);
+        let (len_a, len_b) = (units_a.len(), units_b.len());
         if len_a == 0 || len_b == 0 {
             result.changes.push(change);
             continue;
@@ -325,10 +430,10 @@ fn find_diff(
 
         let shared = if len_a > len_b {
             contained(a, &change.a, b, &change.b, budget)
-                .map(|start| (start, change.b.start, len_b))
+                .map(|start| (start, change.b.start, change.b.len()))
         } else if len_b > len_a {
             contained(b, &change.b, a, &change.a, budget)
-                .map(|start| (change.a.start, start, len_a))
+                .map(|start| (change.a.start, start, change.a.len()))
         } else {
             None
         };
@@ -336,14 +441,18 @@ fn find_diff(
             if len_a == 1 || len_b == 1 {
                 return None;
             }
-            let smaller_units = (a.utf16_at(change.a.end) - a.utf16_at(change.a.start))
-                .min(b.utf16_at(change.b.end) - b.utf16_at(change.b.start));
-            // Apply the UTF-16 size limit to both Myers searches, not to anchors.
-            let over_size_limit = smaller_units > depth.saturating_mul(16);
-            if !over_size_limit && len_a.min(len_b) > 128 && depth != 0 {
-                // A short search handles nearby revisions of a large file
-                // without picking an arbitrary occurrence of a repeated seed.
-                // This capped probe uses only the work budget.
+            let smaller_units = len_a.min(len_b);
+            let size_limit = depth.saturating_mul(16);
+            let scan_size = || {
+                a.scan_size(&change.a, len_a)
+                    .min(b.scan_size(&change.b, len_b))
+            };
+            let over_size_limit = smaller_units > size_limit && scan_size() > size_limit;
+            if deadline.is_none() && !over_size_limit && smaller_units > 512 {
+                // In a large window, a short probe keeps nearby edits together
+                // instead of anchoring to a distant copy of a repeated seed.
+                // A timed diff must try seeds and check its deadline before
+                // using Myers, rather than split this region with the probe.
                 let limit = (len_a + len_b).saturating_mul(4).min(budget.0 / 2);
                 let mut probe = Budget(limit);
                 let split = snake(
@@ -359,17 +468,26 @@ fn find_diff(
                     return Some((change.a.start + x, change.b.start + y, 0));
                 }
             }
-            let chars = [&a.chars[change.a.clone()], &b.chars[change.b.clone()]];
-            let utf16 = short_utf16(chars, budget);
-            if let Some(anchor) = find_match(a, b, &change, MatchMode::Half(utf16.as_ref()), budget)
-            {
+            if let Some(anchor) = find_match(a, b, &change, MatchMode::Half, budget) {
                 return Some(anchor);
             }
             let search = if over_size_limit {
                 Search::Limit
-            } else if let Some([a, b]) = &utf16 {
-                match snake(&a.units, &b.units, &mut frontiers, depth, budget, deadline) {
-                    Search::Split(x, y) => match (a.split(x), b.split(y)) {
+            } else if len_a != change.a.len() || len_b != change.b.len() {
+                let start_a = units_a.start;
+                let start_b = units_b.start;
+                match snake(
+                    a.units(units_a),
+                    b.units(units_b),
+                    &mut frontiers,
+                    depth,
+                    budget,
+                    deadline,
+                ) {
+                    Search::Split(x, y) => match (
+                        split_scalar(a, start_a + x, &change.a),
+                        split_scalar(b, start_b + y, &change.b),
+                    ) {
                         (Some(x), Some(y)) => Search::Split(x, y),
                         _ => Search::NoMatch,
                     },
@@ -390,11 +508,17 @@ fn find_diff(
                 Search::NoMatch => None,
                 Search::Limit => {
                     result.precise = false;
-                    if over_size_limit && smaller_units > depth.saturating_mul(64) {
+                    const MIN_SEED: usize = 50;
+                    let scan_size = scan_size();
+                    if (over_size_limit && scan_size > depth.saturating_mul(64))
+                        || scan_size / 6 < MIN_SEED
+                    {
                         return None;
                     }
-                    let mut size = len_a.min(len_b) / 6;
-                    while size >= 50 && budget.0 > 0 {
+                    // Keep seed matching in the original string coordinates.
+                    // Only eligibility for the coarse search uses logical size.
+                    let mut size = smaller_units / 6;
+                    while size >= MIN_SEED && budget.0 > 0 {
                         if let Some(shared) =
                             find_match(a, b, &change, MatchMode::Coarse(size), budget)
                         {
@@ -442,8 +566,8 @@ fn contained(
     Some(long.char_index(long.offsets[outer.start] + offset))
 }
 
-enum MatchMode<'a> {
-    Half(Option<&'a [Utf16Region; 2]>),
+enum MatchMode {
+    Half,
     Coarse(usize),
 }
 
@@ -452,29 +576,24 @@ fn find_match(
     a: &Input<'_>,
     b: &Input<'_>,
     change: &DiffChange,
-    mode: MatchMode<'_>,
+    mode: MatchMode,
     budget: &mut Budget,
 ) -> Option<(usize, usize, usize)> {
-    let [a_utf16, b_utf16] = match mode {
-        MatchMode::Half(Some(regions)) => regions.each_ref().map(Some),
-        _ => [None, None],
-    };
-    let len_a = a_utf16.map_or(change.a.len(), |region| region.units.len());
-    let len_b = b_utf16.map_or(change.b.len(), |region| region.units.len());
-    let (long, short, outer, inner, utf16, swap) = if len_a >= len_b {
-        (a, b, &change.a, &change.b, a_utf16, false)
+    let len_a = a.utf16_at(change.a.end) - a.utf16_at(change.a.start);
+    let len_b = b.utf16_at(change.b.end) - b.utf16_at(change.b.start);
+    let (long, short, outer, inner, swap) = if len_a >= len_b {
+        (a, b, &change.a, &change.b, false)
     } else {
-        (b, a, &change.b, &change.a, b_utf16, true)
+        (b, a, &change.b, &change.a, true)
     };
     let long_len = len_a.max(len_b);
     let size = match mode {
-        MatchMode::Half(_) if long_len >= 4 && len_a.min(len_b) >= long_len.div_ceil(2) => {
+        MatchMode::Half if long_len >= 4 && len_a.min(len_b) >= long_len.div_ceil(2) => {
             long_len / 4
         }
-        MatchMode::Half(_) => return None,
+        MatchMode::Half => return None,
         MatchMode::Coarse(size) => size,
     };
-    let units = |scalar| utf16.map_or(scalar, |region| region.offsets[scalar]);
     // Repeated seeds can match at many positions. Limit their work here so
     // the general search still has budget if the seeds do not help.
     let mut allowance = Budget(
@@ -485,15 +604,23 @@ fn find_match(
     let mut spend = |cost| allowance.spend(cost) && budget.spend(cost);
     let mut best = None;
     let mut best_len = 0;
-    let mut cursor = size;
-    loop {
-        let seed_range = match utf16 {
-            Some(region) => region.seed(cursor, size),
-            None => (cursor + size < long_len).then_some(cursor..cursor + size),
-        };
-        let Some(range) = seed_range else { break };
-        cursor = units(range.end);
-        let (start, end) = (outer.start + range.start, outer.start + range.end);
+    let mut cursor = long.utf16_at(outer.start) + size;
+    let limit = long.utf16_at(outer.end);
+    while cursor < limit {
+        let start = long.scalar_boundary(cursor).unwrap_or_else(|next| next);
+        let to = long.utf16_at(start) + size;
+        if to >= limit {
+            break;
+        }
+        let end = long.scalar_boundary(to).unwrap_or_else(|next| {
+            // A one-unit seed must not disappear when it starts a pair.
+            if size == 1 { next } else { next - 1 }
+        });
+        if end == outer.end {
+            break;
+        }
+        cursor = long.utf16_at(end);
+        let range = start..end;
         let seed = long.slice(start..end);
         let mut from = inner.start;
         while from + range.len() <= inner.end {
@@ -513,7 +640,7 @@ fn find_match(
             );
             let prefix = common_prefix(long, end..outer.end, short, hit + range.len()..inner.end);
             let (x, y, len) = (start - suffix, hit - suffix, range.len() + prefix + suffix);
-            let match_len = units(x + len - outer.start) - units(x - outer.start);
+            let match_len = long.utf16_at(x + len) - long.utf16_at(x);
             if match_len > best_len {
                 best_len = match_len;
                 best = Some(if swap { (y, x, len) } else { (x, y, len) });
@@ -527,66 +654,11 @@ fn find_match(
     best
 }
 
-struct Utf16Region {
-    units: Vec<u16>,
-    // Map each scalar boundary to its offset in `units`.
-    offsets: Vec<usize>,
-}
-
-fn short_utf16(chars: [&[char]; 2], budget: &mut Budget) -> Option<[Utf16Region; 2]> {
-    // Bound the encoding cost independently of the Myers search depth.
-    const MAX_SCALARS: usize = 64;
-    let scalars = chars[0].len() + chars[1].len();
-    if scalars > MAX_SCALARS {
-        return None;
-    }
-    let units = chars
-        .into_iter()
-        .flatten()
-        .map(|ch| ch.len_utf16())
-        .sum::<usize>();
-    if units == scalars || units > budget.0 {
-        return None;
-    }
-    budget.spend(units);
-    Some(chars.map(Utf16Region::new))
-}
-
-impl Utf16Region {
-    fn new(chars: &[char]) -> Self {
-        let mut units = Vec::with_capacity(chars.len() * 2);
-        let mut offsets = Vec::with_capacity(chars.len() + 1);
-        for &ch in chars {
-            offsets.push(units.len());
-            units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
-        }
-        offsets.push(units.len());
-        Self { units, offsets }
-    }
-
-    fn seed(&self, from: usize, size: usize) -> Option<Range<usize>> {
-        let start = self.offsets.partition_point(|&unit| unit < from);
-        let to = self.offsets[start] + size;
-        if to >= self.units.len() {
-            return None;
-        }
-        // Start at the next boundary. A one-unit seed must not disappear
-        // when its end falls inside a surrogate pair.
-        let end = match self.offsets.binary_search(&to) {
-            Ok(end) => end,
-            Err(next) if size == 1 => next,
-            Err(next) => next - 1,
-        };
-        (end < self.offsets.len() - 1).then_some(start..end)
-    }
-
-    fn split(&self, unit: usize) -> Option<usize> {
-        match self.offsets.binary_search(&unit) {
-            Ok(index) => Some(index),
-            // Match the upstream bisection rule: advance over the scalar, but
-            // keep the region unsplit if that would land at its end.
-            Err(next) => (next < self.offsets.len() - 1).then_some(next),
-        }
+fn split_scalar(input: &Input<'_>, unit: usize, range: &Range<usize>) -> Option<usize> {
+    match input.scalar_boundary(unit) {
+        Ok(index) => Some(index - range.start),
+        // The pinned bisection advances over the pair unless that ends the region.
+        Err(next) => (next < range.end).then_some(next - range.start),
     }
 }
 
@@ -709,6 +781,25 @@ impl Frontier {
         }
         None
     }
+}
+
+// Chunk presentation measures gaps in logical document coordinates, unlike
+// presentable_diff on raw strings. Reuse the byte ranges without rewriting CRLF.
+pub(super) fn join_chunk_gaps(changes: &mut Vec<DiffChange>, a: &str, b: &str) {
+    fn short_gap(text: &str, from: usize, to: usize) -> bool {
+        if from >= to {
+            return true;
+        }
+        // Two logical UTF-16 units occupy at most six UTF-8 bytes.
+        if to - from > 6 {
+            return false;
+        }
+        let gap = &text[from..to];
+        gap.encode_utf16().count() - gap.matches("\r\n").count() <= 2
+    }
+    merge_adjacent(changes, |previous, next| {
+        short_gap(a, previous.a.end, next.a.start) && short_gap(b, previous.b.end, next.b.start)
+    });
 }
 
 fn merge_adjacent(changes: &mut Vec<DiffChange>, join: impl Fn(&DiffChange, &DiffChange) -> bool) {

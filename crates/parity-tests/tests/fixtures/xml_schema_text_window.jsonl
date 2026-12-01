@@ -1,0 +1,7 @@
+{"step":"20 units","doc":"<root id=\"😀\">\r\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\uFEFF </root>","head":39,"result":{"from":39,"to":null,"labels":["<zeta","<alpha"]}}
+{"step":"19 units","change":[38,39,""],"doc":"<root id=\"😀\">\r\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\uFEFF</root>","head":38,"result":{"from":38,"to":null,"labels":["<zeta","<alpha","yes","no"]}}
+{"step":"not JavaScript whitespace","change":[35,38,"\u0085"],"doc":"<root id=\"😀\">\r\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\u0085</root>","head":37,"result":{"from":37,"to":null,"labels":["<zeta","<alpha"]}}
+{"step":"restore whitespace","change":[35,37,"\uFEFF"],"doc":"<root id=\"😀\">\r\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\uFEFF</root>","head":38,"result":{"from":38,"to":null,"labels":["<zeta","<alpha","yes","no"]}}
+{"step":"same width with LF","change":[16,18,"\n"],"doc":"<root id=\"😀\">\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\uFEFF</root>","head":37,"result":{"from":37,"to":null,"labels":["<zeta","<alpha","yes","no"]}}
+{"step":"restore CRLF","change":[16,17,"\r\n"],"doc":"<root id=\"😀\">\r\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\uFEFF</root>","head":38,"result":{"from":38,"to":null,"labels":["<zeta","<alpha","yes","no"]}}
+{"step":"accepted text","pick":"yes","doc":"<root id=\"😀\">\r\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\r\uFEFFyes</root>","head":41,"result":{"from":41,"to":null,"labels":["<zeta","<alpha"]}}

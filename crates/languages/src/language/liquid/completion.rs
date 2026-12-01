@@ -24,7 +24,7 @@ pub struct LiquidCompletionConfig<'a> {
     pub properties: Option<&'a LiquidPropertyCompletion<'a>>,
 }
 
-struct Catalog {
+pub(crate) struct Catalog {
     tags: Arc<[CompletionItem]>,
     filters: Arc<[CompletionItem]>,
     expressions: Arc<[CompletionItem]>,
@@ -83,27 +83,44 @@ pub fn liquid_completion_source(
     position: usize,
     explicit: bool,
 ) -> Option<SourceResult> {
-    complete(doc, position, explicit, &BUILTINS, None)
+    complete(doc, position, explicit, &BUILTINS, &|_| Vec::new())
 }
 
 /// Build a template source with additional options. Preserve duplicates and order.
 pub fn liquid_completion_source_with(
     config: LiquidCompletionConfig<'_>,
 ) -> impl Fn(&LiquidDocument, usize, bool) -> Option<SourceResult> + '_ {
-    let catalog = Catalog {
-        tags: prepend(config.tags, &BUILTINS.tags),
-        filters: prepend(config.filters, &BUILTINS.filters),
-        expressions: prepend(config.variables, &BUILTINS.expressions),
-    };
-    move |doc, position, explicit| complete(doc, position, explicit, &catalog, config.properties)
+    let catalog = Catalog::with_extras(config.tags, config.variables, config.filters);
+    move |doc, at, explicit| {
+        let complete_property = |path: &[&str]| {
+            config
+                .properties
+                .map_or_else(Vec::new, |run| run(path, doc, at, explicit))
+        };
+        complete(doc, at, explicit, &catalog, &complete_property)
+    }
 }
 
-fn complete(
+impl Catalog {
+    pub(crate) fn with_extras(
+        tags: &[CompletionItem],
+        variables: &[CompletionItem],
+        filters: &[CompletionItem],
+    ) -> Self {
+        Self {
+            tags: prepend(tags, &BUILTINS.tags),
+            filters: prepend(filters, &BUILTINS.filters),
+            expressions: prepend(variables, &BUILTINS.expressions),
+        }
+    }
+}
+
+pub(crate) fn complete(
     doc: &LiquidDocument,
     position: usize,
     explicit: bool,
     catalog: &Catalog,
-    properties: Option<&LiquidPropertyCompletion<'_>>,
+    properties: &dyn Fn(&[&str]) -> Vec<CompletionItem>,
 ) -> Option<SourceResult> {
     let text = doc.text();
     text.as_str().get(..position)?;
@@ -120,10 +137,7 @@ fn complete(
     } else if let Some(from) = recovered_end_tag_name(text, node, position) {
         (from, Arc::clone(&catalog.tags))
     } else if let Some((target, from)) = member(node, before, position) {
-        (
-            from,
-            property_options(doc, position, explicit, target, properties)?,
-        )
+        (from, property_options(doc.text(), target, properties)?)
     } else {
         let from = if node.kind() == VariableName {
             node.range().start
@@ -243,13 +257,10 @@ fn member<'a>(
 }
 
 fn property_options(
-    doc: &LiquidDocument,
-    position: usize,
-    explicit: bool,
+    text: &Text,
     mut target: LiquidNode<'_>,
-    properties: Option<&LiquidPropertyCompletion<'_>>,
+    properties: &dyn Fn(&[&str]) -> Vec<CompletionItem>,
 ) -> Option<Arc<[CompletionItem]>> {
-    let text = doc.text();
     let mut path = Vec::new();
     loop {
         let object = target.children().next()?;
@@ -262,7 +273,7 @@ fn property_options(
                     _ => path.push(name),
                 }
                 path.reverse();
-                return Some(properties?(&path, doc, position, explicit).into());
+                return Some(properties(&path).into());
             }
             MemberExpression => {
                 if let Some(name) = object.children().find(|child| child.kind() == PropertyName) {

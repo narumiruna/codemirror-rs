@@ -1,0 +1,5 @@
+{"id":"lower-inclusive","query":[2,5],"ranges":[["below",0,2,0,-1000000001],["equal",0,2,0,-1000000000],["above",0,2,0,-999999999],["inside",3,4,0,0]],"visited":[["inside",3,4],["equal",0,2],["above",0,2]],"first":[["inside",3,4]]}
+{"id":"upper-exclusive","query":[0,2],"ranges":[["before",0,1,0,0],["below",2,4,999999999,0],["equal",2,4,1000000000,0],["above",2,4,1000000001,0]],"visited":[["before",0,1],["below",2,4]],"first":[["before",0,1]]}
+{"id":"extreme-interior-sides","query":[0,4],"ranges":[["inside",1,3,1000000001,-1000000001],["end",4,4,0,0]],"visited":[["inside",1,3],["end",4,4]],"first":[["inside",1,3]]}
+{"id":"zero-width-query","query":[2,2],"ranges":[["lower-outside",0,2,0,-1000000001],["upper-outside",2,4,1000000000,0],["lower-edge",0,2,0,-1000000000],["upper-inside",2,4,999999999,0]],"visited":[["upper-inside",2,4],["lower-edge",0,2]],"first":[["upper-inside",2,4]]}
+{"id":"crossed-empty-edges","query":[2,3],"ranges":[["earlier",2,2,-1000000003,-999999999],["crossed",2,2,-999999999,-1000000001],["later",2,2,-999999998,-999999998]],"visited":[["later",2,2]],"first":[["later",2,2]]}

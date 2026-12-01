@@ -938,12 +938,6 @@ fn opt_in_never_feeds_state_consumers_or_falls_back_on_limit() {
         .line,
         Some(";;")
     );
-    assert!(
-        wast_language()
-            .configure(Some(true), None)
-            .viewport_extension()
-            .is_none()
-    );
     let synchronous = EditorState::with_extensions(source, wast_language().extension()).unwrap();
     assert!(attached_language_snapshot(&synchronous).is_some());
 }

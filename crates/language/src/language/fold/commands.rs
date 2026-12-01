@@ -1,6 +1,8 @@
 use std::ops::{Range, RangeInclusive};
 
-use codemirror_state::{EditorState, RangeSet, StateEffect, Text, Transaction};
+use codemirror_state::{
+    EditorState, RangeSet, StateEffect, Text, Transaction, line_projection::command_line_projection,
+};
 use codemirror_view::view::{ANNOUNCE, keymap::KeyBinding};
 
 use super::{Fold, code_folding, field, fold_effect, foldable, folded_ranges, unfold_effect};
@@ -17,12 +19,22 @@ pub enum FoldCommand {
 }
 
 impl FoldCommand {
+    /// Use the installed editor line projection when available. The provider
+    /// bounds, fold effects, and selection use the state's UTF-8 byte offsets.
     pub fn run(
         self,
         state: &EditorState,
         provider: impl FnMut(&EditorState, usize, usize) -> Option<Range<usize>>,
     ) -> Option<Transaction> {
-        self.run_on_lines(state, state.text(), provider)
+        if self == Self::UnfoldAll {
+            return unfold_all(state);
+        }
+        let projected = command_line_projection(state);
+        self.run_on_lines(
+            state,
+            projected.as_ref().unwrap_or_else(|| state.text()),
+            provider,
+        )
     }
 
     /// Run with the host's logical line projection. `lines` must preserve
@@ -63,14 +75,15 @@ pub fn fold_keymap() -> [KeyBinding<FoldCommand>; 4] {
 /// Fold the first selected line with a valid fold range.
 ///
 /// The provider runs after configured fold services. All receive the state
-/// and the byte bounds of a line block. An
-/// existing fold joins the logical lines at its endpoints into one block.
+/// and the byte bounds of a line block. An existing fold joins the logical
+/// lines at its endpoints into one block. Use the installed editor line
+/// projection for bounds and announcements when available.
 /// The selection is not changed. A successful command enables folding if needed.
 pub fn fold_code(
     state: &EditorState,
     provider: impl FnMut(&EditorState, usize, usize) -> Option<Range<usize>>,
 ) -> Option<Transaction> {
-    fold_code_on_lines(state, state.text(), provider)
+    FoldCommand::FoldCode.run(state, provider)
 }
 
 fn fold_code_on_lines(
@@ -86,9 +99,10 @@ fn fold_code_on_lines(
 }
 
 /// Unfold the earliest fold touching each selected line block. When starts
-/// tie, use the range with the earlier end, in native range order.
+/// tie, use the first fold in decoration layer order. Use the installed
+/// editor line projection for bounds and announcements when available.
 pub fn unfold_code(state: &EditorState) -> Option<Transaction> {
-    unfold_code_on_lines(state, state.text())
+    FoldCommand::UnfoldCode.run(state, |_, _, _| None)
 }
 
 fn unfold_code_on_lines(state: &EditorState, text: &Text) -> Option<Transaction> {
@@ -106,11 +120,12 @@ fn unfold_code_on_lines(state: &EditorState, text: &Text) -> Option<Transaction>
 
 /// Fold top-level ranges. After a match, continue after the line block that
 /// contains the range's end. Do not query an empty final line at EOF.
+/// Use the installed editor line projection for bounds when available.
 pub fn fold_all(
     state: &EditorState,
     provider: impl FnMut(&EditorState, usize, usize) -> Option<Range<usize>>,
 ) -> Option<Transaction> {
-    fold_all_on_lines(state, state.text(), provider)
+    FoldCommand::FoldAll.run(state, provider)
 }
 
 fn fold_all_on_lines(
@@ -147,12 +162,15 @@ pub fn unfold_all(state: &EditorState) -> Option<Transaction> {
 
 /// For each selected line block, unfold the earliest touching fold or search
 /// backwards for a provider range that extends past the selected block's start.
+/// Use the installed editor line projection for line bounds and announcements
+/// when available. Fold effects still use original UTF-8 byte offsets.
 pub fn toggle_fold(
     state: &EditorState,
     mut provider: impl FnMut(&EditorState, usize, usize) -> Option<Range<usize>>,
 ) -> Option<Transaction> {
     let folded = folded_ranges(state);
-    let lines = Lines::new(state.text(), &folded);
+    let projected = command_line_projection(state);
+    let lines = Lines::new(projected.as_ref().unwrap_or_else(|| state.text()), &folded);
     let effects = lines
         .selected(state)
         .filter_map(|mut line| {
@@ -229,11 +247,14 @@ pub(super) fn transaction(
 }
 
 fn find_fold(folded: &RangeSet<Fold>, line: &LineBlock) -> Option<Range<usize>> {
-    folded
-        .iter(line.bytes.start)
-        .next()
-        .filter(|fold| fold.from <= line.bytes.end)
-        .map(|fold| fold.from..fold.to)
+    let mut found: Option<Range<usize>> = None;
+    folded.between(line.bytes.start, line.bytes.end, |fold| {
+        if found.as_ref().is_none_or(|range| fold.from < range.start) {
+            found = Some(fold.from..fold.to);
+        }
+        true
+    });
+    found
 }
 
 fn candidate(

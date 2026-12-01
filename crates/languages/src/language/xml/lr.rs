@@ -1,33 +1,142 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+
+use crate::language::line_projection::NormalizedInput;
 
 use super::{
-    super::lezer::{Parser, SyntaxNode, SyntaxTree, TreeFragment},
+    super::lezer::{
+        BRACKET_MATCHING_HANDLE, CLOSED_BY, FOLD, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
+        LanguageFacet, LrBracketHandle, LrFoldCallback, LrIndentStrategy, LrSyntaxNode, NodeTypes,
+        OPENED_BY, ParseError, Parser, ReuseStats, SyntaxNode, SyntaxTree, TreeFragment,
+    },
     Node,
     XmlNodeKind::{self, *},
-    parser, tables,
+    highlight, parser, tables,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
+pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
+
+pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
+    static FACET: LazyLock<LanguageFacet> =
+        LazyLock::new(|| LanguageFacet::new(Some(super::language_data())));
+    &FACET
+}
+
+pub(crate) fn stock_node_types() -> &'static NodeTypes {
+    static TYPES: LazyLock<NodeTypes> = LazyLock::new(|| {
+        let top = tables::TOP_RULE[1];
+        let fold: LrFoldCallback = Arc::new(|node, _| node.xml_fold_range());
+        let element: LrIndentStrategy =
+            Arc::new(|cx| super::element_indentation(cx.line_context(), cx.node().range().start));
+        let tag: LrIndentStrategy =
+            Arc::new(|cx| super::tag_indentation(cx.line_context(), cx.node().range().start));
+        let handle: LrBracketHandle = Arc::new(|node: LrSyntaxNode<'_>| {
+            node.children().find(|child| child.name() == "TagName")
+        });
+        NodeTypes::new(
+            tables::NODE_NAMES,
+            tables::REPEAT_NODE_COUNT,
+            top,
+            &[0],
+            |term, _, props| {
+                if term <= 25 && kind(term).isolates_direction() {
+                    props.insert(&ISOLATE, Some(Isolation::Auto));
+                }
+                if term == 11 {
+                    props.insert(&FOLD, Some(fold.clone()));
+                    props.insert(&INDENT, Some(element.clone()));
+                } else if matches!(term, 13 | 19 | 21) {
+                    props.insert(&INDENT, Some(tag.clone()));
+                }
+                if matches!(term, 13 | 19) {
+                    props.insert(&BRACKET_MATCHING_HANDLE, Some(handle.clone()));
+                }
+                match term {
+                    1 => props.insert(&CLOSED_BY, vec!["SelfCloseEndTag".into(), "EndTag".into()]),
+                    12 => props.insert(&OPENED_BY, vec!["StartTag".into(), "StartCloseTag".into()]),
+                    13 => props.insert(
+                        &CLOSED_BY,
+                        vec!["CloseTag".into(), "MissingCloseTag".into()],
+                    ),
+                    19 => props.insert(&OPENED_BY, vec!["OpenTag".into()]),
+                    20 => props.insert(&OPENED_BY, vec!["StartTag".into()]),
+                    _ if term == top => {
+                        props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()))
+                    }
+                    _ => {}
+                }
+            },
+        )
+        .extend(&[highlight::stock_style_tags()])
+    });
+    &TYPES
+}
+
+pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
+    if strict {
+        PARSER.parse_editor_strict(source)
+    } else {
+        PARSER
+            .parse(source)
+            .or_else(|_| PARSER.parse_recovering(source))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Cache {
+    tree: SyntaxTree,
+    pub(super) reuse: ReuseStats,
+}
+
+pub(super) fn parse_strict(source: &str, lone_cr_breaks: bool) -> Result<Vec<Node>, ParseError> {
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let byte = |at| input.original_byte(at);
+    let tree = parse_raw(&input.text, true).map_err(|error| error.map_offset(byte))?;
+    Ok(nodes(&tree, None, byte))
+}
 
 pub(super) fn parse(
     source: &str,
-    prefix: Option<(&SyntaxTree, usize)>,
-) -> (Vec<Node>, Option<SyntaxTree>) {
-    let fragment = prefix.map(|(tree, end)| TreeFragment {
-        tree,
-        old_range: 0..end,
-        new_range: 0..end,
+    prefix: Option<(&Cache, usize)>,
+    editor_policy: Option<bool>,
+) -> (Vec<Node>, Option<Cache>) {
+    let input = editor_policy.map(|policy| NormalizedInput::with_lone_cr_breaks(source, policy));
+    let text = input.as_ref().map_or(source, |input| input.text.as_ref());
+    let byte = |at| input.as_ref().map_or(at, |input| input.original_byte(at));
+    let fragment = prefix.map(|(cache, mut end)| {
+        if let Some(input) = &input {
+            // An edit can join or split CRLF at the checkpoint boundary.
+            if end > 0 && source.as_bytes()[end - 1] == b'\r' {
+                end -= 1;
+            }
+            end = input.normalized_byte(end);
+        }
+        TreeFragment {
+            tree: &cache.tree,
+            old_range: 0..end,
+            new_range: 0..end,
+        }
     });
-    if let Ok(tree) = PARSER.parse_incremental(source, fragment) {
-        (nodes(&tree, None), Some(tree))
-    } else if let Ok(tree) = PARSER.parse_recovering(source) {
-        (nodes(&tree, Some(source)), None)
+    if let Ok(tree) = PARSER.parse_incremental(text, fragment) {
+        let nodes = nodes(&tree, None, byte);
+        let mut reuse = tree.reuse_stats();
+        reuse.resumed_at = byte(reuse.resumed_at);
+        (nodes, Some(Cache { tree, reuse }))
+    } else if let Ok(tree) = PARSER.parse_recovering(text) {
+        (nodes(&tree, Some(text), byte), None)
     } else {
         (parser::parse(source), None)
     }
 }
 
-fn nodes(tree: &SyntaxTree, recovered_source: Option<&str>) -> Vec<Node> {
+pub(super) fn published_nodes(tree: &SyntaxTree) -> Vec<Node> {
+    nodes(tree, None, std::convert::identity)
+}
+
+fn nodes(
+    tree: &SyntaxTree,
+    recovered_source: Option<&str>,
+    byte: impl Fn(usize) -> usize,
+) -> Vec<Node> {
     let root = tree.root();
     let eof = root.range().end;
     let mut pending = vec![(Some(root), None::<usize>)];
@@ -37,11 +146,12 @@ fn nodes(tree: &SyntaxTree, recovered_source: Option<&str>) -> Vec<Node> {
         if let Some(parent) = parent {
             nodes[parent].children.push(id);
         }
-        let (kind, range) =
-            syntax.map_or((Error, eof..eof), |node| (kind(node.term()), node.range()));
+        let (term, range) = syntax.map_or((0, eof..eof), |node| (node.term(), node.range()));
+        let kind = kind(term);
         nodes.push(Node {
             kind,
-            range,
+            term: Some(term),
+            range: byte(range.start)..byte(range.end),
             parent,
             children: Vec::new(),
         });

@@ -97,8 +97,10 @@ fn check_shared_load(initial_support: Option<&'static str>) {
         (None, None) => (),
         _ => panic!("support changed before a successful load"),
     };
+    assert!(handle.pending_load().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     let mut first = handle.load();
-    let mut old_waiter = handle.load();
+    let mut old_waiter = handle.pending_load().unwrap();
     assert!(first.same_attempt(&old_waiter));
     check_initial_support();
     // The factory runs at load(), before either waiter is polled.
@@ -118,6 +120,7 @@ fn check_shared_load(initial_support: Option<&'static str>) {
         panic!("expected failure")
     };
     assert_eq!(*failed, "first");
+    assert!(handle.pending_load().is_none());
     check_initial_support();
 
     let mut retry = handle.load();
@@ -142,6 +145,7 @@ fn check_shared_load(initial_support: Option<&'static str>) {
     assert!(Arc::ptr_eq(&result, &same_result));
     assert!(Arc::ptr_eq(&result, &handle.support().unwrap()));
     assert!(handle.load().same_attempt(&retry));
+    assert!(handle.pending_load().is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 

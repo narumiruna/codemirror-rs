@@ -140,7 +140,16 @@ fn configured_jobs_keep_node_row_identity_and_round_editor_offsets() {
         records(&start.tree, text.as_str())
     );
     let full = drive(&mut job, text.len(), 1);
-    for output in [start, overrun, full] {
+    let mut strict = language
+        .configure(Some(true), None)
+        .parse_job(text.clone())
+        .unwrap();
+    let strict_full = drive(&mut strict, text.len(), 1);
+    assert_eq!(
+        records(&strict_full.tree, text.as_str()),
+        records(&full.tree, text.as_str())
+    );
+    for output in [start, overrun, full, strict_full] {
         let mut pending = vec![output.tree.root()];
         while let Some(node) = pending.pop() {
             assert!(ptr::eq(
@@ -153,10 +162,4 @@ fn configured_jobs_keep_node_row_identity_and_round_editor_offsets() {
             pending.extend(node.children());
         }
     }
-    assert!(
-        language
-            .configure(Some(true), None)
-            .parse_job(text)
-            .is_none()
-    );
 }

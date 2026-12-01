@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use crate::{
     Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, MapMode,
-    SelectionRange, Transaction,
+    SelectionRange, Transaction, line_projection::logical_editor_line_view,
 };
 
 /// A parsed template with named, numbered, or anonymous fields.
@@ -28,7 +28,6 @@ struct Field<'a> {
 impl Field<'_> {
     fn order(&self) -> (u8, usize, &str) {
         match self.number {
-            Some("") => (2, 0, ""),
             Some(number) => (0, number.len(), number),
             None => (1, self.id, ""),
         }
@@ -39,7 +38,8 @@ impl Snippet {
     /// Parse `${name}`, `${1:default}`, `${1}`, or `${}` (also with `#`).
     /// Repeated numbers or nonempty names link fields. The text at each site
     /// is its own default. Numbered fields come first, then named or anonymous
-    /// fields in template order. `${0}` is always last. Escape braces with `\`.
+    /// fields in template order. As in the pinned CodeMirror build, `${0}`
+    /// has number `1_000_000_000` and links to that number. Escape braces with `\`.
     pub fn parse(template: &str) -> Self {
         let mut fields: Vec<Field<'_>> = Vec::new();
         let mut lines = Vec::new();
@@ -55,7 +55,10 @@ impl Snippet {
                     && let Some((number, raw_name, consumed)) = marker(body)
                 {
                     let name = raw_name.replace("\\{", "{").replace("\\}", "}");
-                    let number = number.map(|digits| digits.trim_start_matches('0'));
+                    let number = number.map(|digits| match digits.trim_start_matches('0') {
+                        "" => "1000000000",
+                        number => number,
+                    });
                     let existing = fields.iter().rfind(|field| {
                         if number.is_some() {
                             field.number == number
@@ -112,7 +115,9 @@ impl Snippet {
     /// a transaction filter changes the insertion.
     ///
     /// Use the insertion line's indentation on each subsequent line, with
-    /// one `indent_unit` for each leading tab. Insert line breaks as LF.
+    /// one `indent_unit` for each leading tab. Without a nonempty configured
+    /// separator, a lone CR starts a new logical line. Insert line breaks as
+    /// LF without rewriting the surrounding text.
     pub fn insert(
         &self,
         state: &EditorState,
@@ -139,10 +144,20 @@ impl Snippet {
         if range.end == selected.start {
             range.end = selected.end;
         }
-        let line = text.line_at(range.start).ok_or(EditError::InvalidRange)?;
+        let line_view = if self.lines.len() > 1 {
+            logical_editor_line_view(&state.context())?
+        } else {
+            None
+        };
+        let line = line_view
+            .as_ref()
+            .unwrap_or(text)
+            .line_at(range.start)
+            .ok_or(EditError::InvalidRange)?;
         let base =
             &line.text[..line.text.len() - line.text.trim_start_matches(js_whitespace).len()];
         let mut fields = vec![Vec::new(); self.stops];
+        let mut sites = Vec::new();
         let mut output = String::new();
         for (index, line) in self.lines.iter().enumerate() {
             if index > 0 {
@@ -173,7 +188,12 @@ impl Snippet {
                 start + base.len() + pos.min(tabs) * indent_unit.len() + pos.saturating_sub(tabs)
             };
             for (field, site) in &line.fields {
-                fields[*field].push(position(site.start)..position(site.end));
+                let field = *field;
+                let occurrences = &mut fields[field];
+                if self.stops > 1 {
+                    sites.push((field, occurrences.len()));
+                }
+                occurrences.push(position(site.start)..position(site.end));
             }
         }
         let changes = ChangeSet::single(Change::new(range, output))?;
@@ -184,6 +204,7 @@ impl Snippet {
         }
         let session = (fields.len() > 1).then_some(SnippetSession {
             fields,
+            sites,
             active: Some(0),
             length,
         });
@@ -239,6 +260,8 @@ fn marker(body: &str) -> Option<(Option<&str>, &str, usize)> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnippetSession {
     fields: Vec<Vec<Range<usize>>>,
+    // (Field, occurrence) pairs in template order, not tab order.
+    sites: Vec<(usize, usize)>,
     active: Option<usize>,
     length: usize,
 }
@@ -256,26 +279,40 @@ impl SnippetSession {
 
     /// Select the next field. Moving to the last field ends the session.
     pub fn next_field(&mut self) -> Option<EditorSelection> {
-        let next = self.active? + 1;
-        let selection = field_selection(self.fields.get(next)?);
-        if next + 1 == self.fields.len() {
-            self.clear();
-        } else {
-            self.active = Some(next);
-        }
-        Some(selection)
+        self.select_field(self.active? + 1)
     }
 
     /// Select the previous field, or return `None` if already at the first.
     pub fn previous_field(&mut self) -> Option<EditorSelection> {
-        let previous = self.active?.checked_sub(1)?;
-        self.active = Some(previous);
-        Some(field_selection(&self.fields[previous]))
+        self.select_field(self.active?.checked_sub(1)?)
+    }
+
+    pub(super) fn select_field_at(&mut self, position: usize) -> Option<EditorSelection> {
+        let active = self.active?;
+        let &(field, _) = self.sites.iter().find(|&&(field, site)| {
+            let range = &self.fields[field][site];
+            range.start <= position && position <= range.end
+        })?;
+        if field == active {
+            return None;
+        }
+        self.select_field(field)
+    }
+
+    fn select_field(&mut self, field: usize) -> Option<EditorSelection> {
+        let selection = field_selection(self.fields.get(field)?);
+        if field + 1 == self.fields.len() {
+            self.clear();
+        } else {
+            self.active = Some(field);
+        }
+        Some(selection)
     }
 
     pub fn clear(&mut self) {
         self.active = None;
         self.fields.clear();
+        self.sites.clear();
     }
 
     /// Map ranges through an applied change description. Pass the explicit

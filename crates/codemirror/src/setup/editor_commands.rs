@@ -4,7 +4,20 @@ use crate::{
         self as core, CommandResult, CommentMode, CommentStyle, Indentation, bindings::CommandId,
         visual,
     },
-    language::{IndentOptions, get_indentation},
+    language::{
+        IndentOptions, get_indentation,
+        java::{
+            mounted_bracket_gap as java_mounted_bracket_gap,
+            viewport_bracket_gap as java_viewport_bracket_gap,
+        },
+        json::{mounted_bracket_gap, select_json_parent_syntax, viewport_bracket_gap},
+        lezer::select_lr_parent_syntax,
+        lezer_grammar::viewport_bracket_gap as lezer_viewport_bracket_gap,
+        markdown::select_markdown_parent_syntax,
+        select_native_parent_syntax,
+        wast::{select_wast_parent_syntax, viewport_bracket_gap as wast_viewport_bracket_gap},
+        yaml::frontmatter_language::select_yaml_frontmatter_parent_syntax,
+    },
     language_data::{NativeSyntax, SupportedDocument, attached_language_snapshot},
     view::keymap::KeyPlatform,
 };
@@ -176,7 +189,15 @@ fn logical(
                 state,
                 indent,
                 indentation_at,
-                |pos| bracket_syntax?.bracket_gap_for_indent(pos),
+                |pos| match bracket_syntax {
+                    Some(syntax) => syntax.bracket_gap_for_indent(pos),
+                    None => viewport_bracket_gap(state, pos)
+                        .or_else(|| java_viewport_bracket_gap(state, pos))
+                        .or_else(|| lezer_viewport_bracket_gap(state, pos))
+                        .or_else(|| wast_viewport_bracket_gap(state, pos))
+                        .or_else(|| mounted_bracket_gap(state, pos))
+                        .or_else(|| java_mounted_bracket_gap(state, pos)),
+                },
                 &state.line_break(),
             );
         }
@@ -185,9 +206,24 @@ fn logical(
         }
         IndentSelection => return core::indent_selection(state, indent, indentation_at),
         SelectParentSyntax => {
-            return visual_syntax.map_or(Ok(None), |syntax| {
-                core::select_parent_syntax(state, syntax.tree())
-            });
+            return match visual_syntax {
+                Some(syntax) => core::select_parent_syntax(state, syntax.tree()),
+                None => {
+                    for select in [
+                        select_json_parent_syntax,
+                        select_wast_parent_syntax,
+                        select_lr_parent_syntax,
+                        select_markdown_parent_syntax,
+                        select_native_parent_syntax,
+                        select_yaml_frontmatter_parent_syntax,
+                    ] {
+                        if let Some(transaction) = select(state, syntax)? {
+                            return Ok(Some(transaction));
+                        }
+                    }
+                    Ok(None)
+                }
+            };
         }
         ToggleComment | ToggleBlockComment => {
             return core::comment_with_language_data(

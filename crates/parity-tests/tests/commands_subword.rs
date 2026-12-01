@@ -9,6 +9,9 @@
 //! logical order, not visual BiDi order, and does not store visual affinity.
 //! The narrow LTR rows verify that a soft wrap is not itself a subword boundary:
 //! Chrome rendered one and three display lines but reached the same byte.
+//! The cluster fixture uses headless Chrome for Testing 159.0.8154.6.
+//! Recapture those cases from the repository root:
+//! `node crates/parity-tests/tests/fixtures/capture_browser_fixture.mjs <archives> <headless-chrome> @codemirror/commands crates/parity-tests/tests/fixtures/commands_subword_clusters.mjs`.
 
 use std::sync::Arc;
 
@@ -18,6 +21,7 @@ use codemirror_rs::{
         cursor_subword_backward, cursor_subword_forward, select_subword_backward,
         select_subword_forward,
     },
+    line_projection::editor_line_extension,
     word_characters,
 };
 use serde_json::{Value, json};
@@ -43,7 +47,10 @@ fn ranges(selection: &EditorSelection) -> Value {
 }
 
 fn state_for(case: &Value) -> EditorState {
-    let mut extensions = vec![READ_ONLY.of(case["readOnly"] == true)];
+    let mut extensions = vec![
+        READ_ONLY.of(case["readOnly"] == true),
+        editor_line_extension(),
+    ];
     if let Some(chars) = case["word"].as_str() {
         let chars: Arc<str> = chars.into();
         extensions.push(word_characters(move |_, _| Some(Arc::clone(&chars))));
@@ -119,6 +126,14 @@ fn check(case: &Value, expected: &Value) {
 #[test]
 fn matches_pinned_chrome_oracle_without_view_or_dictionary_differences() {
     for case in cases().filter(|case| case["difference"].is_null()) {
+        check(&case, &case["after"]);
+    }
+}
+
+#[test]
+fn subword_motion_walks_pinned_character_clusters() {
+    for line in include_str!("fixtures/commands_subword_clusters.jsonl").lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
         check(&case, &case["after"]);
     }
 }

@@ -8,8 +8,11 @@ use crate::{
 
 use super::{ISOLATE, Node, WastDocument, WastNodeTypes};
 
-pub(super) fn index(nodes: &[Node], node_types: &WastNodeTypes) -> IsolateRanges {
+pub(super) fn index(nodes: &[Node], node_types: &WastNodeTypes, through: usize) -> IsolateRanges {
     IsolateRanges::new(nodes.iter().filter_map(|node| {
+        if node.range.end > through {
+            return None;
+        }
         let direction = (*node_types.for_kind(node.kind).prop(&ISOLATE)?)?;
         Some((node.range.clone(), direction))
     }))

@@ -24,15 +24,30 @@ impl<'a, 's, T: 'a> SpanCursor<'a, 's, T> {
         }
     }
 
-    pub(super) fn goto(&mut self, pos: usize) {
+    pub(super) fn goto(&mut self, pos: usize) -> usize {
         self.ranges.goto(pos);
         self.active.clear();
-        // A previous diff gap can leave a point open. `next` uses it to
+        // A previous diff gap can leave a point open. The sweep uses it to
         // suppress nonempty points that end exactly at this gap's start.
-        self.next(pos);
+        self.select_span(pos);
+        // Count the trailing marks that started before `pos`, before the
+        // first point removes marks that do not cover its end.
+        let open = self
+            .active
+            .iter()
+            .rev()
+            .take_while(|(_, entry)| entry.range.from < pos)
+            .count();
+        self.forward_point();
+        open
     }
 
     pub(super) fn next(&mut self, pos: usize) {
+        self.select_span(pos);
+        self.forward_point();
+    }
+
+    fn select_span(&mut self, pos: usize) {
         let was_point = self.point.take().is_some();
         loop {
             let next = self.ranges.current();
@@ -65,13 +80,18 @@ impl<'a, 's, T: 'a> SpanCursor<'a, 's, T> {
                 });
                 self.active.insert(index, (rank, entry));
             } else if !(was_point && entry.range.to == pos && entry.range.from < entry.range.to) {
-                let end = entry.end();
-                self.active.retain(|(_, active)| active.end() >= end);
                 self.point = Some((rank, entry));
-                self.end = Some(end);
-                self.ranges.forward(end);
+                self.end = Some(entry.end());
                 return;
             }
+        }
+    }
+
+    fn forward_point(&mut self) {
+        if let Some((_, point)) = self.point {
+            let end = point.end();
+            self.active.retain(|(_, active)| active.end() >= end);
+            self.ranges.forward(end);
         }
     }
 
@@ -87,14 +107,6 @@ impl<'a, 's, T: 'a> SpanCursor<'a, 's, T> {
             .partition_point(|(active_rank, _)| *active_rank < rank)..]
             .iter()
             .copied()
-    }
-
-    pub(super) fn open_start(&self, pos: usize) -> usize {
-        self.active
-            .iter()
-            .rev()
-            .take_while(|(_, entry)| entry.range.from < pos)
-            .count()
     }
 
     pub(super) fn open_end(&self, pos: usize) -> usize {

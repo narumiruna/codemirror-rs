@@ -18,6 +18,8 @@ use chunks::{Layer, distinct_sets, shared_chunks};
 use cursor::Cursor;
 use spans::{SpanCursor, compare_gap, same_value};
 
+const FAR_SIDE: i32 = 1_000_000_000;
+
 /// The behavior of a value stored in a [`RangeSet`].
 ///
 /// The start side orders ranges that start at the same offset. A negative
@@ -277,6 +279,7 @@ impl<T> RangeSet<T> {
 
     /// Iterate over ranges that end at or after `from`.
     ///
+    /// The initial seek uses the inclusive lower end key `(from, -1_000_000_000)`.
     /// Order is by start offset, start side, end offset, and end side.
     /// Exact ties follow the layer heap order, not the input order.
     pub fn iter(&self, from: usize) -> impl Iterator<Item = &Range<T>> {
@@ -286,7 +289,9 @@ impl<T> RangeSet<T> {
     }
 
     /// Call `visit` for ranges that touch `from..=to`, in layer order.
-    /// Stop when it returns `false`.
+    /// Search each chunk with CodeMirror's inclusive lower end key
+    /// `(from, -1_000_000_000)` and exclusive upper start key
+    /// `(to, 1_000_000_000)`. Stop when `visit` returns `false`.
     pub fn between(&self, from: usize, to: usize, mut visit: impl FnMut(&Range<T>) -> bool) {
         if from <= to {
             for layer in &self.layers {
@@ -294,12 +299,26 @@ impl<T> RangeSet<T> {
                     if chunk.start > to || self.ranges[chunk.last()].range.to < from {
                         continue;
                     }
-                    let entries = chunk.indices.iter().map(|&i| &self.ranges[i].range);
-                    for range in entries
-                        .skip_while(|range| range.to < from)
-                        .take_while(|range| range.from <= to)
-                    {
-                        if !visit(range) {
+                    let find_edge = |mut lo: usize, edge, end| {
+                        let mut hi = chunk.indices.len();
+                        // Use the pinned midpoint order even when crossed sides
+                        // of empty ranges put the edge keys out of order.
+                        while lo < hi {
+                            let mid = lo + (hi - lo) / 2;
+                            let entry = &self.ranges[chunk.indices[mid]];
+                            let key = if end { entry.end() } else { entry.start() };
+                            if key < edge {
+                                lo = mid + 1;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        lo
+                    };
+                    let start = find_edge(0, (from, -FAR_SIDE), true);
+                    let end = find_edge(start, (to, FAR_SIDE), false);
+                    for &index in &chunk.indices[start..end] {
+                        if !visit(&self.ranges[index].range) {
                             return;
                         }
                     }
@@ -323,6 +342,7 @@ impl<T: RangeValue> RangeSet<T> {
     }
 
     /// Iterate over multiple sets in order. Each item includes its set index.
+    /// The initial seek uses the same lower end key as [`Self::iter`].
     pub fn iter_sets<'a>(
         sets: &[&'a Self],
         from: usize,
@@ -371,6 +391,10 @@ impl<T: RangeValue> RangeSet<T> {
         Ok(self.map_chunks(changes))
     }
 
+    /// Add ranges and optionally filter existing ranges.
+    ///
+    /// Each layer that is rebuilt starts with a cursor seek at `(0, -1_000_000_000)`.
+    /// Existing ranges skipped by that seek are not passed to the filter or kept.
     pub fn update(&self, update: RangeSetUpdate<'_, T>) -> Result<Self, RangeSetError>
     where
         T: Clone,
@@ -382,9 +406,13 @@ impl<T: RangeValue> RangeSet<T> {
 
     /// Visit all of `from..to`, including spans with no active ranges.
     ///
-    /// A point can be visited at either boundary. When `min_point_size` is
-    /// present, skip all regular ranges and points smaller than that many bytes.
-    /// Return the count of ranges and points still open at `to`.
+    /// The initial seek uses the same lower end key as [`Self::iter`].
+    /// A point can be visited at either boundary. When advancing past a point,
+    /// use CodeMirror's chunk search order, including for empty ranges with a
+    /// start side greater than their end side.
+    /// When `min_point_size` is present, skip all regular ranges and points
+    /// smaller than that many bytes. Return the count of ranges and points
+    /// still open at `to`.
     pub fn spans(
         sets: &[&Self],
         from: usize,
@@ -396,9 +424,8 @@ impl<T: RangeValue> RangeSet<T> {
             return 0;
         }
         let mut cursor = SpanCursor::new(Cursor::new(sets, None, min_point_size));
-        cursor.goto(from);
+        let mut open = cursor.goto(from);
         let mut pos = from;
-        let mut open = cursor.open_start(from);
         let mut values = Vec::new();
         loop {
             let end = cursor.end.map(|(pos, _)| pos);
@@ -523,8 +550,12 @@ pub trait SpanIterator<T> {
     fn span(&mut self, from: usize, to: usize, active: &[&T], open_start: usize);
 
     /// `active` contains regular ranges of equal or greater set index that
-    /// cover the point. If the point started before the query range,
-    /// `open_start` is `active.len() + 1`. `index` is the point's set index.
+    /// cover the point. If the point starts before the query, `open_start`
+    /// is `active.len() + 1`. Otherwise, a negative start side uses
+    /// `active.len()`. Other points use the current open count, capped at
+    /// `active.len()`. At the start of the query, that count is taken before
+    /// the point removes marks that do not cover its end.
+    /// `index` is the point's set index.
     fn point(
         &mut self,
         from: usize,

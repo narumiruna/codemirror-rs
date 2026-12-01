@@ -18,6 +18,7 @@ pub struct ContextTracker<C> {
     shift: Option<Box<Update<C>>>,
     reduce: Option<Box<Update<C>>>,
     reduce_reads_start: bool,
+    recovery_state_dedup: bool,
 }
 
 impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
@@ -27,6 +28,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             shift: None,
             reduce: None,
             reduce_reads_start: false,
+            recovery_state_dedup: false,
         }
     }
 
@@ -74,6 +76,15 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
         self
     }
 
+    /// Use Lezer's LR-state comparison when recovery trials converge.
+    /// Competing stacks can have different context values. Keep the context
+    /// of the higher-scoring trial, or the earlier one on ties.
+    #[doc(hidden)]
+    pub fn with_recovery_state_dedup(mut self) -> Self {
+        self.recovery_state_dedup = true;
+        self
+    }
+
     pub(super) fn erase(self, deterministic: bool) -> ErasedTracker {
         ErasedTracker {
             deterministic,
@@ -81,6 +92,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             shift: self.shift.map(erase_update),
             reduce: self.reduce.map(erase_update),
             reduce_reads_start: self.reduce_reads_start,
+            recovery_state_dedup: self.recovery_state_dedup,
         }
     }
 }
@@ -102,6 +114,7 @@ pub(super) struct ErasedTracker {
     pub(super) shift: Option<Box<ContextUpdate>>,
     pub(super) reduce: Option<Box<ContextUpdate>>,
     pub(super) reduce_reads_start: bool,
+    pub(super) recovery_state_dedup: bool,
 }
 
 impl fmt::Debug for ErasedTracker {

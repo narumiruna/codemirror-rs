@@ -2,7 +2,7 @@
 // Node prints the source fixtures. Bundle this module for a browser and load it
 // in an empty HTML document to check insertion through the upstream editor.
 import { autocompletion, acceptCompletion, CompletionContext, currentCompletions, startCompletion } from "@codemirror/autocomplete";
-import { xml } from "@codemirror/lang-xml";
+import { autoCloseTags, completeFromSchema, xml, xmlLanguage } from "@codemirror/lang-xml";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
@@ -40,6 +40,9 @@ const cases = [
     [true, "<root>|</root>", true],
     [true, "<alpha><|</alpha>", true],
     [true, "<unlisted><|</unlisted>", true],
+    [true, "<root>< ><|", false],
+    [true, "<root>舟< ><a|", true],
+    [true, "<root>< >text|", true],
     [true, "<root |>", false],
     [true, "<root sha|>", true, "<root shared>"],
     [true, "<unlisted |>", false],
@@ -65,20 +68,37 @@ function query([enabled, marked, explicit, inserted]) {
     });
     const sources = state.languageDataAt("autocomplete", pos, -1);
     if (sources.length !== 1) throw new Error(`Expected one source for ${marked}`);
-    const result = sources[0](new CompletionContext(state, pos, explicit));
-    const fixture = {
-        enabled, marked, explicit,
-        result: result && {
-            from: new TextEncoder().encode(doc.slice(0, result.from)).length,
-            to: result.to == null ? null : new TextEncoder().encode(doc.slice(0, result.to)).length,
-            options: result.options.map(({ label, type = null, detail = null, boost = 0, apply = null }) =>
-                ({ label, type, detail, boost, apply })),
-        },
+    const summarize = result => result && {
+        from: new TextEncoder().encode(doc.slice(0, result.from)).length,
+        to: result.to == null ? null : new TextEncoder().encode(doc.slice(0, result.to)).length,
+        options: result.options.map(({ label, type = null, detail = null, boost = 0, apply = null }) =>
+            ({ label, type, detail, boost, apply })),
     };
+    const result = summarize(sources[0](new CompletionContext(state, pos, explicit)));
+    const standalone = completeFromSchema(enabled ? schema.elements : [], enabled ? schema.attributes : []);
+    const languageOnly = EditorState.create({doc, extensions: xmlLanguage});
+    if (JSON.stringify(summarize(standalone(new CompletionContext(languageOnly, pos, explicit)))) !== JSON.stringify(result)) {
+        throw new Error(`Standalone schema source differs from the bundle for ${marked}`);
+    }
+    const fixture = {enabled, marked, explicit, result};
     return { state, fixture, inserted };
 }
 
 if (typeof document === "undefined") {
+    for (const [extensions, expected] of [
+        [[xmlLanguage], "<a>"], [[autoCloseTags], "<a>"], [[xmlLanguage, autoCloseTags], "<a></a>"],
+    ]) {
+        const state = EditorState.create({doc: "<a", selection: {anchor: 2}, extensions});
+        const base = () => state.update({changes: {from: 2, insert: ">"}, selection: {anchor: 3}});
+        const view = {state, composing: false, dispatch(trs) { this.state = trs.at(-1).state; }};
+        if (!state.facet(EditorView.inputHandler).some(handler => handler(view, 2, 2, ">", base))) {
+            view.state = base().state;
+        }
+        if (view.state.doc.toString() !== expected || view.state.selection.main.head !== 3 ||
+            view.state.languageDataAt("autocomplete", 3).length) {
+            throw new Error("Unexpected standalone XML input effect");
+        }
+    }
     for (const entry of cases) console.log(JSON.stringify(query(entry).fixture));
 } else {
     const outcome = document.body.appendChild(document.createElement("pre"));

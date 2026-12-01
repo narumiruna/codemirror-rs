@@ -1,9 +1,9 @@
 //! Automatic bracket closing from `@codemirror/autocomplete` 6.20.4.
 //! See `docs/licenses/codemirror-autocomplete.txt` for the upstream MIT notice.
 //!
-//! Positions are UTF-8 byte offsets. The host must check read-only and other
-//! edit policies before dispatch. For typed input, call this only for a single
-//! character replacing the main selection, outside of IME composition.
+//! Positions are UTF-8 byte offsets. The host must check edit policies before
+//! dispatch. For typed input, check read-only and call the insertion helper only
+//! for a single character replacing the main selection, outside IME composition.
 
 use std::{
     ops::Range,
@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     Assoc, Change, ChangeSet, CharCategorizer, ConfigurationError, EditError, EditorState,
-    Extension, Facet, RangeEdit, SelectionRange, Transaction,
+    Extension, Facet, RangeEdit, SelectionRange, StateEffect, Transaction,
 };
 
 mod quotes;
@@ -114,6 +114,7 @@ pub fn close_bracket_syntax_provider(
 /// Use the main head's close-bracket data, word rules at each caret, and syntax
 /// from [`close_bracket_syntax_provider`], if available.
 /// Install [`close_brackets`] to enable skipping automatically inserted closes.
+/// A skip over a triple quote or a supplementary character consumes its marker.
 pub fn insert_bracket(state: &EditorState, bracket: &str) -> CommandResult {
     let config = close_bracket_config(state);
     let insert = |syntax: Option<&dyn CloseBracketSyntax>| {
@@ -187,10 +188,11 @@ fn insert_bracket_configured(
 }
 
 /// Delete a matching pair at every caret, or return `None` for ordinary
-/// Backspace. Use the main head's language data. The pair does not have to
-/// be automatically inserted.
+/// Backspace. Return `None` in a read-only state without reading language data.
+/// Otherwise use the main head's language data. The pair does not have to be
+/// automatically inserted.
 pub fn delete_bracket_pair(state: &EditorState) -> CommandResult {
-    delete_bracket_pair_with(state, close_bracket_config(state))
+    delete_bracket_pair_configured(state, || close_bracket_config(state))
 }
 
 /// Like [`delete_bracket_pair`], with settings selected by the host.
@@ -198,6 +200,17 @@ pub fn delete_bracket_pair_with(
     state: &EditorState,
     config: CloseBracketConfig<'_>,
 ) -> CommandResult {
+    delete_bracket_pair_configured(state, || config)
+}
+
+fn delete_bracket_pair_configured<'a>(
+    state: &EditorState,
+    config: impl FnOnce() -> CloseBracketConfig<'a>,
+) -> CommandResult {
+    if state.read_only() {
+        return Ok(None);
+    }
+    let config = config();
     let source = state.text().as_str();
     edit_all(state, "delete.backward", |selection| {
         let range = selection.range();
@@ -214,7 +227,7 @@ pub fn delete_bracket_pair_with(
         Some(Plan {
             changes: vec![Change::new(start..pos + close.len_utf8(), "")],
             selection: SelectionRange::new(start, start),
-            track: None,
+            effect: None,
         })
     })
 }
@@ -250,7 +263,7 @@ fn space(ch: char) -> bool {
 struct Plan {
     changes: Vec<Change>,
     selection: SelectionRange,
-    track: Option<usize>,
+    effect: Option<StateEffect>,
 }
 
 impl Plan {
@@ -258,7 +271,7 @@ impl Plan {
         Ok(RangeEdit {
             changes: ChangeSet::new(self.changes)?,
             selection: self.selection,
-            effects: self.track.into_iter().map(tracking::mark).collect(),
+            effects: self.effect.into_iter().collect(),
         })
     }
 }
@@ -274,7 +287,7 @@ fn surround(selection: SelectionRange, open: &str, close: &str) -> Plan {
             selection.anchor() + open.len(),
             selection.head() + open.len(),
         ),
-        track: Some(end + open.len()),
+        effect: Some(tracking::mark(end + open.len())),
     }
 }
 
@@ -283,7 +296,7 @@ fn paired(pos: usize, open: &str, close: &str) -> Plan {
     Plan {
         changes: vec![Change::new(pos..pos, [open, close].concat())],
         selection: SelectionRange::new(head, head),
-        track: Some(head),
+        effect: Some(tracking::mark(head)),
     }
 }
 
@@ -294,7 +307,9 @@ fn skip(pos: usize, close: &str) -> Plan {
         // editor removes it when applying the transaction to text and history.
         changes: vec![Change::new(pos..end, close)],
         selection: SelectionRange::new(end, end),
-        track: None,
+        // The pinned tracker spans one UTF-16 code unit. A longer replacement
+        // clears that marker even though the text does not change.
+        effect: (close.encode_utf16().nth(1).is_some()).then(|| tracking::unmark(pos..end)),
     }
 }
 

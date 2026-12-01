@@ -1,0 +1,3 @@
+{"name":"unedited","edited":false,"activateOnTyping":true,"typingDelay":117,"afterReply":[null,[]],"withoutUpdate":{"calls":[["前 a",5,true]],"status":[null,[]]},"calls":[["前 a",5,true]],"afterNext":null}
+{"name":"typed","edited":true,"activateOnTyping":true,"typingDelay":117,"afterReply":["pending",[]],"withoutUpdate":{"calls":[["前 a",5,true]],"status":["pending",[]]},"calls":[["前 a",5,true],["前 abc",7,true]],"afterNext":["active",["abcdef"]]}
+{"name":"typing-disabled","edited":true,"activateOnTyping":false,"typingDelay":117,"afterReply":[null,[]],"withoutUpdate":{"calls":[["前 a",5,true]],"status":[null,[]]},"calls":[["前 a",5,true]],"afterNext":null}

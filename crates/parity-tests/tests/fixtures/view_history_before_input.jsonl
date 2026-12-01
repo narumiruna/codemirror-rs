@@ -1,0 +1,10 @@
+{"name":"undo then redo","input":["historyUndo","historyRedo"],"change":true,"steps":[{"prevented":true,"doc":"a😀\nb","log":["observer:false","high:false","undo"],"undo":0,"redo":1},{"prevented":true,"doc":"a猫\nb","log":["observer:false","high:false","redo"],"undo":1,"redo":0}]}
+{"name":"empty undo still cancels","input":["historyUndo"],"steps":[{"prevented":true,"doc":"a😀\nb","log":["observer:false","high:false"],"undo":0,"redo":0}]}
+{"name":"empty redo still cancels","input":["historyRedo"],"steps":[{"prevented":true,"doc":"a😀\nb","log":["observer:false","high:false"],"undo":0,"redo":0}]}
+{"name":"noncancelable with empty history continues","input":["historyUndo"],"noncancelable":true,"steps":[{"prevented":false,"doc":"a😀\nb","log":["observer:false","high:false","low:false"],"undo":0,"redo":0}]}
+{"name":"noncancelable with an edit still replays","input":["historyUndo"],"noncancelable":true,"change":true,"steps":[{"prevented":false,"doc":"a😀\nb","log":["observer:false","high:false","undo"],"undo":0,"redo":1}]}
+{"name":"higher precedence handler consumes event","input":["historyUndo"],"change":true,"high":true,"steps":[{"prevented":true,"doc":"a猫\nb","log":["observer:false","high:false"],"undo":1,"redo":0}]}
+{"name":"read-only history still cancels","input":["historyUndo"],"change":true,"readonly":true,"steps":[{"prevented":true,"doc":"a猫\nb","log":["observer:false","high:false"],"undo":1,"redo":0}]}
+{"name":"unknown input is not history","input":["insertText"],"change":true,"steps":[{"prevented":false,"doc":"a猫\nb","log":["observer:false","high:false","low:false"],"undo":1,"redo":0}]}
+{"name":"history extension not installed","input":["historyUndo"],"change":true,"disabled":true,"steps":[{"prevented":false,"doc":"a猫\nb","log":["observer:false","high:false","low:false"],"undo":0,"redo":0}]}
+{"name":"already canceled input does not replay","input":["historyUndo"],"change":true,"canceled":true,"steps":[{"prevented":true,"doc":"a猫\nb","log":[],"undo":1,"redo":0}]}

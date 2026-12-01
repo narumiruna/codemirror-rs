@@ -11,6 +11,9 @@
 //! On documents with lone CR, their editor services use projected lines.
 //! The synchronous [`JavaLanguage`](crate::language_data::JavaLanguage)
 //! attachment parses normalized editor lines and maps the tree back to bytes.
+//! A nonempty explicit line separator keeps lone CR as line content, including
+//! when the editor checks the line prefix for indentation after typing.
+//! The opt-in viewport attachment also uses this policy for its parse jobs.
 
 use std::{
     ops::Range,
@@ -18,33 +21,54 @@ use std::{
 };
 
 use crate::{
-    Assoc, ChangeSet, EditError, RangeSet, Text,
+    Assoc, ChangeSet, EditError, EditorState, RangeSet, Text,
     commands::CommentTokens,
     view::{MarkDecoration, Viewport},
 };
 
 use super::{
     BidiIsolateOptions, HighlightSpan, IndentOptions, LanguageData, StreamSettings,
-    bidi::isolate_marks,
-    lezer::{NodeType, NodeTypes, ParseError, ReuseStats, SyntaxTree},
+    bidi::IsolateRanges,
+    lezer::{
+        CLOSED_BY, ISOLATE, LrPublication, NodeType, NodeTypes, ParseError, ReuseStats, SyntaxTree,
+    },
     line_projection::{NormalizedInput, editor_lines},
 };
 
 mod brackets;
 mod highlight;
 mod indent;
+mod job;
 mod parser;
 mod tables;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use brackets::published_quote_syntax;
+pub use brackets::{mounted_bracket_gap, viewport_bracket_gap};
+pub use job::{JavaParseJob, JavaParseOutput, JavaParseStep};
 pub use parser::{Mode as JavaTop, class_content_parser, parser};
 pub(crate) use parser::{parse_raw, stock_data_facet, stock_node_types};
 
 pub const NAME: &str = "java";
 pub const LINE_COMMENT: &str = "//";
 pub const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");
+
+/// Plan Java isolation marks from the published viewport tree and its
+/// configured rows. Return an empty set without a published tree. Marks
+/// never extend beyond the published prefix. The host supplies the viewport
+/// for this state and applies the marks; this query does not run the parser.
+pub fn viewport_bidi_isolate_marks(
+    state: &EditorState,
+    viewport: &Viewport,
+    options: BidiIsolateOptions,
+) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
+    let Some((doc, output)) = LrPublication::java_document(state) else {
+        return Ok(Arc::new(RangeSet::empty()));
+    };
+    output.covered_bidi_marks(doc.bidi_isolate_marks(viewport, options))
+}
 
 pub(crate) fn language_data() -> LanguageData {
     LanguageData::default()
@@ -217,12 +241,14 @@ fn fold_rule(name: &str) -> Option<FoldRule> {
 pub struct JavaDocument {
     text: Text,
     mode: JavaTop,
+    lone_cr_breaks: bool,
     editor_lines: Option<Text>,
     editor_nodes: Option<Vec<Node>>,
-    isolate_ranges: OnceLock<Vec<Range<usize>>>,
+    isolate_ranges: OnceLock<IsolateRanges>,
     nodes: Vec<Node>,
     node_types: NodeTypes,
-    highlights: Vec<HighlightSpan<'static>>,
+    grammar_tree: bool,
+    highlights: OnceLock<highlight::Highlights>,
     parse_error: Option<ParseError>,
     incremental: Option<Box<SyntaxTree>>,
     // Attached documents keep normalized checkpoints and report raw offsets.
@@ -256,6 +282,7 @@ impl JavaDocument {
                 text,
                 self.mode,
                 self.node_types.clone(),
+                self.lone_cr_breaks,
                 prefix,
             ));
         }
@@ -275,15 +302,14 @@ impl JavaDocument {
 
     fn parse_with_prefix(text: Text, top: JavaTop, prefix: Option<(&SyntaxTree, usize)>) -> Self {
         let parsed = parser::document_nodes(top, text.as_str(), text.len(), prefix);
-        let mut doc = Self::from_parse(text, top, stock_node_types().clone(), parsed, None);
+        let mut doc = Self::from_parse(text, top, stock_node_types().clone(), parsed, None, true);
         doc.editor_nodes = doc.editor_lines.as_ref().map(|_| {
             // Lezer's raw line comments stop only at LF. A lone CR can hide
             // following code in the raw tree but not in the editor document.
             let input = NormalizedInput::new(doc.text.as_str());
-            let (mut nodes, _, _) =
-                parser::document_nodes(top, &input.text, input.text.len(), None);
-            project_nodes(&input, &mut nodes);
-            nodes
+            let mut parsed = parser::document_nodes(top, &input.text, input.text.len(), None);
+            project_nodes(&input, &mut parsed.nodes);
+            parsed.nodes
         });
         doc
     }
@@ -293,21 +319,29 @@ impl JavaDocument {
         top: JavaTop,
         strict: bool,
         node_types: NodeTypes,
+        lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
         if !strict {
-            return Ok(Self::parse_editor_permissive(text, top, node_types, None));
+            return Ok(Self::parse_editor_permissive(
+                text,
+                top,
+                node_types,
+                lone_cr_breaks,
+                None,
+            ));
         }
-        let input = NormalizedInput::new(text.as_str());
+        let input = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
         let tree = parse_raw(top, &input.text, true)
             .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
-        let mut nodes = parser::collect(&tree, None);
-        project_nodes(&input, &mut nodes);
+        let mut parsed = parser::Parsed::from_tree(tree, None, false);
+        project_nodes(&input, &mut parsed.nodes);
         Ok(Self::from_parse(
             text,
             top,
             node_types,
-            (nodes, None, None),
+            parsed,
             Some(ReuseStats::default()),
+            lone_cr_breaks,
         ))
     }
 
@@ -315,10 +349,11 @@ impl JavaDocument {
         text: Text,
         top: JavaTop,
         node_types: NodeTypes,
+        lone_cr_breaks: bool,
         prefix: Option<(&SyntaxTree, usize)>,
     ) -> Self {
         let source = text.as_str();
-        let input = NormalizedInput::new(source);
+        let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
         let prefix = prefix.map(|(tree, mut end)| {
             // An edit can join or split CRLF at the prefix boundary.
             if end > 0 && source.as_bytes()[end - 1] == b'\r' {
@@ -326,54 +361,87 @@ impl JavaDocument {
             }
             (tree, input.normalized_byte(end))
         });
-        let (mut nodes, error, incremental) =
-            parser::document_nodes(top, &input.text, source.len(), prefix);
-        project_nodes(&input, &mut nodes);
-        let error = error.map(|error| error.map_offset(|at| input.original_byte(at)));
-        let mut reuse = incremental
+        let mut parsed = parser::document_nodes(top, &input.text, source.len(), prefix);
+        project_nodes(&input, &mut parsed.nodes);
+        parsed.parse_error = parsed
+            .parse_error
+            .map(|error| error.map_offset(|at| input.original_byte(at)));
+        let mut reuse = parsed
+            .incremental
             .as_ref()
             .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats);
         reuse.resumed_at = input.original_byte(reuse.resumed_at);
-        Self::from_parse(
-            text,
-            top,
-            node_types,
-            (nodes, error, incremental),
-            Some(reuse),
-        )
+        Self::from_parse(text, top, node_types, parsed, Some(reuse), lone_cr_breaks)
     }
 
     fn from_parse(
         text: Text,
         top: JavaTop,
         node_types: NodeTypes,
-        (nodes, parse_error, incremental): parser::Parsed,
+        parsed: parser::Parsed,
         editor_reuse: Option<ReuseStats>,
+        lone_cr_breaks: bool,
     ) -> Self {
-        let mut doc = Self {
-            editor_lines: editor_lines(text.as_str()),
+        Self {
+            editor_lines: if lone_cr_breaks {
+                editor_lines(text.as_str())
+            } else {
+                None
+            },
             text,
             mode: top,
+            lone_cr_breaks,
             editor_nodes: None,
             isolate_ranges: OnceLock::new(),
-            nodes,
+            nodes: parsed.nodes,
             node_types,
-            highlights: Vec::new(),
-            parse_error,
-            incremental: incremental.map(Box::new),
+            grammar_tree: parsed.grammar_tree,
+            highlights: OnceLock::new(),
+            parse_error: parsed.parse_error,
+            incremental: parsed.incremental.map(Box::new),
             editor_reuse,
+        }
+    }
+
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        let top = if tree.root().term() == JavaTop::ClassContent.term() {
+            JavaTop::ClassContent
+        } else {
+            JavaTop::Program
         };
-        doc.highlights = highlight::collect(&doc);
-        doc
+        Self::from_parse(
+            text,
+            top,
+            tree.configured_node_types()
+                .expect("configured viewport rows")
+                .clone(),
+            parser::Parsed {
+                nodes: parser::collect(tree, None),
+                parse_error: None,
+                incremental: None,
+                grammar_tree: true,
+            },
+            None,
+            lone_cr_breaks,
+        )
     }
 
     pub fn text(&self) -> &Text {
         &self.text
     }
 
-    /// Logical editor lines with lone CR mapped to LF at the same byte offset.
+    /// Logical editor lines. Under the default policy, lone CR maps to LF
+    /// at the same byte offset.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     /// The strict parser error, if the document needed local recovery.
@@ -394,7 +462,7 @@ impl JavaDocument {
     }
 
     /// Look up a grammar row by term, including configured properties.
-    /// Legacy Java node services always use their stock rules.
+    /// The editor can use configured styles and indentation strategies.
     pub fn node_type(&self, term: u16) -> Option<&NodeType> {
         self.node_types.get(term)
     }
@@ -411,60 +479,51 @@ impl JavaDocument {
         })
     }
 
-    /// Highlight spans clipped to a byte range. Return `None` if the range is
-    /// reversed or an endpoint is not a UTF-8 character boundary.
+    /// Highlight spans clipped to an original UTF-8 byte range. Use typed
+    /// style rules on verified grammar trees, including bounded recovery.
+    /// Local fallback and unordered trees retain stock paint. Return `None`
+    /// if the range is reversed or an endpoint is not a UTF-8 boundary.
     pub fn highlights(
         &self,
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
-        let first = self
-            .highlights
-            .partition_point(|span| span.range.end <= range.start);
-        let end = if range.is_empty() {
-            first
-        } else {
-            self.highlights
-                .partition_point(|span| span.range.start < range.end)
-        };
         Some(
-            self.highlights[first..end]
-                .iter()
-                .map(move |span| HighlightSpan {
-                    range: span.range.start.max(range.start)..span.range.end.min(range.end),
-                    tags: span.tags,
-                }),
+            self.highlights
+                .get_or_init(|| highlight::Highlights::build(self))
+                .clipped(range),
         )
     }
 
-    /// Build opt-in automatic bidi marks for comments and quoted literals.
-    /// The viewport selects full nodes. Ranges use original UTF-8 bytes.
-    /// The host installs and renders the marks for the same text snapshot.
+    /// Build opt-in bidi marks from the syntax rows' isolate directions.
+    /// Stock Java marks comments, strings, and character literals as automatic.
+    /// Configured rows can add, change, or disable isolation. The viewport
+    /// selects full nodes in original UTF-8 bytes. The host installs and renders
+    /// the marks for the same text snapshot.
     pub fn bidi_isolate_marks(
         &self,
         viewport: &Viewport,
         options: BidiIsolateOptions,
     ) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
         let ranges = self.isolate_ranges.get_or_init(|| {
-            self.editor_nodes()
-                .iter()
-                .filter_map(|node| {
-                    if !isolates_direction(node.term) || node.range.is_empty() {
-                        return None;
-                    }
-                    let mut range = node.range.clone();
-                    // Raw line comments can contain the CR of a CRLF break.
-                    if parser::name(node.term) == "LineComment"
-                        && self.text.as_str().as_bytes().get(range.end - 1..=range.end)
-                            == Some(b"\r\n")
-                    {
-                        range.end -= 1;
-                    }
-                    (!range.is_empty()).then_some(range)
-                })
-                .collect()
+            IsolateRanges::new(self.editor_nodes().iter().filter_map(|node| {
+                let direction = self
+                    .node_type(node.term)?
+                    .prop(&ISOLATE)
+                    .copied()
+                    .flatten()?;
+                let mut range = node.range.clone();
+                // Raw line comments can contain the CR of a CRLF break.
+                if !range.is_empty()
+                    && parser::name(node.term) == "LineComment"
+                    && self.text.as_str().as_bytes().get(range.end - 1..=range.end) == Some(b"\r\n")
+                {
+                    range.end -= 1;
+                }
+                Some((range, direction))
+            }))
         });
-        isolate_marks(&self.text, self.syntax_lines(), ranges, viewport, options)
+        ranges.marks(&self.text, self.syntax_lines(), viewport, options)
     }
 
     /// Find a fold that starts on the given line and continues past its end.
@@ -479,7 +538,7 @@ impl JavaDocument {
             if found.is_some() && node.data().range.start < line_start {
                 break;
             }
-            if let Some(range) = node.fold_range()
+            if let Some(range) = self.fold_node_range(node)
                 && (line_start..=line_end).contains(&range.start)
                 && line_end < range.end
             {
@@ -489,7 +548,28 @@ impl JavaDocument {
         found
     }
 
-    /// Compute indentation in columns. LF, CRLF, and lone CR end lines.
+    pub(super) fn fold_node_range(&self, node: JavaNode<'_>) -> Option<Range<usize>> {
+        if node.name() != "BlockComment" {
+            return node.fold_range();
+        }
+        let range = node.range();
+        let content = self.text.slice(range.start.checked_add(2)?..range.end)?;
+        let mut end = content;
+        let mut remaining = 2usize;
+        while remaining != 0 {
+            if let Some(prefix) = end.strip_suffix("\r\n") {
+                end = prefix;
+                remaining -= 1;
+            } else {
+                let ch = end.chars().next_back()?;
+                remaining = remaining.checked_sub(ch.len_utf16())?;
+                end = &end[..end.len() - ch.len_utf8()];
+            }
+        }
+        Some(range.start + 2..range.start + 2 + end.len())
+    }
+
+    /// Compute indentation in columns using the document's line policy.
     /// Return `None` at an invalid byte position or when the upstream rule
     /// preserves the existing indentation.
     pub fn indentation(
@@ -499,6 +579,43 @@ impl JavaDocument {
         options: IndentOptions<'_>,
     ) -> Option<usize> {
         indent::indentation(self, position, settings, options)
+    }
+
+    pub(super) fn service_root(&self) -> Option<super::lezer::LrSyntaxNode<'_>> {
+        self.grammar_tree.then(|| {
+            super::lezer::LrSyntaxNode::java(
+                JavaNode {
+                    nodes: self.editor_nodes(),
+                    id: 0,
+                },
+                self,
+            )
+        })
+    }
+
+    pub(super) fn indentation_in_state(
+        &self,
+        state: &EditorState,
+        lines: &super::IndentContext<'_>,
+    ) -> Option<usize> {
+        let at = lines.position();
+        if super::line_projection::splits_crlf(self.text().as_str(), at) {
+            return None;
+        }
+        use super::lezer::indent as lr;
+        let stock = stock_node_types();
+        if !self.node_types.same_set(stock)
+            && let Some(root) = self.service_root()
+            && (lr::changed_indent_rows(&self.node_types, stock)
+                || self
+                    .node_types
+                    .iter()
+                    .zip(stock.iter())
+                    .any(|(row, original)| row.prop(&CLOSED_BY) != original.prop(&CLOSED_BY)))
+        {
+            return lr::indentation(root, Some(state), lines, Some(0));
+        }
+        self.indentation(at, lines.settings(), lines.options())
     }
 
     fn editor_nodes(&self) -> &[Node] {

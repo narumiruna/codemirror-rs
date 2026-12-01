@@ -183,6 +183,27 @@ fn lezer_setup_uses_quote_syntax_from_the_attached_tree() {
 }
 
 #[test]
+fn lezer_setup_uses_quote_syntax_from_the_published_viewport_tree() {
+    use codemirror_rs::{language_data::lezer_language, view::LrViewportExt};
+    for row in rows("quote") {
+        let mut editor = setup(&row, lezer_language().viewport_extension().unwrap());
+        assert!(
+            editor
+                .view()
+                .lezer_syntax_tree(source(&row).len())
+                .unwrap()
+                .complete
+        );
+        assert!(
+            editor
+                .insert_text(row["input"].as_str().unwrap(), Duration::ZERO, ())
+                .unwrap()
+        );
+        assert_edit(&editor, &row);
+    }
+}
+
+#[test]
 fn lezer_setup_projects_configured_syntax_bracket_marks() {
     for line in include_str!("fixtures/grammar_bracket_options.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
@@ -196,41 +217,48 @@ fn lezer_setup_projects_configured_syntax_bracket_marks() {
             max_scan_distance: serde_json::from_value(options["maxScanDistance"].clone()).unwrap(),
             ..Default::default()
         };
-        let state = EditorState::with_extensions(
-            source(&row),
-            Extension::group([lezer_extension(), bracket_matching(config)]),
-        )
-        .unwrap();
-        let mut editor = basic_setup::<()>(state, KeyPlatform::Linux).unwrap();
-        for check in row["checks"].as_array().unwrap() {
-            let head = byte(&check[0]);
-            editor
-                .view_mut()
-                .set_selection(EditorSelection::single(head, head))
-                .unwrap();
-            let hit = &check[1];
-            let mut expected = if let Some(hit) = hit.as_array() {
-                let label = if hit[2] == true {
-                    "cm-matchingBracket"
+        for language in [
+            lezer_extension(),
+            codemirror_rs::language_data::lezer_language()
+                .viewport_extension()
+                .unwrap(),
+        ] {
+            let state = EditorState::with_extensions(
+                source(&row),
+                Extension::group([language, bracket_matching(config.clone())]),
+            )
+            .unwrap();
+            let mut editor = basic_setup::<()>(state, KeyPlatform::Linux).unwrap();
+            for check in row["checks"].as_array().unwrap() {
+                let head = byte(&check[0]);
+                editor
+                    .view_mut()
+                    .set_selection(EditorSelection::single(head, head))
+                    .unwrap();
+                let hit = &check[1];
+                let mut expected = if let Some(hit) = hit.as_array() {
+                    let label = if hit[2] == true {
+                        "cm-matchingBracket"
+                    } else {
+                        "cm-nonmatchingBracket"
+                    };
+                    hit[..2]
+                        .iter()
+                        .filter(|span| !span.is_null())
+                        .map(|span| (byte(&span[0]), byte(&span[1]), label))
+                        .collect::<Vec<_>>()
                 } else {
-                    "cm-nonmatchingBracket"
+                    Vec::new()
                 };
-                hit[..2]
-                    .iter()
-                    .filter(|span| !span.is_null())
-                    .map(|span| (byte(&span[0]), byte(&span[1]), label))
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            expected.sort_unstable();
-            let projected = editor.decorations().unwrap();
-            let actual: Vec<_> = projected
-                .bracket_matches
-                .iter(0)
-                .map(|mark| (mark.from, mark.to, mark.value.class()))
-                .collect();
-            assert_eq!(actual, expected, "{} at {head}", row["name"]);
+                expected.sort_unstable();
+                let projected = editor.decorations().unwrap();
+                let actual: Vec<_> = projected
+                    .bracket_matches
+                    .iter(0)
+                    .map(|mark| (mark.from, mark.to, mark.value.class()))
+                    .collect();
+                assert_eq!(actual, expected, "{} at {head}", row["name"]);
+            }
         }
     }
 }

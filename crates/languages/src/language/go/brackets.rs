@@ -2,12 +2,17 @@ use std::ops::Range;
 
 use super::{GoDocument, GoNode, GoNodeKind};
 use crate::{
-    Assoc,
+    Assoc, EditorState,
     autocomplete::brackets::CloseBracketSyntax,
-    language::brackets::{
-        BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch, bracket_pairs,
-        directional_bracket_near, editor_bracket_index, match_configured_editor_text,
-        match_editor_siblings, match_editor_text, match_named_siblings, named_delimiter,
+    language::{
+        brackets::{
+            BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
+            bracket_pairs, directional_bracket_near, editor_bracket_index,
+            match_configured_editor_text, match_editor_siblings, match_editor_text,
+            match_named_siblings, named_delimiter,
+        },
+        lezer::{LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
+        line_projection::splits_crlf,
     },
 };
 
@@ -26,7 +31,8 @@ impl GoDocument {
     }
 
     /// Find a bracket near a UTF-8 caret with explicit matching options.
-    /// Marked delimiters use the grammar. Only plain scans use the UTF-16 limit.
+    /// Marked delimiters use typed grammar roles and handles on verified trees.
+    /// Only plain scans use the UTF-16 limit.
     pub fn bracket_near_with_config(
         &self,
         head: usize,
@@ -38,16 +44,29 @@ impl GoDocument {
             head,
             config.after_cursor,
             |pos, direction| {
+                if splits_crlf(self.text().as_str(), pos) {
+                    return None;
+                }
                 let side = if direction == Forward {
                     Assoc::After
                 } else {
                     Assoc::Before
                 };
                 let node = self.path(pos, Some(side)).last()?;
-                for token in std::iter::successors(Some(node), |node| node.parent()) {
-                    if !token.data().range.is_empty()
-                        && let Some(expected) = matching_name(token.kind(), direction, pairs)
+                if self.verified_layout() {
+                    if let Some(hit) =
+                        match_lr_marked(self.text(), LrSyntaxNode::go(node), pos, direction, pairs)
                     {
+                        return Some(hit);
+                    }
+                } else {
+                    for token in std::iter::successors(Some(node), |node| node.parent()) {
+                        if token.data().range.is_empty() {
+                            continue;
+                        }
+                        let Some(expected) = matching_name(token.kind(), direction, pairs) else {
+                            continue;
+                        };
                         return Some(match_named_siblings(
                             token.range(),
                             direction,
@@ -66,6 +85,20 @@ impl GoDocument {
                 })
             },
         )
+    }
+
+    pub(in crate::language) fn bracket_node(
+        &self,
+        at: usize,
+        side: Assoc,
+    ) -> Option<LrSyntaxNode<'_>> {
+        if !self.text().is_char_boundary(at)
+            || splits_crlf(self.text().as_str(), at)
+            || !self.verified_layout()
+        {
+            return None;
+        }
+        Some(LrSyntaxNode::go(self.path(at, Some(side)).last()?))
     }
 
     fn match_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {
@@ -89,27 +122,61 @@ impl GoDocument {
     /// Adapt Go nodes to quote input in a host document. `origin` is the
     /// byte offset of the Go body in the host.
     pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
-        Quotes { doc: self, origin }
+        Quotes {
+            doc: self,
+            origin,
+            output: None,
+        }
     }
+}
+
+pub(crate) fn published_quote_syntax(
+    state: &EditorState,
+    visit: &mut dyn FnMut(&dyn CloseBracketSyntax),
+) -> bool {
+    let Some((doc, output)) = LrPublication::go_document(state) else {
+        return false;
+    };
+    visit(&Quotes {
+        doc,
+        origin: 0,
+        output: Some(output),
+    });
+    true
 }
 
 struct Quotes<'a> {
     doc: &'a GoDocument,
     origin: usize,
+    output: Option<&'a LrParseOutput>,
+}
+
+impl Quotes<'_> {
+    fn covers(&self, at: usize) -> bool {
+        self.output
+            .is_none_or(|output| output.covers(at, self.doc.text().len()))
+    }
 }
 
 impl CloseBracketSyntax for Quotes<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        if !self.doc.text().is_char_boundary(at) {
+        if !self.doc.text().is_char_boundary(at)
+            || !self.covers(at)
+            || (self.output.is_some() && splits_crlf(self.doc.text().as_str(), at))
+        {
             return None;
         }
-        self.doc.path(at, side).last().map(|node| node.id)
+        let node = self.doc.path(at, side).last()?;
+        self.covers(node.range().end).then_some(node.id)
     }
 
     fn range(&self, node: usize) -> Range<usize> {
         let range = &self.doc.nodes[node].range;
-        self.origin + range.start..self.origin + range.end
+        let end = self
+            .output
+            .map_or(range.end, |output| range.end.min(output.parsed_to));
+        self.origin + range.start..self.origin + end
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
@@ -117,7 +184,11 @@ impl CloseBracketSyntax for Quotes<'_> {
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].children.first().copied()
+        self.doc.nodes[node]
+            .children
+            .first()
+            .copied()
+            .filter(|&child| self.covers(self.doc.nodes[child].range.end))
     }
 }
 

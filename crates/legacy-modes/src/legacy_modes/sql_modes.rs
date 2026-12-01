@@ -1,4 +1,5 @@
 //! SQL streams from `@codemirror/legacy-modes` 6.5.5.
+//! Aligned delimiter indentation uses tab-expanded UTF-16 columns. Token ranges remain UTF-8 bytes.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
@@ -203,7 +204,7 @@ impl LegacySqlState {
             self.contexts.push(Context {
                 closing,
                 indent: stream.indentation(),
-                column: stream.column(),
+                column: stream.column_utf16(),
                 align: None,
             });
         } else if self

@@ -13,7 +13,8 @@ mod wast;
 
 pub use lr::{
     JsonIdleStep, JsonIdleWork, JsonViewportError, LezerIdleStep, LezerIdleWork,
-    LezerViewportError, LrViewportExt,
+    LezerViewportError, LrViewportExt, XmlIdleStep, XmlIdleWork, XmlViewportError, YamlIdleStep,
+    YamlIdleWork, YamlViewportError,
 };
 pub use wast::{WastIdleStep, WastIdleWork, WastViewportError, WastViewportExt};
 

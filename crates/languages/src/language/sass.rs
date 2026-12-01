@@ -3,10 +3,17 @@
 //!
 //! Both dialects use the published LR tables and native token hooks. Positions
 //! are UTF-8 bytes into the original text. Strict LR parses can reuse prefix
-//! checkpoints. On invalid input, bounded repairs can preserve a prefix. The
-//! remaining text is an error node. This does not reproduce Lezer's recovery. The
-//! parser limits input to 1 MiB, repairs to 64 KiB, and indentation nesting
-//! to 256 levels.
+//! checkpoints. Bounded recovery can keep later rules and declarations in
+//! these cases:
+//! - A declaration value call, direct parenthesized value, or complete map
+//!   lacks one `)` before a SCSS semicolon or block closer, or before an
+//!   indented Sass newline.
+//! - A binary expression in a declaration value lacks its right operand
+//!   before a real `)` in a call or group, or before a call comma.
+//!
+//! Other repairs can preserve a prefix and mark the remaining text as an error.
+//! Recovery does not fully match Lezer. The parser limits input to 1 MiB, repairs
+//! to 64 KiB, and indentation nesting to 256 levels.
 
 use std::ops::Range;
 
@@ -15,6 +22,7 @@ use crate::{ChangeSet, EditError, Text};
 use super::{
     HighlightSpan, IndentOptions, StreamSettings,
     lezer::{ReuseStats, SyntaxTree},
+    line_projection::editor_lines,
 };
 
 mod completion;
@@ -95,14 +103,25 @@ impl<'a> SassNode<'a> {
 pub struct SassDocument {
     text: Text,
     dialect: SassDialect,
+    lone_cr_breaks: bool,
+    editor_lines: Option<Text>,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
     strict: Option<Box<SyntaxTree>>,
 }
 
 impl SassDocument {
+    /// Parse a standalone stylesheet. LF, CRLF, and lone CR are line breaks.
     pub fn parse(text: Text, dialect: SassDialect) -> Self {
-        Self::parse_with_prefix(text, dialect, None)
+        Self::parse_with_prefix(text, dialect, true, None)
+    }
+
+    pub(crate) fn parse_in_editor(text: Text, dialect: SassDialect, lone_cr_breaks: bool) -> Self {
+        Self::parse_with_prefix(text, dialect, lone_cr_breaks, None)
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     /// Apply UTF-8 byte edits and parse with the same dialect. Invalid edits
@@ -115,7 +134,12 @@ impl SassDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.strict.as_deref().map(|tree| (tree, end));
-        Ok(Self::parse_with_prefix(text, self.dialect, prefix))
+        Ok(Self::parse_with_prefix(
+            text,
+            self.dialect,
+            self.lone_cr_breaks,
+            prefix,
+        ))
     }
 
     /// Report LR checkpoint reuse, not reuse of the flattened editor tree.
@@ -130,13 +154,19 @@ impl SassDocument {
     fn parse_with_prefix(
         text: Text,
         dialect: SassDialect,
+        lone_cr_breaks: bool,
         prefix: Option<(&SyntaxTree, usize)>,
     ) -> Self {
-        let (nodes, strict) = parser::parse(text.as_str(), dialect, prefix);
+        let (nodes, strict) = parser::parse(text.as_str(), dialect, lone_cr_breaks, prefix);
         let highlights = highlight::collect(&nodes);
+        let editor_lines = lone_cr_breaks
+            .then(|| editor_lines(text.as_str()))
+            .flatten();
         Self {
             text,
             dialect,
+            lone_cr_breaks,
+            editor_lines,
             nodes,
             highlights,
             strict: strict.map(Box::new),
@@ -205,6 +235,18 @@ impl SassDocument {
         options: IndentOptions<'_>,
     ) -> Option<usize> {
         indent::indentation(self, position, settings, options)
+    }
+
+    pub(in crate::language) fn indentation_in_markdown(
+        &self,
+        map: super::markdown::MarkdownSourceMap<'_>,
+        lines: &super::IndentContext<'_>,
+    ) -> Option<usize> {
+        indent::with_context(
+            self,
+            super::stylesheet_indent::StylesheetIndent::mounted(lines, map),
+            None,
+        )
     }
 
     fn fold_range(&self, node: SassNode<'_>) -> Option<Range<usize>> {

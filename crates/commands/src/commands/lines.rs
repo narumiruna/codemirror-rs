@@ -1,7 +1,7 @@
 use super::motion::hard_line_step;
 use super::*;
 use crate::{
-    Assoc,
+    Assoc, find_cluster_break,
     language::line_projection::{
         command_line_projection, is_editor_line_view, keeps_separate_breaks,
     },
@@ -61,7 +61,18 @@ pub fn select_line(state: &EditorState) -> CommandResult {
 
 /// Delete the touched hard lines. Move heads down one hard line before mapping
 /// them through the deletions. Use grapheme columns, not view coordinates.
+/// Decline the edit if joining the remaining text creates a new CRLF pair.
+/// Use [`super::visual::delete_line`] to place carets with host layout.
 pub fn delete_line(state: &EditorState) -> CommandResult {
+    delete_line_by(state, |text, range| {
+        Some(caret(hard_line_step(text.lines, range.head(), Forward)))
+    })
+}
+
+pub(super) fn delete_line_by(
+    state: &EditorState,
+    mut move_head: impl FnMut(&LineEditText<'_>, SelectionRange) -> Option<SelectionRange>,
+) -> CommandResult {
     if state.read_only() {
         return Ok(None);
     }
@@ -80,13 +91,22 @@ pub fn delete_line(state: &EditorState) -> CommandResult {
         })
         .collect();
     let changes = ChangeSet::new(changes)?;
-    if !text.keeps_breaks(&changes) {
+    // A raw CR can also be content without a logical line projection. Do not
+    // let a deletion absorb it into a CRLF or map a caret inside the new pair.
+    if !keeps_separate_breaks(text.raw, &changes) {
         return Ok(None);
     }
-    let selection = selection_by(state, |r| {
-        caret(hard_line_step(text.lines, r.head(), Forward))
-    })?;
-    let selection = selection.map_desc(&changes.desc(text.raw.len())?)?;
+    let Some(ranges) = state
+        .selection()
+        .ranges()
+        .iter()
+        .map(|&range| move_head(&text, range))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let selection = EditorSelection::new(ranges, state.selection().main_index())?
+        .map_desc(&changes.desc(text.raw.len())?)?;
     Ok(Some(
         Transaction::new(changes)
             .with_selection(selection)
@@ -125,7 +145,8 @@ fn newline(state: &EditorState, keep_indent: bool, split: bool) -> CommandResult
         };
         let insert = [ending, indent].concat();
         let target = range.start + if split { 0 } else { insert.len() };
-        replace_range(range, insert, target)
+        let assoc = (!split && !keep_indent).then_some(Assoc::Before);
+        replace_range_with_assoc(range, insert, target, assoc)
     })?;
     if !text.keeps_breaks(transaction.changes()) {
         return Ok(None);
@@ -140,7 +161,8 @@ pub fn split_line(state: &EditorState) -> CommandResult {
     newline(state, false, true)
 }
 
-/// Replace each selection with a local line break and move the caret after it.
+/// Replace each selection with a local line break. Put the caret after the
+/// break and associate it with the inserted break.
 pub fn insert_newline(state: &EditorState) -> CommandResult {
     newline(state, false, false)
 }
@@ -150,13 +172,19 @@ pub fn insert_newline_keep_indent(state: &EditorState) -> CommandResult {
     newline(state, true, false)
 }
 
-/// Swap the graphemes before and after each caret. A line break moves as one
-/// unit. Skip nonempty selections and carets at a document edge or inside CRLF.
+/// Swap the CodeMirror character clusters before and after each caret. Find
+/// clusters within a logical line and move a line break as one unit, keeping
+/// its original bytes. Keep replacements of identical clusters so Undo can
+/// restore the original caret. Skip nonempty selections and carets at a document
+/// edge or inside CRLF. Decline if the edit would join separate projected breaks.
 pub fn transpose_chars(state: &EditorState) -> CommandResult {
     if state.read_only() {
         return Ok(None);
     }
-    let source = state.text().as_str();
+    let projection = command_line_projection(state);
+    let text = LineEditText::new(state.text(), projection.as_ref())?;
+    let source = text.raw;
+    let mut joins_breaks = false;
     let transaction = state.change_by_range(|selection| {
         let pos = selection.head();
         if !selection.range().is_empty()
@@ -166,19 +194,38 @@ pub fn transpose_chars(state: &EditorState) -> CommandResult {
         {
             return Ok(unchanged(selection));
         }
-        let from = Backward.grapheme(source, pos);
-        let to = Forward.grapheme(source, pos);
-        replace_range(
-            from..to,
-            [&source[pos..to], &source[from..pos]].concat(),
-            to,
-        )
+        let line = line_at(text.lines, pos);
+        let start = line.range.start;
+        let cluster = |direction| {
+            let offset = find_cluster_break(line.text, pos - start, direction, true)
+                .expect("the caret is at a UTF-8 boundary within the line");
+            start + offset
+        };
+        let from = if pos == start {
+            pos - text.break_before(pos).len()
+        } else {
+            cluster(Assoc::Before)
+        };
+        let to = if pos == line.range.end {
+            pos + text.break_after(pos).len()
+        } else {
+            cluster(Assoc::After)
+        };
+        let (left, right) = (&source[from..pos], &source[pos..to]);
+        // Check the join inside this replacement before composing it with other edits.
+        joins_breaks |= text.projected && right.ends_with('\r') && left.starts_with('\n');
+        replace_range(from..to, [right, left].concat(), to)
     })?;
-    Ok((!transaction.changes().is_empty()).then(|| {
+    let changes = transaction.changes();
+    if changes.is_empty() || joins_breaks || !text.keeps_breaks(changes) {
+        return Ok(None);
+    }
+    Ok(Some(
         transaction
+            .with_preserved_replacements()
             .with_user_event("move.character")
-            .with_scroll_into_view()
-    }))
+            .with_scroll_into_view(),
+    ))
 }
 
 pub(super) struct LineEditText<'a> {
@@ -239,7 +286,8 @@ fn move_line(
     let edit_text = LineEditText::new(state.text(), projection)?;
     let text = edit_text.lines;
     let source = edit_text.raw;
-    let mut ranges = state.selection().ranges().to_vec();
+    let original = state.selection();
+    let mut ranges = Vec::with_capacity(original.ranges().len());
     let mut changes = Vec::new();
     for block in selected_blocks(state, text) {
         let lines = block.lines;
@@ -286,15 +334,20 @@ fn move_line(
                 moved_start + lines.len() + offset
             }
         };
-        for range in &mut ranges[block.selections] {
-            *range = SelectionRange::new(relocate(range.anchor()), relocate(range.head()));
-        }
+        ranges.extend(
+            original.ranges()[block.selections]
+                .iter()
+                .map(|range| SelectionRange::new(relocate(range.anchor()), relocate(range.head()))),
+        );
     }
     let changes = ChangeSet::new(changes)?;
     if changes.is_empty() || !edit_text.keeps_breaks(&changes) {
         return Ok(None);
     }
-    let selection = EditorSelection::new(ranges, state.selection().main_index())?;
+    // Keep the upstream primary index when it still exists. Unlike upstream,
+    // Rust selections always have a primary range.
+    let main = original.main_index().min(ranges.len() - 1);
+    let selection = EditorSelection::new(ranges, main)?;
     Ok(Some(
         Transaction::new(changes)
             .with_selection(selection)
@@ -303,12 +356,16 @@ fn move_line(
     ))
 }
 
-/// Move selected line blocks up. Leave blocks at the start of the document in place.
+/// Move selected line blocks up. If a block moves, drop selections in the block
+/// at the start of the document. Keep the primary index if it is still valid;
+/// otherwise, use the last remaining range. Return no edit if no block can move.
 pub fn move_line_up(state: &EditorState) -> CommandResult {
     move_line(state, Backward, command_line_projection(state).as_ref())
 }
 
-/// Move selected line blocks down. Leave blocks at the end of the document in place.
+/// Move selected line blocks down. If a block moves, drop selections in the block
+/// at the end of the document. Use the same primary index rule as [`move_line_up`].
+/// Return no edit if no block can move.
 pub fn move_line_down(state: &EditorState) -> CommandResult {
     move_line(state, Forward, command_line_projection(state).as_ref())
 }
@@ -316,7 +373,8 @@ pub fn move_line_down(state: &EditorState) -> CommandResult {
 /// Move selected line blocks using a same-width projection of the raw text.
 /// The projection must replace only lone CR bytes with LF, and replace all of them.
 /// Move down when `down` is true. Keep the raw separator crossed by the move.
-/// Leave the text unchanged if two breaks would join into a CRLF pair.
+/// Use the blocked-edge and primary index rules of [`move_line_up`] or
+/// [`move_line_down`]. Leave the text unchanged if two breaks would join into CRLF.
 pub fn move_line_with_projection(state: &EditorState, lines: &Text, down: bool) -> CommandResult {
     move_line(state, if down { Forward } else { Backward }, Some(lines))
 }
@@ -356,26 +414,13 @@ fn copy_line(
     if !edit_text.keeps_breaks(&changes) {
         return Ok(None);
     }
-    let selection = selection_by(state, |range| {
-        let extent = range.range();
-        let empty_assoc = match direction {
-            Backward => Assoc::Before,
-            Forward => Assoc::After,
-        };
-        let map = |pos| {
-            changes.map_pos(
-                pos,
-                if extent.is_empty() {
-                    empty_assoc
-                } else if pos == extent.start {
-                    Assoc::After
-                } else {
-                    Assoc::Before
-                },
-            )
-        };
-        SelectionRange::new(map(range.anchor()), map(range.head()))
-    })?;
+    let assoc = match direction {
+        Backward => Assoc::Before,
+        Forward => Assoc::After,
+    };
+    let selection = state
+        .selection()
+        .map_desc_with_assoc(&changes.desc(source.len())?, assoc)?;
     Ok(Some(
         Transaction::new(changes)
             .with_selection(selection)
@@ -384,7 +429,7 @@ fn copy_line(
     ))
 }
 
-/// Duplicate selected lines, keeping the selection in the top copy.
+/// Duplicate selected lines. Keep carets in the top copy and preserve selection metadata.
 pub fn copy_line_up(state: &EditorState) -> CommandResult {
     copy_line(
         state,
@@ -394,7 +439,7 @@ pub fn copy_line_up(state: &EditorState) -> CommandResult {
     )
 }
 
-/// Duplicate selected lines, keeping the selection in the bottom copy.
+/// Duplicate selected lines. Keep carets in the bottom copy and preserve selection metadata.
 pub fn copy_line_down(state: &EditorState) -> CommandResult {
     copy_line(
         state,

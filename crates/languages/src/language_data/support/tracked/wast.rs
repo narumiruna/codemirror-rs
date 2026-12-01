@@ -1,6 +1,6 @@
 use std::{
     ops::Range,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use crate::{
@@ -10,8 +10,8 @@ use crate::{
         lezer::{ParseError, SyntaxTree},
         markdown::markdown_snapshot,
         wast::{
-            WastDataFacet, WastDocument, WastNodeType, WastNodeTypes, WastParseJob, WastPropSource,
-            parse_raw_with_node_types,
+            WastDataFacet, WastDocument, WastLinePolicy, WastNodeType, WastNodeTypes, WastParseJob,
+            WastPropSource, parse_raw_with_node_types,
         },
     },
 };
@@ -42,6 +42,9 @@ pub(crate) struct WastConfig {
     name: Arc<str>,
     pub(super) strict: bool,
     node_types: WastNodeTypes,
+    line_policy: WastLinePolicy,
+    explicit_viewport: OnceLock<Arc<Self>>,
+    explicit_lf_viewport: OnceLock<Arc<Self>>,
 }
 
 impl WastConfig {
@@ -50,18 +53,43 @@ impl WastConfig {
     }
 
     pub(crate) fn viewport_job(&self, text: Text) -> WastParseJob {
-        WastParseJob::with_node_types(text, self.node_types.clone())
+        WastParseJob::configured(text, self.node_types.clone(), self.strict, self.line_policy)
+    }
+
+    pub(crate) fn lone_cr_breaks(&self) -> bool {
+        self.line_policy.lone_cr_breaks()
+    }
+
+    pub(super) fn with_viewport_policy(self: Arc<Self>, policy: WastLinePolicy) -> Arc<Self> {
+        let slot = match policy {
+            WastLinePolicy::Default => return self,
+            WastLinePolicy::Explicit => &self.explicit_viewport,
+            WastLinePolicy::ExplicitLf => &self.explicit_lf_viewport,
+        };
+        Arc::clone(slot.get_or_init(|| {
+            Arc::new(Self {
+                name: Arc::clone(&self.name),
+                strict: self.strict,
+                node_types: self.node_types.clone(),
+                line_policy: policy,
+                explicit_viewport: OnceLock::new(),
+                explicit_lf_viewport: OnceLock::new(),
+            })
+        }))
     }
 
     pub(in crate::language_data::support) fn parse_document(
         &self,
         text: Text,
+        policy: WastLinePolicy,
     ) -> Result<WastDocument, ParseError> {
         let node_types = self.node_types.clone();
         if self.strict {
-            WastDocument::parse_strict(text, node_types)
+            WastDocument::parse_strict(text, node_types, policy)
         } else {
-            Ok(WastDocument::parse_with_node_types(text, node_types))
+            Ok(WastDocument::parse_with_node_types(
+                text, node_types, policy,
+            ))
         }
     }
 }
@@ -79,6 +107,9 @@ impl WastLanguage {
             name: Arc::from(name),
             strict,
             node_types,
+            line_policy: WastLinePolicy::Default,
+            explicit_viewport: OnceLock::new(),
+            explicit_lf_viewport: OnceLock::new(),
         });
         let extension = install_attachment(Attachment::Wast(Arc::clone(&config)));
         Self { config, extension }
@@ -120,18 +151,29 @@ impl WastLanguage {
         &self.config.name
     }
 
-    /// Install this language without adding key bindings or input handlers.
+    /// Install synchronous WAST syntax without key bindings or input handlers.
+    /// A nonempty explicit separator keeps lone CR as syntax content.
+    /// Explicit LF also keeps CR before LF in the parser input.
     pub fn extension(&self) -> Extension {
         self.extension.clone()
     }
 
-    /// Install the opt-in viewport parser for a native `EditorView`. A strict
-    /// configuration returns `None`. A bare state uses the configured root
-    /// facet. When a view supplies a publication, state and view data queries
-    /// both use its tree for positional rules.
+    /// Install the opt-in viewport parser for a native `EditorView`.
+    /// A strict job stops on a live syntax error without rejecting an edit.
+    /// A bare state uses the configured root facet. When a view publishes a
+    /// tree, state and view data queries both use it for positional rules.
+    /// Explicit LF keeps CR before LF in the parser input. Editor positions
+    /// still treat CRLF as one break. Changing the syntax line policy drops
+    /// the old publication and starts a new job.
     pub fn viewport_extension(&self) -> Option<Extension> {
-        (!self.config.strict)
-            .then(|| install_attachment(Attachment::WastViewport(Arc::clone(&self.config))))
+        Some(install_attachment(Attachment::WastViewport(Arc::clone(
+            &self.config,
+        ))))
+    }
+
+    /// Start an editor-line WAST job with the configured rows and strict policy.
+    pub fn parse_job(&self, text: Text) -> WastParseJob {
+        self.config.viewport_job(text)
     }
 
     /// Parse original bytes directly, without projecting editor line breaks.
@@ -144,7 +186,16 @@ impl WastLanguage {
         text: Text,
         settings: StreamSettings,
     ) -> Result<SupportedDocument, ParseError> {
-        parse_configured(text, settings, &self.config)
+        self.parse_for_editor_with_policy(text, settings, WastLinePolicy::Default)
+    }
+
+    pub(crate) fn parse_for_editor_with_policy(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        policy: WastLinePolicy,
+    ) -> Result<SupportedDocument, ParseError> {
+        parse_configured(text, settings, &self.config, policy)
     }
 
     /// The original stock facet, even if parser props change the root facet.
@@ -164,7 +215,7 @@ impl WastLanguage {
             Attachment::Wast(config) | Attachment::WastViewport(config) => {
                 Some(Arc::clone(&config.name))
             }
-            Attachment::Native(_) | Attachment::Lr(_) | Attachment::LrViewport(_) => None,
+            _ => None,
         }
     }
 
@@ -208,8 +259,9 @@ impl NativeLanguageSupport {
 pub(super) fn parse(
     text: Text,
     config: &Arc<WastConfig>,
+    policy: WastLinePolicy,
 ) -> Result<SupportedDocument, ConfigurationError> {
-    parse_configured(text, StreamSettings::default(), config)
+    parse_configured(text, StreamSettings::default(), config, policy)
         .map_err(ConfigurationError::StrictSyntax)
 }
 
@@ -217,13 +269,15 @@ fn parse_configured(
     text: Text,
     settings: StreamSettings,
     config: &Arc<WastConfig>,
+    policy: WastLinePolicy,
 ) -> Result<SupportedDocument, ParseError> {
-    let syntax = config.parse_document(text)?;
+    let syntax = config.parse_document(text, policy)?;
     Ok(SupportedDocument {
         language: NativeLanguage::Wast,
         syntax: NativeSyntax::Wast(syntax),
         settings,
         markdown_parser: None,
+        html_base: None,
         markdown_mounts: Vec::new(),
         strict_parser: config
             .strict

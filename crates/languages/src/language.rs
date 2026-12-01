@@ -22,6 +22,7 @@ pub mod lezer;
 pub mod lezer_grammar;
 pub mod liquid;
 pub mod markdown;
+mod parent_selection;
 pub mod php;
 pub mod python;
 pub mod rust;
@@ -30,6 +31,7 @@ pub mod sql;
 pub(crate) mod stock_brackets;
 #[doc(hidden)]
 pub mod stock_folds;
+mod stylesheet_indent;
 pub mod vue;
 pub mod wast;
 pub mod xml;
@@ -53,6 +55,7 @@ pub use indent_service::{
     INDENT_UNIT, IndentDecision, IndentStyle, MarkdownCodeIndent, MarkdownWastIndent,
     get_indent_unit, get_indentation, indent_range, indent_service, indent_string,
 };
+pub use parent_selection::select_native_parent_syntax;
 
 use crate::language_data::NativeLanguage;
 

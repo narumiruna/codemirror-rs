@@ -5,6 +5,8 @@ use super::{Change, ChangeDesc, ChangeSet, EditError};
 impl ChangeSet {
     /// Split changes using sorted, disjoint protected ranges in the old document.
     /// Insertions at the edge of a protected range remain allowed.
+    /// Join accepted insertion sections at the same offset, as in CodeMirror.
+    /// The accepted set and denied description both require the original length.
     pub(crate) fn split_protected(
         self,
         length: usize,
@@ -44,10 +46,7 @@ impl ChangeSet {
                 start = next;
             }
         }
-        let mut allowed = Self::new(allowed)?;
-        if self.scope.is_some() {
-            allowed = allowed.bind_length(length);
-        }
+        let allowed = Self::from_filtered_edits(allowed, length)?;
         Ok((allowed, ChangeDesc::new(length, denied)?))
     }
 }

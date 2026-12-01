@@ -1,0 +1,9 @@
+{"id":"lone-cr","dialect":"StandardSQL","source":"SELECT 1\rFROM users;","lines":[[0,8,[8,20]],[9,20,null]]}
+{"id":"lf","dialect":"StandardSQL","source":"SELECT 1\nFROM users;","lines":[[0,8,[8,20]],[9,20,null]]}
+{"id":"crlf","dialect":"StandardSQL","source":"SELECT 1\r\nFROM users;","lines":[[0,8,[8,21]],[10,21,null]]}
+{"id":"later-statement","dialect":"PostgreSQL","source":"SELECT 0;\r  SELECT '🧪'\rFROM users;\rSELECT 3;","lines":[[0,9,null],[10,25,[25,37]],[26,37,null],[38,47,null]]}
+{"id":"mixed-terminators","dialect":"MySQL","source":"SELECT `表`\r\nFROM `users`;\rSELECT 2\rFROM `orders`;\nSELECT 3;","lines":[[0,12,[12,27]],[14,27,null],[28,36,[36,51]],[37,51,null],[52,61,null]]}
+{"id":"utf16-cutoff","dialect":"PostgreSQL","source":"SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🧪bc'\rFROM users;","lines":[[0,104,[102,116]],[105,116,null]]}
+{"id":"block-comment","dialect":"Cassandra","source":"/* note\rcontinued\r*/\rSELECT 1;","lines":[[0,7,[2,18]],[8,17,null],[18,20,null],[21,30,null]]}
+{"id":"explicit LF keeps lone CR","dialect":"StandardSQL","source":"SELECT 1\rFROM users\nWHERE active;","separator":"\n","lines":[[0,19,[19,33]],[20,33,null]]}
+{"id":"explicit custom separator keeps lone CR","dialect":"StandardSQL","source":"SELECT 1\rFROM users\r\nWHERE active;","separator":"||","lines":[[0,19,[19,34]],[21,34,null]]}

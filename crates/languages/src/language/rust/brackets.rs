@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::{RustDocument, RustNodeKind};
 use crate::{
-    Assoc,
+    Assoc, EditorState,
     autocomplete::brackets::CloseBracketSyntax,
     language::{
         brackets::{
@@ -10,7 +10,7 @@ use crate::{
             bracket_pairs, directional_bracket_near, editor_bracket_index,
             match_configured_editor_text, match_editor_siblings, match_editor_text,
         },
-        lezer::{LrSyntaxNode, match_lr_marked},
+        lezer::{LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
         line_projection::splits_crlf,
     },
 };
@@ -70,16 +70,22 @@ impl RustDocument {
         ) {
             return Some(hit);
         }
+        // Several grammar terms can share one visible node name.
+        let term = node.data().term;
         let kind = node.kind();
-        let unique = has_unique_term(kind);
+        let same_fallback_kind = term.is_none() && fallback_kind_can_pair(kind);
         match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
             !splits_crlf(source, at)
                 && !splits_crlf(source, at + 1)
                 && self
                     .path(at, Some(Assoc::After))
                     .last()
-                    .is_some_and(|candidate| {
-                        candidate.id == node.id || (unique && candidate.kind() == kind)
+                    .is_some_and(|candidate| match term {
+                        Some(_) => candidate.data().term == term,
+                        None => {
+                            candidate.id == node.id
+                                || (same_fallback_kind && candidate.kind() == kind)
+                        }
                     })
         })
         .filter(|hit| !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end))
@@ -109,27 +115,61 @@ impl RustDocument {
     /// Adapt native Rust nodes to quote input in a host document. `origin`
     /// is the byte offset of the Rust body in the host.
     pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
-        Quotes { doc: self, origin }
+        Quotes {
+            doc: self,
+            origin,
+            output: None,
+        }
     }
+}
+
+pub(crate) fn published_quote_syntax(
+    state: &EditorState,
+    visit: &mut dyn FnMut(&dyn CloseBracketSyntax),
+) -> bool {
+    let Some((doc, output)) = LrPublication::rust_document(state) else {
+        return false;
+    };
+    visit(&Quotes {
+        doc,
+        origin: 0,
+        output: Some(output),
+    });
+    true
 }
 
 struct Quotes<'a> {
     doc: &'a RustDocument,
     origin: usize,
+    output: Option<&'a LrParseOutput>,
+}
+
+impl Quotes<'_> {
+    fn covers(&self, at: usize) -> bool {
+        self.output
+            .is_none_or(|output| output.covers(at, self.doc.text().len()))
+    }
 }
 
 impl CloseBracketSyntax for Quotes<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        if !self.doc.text().is_char_boundary(at) {
+        if !self.doc.text().is_char_boundary(at)
+            || !self.covers(at)
+            || (self.output.is_some() && splits_crlf(self.doc.text().as_str(), at))
+        {
             return None;
         }
-        self.doc.path(at, side).last().map(|node| node.id)
+        let node = self.doc.path(at, side).last()?;
+        self.covers(node.range().end).then_some(node.id)
     }
 
     fn range(&self, node: usize) -> Range<usize> {
         let range = &self.doc.nodes[node].range;
-        self.origin + range.start..self.origin + range.end
+        let end = self
+            .output
+            .map_or(range.end, |output| range.end.min(output.parsed_to));
+        self.origin + range.start..self.origin + end
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
@@ -137,13 +177,17 @@ impl CloseBracketSyntax for Quotes<'_> {
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].children.first().copied()
+        self.doc.nodes[node]
+            .children
+            .first()
+            .copied()
+            .filter(|&child| self.covers(self.doc.nodes[child].range.end))
     }
 }
 
-fn has_unique_term(kind: RustNodeKind) -> bool {
+fn fallback_kind_can_pair(kind: RustNodeKind) -> bool {
     use RustNodeKind::*;
-    // Keep the existing plain-scan rule, including for nodes without a term.
+    // Without a grammar term, keep the conservative kind check.
     !matches!(
         kind,
         Identifier

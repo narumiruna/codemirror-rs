@@ -139,10 +139,11 @@ fn session_commands_report_pending_active_and_inactive_state() {
     assert!(session.options().unwrap().is_empty());
     assert_eq!(session.selected_completion_index().unwrap(), None);
     assert!(!session.set_selected_completion(Some(0)).unwrap());
-    let cancelled = session.take_queries(at(50)).pop().unwrap();
+    let dismissed = session.take_queries(at(50)).pop().unwrap();
     assert!(session.close_completion());
-    assert!(cancelled.is_cancelled());
+    assert!(!dismissed.is_cancelled());
     assert!(!session.close_completion());
+    assert!(session.finish_query(&dismissed, None, at(55)).unwrap());
     assert!(session.start_completion(at(60)));
     let query = session.take_queries(at(110)).pop().unwrap();
     assert!(query.explicit);
@@ -234,11 +235,13 @@ fn snippet_field_queries_follow_navigation_and_exit() {
         .update(insert.with_effects([start_snippet(snippet.unwrap())]))
         .unwrap();
     assert_eq!(navigation(&state), (true, false));
+    assert_eq!(state.selection().main().range(), 12..12);
     state.update(next_snippet_field(&state).unwrap()).unwrap();
     assert_eq!(navigation(&state), (true, true));
-    assert_eq!(state.selection().main().range(), 6..12);
+    assert_eq!(state.selection().main().range(), 0..5);
     state.update(next_snippet_field(&state).unwrap()).unwrap();
     assert_eq!(navigation(&state), (false, false));
+    assert_eq!(state.selection().main().range(), 6..12);
 }
 
 #[test]

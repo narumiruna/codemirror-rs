@@ -29,7 +29,9 @@ pub enum BracketDirection {
 
 #[derive(Clone, Copy, Debug)]
 pub struct BracketConfig<'a> {
-    /// Consecutive opening and closing characters. Use an empty string for the default.
+    /// Consecutive opening and closing delimiters. Use an empty string for the default.
+    /// Editor services index pairs in UTF-16. A pair of complete supplementary
+    /// scalars also works as a native extension. Standalone scans use scalars.
     pub brackets: &'a str,
     /// Maximum distance at chunk boundaries. The matcher defines the units.
     /// Use zero for the default.
@@ -75,16 +77,16 @@ pub fn bracket_near_in(
     config: BracketConfig<'_>,
     same_syntax: impl Fn(usize, usize) -> bool,
 ) -> Option<BracketMatch> {
-    bracket_near_with_units(text, scope, caret, config, same_syntax, str::len)
+    bracket_near_with_policy(text, scope, caret, config, same_syntax, ScanPolicy::Scalar)
 }
 
-fn bracket_near_with_units(
+fn bracket_near_with_policy(
     text: &Text,
     scope: Range<usize>,
     caret: usize,
     config: BracketConfig<'_>,
     same_syntax: impl Fn(usize, usize) -> bool,
-    scan_units: impl Fn(&str) -> usize,
+    policy: ScanPolicy,
 ) -> Option<BracketMatch> {
     use BracketDirection::{Backward, Forward};
     let (before, after) = (
@@ -101,7 +103,7 @@ fn bracket_near_with_units(
             dir,
             config,
             |start, at| start == at || same_syntax(start, at),
-            &scan_units,
+            policy,
         )
     };
     scan(caret, Backward)
@@ -134,7 +136,7 @@ pub fn match_bracket(
         direction,
         config,
         |start, at| start == at || same_syntax(start, at),
-        str::len,
+        ScanPolicy::Scalar,
     )
 }
 
@@ -180,8 +182,32 @@ pub fn match_configured_editor_text_in(
         direction,
         config,
         |_, at| same_syntax(at),
-        |chunk| editor_scan_units(true, chunk),
+        ScanPolicy::Editor {
+            logical_lines: true,
+        },
     )
+}
+
+#[derive(Clone, Copy)]
+enum ScanPolicy {
+    Scalar,
+    Editor { logical_lines: bool },
+}
+
+impl ScanPolicy {
+    fn scan_units(self, chunk: &str) -> usize {
+        match self {
+            Self::Scalar => chunk.len(),
+            Self::Editor { logical_lines } => editor_scan_units(logical_lines, chunk),
+        }
+    }
+
+    fn pair_index(self, pairs: &str, ch: char) -> Option<usize> {
+        match self {
+            Self::Scalar => pairs.chars().position(|candidate| candidate == ch),
+            Self::Editor { .. } => editor_pair_position(pairs, ch).map(|(_, index)| index),
+        }
+    }
 }
 
 fn editor_scan_units(logical: bool, chunk: &str) -> usize {
@@ -192,6 +218,25 @@ fn editor_scan_units(logical: bool, chunk: &str) -> usize {
     }
 }
 
+// Return the byte offset and UTF-16 index of the first occurrence. A
+// supplementary delimiter would match only a surrogate in CodeMirror.
+fn editor_pair_position(pairs: &str, ch: char) -> Option<(usize, usize)> {
+    if ch.len_utf16() != 1 {
+        return None;
+    }
+    let byte = pairs.find(ch)?;
+    Some((byte, pairs[..byte].encode_utf16().count()))
+}
+
+fn supplementary_pair(pairs: &str, ch: char) -> Option<(usize, &str)> {
+    if ch.len_utf16() != 2 {
+        return None;
+    }
+    let index = pairs.chars().position(|candidate| candidate == ch)?;
+    let (at, mate) = pairs.char_indices().nth(index ^ 1)?;
+    (mate.len_utf16() == 2).then(|| (index, &pairs[at..at + mate.len_utf8()]))
+}
+
 fn match_in(
     text: &Text,
     scope: Range<usize>,
@@ -199,7 +244,7 @@ fn match_in(
     direction: BracketDirection,
     config: BracketConfig<'_>,
     same_syntax: impl Fn(usize, usize) -> bool,
-    scan_units: impl Fn(&str) -> usize,
+    policy: ScanPolicy,
 ) -> Option<BracketMatch> {
     let forward = direction == BracketDirection::Forward;
     let range = if forward {
@@ -208,12 +253,20 @@ fn match_in(
         scope.start..pos
     };
     let pairs = bracket_pairs(config);
-    let bracket_at = |ch| pairs.chars().position(|candidate| candidate == ch);
     let slice = text.slice(range.clone())?;
     let first = if forward {
         slice.chars().next()?
     } else {
         slice.chars().next_back()?
+    };
+    let native_pair =
+        matches!(policy, ScanPolicy::Editor { .. }) && supplementary_pair(pairs, first).is_some();
+    let bracket_at = |ch| {
+        if native_pair {
+            ScanPolicy::Scalar.pair_index(pairs, ch)
+        } else {
+            policy.pair_index(pairs, ch)
+        }
     };
     let starting_index = bracket_at(first)?;
     let opening_side = |index: usize| index.is_multiple_of(2) == forward;
@@ -273,7 +326,7 @@ fn match_in(
             }
         }
         bytes += chunk.len();
-        distance += scan_units(chunk);
+        distance += policy.scan_units(chunk);
     }
     Some(BracketMatch {
         start,

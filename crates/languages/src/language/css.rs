@@ -2,8 +2,10 @@
 //! 1.3.9. See `docs/licenses/codemirror-lang-css.txt`.
 //!
 //! The native parser uses the published Lezer tables and bounded GLR, with
-//! local recovery on errors. Strict LR parses can reuse prefix checkpoints.
-//! Recovery is not incremental and does not reproduce Lezer's exact recovery.
+//! local recovery on errors. A bounded header retry can recover a single
+//! missing attribute name or closing bracket before a rule body.
+//! Strict LR parses can reuse prefix checkpoints. Recovery is not incremental
+//! and can differ from Lezer.
 //! Ranges are UTF-8 byte offsets into the original text, including CRLF.
 
 use std::{ops::Range, sync::OnceLock};
@@ -152,25 +154,41 @@ impl<'a> CssNode<'a> {
     }
 }
 
-/// One CSS stylesheet and its syntax tree.
+/// One CSS stylesheet or declaration list and its syntax tree.
+///
+/// On an incomplete declaration, a bounded retry can represent a single missing
+/// binary right operand before `)` or `,` as a zero-width error. The delimiter
+/// stays in the tree, and the retry does not parse the following declaration.
 #[derive(Debug)]
 pub struct CssDocument {
     text: Text,
     nodes: Vec<Node>,
-    bracket_lines: OnceLock<Option<Text>>,
+    // Standalone parsing and indentation keep lone CR; standalone bracket
+    // scans still use the default logical line policy.
+    lone_cr_breaks: Option<bool>,
+    projected_lines: OnceLock<Option<Text>>,
     highlights: Vec<HighlightSpan<'static>>,
     mode: lr::Mode,
     strict: Option<Box<lr::Strict>>,
 }
 
 impl CssDocument {
+    /// Parse a standalone stylesheet, keeping lone CR in the parser input.
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_prefix(text, lr::Mode::Sheet, None)
+        Self::parse_with_prefix(text, lr::Mode::Sheet, None, None)
     }
 
     /// Parse a CSS declaration list, such as an HTML `style` attribute.
     pub fn parse_styles(text: Text) -> Self {
-        Self::parse_with_prefix(text, lr::Mode::Styles, None)
+        Self::parse_with_prefix(text, lr::Mode::Styles, None, None)
+    }
+
+    pub(crate) fn parse_in_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        Self::parse_with_prefix(text, lr::Mode::Sheet, Some(lone_cr_breaks), None)
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> Option<bool> {
+        self.lone_cr_breaks
     }
 
     /// Apply UTF-8 byte edits and parse with the same start rule. Invalid edits
@@ -183,7 +201,12 @@ impl CssDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.strict.as_deref().map(|strict| (strict, end));
-        Ok(Self::parse_with_prefix(text, self.mode, prefix))
+        Ok(Self::parse_with_prefix(
+            text,
+            self.mode,
+            self.lone_cr_breaks,
+            prefix,
+        ))
     }
 
     /// Report LR checkpoint reuse, not reuse of the flattened editor tree.
@@ -195,20 +218,38 @@ impl CssDocument {
             .map_or_else(ReuseStats::default, lr::Strict::reuse_stats)
     }
 
-    fn parse_with_prefix(text: Text, mode: lr::Mode, prefix: Option<(&lr::Strict, usize)>) -> Self {
-        let source = text.as_str();
-        let (nodes, strict) = lr::parse_incremental(source, mode, prefix).unwrap_or_else(|_| {
-            let nodes = match mode {
-                lr::Mode::Sheet => recovery::parse(source),
-                lr::Mode::Styles => recovery::parse_inline(source),
-            };
+    fn parse_with_prefix(
+        text: Text,
+        mode: lr::Mode,
+        lone_cr_breaks: Option<bool>,
+        prefix: Option<(&lr::Strict, usize)>,
+    ) -> Self {
+        let lines = if lone_cr_breaks == Some(true) {
+            crate::language::line_projection::editor_lines(text.as_str())
+        } else {
+            None
+        };
+        let source = lines.as_ref().unwrap_or(&text).as_str();
+        let (nodes, strict) = lr::parse_incremental(source, mode, prefix).unwrap_or_else(|error| {
+            let nodes = lines
+                .as_ref()
+                .and_then(|_| recovery::projected_string(text.as_str(), source, mode, error))
+                .unwrap_or_else(|| match mode {
+                    lr::Mode::Sheet => recovery::parse(source),
+                    lr::Mode::Styles => recovery::parse_inline(source),
+                });
             (nodes, None)
         });
         let highlights = highlight::collect(&nodes);
         Self {
             text,
             nodes,
-            bracket_lines: OnceLock::new(),
+            lone_cr_breaks,
+            projected_lines: if lone_cr_breaks.is_some() {
+                OnceLock::from(lines)
+            } else {
+                OnceLock::new()
+            },
             highlights,
             mode,
             strict: strict.map(Box::new),
@@ -275,6 +316,18 @@ impl CssDocument {
         options: IndentOptions<'_>,
     ) -> Option<usize> {
         indent::indentation(self, position, settings, options)
+    }
+
+    pub(in crate::language) fn indentation_in_markdown(
+        &self,
+        map: super::markdown::MarkdownSourceMap<'_>,
+        lines: &super::IndentContext<'_>,
+    ) -> Option<usize> {
+        indent::with_context(
+            self,
+            super::stylesheet_indent::StylesheetIndent::mounted(lines, map),
+            None,
+        )
     }
 
     fn path(&self, position: usize, include_start: bool) -> impl Iterator<Item = CssNode<'_>> {

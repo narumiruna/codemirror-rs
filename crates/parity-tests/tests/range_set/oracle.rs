@@ -31,6 +31,34 @@ fn spans(sets: &[&RangeSet<Value>], from: usize, to: usize, min: Option<usize>) 
     json!({ "events": events, "open": open })
 }
 
+#[test]
+fn initial_point_open_count_matches_the_pinned_sweep() {
+    type InputRange = (usize, usize, &'static str, i32, i32, bool);
+    type Case = (&'static str, Vec<Vec<InputRange>>, usize, usize, Json);
+
+    for line in include_str!("../fixtures/range_set_initial_point_open.jsonl").lines() {
+        let (name, input, from, to, expected): Case = serde_json::from_str(line).unwrap();
+        let sets: Vec<_> = input
+            .into_iter()
+            .map(|ranges| {
+                set(ranges
+                    .into_iter()
+                    .map(|(from, to, name, start, end, is_point)| {
+                        let range = if is_point {
+                            point(from, to, name)
+                        } else {
+                            mark(from, to, name)
+                        };
+                        sides(range, start, end)
+                    })
+                    .collect())
+            })
+            .collect();
+        let refs: Vec<_> = sets.iter().collect();
+        assert_eq!(spans(&refs, from, to, None), expected, "{name}");
+    }
+}
+
 fn diff(
     old: &[&RangeSet<Value>],
     new: &[&RangeSet<Value>],

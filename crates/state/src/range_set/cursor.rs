@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use super::chunks::{Edge, Layer, SharedChunks};
-use super::{RangeSet, StoredRange};
+use super::{FAR_SIDE, RangeSet, StoredRange};
 
 pub(super) type RankedRange<'a, T> = (usize, &'a StoredRange<T>);
 
@@ -23,19 +23,19 @@ impl<'a, T> LayerCursor<'a, '_, T> {
     fn goto(&mut self, pos: usize) {
         self.chunk = 0;
         self.index = 0;
-        self.seek(pos, None, false);
+        self.seek((pos, -FAR_SIDE), false);
     }
 
-    fn forward(&mut self, (pos, side): Edge) {
-        if self.current.is_some_and(|entry| entry.end() < (pos, side)) {
-            self.seek(pos, Some(side), true);
+    fn forward(&mut self, edge: Edge) {
+        if self.current.is_some_and(|entry| entry.end() < edge) {
+            self.seek(edge, true);
         }
     }
 
-    fn seek(&mut self, pos: usize, side: Option<i32>, mut forward: bool) {
+    fn seek(&mut self, edge: Edge, mut forward: bool) {
         while let Some(chunk) = self.layer.chunks.get(self.chunk) {
             if !self.is_shared(self.chunk)
-                && self.set.ranges[chunk.last()].range.to >= pos
+                && self.set.ranges[chunk.last()].range.to >= edge.0
                 && chunk.max_point >= self.min_point
             {
                 break;
@@ -44,10 +44,7 @@ impl<'a, T> LayerCursor<'a, '_, T> {
             forward = false;
         }
         if let Some(chunk) = self.layer.chunks.get(self.chunk) {
-            let index = chunk.indices.partition_point(|&i| {
-                let (end, end_side) = self.set.ranges[i].end();
-                end < pos || end == pos && side.is_some_and(|side| end_side < side)
-            });
+            let index = chunk.seek_end(&self.set.ranges, edge);
             if !forward || self.index < index {
                 self.set_index(index);
             }

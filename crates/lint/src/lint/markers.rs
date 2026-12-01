@@ -1,8 +1,14 @@
 use std::{ops::Range, sync::Arc};
 
-use crate::{Range as MarkerRange, RangeSet, RangeSetBuilder, RangeValue, Text};
+use crate::{
+    EditorState, Range as StoredRange, RangeSet, RangeSetBuilder, RangeValue, Text,
+    view::{
+        MarkDecoration,
+        decorations::{Decoration, DecorationSet, WidgetSpec},
+    },
+};
 
-use super::{Diagnostic, LocatedDiagnostic, Severity};
+use super::{Diagnostic, LintState, LocatedDiagnostic, Severity};
 
 /// One native diagnostic marker. A point stays before insertions at its position.
 #[derive(Clone, Debug)]
@@ -24,6 +30,71 @@ impl DiagnosticMarker {
             .max()
             .unwrap_or(Severity::Hint)
     }
+
+    fn decoration(&self) -> Decoration<&'static str> {
+        let (mark, point) = match self.severity() {
+            Severity::Hint => (
+                "cm-lintRange cm-lintRange-hint",
+                "cm-lintPoint cm-lintPoint-hint",
+            ),
+            Severity::Info => (
+                "cm-lintRange cm-lintRange-info",
+                "cm-lintPoint cm-lintPoint-info",
+            ),
+            Severity::Warning => (
+                "cm-lintRange cm-lintRange-warning",
+                "cm-lintPoint cm-lintPoint-warning",
+            ),
+            Severity::Error => (
+                "cm-lintRange cm-lintRange-error",
+                "cm-lintPoint cm-lintPoint-error",
+            ),
+        };
+        if self.point {
+            return Decoration::widget(point, WidgetSpec::default());
+        }
+        let mut class = mark.to_owned();
+        for extra in self
+            .diagnostics
+            .iter()
+            .filter_map(|d| d.mark_class.as_deref())
+        {
+            if !extra.is_empty() {
+                class.push(' ');
+                class.push_str(extra);
+            }
+        }
+        Decoration::mark(MarkDecoration::new(class).with_inclusive_edges(false, self.inclusive_end))
+    }
+}
+
+/// Project the current body diagnostic marks and inline point widgets.
+///
+/// Each segment uses its highest severity. For point widget classification,
+/// an explicit CR separator treats only CR as a line break, even in CRLF.
+/// A lone LF is content with an explicit CRLF separator.
+/// A mark adds custom classes in the segment's diagnostic order. Its end is
+/// inclusive at a split where a diagnostic continues. A point widget uses
+/// only stock classes and stays before insertions.
+/// Edits map the stored decoration layers and keep the identity of each
+/// surviving decoration. A diagnostic publication replaces the decorations.
+/// There are no decorations when lint is disabled or has no markers. Use
+/// [`super::lint_panel_active_mark`] separately for the selected row's mark.
+pub fn lint_diagnostic_decorations(state: &EditorState) -> DecorationSet<&'static str> {
+    LintState::get(state).map_or_else(DecorationSet::empty, |lint| {
+        lint.decorations.as_ref().clone()
+    })
+}
+
+pub(super) fn decoration_set(
+    text: &Text,
+    markers: &RangeSet<DiagnosticMarker>,
+) -> DecorationSet<&'static str> {
+    let ranges = markers
+        .iter(0)
+        .map(|marker| StoredRange::new(marker.from, marker.to, marker.value.decoration()))
+        .collect();
+    DecorationSet::new(text, ranges, false).expect("valid diagnostic decorations")
 }
 
 impl RangeValue for DiagnosticMarker {
@@ -56,7 +127,8 @@ impl RangeValue for DiagnosticMarker {
 /// a diagnostic at a split belong to the preceding segment.
 pub(super) fn build<'a>(
     text: &Text,
-    diagnostics: impl Iterator<Item = &'a Diagnostic>,
+    line_separator: Option<&str>,
+    diagnostics: impl Iterator<Item = &'a Arc<Diagnostic>>,
 ) -> RangeSet<DiagnosticMarker> {
     let mut sorted: Vec<_> = diagnostics.collect();
     sorted.sort_by_key(|d| (d.range.start, d.range.end));
@@ -71,9 +143,7 @@ pub(super) fn build<'a>(
             pos
         };
         while pending.peek().is_some_and(|d| d.range.start == from) {
-            active.push(Arc::new(
-                pending.next().expect("a pending diagnostic").clone(),
-            ));
+            active.push(pending.next().expect("a pending diagnostic").clone());
         }
         let to = active
             .iter()
@@ -82,7 +152,8 @@ pub(super) fn build<'a>(
             .min()
             .expect("an active diagnostic");
         let point = from == to
-            || active.iter().any(|d| d.range == (from..to)) && short_line_breaks(text, from..to);
+            || active.iter().any(|d| d.range == (from..to))
+                && short_line_breaks(text, from..to, line_separator);
         markers
             .add(
                 from,
@@ -103,13 +174,18 @@ pub(super) fn build<'a>(
     markers.finish()
 }
 
-fn short_line_breaks(text: &Text, range: Range<usize>) -> bool {
+fn short_line_breaks(text: &Text, range: Range<usize>, line_separator: Option<&str>) -> bool {
     let bytes = text.as_str().as_bytes();
+    if line_separator == Some("\r") {
+        return range.len() < 10 && bytes[range].iter().all(|&byte| byte == b'\r');
+    }
     let mut breaks = 0;
     for at in range.clone() {
         match bytes[at] {
-            b'\n' => breaks += 1,
-            b'\r' if bytes.get(at + 1) == Some(&b'\n') => {
+            b'\n' if line_separator != Some("\r\n") || at > 0 && bytes[at - 1] == b'\r' => {
+                breaks += 1;
+            }
+            b'\r' if line_separator != Some("\n") && bytes.get(at + 1) == Some(&b'\n') => {
                 breaks += usize::from(at + 1 == range.end);
             }
             _ => return false,
@@ -121,58 +197,63 @@ fn short_line_breaks(text: &Text, range: Range<usize>) -> bool {
     true
 }
 
-// A point at an inclusive end does not fit in the same upstream range layer.
-// Keep those points last for editor navigation. Reconstruct layers from the
-// current ranges rather than keeping the upstream chunk and layer history.
-pub(super) fn in_layer_order(
+fn find_selection(
     markers: &RangeSet<DiagnosticMarker>,
-    after: usize,
-) -> impl Iterator<Item = &MarkerRange<DiagnosticMarker>> {
-    let layer = |spilled| {
-        markers
-            .iter(after)
-            .scan(None, move |last_end, marker| {
-                let spill = if marker.value.point {
-                    *last_end == Some(marker.from)
-                } else {
-                    *last_end = marker.value.inclusive_end.then_some(marker.to);
-                    false
-                };
-                Some((spill == spilled).then_some(marker))
-            })
-            .flatten()
-    };
-    layer(false).chain(layer(true))
-}
-
-pub(super) fn find(
-    markers: &RangeSet<DiagnosticMarker>,
-    diagnostic: Option<&Arc<Diagnostic>>,
+    wanted: Option<&Arc<Diagnostic>>,
     after: usize,
 ) -> Option<LocatedDiagnostic> {
-    if let Some(wanted) = diagnostic {
-        // Use positional order for actions and list selection, so a point
-        // shared with the diagnostic cannot truncate its full mapped range.
-        let mut candidates = markers
-            .iter(after)
-            .filter(|marker| contains(marker.value.diagnostics(), wanted));
-        let first = candidates.next()?;
-        let to = candidates.fold(first.to, |end, marker| end.max(marker.to));
-        return Some(LocatedDiagnostic {
-            range: first.from..to,
-            diagnostic: wanted.clone(),
-        });
-    }
-    let mut candidates = in_layer_order(markers, after);
+    let mut found: Option<LocatedDiagnostic> = None;
+    markers.between(after, usize::MAX, |marker| {
+        let diagnostics = marker.value.diagnostics();
+        if wanted.is_some_and(|diagnostic| !contains(diagnostics, diagnostic)) {
+            return true;
+        }
+        if let Some(found) = &mut found {
+            if !contains(diagnostics, &found.diagnostic) {
+                return false;
+            }
+            // A point in a later layer can set the head before the anchor.
+            found.range.end = marker.to;
+        } else {
+            found = Some(LocatedDiagnostic {
+                range: marker.from..marker.to,
+                diagnostic: wanted.unwrap_or(&diagnostics[0]).clone(),
+            });
+        }
+        true
+    });
+    found
+}
+
+pub(super) fn find_panel_selection(
+    markers: &RangeSet<DiagnosticMarker>,
+    wanted: Option<&Arc<Diagnostic>>,
+    after: usize,
+) -> Option<LocatedDiagnostic> {
+    let mut found = find_selection(markers, wanted, after)?;
+    // Collapse reversed bounds to avoid an invalid active mark.
+    found.range.end = found.range.end.max(found.range.start);
+    Some(found)
+}
+
+pub(super) fn full_range(
+    markers: &RangeSet<DiagnosticMarker>,
+    diagnostic: &Arc<Diagnostic>,
+) -> Option<Range<usize>> {
+    // A late point may shorten a panel selection but must not truncate an edit.
+    let mut candidates = markers
+        .iter(0)
+        .filter(|marker| contains(marker.value.diagnostics(), diagnostic));
     let first = candidates.next()?;
-    let diagnostic = &first.value.diagnostics()[0];
-    let to = candidates
-        .take_while(|marker| contains(marker.value.diagnostics(), diagnostic))
-        .fold(first.to, |end, marker| end.max(marker.to));
-    Some(LocatedDiagnostic {
-        range: first.from..to,
-        diagnostic: diagnostic.clone(),
-    })
+    let to = candidates.fold(first.to, |end, marker| end.max(marker.to));
+    Some(first.from..to)
+}
+
+pub(super) fn find_next(
+    markers: &RangeSet<DiagnosticMarker>,
+    after: usize,
+) -> Option<Range<usize>> {
+    find_selection(markers, None, after).map(|found| found.range)
 }
 
 pub(super) fn for_each(

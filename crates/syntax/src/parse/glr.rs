@@ -6,6 +6,7 @@ use super::{
     reduction_base,
 };
 
+mod completed_prefix;
 mod recovery;
 pub mod session;
 #[cfg(test)]
@@ -27,6 +28,7 @@ const EDITOR_MAX_BRANCHES: usize = 4 * EDITOR_FRONTIER;
 // The nested C++ template case uses 123k units in 108 bytes. This budget
 // gives it 138k units, including the fixed grammar allowance.
 const EDITOR_WORK_PER_BYTE: usize = 768;
+const GLR_WORK_PER_BYTE: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GlrMode {
@@ -83,7 +85,8 @@ impl Parser {
     }
 }
 
-// The input and parser stay fixed. All mutable LR state survives a round.
+// Mutable LR state survives a round. A JSON job can retain it across
+// an edit only when the observed input prefix is unchanged.
 struct Glr<'parser, 'input> {
     parser: &'parser Parser,
     mode: GlrMode,
@@ -111,7 +114,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
         let (max_branches, work_per_byte) = if mode == GlrMode::Pruned {
             (EDITOR_MAX_BRANCHES, EDITOR_WORK_PER_BYTE)
         } else {
-            (MAX_BRANCHES, 512)
+            (MAX_BRANCHES, GLR_WORK_PER_BYTE)
         };
         let work = parser.work_budget(&source, work_per_byte);
         let mut tokens = TokenCache::new(source, parser, recover);
@@ -244,7 +247,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 )?;
                 branch.observe_lookahead(scan.lookahead, work, recovery.tree)?;
                 let Some((last, alternatives)) = actions.split_last() else {
-                    if position == recovery.tokens.source().len() && state.is_accepting() {
+                    if recovery.tokens.at_eof(position) && state.is_accepting() {
                         if accepted.is_none_or(|(score, _)| branch.score > score) {
                             accepted = Some((branch.score, branch.stack.roots));
                         }
@@ -393,6 +396,7 @@ struct Position {
     at_boundary: bool,
 }
 
+#[derive(Clone)]
 struct Branch {
     stack: Stack,
     idle: Work,
@@ -471,6 +475,23 @@ impl Branch {
             self.idle = parser.progress_budget(self.stack.frames.len());
         }
         Ok(())
+    }
+
+    fn same_recovery_state(&self, other: &Self, work: &Work) -> Result<bool, ParseError> {
+        let (a, b) = (&self.stack, &other.stack);
+        work.spend(a.pos, 1)?;
+        if a.pos != b.pos
+            || self.delete_tail != other.delete_tail
+            || a.frames.len() != b.frames.len()
+            || a.state() != b.state()
+        {
+            return Ok(false);
+        }
+        work.spend(a.pos, a.frames.len())?;
+        Ok(a.frames
+            .iter()
+            .zip(&b.frames)
+            .all(|(a, b)| a.state == b.state))
     }
 
     fn equivalent(

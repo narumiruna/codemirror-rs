@@ -156,5 +156,30 @@ function staticAndDefault() {
   return steps;
 }
 
+function readOnly() {
+  const slot = new Compartment(), derived = Facet.define();
+  const policy = EditorState.readOnly;
+  let calls = 0;
+  let state = EditorState.create({doc: 'é', extensions: [
+    slot.of(policy.of(false)), derived.compute([policy], () => ++calls),
+  ]});
+  const read = () => [state.doc.toString(), state.readOnly, state.facet(derived)[0]];
+  const steps = [read()];
+  for (const spec of [
+    { effects: slot.reconfigure(policy.of(false)) },
+    { effects: slot.reconfigure([]) },
+    { effects: slot.reconfigure(policy.of(true)) },
+    { effects: slot.reconfigure(policy.compute(['doc'], s => s.doc.toString().startsWith('é'))) },
+    { changes: { from: 1, insert: '🦊' } },
+    { changes: { from: 0, to: 1, insert: 'a' } },
+    { changes: { from: 0, to: 1, insert: 'b' } },
+    { effects: slot.reconfigure([]) },
+  ]) {
+    state = state.update(spec).state;
+    steps.push(read());
+  }
+  return steps;
+}
+
 console.log(JSON.stringify({dependencies: dependencies(), comparisons: comparisons(),
-                            staticAndDefault: staticAndDefault()}, null, 2));
+                            staticAndDefault: staticAndDefault(), readOnly: readOnly()}, null, 2));

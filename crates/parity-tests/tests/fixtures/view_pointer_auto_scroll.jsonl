@@ -1,0 +1,32 @@
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[7,7],"delta":[0,0],"armed":false}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[6,6],"delta":[-8,-8],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[0,0],"delta":[-8,-8],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[-3,-19],"delta":[-10.1,-21.299999999999997],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[793,593],"delta":[0,0],"armed":false}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[794,594],"delta":[8,8],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[800,600],"delta":[8,8],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[819,603],"delta":[21.299999999999997,10.1],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[-2,602],"delta":[-9.4,9.4],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[802,-2],"delta":[9.4,-9.4],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[6,20],"delta":[-8,0],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[20,594],"delta":[0,8],"armed":true}
+{"name":"window","bounds":{"left":0,"right":800,"top":0,"bottom":600},"cover":[],"point":[20,20],"delta":[0,0],"armed":false}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[87,62],"delta":[0,0],"armed":false}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[86,61],"delta":[-8,-8],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[80,55],"delta":[-8,-8],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[50,40],"delta":[-29,-18.5],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[223,163],"delta":[0,0],"armed":false}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[224,164],"delta":[8,8],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[230,170],"delta":[8,8],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[255,183],"delta":[25.5,17.1],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[80,170],"delta":[-8,8],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[230,55],"delta":[8,-8],"armed":true}
+{"name":"split parents with intersecting covers","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":65,"bottom":170},{"left":80,"top":55,"right":230},{"top":48,"bottom":190}],"point":[155,110],"delta":[0,0],"armed":false}
+{"name":"overlapping activation bands prefer start","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":100,"right":110,"top":90,"bottom":90}],"point":[104,90],"delta":[-8,-8],"armed":true}
+{"name":"overlapping activation bands prefer start","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":100,"right":110,"top":90,"bottom":90}],"point":[106,96],"delta":[-8,-8],"armed":true}
+{"name":"overlapping activation bands prefer start","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":100,"right":110,"top":90,"bottom":90}],"point":[107,97],"delta":[8,12.899999999999999],"armed":true}
+{"name":"overlapping activation bands prefer start","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":100,"right":110,"top":90,"bottom":90}],"point":[110,82],"delta":[8,-13.6],"armed":true}
+{"name":"opposing covers cross both axes","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":150,"top":110},{"right":130,"bottom":100}],"point":[140,105],"delta":[-15,-11.5],"armed":true}
+{"name":"opposing covers cross both axes","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":150,"top":110},{"right":130,"bottom":100}],"point":[156,116],"delta":[-8,-8],"armed":true}
+{"name":"opposing covers cross both axes","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":150,"top":110},{"right":130,"bottom":100}],"point":[157,117],"delta":[26.9,19.9],"armed":true}
+{"name":"opposing covers cross both axes","bounds":{"left":42,"right":262,"top":40,"bottom":185},"cover":[{"left":150,"top":110},{"right":130,"bottom":100}],"point":[157,80],"delta":[26.9,-29],"armed":true}

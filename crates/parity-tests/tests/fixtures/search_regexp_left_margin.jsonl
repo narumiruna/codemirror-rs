@@ -1,0 +1,5 @@
+{"id":"cut splits the pair","prefix":"😀","padding":249,"pattern":"(😀)","explicit":false,"selection":[0,0],"visible":[253,259],"expected":{"visits":[[255,259,"😀"]],"marks":[[255,259,"cm-searchMatch"]]}}
+{"id":"cut keeps the complete selected pair","prefix":"😀","padding":248,"pattern":"(😀)","explicit":false,"selection":[0,4],"visible":[252,258],"expected":{"visits":[[0,4,"😀"],[254,258,"😀"]],"marks":[[0,4,"cm-searchMatch cm-searchMatch-selected"],[254,258,"cm-searchMatch"]]}}
+{"id":"cut follows the pair","prefix":"😀","padding":250,"pattern":"(😀)","explicit":false,"selection":[0,0],"visible":[254,260],"expected":{"visits":[[256,260,"😀"]],"marks":[[256,260,"cm-searchMatch"]]}}
+{"id":"default CRLF counts as one unit","prefix":"😀\r\n","padding":248,"pattern":"(😀)","explicit":false,"selection":[0,0],"visible":[254,260],"expected":{"visits":[[256,260,"😀"]],"marks":[[256,260,"cm-searchMatch"]]}}
+{"id":"lookbehind still sees the original line","prefix":"🦀\r\n😀é","padding":248,"pattern":"(?<=😀)(é)|(😀)","explicit":true,"selection":[0,0],"visible":[260,266],"expected":{"visits":[[10,12,"é"],[262,266,"😀"]],"marks":[[10,12,"cm-searchMatch"],[262,266,"cm-searchMatch"]]}}

@@ -203,11 +203,14 @@ fn targets_use_the_original_workspace_and_late_uris_stay_inert() {
     ));
 
     change(&mut workspace, TARGET, 5..6, "!");
-    assert!(matches!(
-        request.resolve(&workspace, &result),
-        Err(FeatureError::StaleResponse { uri, requested: 0, current: Some(0) }) if uri == TARGET
-    ));
+    let actual = request.resolve(&workspace, &result).unwrap().unwrap();
+    let preview = actual[0].preview.as_ref().unwrap();
+    assert_eq!(preview.byte_range, 4..8);
+    assert_eq!(preview.matched, "w!rd");
     workspace.close_file(TARGET).unwrap();
+    let actual = request.resolve(&workspace, &result).unwrap().unwrap();
+    assert_eq!(actual[0].uri, TARGET);
+    assert!(actual[0].preview.is_none());
     open(&mut workspace, TARGET, "0 word");
     assert!(matches!(
         request.resolve(&workspace, &result),

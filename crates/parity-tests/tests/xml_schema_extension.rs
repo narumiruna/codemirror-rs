@@ -1,13 +1,21 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use codemirror_rs::{
-    Assoc, Compartment, EditorState, Extension, Text, Transaction,
-    autocomplete::{Completion, session::SourceResult},
+    Assoc, Change, ChangeSet, Compartment, EditorSelection, EditorState, Extension, Text,
+    Transaction,
+    autocomplete::{
+        Completion,
+        session::{CompletionConfig, CompletionSession, SourceId, SourceResult},
+    },
     language::xml::{
         NativeXmlSchemaExtension, XmlAttrSpec, XmlAttribute, XmlDocument, XmlElementSpec,
         XmlSchema, XmlValue, xml_completion_source,
     },
-    language_data::{XmlCompletionSource, xml_extension},
+    language_data::{
+        XmlCompletionSource, xml_auto_close_tags_extension, xml_extension, xml_language_extension,
+        xml_schema_source,
+    },
+    view::EditorView,
 };
 use serde_json::{Value, json};
 
@@ -15,7 +23,7 @@ fn oracle_schema() -> Extension {
     with_oracle_schema(|schema| NativeXmlSchemaExtension::new(schema).extension())
 }
 
-fn with_oracle_schema(build: impl FnOnce(XmlSchema<'_>) -> Extension) -> Extension {
+fn with_oracle_schema<T>(build: impl FnOnce(XmlSchema<'_>) -> T) -> T {
     // The extension must outlive the caller's schema, including its strings.
     let root = String::from("root");
     let override_insert = String::from("\"custom\"");
@@ -113,6 +121,10 @@ fn summarize(result: Option<SourceResult>) -> Value {
 fn configured_headless_sources_match_pinned_schema_without_entities() {
     let configured = with_oracle_schema(|schema| xml_extension(schema, true));
     let stock = xml_extension(XmlSchema::default(), true);
+    let standalone = with_oracle_schema(xml_schema_source);
+    let empty = xml_schema_source(XmlSchema::default());
+    let syntax = xml_language_extension();
+    assert!(standalone(&EditorState::new("<"), 1, true).is_none());
     for row in include_str!("fixtures/xml_schema_completion.jsonl").lines() {
         let row: Value = serde_json::from_str(row).unwrap();
         let marked = row["marked"].as_str().unwrap();
@@ -134,6 +146,23 @@ fn configured_headless_sources_match_pinned_schema_without_entities() {
             "{marked}"
         );
         assert!(NativeXmlSchemaExtension::source_for(&state).is_none());
+        let syntax_only =
+            EditorState::create_from_text(state.text().clone(), None, syntax.clone()).unwrap();
+        assert!(
+            syntax_only
+                .language_data_at::<XmlCompletionSource>("autocomplete", at, Assoc::Before)
+                .is_empty()
+        );
+        let source = if row["enabled"] == true {
+            &standalone
+        } else {
+            &empty
+        };
+        assert_eq!(
+            summarize(source(&syntax_only, at, explicit)),
+            row["result"],
+            "{marked}"
+        );
     }
 }
 
@@ -167,6 +196,102 @@ fn registered_and_stock_sources_match_pinned_order_ranges_and_metadata() {
             continue;
         }
         assert_eq!(summarize(result), row["result"], "{marked}");
+    }
+}
+
+#[test]
+fn schema_text_content_window_uses_editor_positions_after_edits() {
+    let query = |state: &EditorState, head, explicit| {
+        let sources =
+            state.language_data_at::<XmlCompletionSource>("autocomplete", head, Assoc::Before);
+        assert_eq!(sources.len(), 1);
+        sources[0](state, head, explicit)
+    };
+    let mut rows = include_str!("fixtures/xml_schema_text_window.jsonl")
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap());
+    let first = rows.next().unwrap();
+    let head = first["head"].as_u64().unwrap() as usize;
+    let mut state = EditorState::create_from_text(
+        Text::new(first["doc"].as_str().unwrap()),
+        Some(EditorSelection::single(head, head)),
+        with_oracle_schema(|schema| xml_extension(schema, false)),
+    )
+    .unwrap();
+    for row in std::iter::once(first).chain(rows) {
+        let step = row["step"].as_str().unwrap();
+        if let Some(change) = row["change"].as_array() {
+            let from = change[0].as_u64().unwrap() as usize;
+            let to = change[1].as_u64().unwrap() as usize;
+            let insert = change[2].as_str().unwrap();
+            let changes = ChangeSet::single(Change::new(from..to, insert)).unwrap();
+            state.update(Transaction::new(changes)).unwrap();
+        } else if let Some(pick) = row["pick"].as_str() {
+            let config = CompletionConfig {
+                interaction_delay: Duration::ZERO,
+                ..CompletionConfig::default()
+            };
+            let mut session = CompletionSession::new(&state, config, [SourceId(1)]);
+            assert!(session.start_completion(Duration::ZERO));
+            let now = session.deadline().unwrap();
+            let [request] = session.take_queries(now).try_into().unwrap();
+            let result = query(request.state(), request.position, request.explicit);
+            assert!(session.finish_query(&request, result, now).unwrap());
+            let option = session
+                .options()
+                .unwrap()
+                .into_iter()
+                .find(|option| option.item.label == pick)
+                .unwrap();
+            state
+                .update(session.accept(option.id, now).unwrap().unwrap())
+                .unwrap();
+        }
+
+        let head = state.selection().main().head();
+        assert_eq!(state.text().as_str(), row["doc"], "{step}");
+        assert_eq!(head, row["head"].as_u64().unwrap() as usize, "{step}");
+        let result = query(&state, head, true).unwrap();
+        assert_eq!(
+            json!({"from": result.from, "to": result.to,
+                "labels": result.options.iter().map(|item| &item.label).collect::<Vec<_>>()}),
+            row["result"],
+            "{step}",
+        );
+    }
+}
+
+#[test]
+fn headless_xml_tag_input_handler_is_independent_of_parser_and_schema_sources() {
+    let language = xml_language_extension();
+    let close = xml_auto_close_tags_extension();
+    for (extensions, expected) in [
+        (language.clone(), "<a>"),
+        (close.clone(), "<a>"),
+        (Extension::group([language, close]), "<a></a>"),
+    ] {
+        let state =
+            EditorState::create("<a", Some(EditorSelection::single(2, 2)), extensions).unwrap();
+        let mut view = EditorView::new(state);
+        view.apply_headless_input(
+            2..2,
+            ">",
+            |state| {
+                state
+                    .replace_selection(">")
+                    .map(|tx| tx.with_user_event("input.type"))
+            },
+            (),
+        )
+        .unwrap();
+        let state = view.state();
+        assert_eq!(state.text().as_str(), expected);
+        assert_eq!(state.selection().main().head(), 3);
+        assert!(
+            state
+                .language_data_at::<XmlCompletionSource>("autocomplete", 3, Assoc::Before)
+                .is_empty()
+        );
     }
 }
 

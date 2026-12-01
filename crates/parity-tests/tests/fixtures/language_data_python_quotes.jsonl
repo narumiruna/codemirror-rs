@@ -1,0 +1,6 @@
+{"name":"triple quote and tracked skip","source":"x = ","head":4,"steps":[{"key":"\"","paired":true,"text":"x = \"\"","head":5},{"key":"\"","paired":true,"text":"x = \"\"","head":6},{"key":"\"","paired":true,"text":"x = \"\"\"\"\"\"","head":7},{"key":"\"","paired":true,"text":"x = \"\"\"\"\"\"","head":10}]}
+{"name":"prefixed triple quote and tracked skip","source":"# 字😀\r\nx = r","head":16,"steps":[{"key":"'","paired":true,"text":"# 字😀\r\nx = r''","head":17},{"key":"'","paired":true,"text":"# 字😀\r\nx = r''","head":18},{"key":"'","paired":true,"text":"# 字😀\r\nx = r''''''","head":19},{"key":"'","paired":true,"text":"# 字😀\r\nx = r''''''","head":22}]}
+{"name":"inside an existing string","source":"x = \"😀 \"","head":9,"steps":[{"key":"\"","paired":false,"text":"x = \"😀\" \"","head":10}]}
+{"name":"before an existing opener","source":"x = \"字\"","head":4,"steps":[{"key":"\"","paired":true,"text":"x = \"\"\"字\"","head":5}]}
+{"name":"before an untracked closer","source":"x = \"字\"","head":8,"steps":[{"key":"\"","paired":false,"text":"x = \"字\"\"","head":9}]}
+{"name":"after a completed string","source":"x = \"字\" ;","head":10,"steps":[{"key":"\"","paired":true,"text":"x = \"字\" \"\";","head":11}]}

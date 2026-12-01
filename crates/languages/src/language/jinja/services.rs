@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
 use crate::Assoc;
 
@@ -34,7 +34,7 @@ pub(super) fn foldable(doc: &JinjaDocument, start: usize, end: usize) -> Option<
     jinja
         .into_iter()
         .chain(html)
-        .min_by_key(|range| range.start)
+        .min_by_key(|range| (range.start, Reverse(range.end)))
 }
 
 pub(super) fn indentation(

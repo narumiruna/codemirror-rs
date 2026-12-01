@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Chunk, Side};
+use super::{Chunk, Side, update::boundary};
 use crate::{Assoc, ChangeDesc, MapMode, Text};
 
 /// Context and size threshold for collapsing unchanged lines.
@@ -60,16 +60,31 @@ impl MergeProjection {
     /// Chunk offsets must be valid positions in the respective documents.
     pub fn new(a: &Text, b: &Text, chunks: &[Chunk], collapse: Option<CollapseConfig>) -> Self {
         let mut projection = Self::empty(a, b, chunks);
+        projection.rebuild_collapse(collapse, true);
+        projection
+    }
+
+    pub(super) fn reset_collapse(&mut self, collapse: Option<CollapseConfig>) {
+        self.rebuild_collapse(collapse, false);
+    }
+
+    fn rebuild_collapse(&mut self, collapse: Option<CollapseConfig>, initial: bool) {
+        self.a.collapsed.clear();
+        self.b.collapsed.clear();
         if let Some(config) = collapse {
-            for (i, gap) in projection.gaps.iter().enumerate() {
+            for (i, gap) in self.gaps.iter().enumerate() {
                 let first = i == 0;
-                let last = i == chunks.len();
-                projection.a.collapse(&gap.a, first, last, config);
-                projection.b.collapse(&gap.b, first, last, config);
+                let last = i + 1 == self.gaps.len();
+                // In the pin, installing chunks prunes ranges that touch
+                // them. A collapse reset does not change the chunks.
+                if initial && !first && config.margin == 0 {
+                    continue;
+                }
+                self.a.collapse(&gap.a, first, last, config);
+                self.b.collapse(&gap.b, first, last, config);
             }
         }
-        projection.rebuild_rows();
-        projection
+        self.rebuild_rows();
     }
 
     fn empty(a: &Text, b: &Text, chunks: &[Chunk]) -> Self {
@@ -103,26 +118,38 @@ impl MergeProjection {
         &self.column(side).rows
     }
 
-    /// The hidden ranges on one side, in UTF-8 bytes. The ranges describe
-    /// replacement rows; they do not block transactions or cursor positions.
+    /// The collapse ranges on one side, in UTF-8 bytes. The ranges do not
+    /// block transactions or cursor positions. An edit can leave a partial
+    /// line or map several ranges to overlapping spans. The fixed-height rows
+    /// replace only complete lines and omit ranges fully covered by an earlier
+    /// row. Such a range remains collapsed and can appear after expansion.
+    /// If a mapped range touches a changed chunk, all ranges at its start
+    /// are dropped.
     pub fn collapsed_ranges(&self, side: Side) -> &[Range<usize>] {
         &self.column(side).collapsed
     }
 
-    /// Expand the collapsed row that starts at `byte_start` on `side`.
-    /// Also expand its peer if present and recompute alignment. Return false
-    /// when no collapsed row starts there.
+    /// Expand all ranges that start at `byte_start` on `side`. Also expand
+    /// any ranges at the corresponding start on the other side and recompute
+    /// alignment. A chunk starting exactly at `byte_start` does not contribute
+    /// to the peer offset, even when that chunk is empty on `side`.
+    /// Return false when no range starts at `byte_start`.
     pub fn expand(&mut self, side: Side, byte_start: usize) -> bool {
         if !self.column_mut(side).remove_collapse(byte_start) {
             return false;
         }
-        let peer_start = self.gaps.iter().rev().find_map(|gap| {
-            let (ours, peer) = match side {
+        let peer_start = self
+            .gaps
+            .iter()
+            .map(|gap| match side {
                 Side::A => (&gap.a, &gap.b),
                 Side::B => (&gap.b, &gap.a),
-            };
-            Some(peer.at + byte_start.checked_sub(ours.at)?)
-        });
+            })
+            .find(|(ours, _)| {
+                ours.next_chunk_start
+                    .is_none_or(|start| byte_start <= start)
+            })
+            .and_then(|(ours, peer)| peer.at.checked_add(byte_start.checked_sub(ours.at)?));
         if let Some(peer_start) = peer_start {
             self.column_mut(side.other()).remove_collapse(peer_start);
         }
@@ -132,28 +159,24 @@ impl MergeProjection {
 
     pub(super) fn update(
         &self,
-        a: &Text,
-        b: &Text,
+        docs: (&Text, &Text),
         chunks: &[Chunk],
         edited: Side,
-        changes: &ChangeDesc,
+        mapped: &[Range<usize>],
+        chunks_changed: bool,
     ) -> Self {
-        let mut projection = Self::empty(a, b, chunks);
+        let mut projection = Self::empty(docs.0, docs.1, chunks);
         for side in [Side::A, Side::B] {
             let column = projection.column_mut(side);
-            column.collapsed = self
-                .collapsed_ranges(side)
-                .iter()
-                .filter_map(|range| {
-                    update_collapsed_range(
-                        &column.doc,
-                        chunks,
-                        side,
-                        range,
-                        (side == edited).then_some(changes),
-                    )
-                })
-                .collect();
+            let ranges = if side == edited {
+                mapped
+            } else {
+                self.collapsed_ranges(side)
+            };
+            column.collapsed.extend_from_slice(ranges);
+            if chunks_changed {
+                prune_collapsed_ranges(&mut column.collapsed, chunks, side);
+            }
         }
         projection.rebuild_rows();
         projection
@@ -215,28 +238,15 @@ pub(super) fn build_collapsed_ranges(
     ranges
 }
 
-pub(super) fn update_collapsed_range(
+pub(super) fn map_collapsed_range(
     doc: &Text,
-    chunks: &[Chunk],
-    side: Side,
     range: &Range<usize>,
     changes: Option<&ChangeDesc>,
 ) -> Option<Range<usize>> {
-    let range = match changes {
-        Some(changes) => map_collapse(range, changes)?,
-        None => range.clone(),
+    let Some(changes) = changes else {
+        return Some(range.clone());
     };
-    // Keep only complete lines and discard ranges that touch a changed chunk.
-    let i = chunks.partition_point(|chunk| chunk.range(side).end < range.start);
-    (chunks
-        .get(i)
-        .is_none_or(|chunk| chunk.range(side).start > range.end)
-        && doc.line_at(range.start)?.range.start == range.start
-        && doc.line_at(range.end)?.range.end == range.end)
-        .then_some(range)
-}
-
-fn map_collapse(range: &Range<usize>, changes: &ChangeDesc) -> Option<Range<usize>> {
+    // The pinned block replacement includes insertions at either edge.
     let mode = if range.is_empty() {
         MapMode::TrackBefore
     } else {
@@ -244,7 +254,27 @@ fn map_collapse(range: &Range<usize>, changes: &ChangeDesc) -> Option<Range<usiz
     };
     let start = changes.map_pos(range.start, Assoc::Before, mode)?;
     let end = changes.map_pos(range.end, Assoc::After, MapMode::Simple)?;
-    Some(start..end)
+    (boundary(doc.as_str(), start) && boundary(doc.as_str(), end)).then_some(start..end)
+}
+
+pub(super) fn prune_collapsed_ranges(ranges: &mut Vec<Range<usize>>, chunks: &[Chunk], side: Side) {
+    // The pin prunes by start, not by range identity. Mapping keeps starts
+    // ordered, but several ranges can map to the same start.
+    let touched: Vec<_> = ranges
+        .chunk_by(|a, b| a.start == b.start)
+        .filter(|group| group.iter().any(|range| touches_chunk(chunks, side, range)))
+        .map(|group| group[0].start)
+        .collect();
+    if !touched.is_empty() {
+        ranges.retain(|range| touched.binary_search(&range.start).is_err());
+    }
+}
+
+fn touches_chunk(chunks: &[Chunk], side: Side, range: &Range<usize>) -> bool {
+    let i = chunks.partition_point(|chunk| chunk.range(side).end < range.start);
+    chunks
+        .get(i)
+        .is_some_and(|chunk| chunk.range(side).start <= range.end)
 }
 
 #[derive(Clone, Debug)]
@@ -257,15 +287,20 @@ struct Gap {
 #[derive(Clone, Debug)]
 struct GapSide {
     at: usize,
+    next_chunk_start: Option<usize>,
     lines: Range<usize>,
 }
 
 impl GapSide {
-    fn new(doc: &Text, at: usize, end: Option<usize>) -> Self {
+    fn new(doc: &Text, at: usize, next_chunk_start: Option<usize>) -> Self {
         // At EOF, emit the final line even if it has no ending.
         let line_at = |pos| doc.line_at(pos).expect("invalid merge chunk offset").number;
-        let lines = line_at(at)..end.map_or_else(|| doc.line_count() + 1, line_at);
-        Self { at, lines }
+        let lines = line_at(at)..next_chunk_start.map_or_else(|| doc.line_count() + 1, line_at);
+        Self {
+            at,
+            next_chunk_start,
+            lines,
+        }
     }
 
     fn collapse(
@@ -305,23 +340,17 @@ impl Column {
     }
 
     fn collapse(&mut self, gap: &GapSide, first: bool, last: bool, config: CollapseConfig) {
-        // With zero margin the range after a chunk touches it and is excluded.
-        if !first && config.margin == 0 {
-            return;
-        }
+        // The reference looks up the last line even when the chunk ends
+        // at virtual EOF. A reset with zero margin can therefore hide it.
         self.collapsed
             .extend(gap.collapse(&self.doc, first, last, config));
     }
 
     fn remove_collapse(&mut self, at: usize) -> bool {
-        let Ok(i) = self
-            .collapsed
-            .binary_search_by_key(&at, |range| range.start)
-        else {
-            return false;
-        };
-        self.collapsed.remove(i);
-        true
+        let start = self.collapsed.partition_point(|range| range.start < at);
+        let count = self.collapsed[start..].partition_point(|range| range.start == at);
+        self.collapsed.drain(start..start + count);
+        count != 0
     }
 
     fn push_lines(&mut self, lines: Range<usize>) {
@@ -338,17 +367,20 @@ impl Column {
             .iter()
             .take_while(|range| bytes.contains(&range.start))
         {
-            let from = self
+            let start = self
                 .doc
                 .line_at(range.start)
-                .expect("start of collapsed lines")
-                .number;
-            let to = self
-                .doc
-                .line_at(range.end)
-                .expect("end of collapsed lines")
-                .number
-                + 1;
+                .expect("start of collapse range");
+            let end = self.doc.line_at(range.end).expect("end of collapse range");
+            // Keep partial ranges for the host, but do not hide a line that
+            // the replacement covers only in part.
+            if start.range.start != range.start || end.range.end != range.end {
+                continue;
+            }
+            let (from, to) = (start.number, end.number + 1);
+            if to <= next {
+                continue;
+            }
             self.rows.extend(visible_lines(&self.doc, next..from));
             self.rows.push(ProjectionRow::Collapsed {
                 lines: from..to,

@@ -1,0 +1,5 @@
+{"name":"local","hooks":[1,1,1,1],"seen":[[false,true],["extension"]],"timed":true,"text":"é🦊a!","version":7,"pending":[["a",[4,[0,"!"]],["extension"],"input",19]]}
+{"name":"empty with pending","hooks":[1,1,1,0],"seen":[[false,true],["extension"]],"timed":true,"text":"é🦊a!","version":7,"pending":[["a",[4,[0,"!"]],["extension"],"input",19]]}
+{"name":"effect-only peer","hooks":[0,0,1,0],"seen":[[true,false],["peer","remote extension"]],"timed":true,"text":"é🦊a!","version":8,"pending":[["a",[4,[0,"!"]],["extension"],"input",19]]}
+{"name":"acknowledge","hooks":[1,1,1,0],"seen":[[false,true],["extension"]],"timed":true,"text":"é🦊a!","version":9,"pending":[]}
+{"name":"empty without pending","hooks":[1,1,1,0],"seen":[[false,true],["extension"]],"timed":true,"text":"é🦊a!","version":9,"pending":[]}

@@ -12,8 +12,9 @@ use codemirror_rs::{
     },
     change_filter,
     language::{LanguageData, language_data_provider},
-    language_data::CloseBracketData,
+    language_data::{CatalogLanguageExt, CloseBracketData, LANGUAGES, LanguageDescription},
 };
+use futures_util::FutureExt as _;
 use serde_json::{Value, json};
 
 fn selection(ranges: &[(usize, usize)], main: usize) -> EditorSelection {
@@ -321,6 +322,77 @@ fn custom_pairs_use_unicode_scalars_and_correct_byte_lengths() {
             .unwrap();
         check(&state, "é", &[(2, 2)], 0);
     }
+}
+
+#[test]
+fn skipping_a_configured_multi_unit_close_consumes_its_marker() {
+    let python = LanguageDescription::match_name(LANGUAGES, "Python", false)
+        .unwrap()
+        .catalog_support_load()
+        .unwrap()
+        .load()
+        .now_or_never()
+        .unwrap()
+        .unwrap()
+        .extension()
+        .unwrap();
+    let mut mismatches = Vec::new();
+    for line in include_str!("fixtures/close_bracket_skip_tracking.jsonl").lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let name = case["config"].as_str().unwrap();
+        let tokens: &'static [&'static str] = match name {
+            "angle" => &["<"],
+            "wide" => &["［"],
+            "symmetric" => &["`"],
+            "astral" => &["🙈"],
+            "python" => &[],
+            _ => unreachable!(),
+        };
+        let language = if name == "python" {
+            python.clone()
+        } else {
+            language_data_provider(move |_, _, _| {
+                vec![Arc::new(LanguageData::default().with(
+                    "closeBrackets",
+                    CloseBracketData {
+                        brackets: Some(tokens),
+                        before: Some(","),
+                        ..Default::default()
+                    },
+                ))]
+            })
+        };
+        let mut state = EditorState::with_extensions(
+            case["source"].as_str().unwrap(),
+            Extension::group([close_brackets(), language]),
+        )
+        .unwrap();
+        let head = byte(&case["head"]);
+        select(&mut state, &[(head, head)], 0);
+        for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+            if !step["move"].is_null() {
+                let head = byte(&step["move"]);
+                select(&mut state, &[(head, head)], 0);
+                continue;
+            }
+            let key = step["key"].as_str().unwrap();
+            let proposed = insert_bracket(&state, key).unwrap();
+            let custom = proposed.is_some();
+            state
+                .update(proposed.unwrap_or_else(|| state.replace_selection(key).unwrap()))
+                .unwrap();
+            let actual = json!({"key": key, "custom": custom, "text": state.text().as_str(),
+                "head": state.selection().main().head()});
+            if actual != *step {
+                mismatches.push(format!(
+                    "{name}, step {}: expected {step}; got {actual}",
+                    index + 1
+                ));
+                break;
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
 #[test]

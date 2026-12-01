@@ -55,12 +55,13 @@ fn parser(indented: bool) -> Parser {
 pub(super) fn parse(
     source: &str,
     dialect: SassDialect,
+    lone_cr_breaks: bool,
     prefix: Option<(&SyntaxTree, usize)>,
 ) -> (Vec<Node>, Option<SyntaxTree>) {
     if source.len() > MAX_PARSE_BYTES {
         return (materialize(None, 0, source.len(), |at| at), None);
     }
-    let input = Input::new(source, true);
+    let input = Input::new(source, lone_cr_breaks);
     let fragment = prefix.map(|(tree, end)| input.fragment(tree, end));
     let byte = |at| input.byte(at);
     let parser = match dialect {
@@ -87,7 +88,7 @@ pub(super) fn parse(
     let (tree, cutoff) = match result {
         Ok(tree) => (Some(tree), logical.len()),
         Err(ParseError::UnexpectedToken { offset, .. }) if logical.len() <= MAX_REPAIR_BYTES => {
-            if let Some(nodes) = recover_call(parser, logical, source.len(), offset, dialect, byte)
+            if let Some(nodes) = recover_local(parser, logical, source.len(), offset, dialect, byte)
             {
                 return (nodes, None);
             }
@@ -98,9 +99,8 @@ pub(super) fn parse(
     (materialize(tree.as_ref(), cutoff, source.len(), byte), None)
 }
 
-// Accept a single missing call closer at a declaration separator. Keep the
-// prefix fallback for all other recovery shapes.
-fn recover_call(
+// Accept one insertion at the failure point. Other repairs use the prefix fallback.
+fn recover_local(
     parser: &Parser,
     input: &str,
     len: usize,
@@ -108,29 +108,135 @@ fn recover_call(
     dialect: SassDialect,
     byte: impl Fn(usize) -> usize,
 ) -> Option<Vec<Node>> {
-    let separator = match dialect {
-        SassDialect::Scss => b';',
-        SassDialect::Indented => b'\n',
-    };
-    if input.as_bytes().get(offset) != Some(&separator) {
+    let delimiter = *input.as_bytes().get(offset)?;
+    let boundary = matches!(
+        (dialect, delimiter),
+        (SassDialect::Scss, b';' | b'}') | (SassDialect::Indented, b'\n')
+    );
+    if !boundary && !matches!(delimiter, b')' | b',') {
         return None;
     }
     let tree = parser.parse_recovering(input).ok()?;
     let nodes = materialize(Some(&tree), input.len(), len, &byte);
-    let at = byte(offset);
+    let span = byte(offset)..byte(offset + 1);
     let mut errors = nodes.iter().enumerate().filter(|(_, node)| node.term == 0);
     let (id, error) = errors.next()?;
-    let args = &nodes[error.parent?];
-    let call = &nodes[args.parent?];
-    let in_declaration = std::iter::successors(call.parent, |&id| nodes[id].parent)
-        .any(|id| name(nodes[id].term) == "Declaration");
-    (error.range == (at..at)
-        && errors.next().is_none()
-        && name(args.term) == "ArgList"
-        && args.children.last() == Some(&id)
-        && name(call.term) == "CallExpression"
-        && in_declaration)
-        .then_some(nodes)
+    let parent = error.parent?;
+    if error.range != (span.start..span.start)
+        || errors.next().is_some()
+        || nodes[parent].children.last() != Some(&id)
+    {
+        return None;
+    }
+    if name(nodes[parent].term) == "BinaryExpression" {
+        recover_operand(&nodes, id, parent, delimiter, span)?;
+    } else if boundary {
+        recover_closer(&nodes, id, &nodes[parent], delimiter, span)?;
+    } else {
+        return None;
+    }
+    Some(nodes)
+}
+
+// A missing right operand must not consume the delimiter or the next item.
+fn recover_operand(
+    nodes: &[Node],
+    error: usize,
+    binary_id: usize,
+    delimiter: u8,
+    span: Range<usize>,
+) -> Option<()> {
+    let binary = &nodes[binary_id];
+    if binary.range.end != span.start
+        || binary
+            .children
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|&child| name(nodes[child].term))
+            .find(|term| !matches!(*term, "Comment" | "LineComment"))
+            != Some("BinOp")
+    {
+        return None;
+    }
+    let container_id = binary.parent?;
+    let container = &nodes[container_id];
+    let keeps_delimiter = |parent| {
+        nodes.get(error + 1).is_some_and(|next| {
+            next.parent == Some(parent)
+                && name(next.term).as_bytes() == [delimiter]
+                && next.range == span
+        })
+    };
+    let accepted = match (name(container.term), delimiter) {
+        ("ArgList", b')' | b',') | ("ParenthesizedValue", b')') => {
+            keeps_delimiter(container_id)
+                && std::iter::successors(container.parent, |&id| nodes[id].parent)
+                    .any(|id| name(nodes[id].term) == "Declaration")
+        }
+        ("Declaration", b';' | b'}' | b'\n') => {
+            let list = container.parent?;
+            let list_name = name(nodes[list].term);
+            container.range.end == span.start
+                && match delimiter {
+                    b'}' => list_name == "Block" && keeps_delimiter(list),
+                    b';' => matches!(list_name, "Block" | "StyleSheet") && keeps_delimiter(list),
+                    // Newlines in indented Sass do not have visible syntax nodes.
+                    b'\n' => matches!(list_name, "Block" | "StyleSheet"),
+                    _ => false,
+                }
+        }
+        _ => false,
+    };
+    accepted.then_some(())
+}
+
+// Accept one missing `)` at a declaration separator or a SCSS block closer.
+fn recover_closer(
+    nodes: &[Node],
+    error: usize,
+    group: &Node,
+    delimiter: u8,
+    span: Range<usize>,
+) -> Option<()> {
+    if delimiter == b'}' {
+        // The brace must remain as the actual block closer, not interpolation.
+        let close = nodes.get(error + 1)?;
+        if name(close.term) != "}"
+            || close.range != span
+            || name(nodes[close.parent?].term) != "Block"
+        {
+            return None;
+        }
+    }
+    let parent = &nodes[group.parent?];
+    let in_declaration = match name(group.term) {
+        "ArgList" if name(parent.term) == "CallExpression" => {
+            std::iter::successors(parent.parent, |&id| nodes[id].parent)
+                .any(|id| name(nodes[id].term) == "Declaration")
+        }
+        "ParenthesizedValue" => name(parent.term) == "Declaration",
+        "Map" => name(parent.term) == "Declaration" && map_can_close(nodes, group),
+        _ => false,
+    };
+    in_declaration.then_some(())
+}
+
+fn map_can_close(nodes: &[Node], map: &Node) -> bool {
+    // Skip the recovered closer and trivia. A pending key or colon still
+    // needs more than `)`. A string value has a colon just before it.
+    let mut items = map
+        .children
+        .iter()
+        .rev()
+        .skip(1)
+        .map(|&id| name(nodes[id].term))
+        .filter(|item| !matches!(*item, "Comment" | "LineComment"));
+    match items.next() {
+        Some(":" | ")") | None => false,
+        Some("StringLiteral") => items.next() == Some(":"),
+        Some(_) => true,
+    }
 }
 
 // Bounded local repair. Only append to a prefix, so no real source is removed

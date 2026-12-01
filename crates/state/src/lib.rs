@@ -50,12 +50,14 @@ pub use selection::{EditorSelection, SelectionRange};
 pub use serialization::{JsonField, SerializationError};
 pub use state_config::{
     ALLOW_MULTIPLE_SELECTIONS, HISTORY_INFER_SELECTION, LINE_SEPARATOR, PHRASES,
-    PRESERVE_REPLACEMENTS, PhraseMap, READ_ONLY, TAB_SIZE,
+    PRESERVE_REPLACEMENTS, PhraseMap, READ_ONLY, TAB_SIZE, TRANSACTION_DRAFT_SCOPES,
+    TRANSACTION_TIMESTAMPS,
 };
 pub use syntax_error::SyntaxError;
 pub use text::{Line, Text, TextCursor, TextLineCursor};
 pub use transaction_filter::{
-    ChangePermission, TransactionExtension, change_filter, transaction_extender, transaction_filter,
+    ChangePermission, TransactionExtension, TransactionFilterResult, change_filter,
+    transaction_extender, transaction_filter, transaction_spec_filter,
 };
 pub use transaction_merge::TransactionCoordinates;
 pub use transaction_meta::{Annotation, AnnotationType, StateEffect, StateEffectType};
@@ -89,6 +91,7 @@ pub struct Transaction {
     annotations: Vec<Annotation>,
     scroll_into_view: bool,
     unfiltered: bool,
+    preserve_spec_replacements: bool,
 }
 
 impl Transaction {
@@ -164,10 +167,11 @@ impl Transaction {
     }
 }
 
-/// The effective changes after validation and no-op removal.
+/// The effective changes after validation and any no-op removal.
 #[derive(Debug)]
 pub struct AppliedEdit {
     pub forward: ChangeSet,
+    /// Revert the accepted changes. Requires the edited document's byte length.
     pub inverse: ChangeSet,
 }
 
@@ -307,10 +311,7 @@ impl EditorState {
         force_preserve_replacements: bool,
     ) -> Result<Option<AppliedEdit>, EditError> {
         let source = &self.text;
-        transaction.changes.check(source)?;
-        if let Some(selection) = &transaction.selection {
-            selection.check(|pos| transaction.changes.is_boundary_after(source, pos))?;
-        }
+        transaction.check_candidate(source)?;
         transaction_validation::validate_before(self.context(), &transaction)?;
         let reconfiguration = self.extensions.prepare_reconfiguration(&transaction)?;
         transaction_validation::validate_configuration(
@@ -319,6 +320,7 @@ impl EditorState {
             reconfiguration.as_ref(),
         )?;
         let preserve_replacements = force_preserve_replacements
+            || transaction.preserves_replacements()
             || (self.extensions.active()
                 && *self.context().facet(&state_config::PRESERVE_REPLACEMENTS)?)
             || reconfiguration

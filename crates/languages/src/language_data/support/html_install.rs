@@ -6,8 +6,8 @@ use crate::{
         LanguageData,
         css::CssNodeKind,
         html::{
-            HtmlDocument, HtmlEmbeddedDocument, HtmlNodeKind, close_tags_after,
-            html_input_is_active, html_schema_completion_source,
+            CompletionSchema, HtmlBase, HtmlDocument, HtmlEmbeddedDocument, HtmlNodeKind,
+            STOCK_SCHEMA, close_tags_after, html_input_is_active,
         },
     },
     view::input::input_completion_handler,
@@ -21,6 +21,7 @@ use super::{
     projection::HtmlProjection,
     route::{self, HtmlDataSite},
     script_install, stylesheet_install,
+    tracked::html_base_attachment,
 };
 
 static HTML_DATA: LazyLock<LrDataFacet> =
@@ -39,7 +40,23 @@ pub(super) fn extension() -> Extension {
 /// Each stock HTML instance owns its schema and child support inputs, but
 /// installs no additional parser or language data provider.
 pub(super) fn support() -> Extension {
-    let schema: ScriptCompletionSource = Arc::new(|state, at, explicit| {
+    install_support(true, None)
+}
+
+/// Install configured HTML in an editor state. The dialect and custom routes
+/// remain active when the state accepts edits.
+pub fn html_with_base(base: HtmlBase) -> Extension {
+    let support = support_for_base(&base);
+    Extension::group([html_base_attachment(NativeLanguage::Html, base), support])
+}
+
+pub(super) fn support_for_base(base: &HtmlBase) -> Extension {
+    install_support(base.auto_close_tags, base.completion())
+}
+
+fn install_support(close_tags: bool, config: Option<Arc<CompletionSchema>>) -> Extension {
+    let schema: ScriptCompletionSource = Arc::new(move |state, at, explicit| {
+        let schema = config.as_deref().unwrap_or(&STOCK_SCHEMA);
         let active = attached_language_snapshot(state)?;
         let syntax = active.syntax();
         match route::html_data_site(&active, at, Assoc::Before)? {
@@ -48,12 +65,11 @@ pub(super) fn support() -> Extension {
                 query,
                 projection,
             } => {
-                let result =
-                    html_schema_completion_source(document, query.at, explicit, &|name| {
-                        projection
-                            .as_ref()
-                            .is_none_or(|map| map.source(name).is_some())
-                    })?;
+                let result = schema.complete_mapped(document, query.at, explicit, &|name| {
+                    projection
+                        .as_ref()
+                        .is_none_or(|map| map.source(name).is_some())
+                })?;
                 active.project_completion(&query, result)
             }
             HtmlDataSite::Template => {
@@ -75,7 +91,7 @@ pub(super) fn support() -> Extension {
                 }) {
                     return None;
                 }
-                html_schema_completion_source(doc, at, explicit, &|_| true)
+                schema.complete_mapped(doc, at, explicit, &|_| true)
             }
             HtmlDataSite::Mount(mount, query) => {
                 if !matches!(syntax, NativeSyntax::Vue(_) | NativeSyntax::Angular(_))
@@ -105,7 +121,7 @@ pub(super) fn support() -> Extension {
                 if node.kind() != CssNodeKind::TagName {
                     return None;
                 }
-                Some(doc.mounted_tag_name_completion(value, query.source(node.range().start)?, at))
+                Some(schema.mounted_tag_name(doc, value, query.source(node.range().start)?, at))
             }
             HtmlDataSite::Script(..)
             | HtmlDataSite::JinjaLiquidRoot(_)
@@ -116,7 +132,11 @@ pub(super) fn support() -> Extension {
     });
     Extension::group([
         data_input(LanguageData::default().with("autocomplete", schema)),
-        CLOSE_TAGS.clone(),
+        if close_tags {
+            CLOSE_TAGS.clone()
+        } else {
+            Extension::group([])
+        },
         script_install::javascript_support(false),
         stylesheet_install::css_support(),
     ])

@@ -1,0 +1,6 @@
+{"name":"queued edit","base":"é🦊a","wrongBase":"é🦊aλ","client":"a","wire":[4,[0,"λ"]],"result":"é🦊aλ","hasOrigin":true,"effects":[]}
+{"name":"effect-only entry","base":"é🦊aλ","wrongBase":"é🦊a","client":"a","wire":[5],"result":"é🦊aλ","hasOrigin":true,"effects":["local mark"]}
+{"name":"authority rebase","base":"猫é🦊a","wrongBase":"猫é🦊aλ","client":"a","wire":[5,[0,"λ"]],"result":"猫é🦊aλ","hasOrigin":false,"effects":[]}
+{"name":"authority rebased effect-only entry","base":"猫é🦊aλ","wrongBase":"猫é🦊a","client":"a","wire":[6],"result":"猫é🦊aλ","hasOrigin":false,"effects":["local mark"]}
+{"name":"client rebase","base":"猫é🦊a","wrongBase":"猫é🦊aλ","client":"a","wire":[5,[0,"λ"]],"result":"猫é🦊aλ","hasOrigin":true,"effects":[]}
+{"name":"client rebased effect-only entry","base":"猫é🦊aλ","wrongBase":"猫é🦊a","client":"a","wire":[6],"result":"猫é🦊aλ","hasOrigin":true,"effects":["local mark"]}

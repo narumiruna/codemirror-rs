@@ -1,18 +1,22 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, StateContext,
-    StateEffectType, StateField, StateFieldOptions, Transaction, TransactionValidation,
+    Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, LINE_SEPARATOR,
+    StateContext, StateEffectType, StateField, StateFieldOptions, Transaction,
+    TransactionValidation,
     autocomplete::session::SourceResult,
     commands::CommandResult,
-    language::{LanguageData, StreamSettings, fold::fold_service, language_data_provider},
+    language::{
+        IndentDecision, LanguageData, StreamSettings, fold::fold_service,
+        indent_service::syntax_indent_fallback, language_data_provider, wast::WastLinePolicy,
+    },
     language_data::{NativeLanguage, NativeSyntax, SupportedDocument, SyntaxUpdateError},
     view::keymap::KeyBinding,
 };
 
 use super::{
-    MarkdownDocument, MarkdownMarkupCommand, MarkdownParserConfig, markdown_keymap,
-    paste_url_as_link,
+    MarkdownDocument, MarkdownMarkupCommand, MarkdownParserConfig, delete_markup_backward,
+    insert_newline_continue_markup, markdown_keymap, paste_url_as_link,
 };
 
 /// Options with native consumers in the Markdown package extension.
@@ -64,7 +68,7 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
                 .as_ref()
                 .as_ref()
                 .ok_or(ConfigurationError::InvalidFieldData)?;
-            parse(state.text().clone(), config).map(Arc::new)
+            parse(state, config).map(Arc::new)
         },
         |previous: &Arc<SupportedDocument>, update| {
             let next = update.state().facet(&CONFIG)?;
@@ -72,23 +76,36 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
                 .as_ref()
                 .as_ref()
                 .ok_or(ConfigurationError::InvalidFieldData)?;
+            let policy = mount_line_policy(update.state())?;
             if let Some(refresh) = refresh_effects(update.transaction()).next() {
-                if !Arc::ptr_eq(&refresh.parser, &next.parser) {
+                if !Arc::ptr_eq(&refresh.parser, &next.parser)
+                    || mount_line_policy(update.start())? != policy
+                {
                     return Err(ConfigurationError::InvalidFieldData);
                 }
                 return Ok(Arc::clone(&refresh.published));
             }
             let start = update.start().facet(&CONFIG)?;
+            let previous_policy = syntax(previous).mount_line_policy;
             if !start
                 .as_ref()
                 .as_ref()
                 .is_some_and(|start| Arc::ptr_eq(&start.parser, &next.parser))
+                || previous_policy.lone_cr_breaks() != policy.lone_cr_breaks()
+                || (previous_policy != policy
+                    && previous
+                        .markdown_mounts()
+                        .any(|mount| mount.language() == NativeLanguage::Wast))
             {
-                return parse(update.state().text().clone(), next).map(Arc::new);
+                return parse(update.state(), next).map(Arc::new);
             }
             let changes = update.transaction().changes();
             if changes.is_empty() {
                 Ok(Arc::clone(previous))
+            } else if previous_policy != policy {
+                // An edit can add WAST to a snapshot kept across equivalent
+                // separator settings. Use the current policy for the new mount.
+                parse(update.state(), next).map(Arc::new)
             } else {
                 previous
                     .reparse(changes)
@@ -104,7 +121,16 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
         StateFieldOptions::default().provide(|_| {
             Extension::group([
                 crate::language::stock_brackets::markdown_bracket_provider(),
+                super::quotes::extension(),
                 crate::language::stock_folds::markdown_fold_extension(),
+                syntax_indent_fallback(|state, lines| {
+                    let Some(snapshot) = markdown_snapshot(state) else {
+                        return IndentDecision::Defer;
+                    };
+                    snapshot
+                        .markdown_code_indentation(state, lines)
+                        .map_or(IndentDecision::Inherit, IndentDecision::Column)
+                }),
                 fold_service(|state, start, end| {
                     let snapshot = markdown_snapshot(state)?;
                     syntax(&snapshot).heading_fold(start, end)
@@ -141,9 +167,12 @@ static HTML_TAG_COMPLETION: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
 
 /// Install CommonMark for the whole document, with native HTML mounts and
 /// no code-fence parser. The extension tracks accepted edits in UTF-8 bytes
-/// and registers heading folds before syntax fallback. The first configuration
-/// in extension precedence order wins. The host routes key events, clipboard
-/// input, and completion queries.
+/// and registers heading folds before syntax fallback. The installed syntax
+/// can fold mounted HTML when there is no Markdown fold on the queried line.
+/// Fold ranges use the original source bytes, including any quote markup in
+/// the range. The first configuration in extension precedence order wins.
+/// Default HTML support supplies one CSS completion source at CSS mounts.
+/// The host routes key events, clipboard input, and completion queries.
 pub fn markdown(config: MarkdownConfig) -> Extension {
     install(config, Arc::clone(&DEFAULT_PARSER))
 }
@@ -151,7 +180,14 @@ pub fn markdown(config: MarkdownConfig) -> Extension {
 /// Install a selected Markdown dialect and native code parsers.
 /// The editor resolves a named parser before the fallback. It rebuilds the
 /// snapshot when the parser configuration changes. A strict child parse error
-/// rejects state creation or the complete transaction.
+/// rejects state creation or the complete transaction. Mounted WAST under
+/// explicit LF keeps CR before LF as syntax content. Native line queries
+/// still treat CRLF as one break. Mounted JSON and contiguous Lezer grammar
+/// fences supply original-byte quote syntax unless
+/// a higher-precedence provider is installed. This does not install automatic
+/// bracket input. Named fence selection does not install the selected language's
+/// completion support. For a stylesheet, install
+/// [`NativeLanguage::stylesheet_support_extension`] separately if needed.
 pub fn markdown_with_parser(config: MarkdownConfig, parser: MarkdownParserConfig) -> Extension {
     install(config, Arc::new(parser))
 }
@@ -171,15 +207,30 @@ fn install(host: MarkdownConfig, parser: Arc<MarkdownParserConfig>) -> Extension
     Extension::group([
         CONFIG.of(InstalledConfig { host, parser }),
         DOCUMENT.extension(),
+        // The stock HTML support also registers a CSS source for any CSS mount.
+        NativeLanguage::Css
+            .stylesheet_support_extension()
+            .expect("stock CSS"),
     ])
 }
 
+fn mount_line_policy(state: &StateContext<'_>) -> Result<WastLinePolicy, ConfigurationError> {
+    Ok(WastLinePolicy::for_editor(
+        state.facet(&LINE_SEPARATOR)?.as_deref(),
+    ))
+}
+
 fn parse(
-    text: crate::Text,
+    state: &StateContext<'_>,
     config: &InstalledConfig,
 ) -> Result<SupportedDocument, ConfigurationError> {
-    SupportedDocument::parse_markdown(text, StreamSettings::default(), Arc::clone(&config.parser))
-        .map_err(ConfigurationError::StrictSyntax)
+    SupportedDocument::parse_markdown_with_mount_lines(
+        state.text().clone(),
+        StreamSettings::default(),
+        Arc::clone(&config.parser),
+        mount_line_policy(state)?,
+    )
+    .map_err(ConfigurationError::StrictSyntax)
 }
 
 /// The active syntax snapshot, or `None` if the extension is not installed.
@@ -203,8 +254,9 @@ pub fn plan_markdown_refresh(state: &EditorState) -> Result<Option<Transaction>,
     else {
         return Ok(None);
     };
+    let policy = mount_line_policy(&state.context())?;
     let Some(published) = source
-        .refresh_markdown_mounts()
+        .refresh_markdown_mounts(policy)
         .map_err(ConfigurationError::StrictSyntax)?
     else {
         return Ok(None);
@@ -283,25 +335,18 @@ pub fn markdown_keymap_for(state: &EditorState) -> Option<[KeyBinding<MarkdownMa
     Some(markdown_keymap())
 }
 
-/// Plan a configured key command against the current syntax. Return `None`
+/// Plan a stock binding from the opt-in Markdown extension. Return `None`
 /// when disabled, read-only, or the command cannot edit all selection ranges.
+/// Call [`insert_newline_continue_markup`] or [`delete_markup_backward`] to
+/// run a command independently of the keymap.
 pub fn plan_markdown_markup(state: &EditorState, command: MarkdownMarkupCommand) -> CommandResult {
-    if state.read_only() || !config(state).is_some_and(|config| config.add_keymap) {
+    if !config(state).is_some_and(|config| config.add_keymap) {
         return Ok(None);
     }
-    let Some(snapshot) = markdown_snapshot(state) else {
-        return Ok(None);
-    };
-    if state.selection().ranges().iter().any(|range| {
-        let at = range.range().start;
-        let markdown = Some(NativeLanguage::Markdown);
-        snapshot.language_at(at, Assoc::Before) != markdown
-            && (command != MarkdownMarkupCommand::Continue
-                || snapshot.language_at(at, Assoc::After) != markdown)
-    }) {
-        return Ok(None);
+    match command {
+        MarkdownMarkupCommand::Continue => insert_newline_continue_markup(state),
+        MarkdownMarkupCommand::DeleteBackward => delete_markup_backward(state),
     }
-    command.run(syntax(&snapshot), state)
 }
 
 /// Try Markdown's paste policy on raw clipboard text. When it declines, the

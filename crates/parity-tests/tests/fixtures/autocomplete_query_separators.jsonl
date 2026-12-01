@@ -1,0 +1,6 @@
+{"separator":null,"mode":"rank","doc":"é\nf","label":"é\nfoo","insert":"\nf","initial":["active",["é\nfoo"]],"final":["active",["é\nfoo"]],"validFor":[],"calls":1}
+{"separator":null,"mode":"reuse","doc":"é","label":"é\nfoo","insert":"\nf","initial":["active",["é\nfoo"]],"final":["active",["é\nfoo"]],"validFor":["é\nf"],"calls":1}
+{"separator":"\r\n","mode":"rank","doc":"é\r\nf","label":"é\r\nfoo","insert":"\r\nf","initial":["active",["é\r\nfoo"]],"final":["active",["é\r\nfoo"]],"validFor":[],"calls":1}
+{"separator":"\r\n","mode":"reuse","doc":"é","label":"é\r\nfoo","insert":"\r\nf","initial":["active",["é\r\nfoo"]],"final":["active",["é\r\nfoo"]],"validFor":["é\r\nf"],"calls":1}
+{"separator":"::","mode":"rank","doc":"é::f","label":"é::foo","insert":"::f","initial":["active",["é::foo"]],"final":["active",["é::foo"]],"validFor":[],"calls":1}
+{"separator":"::","mode":"reuse","doc":"é","label":"é::foo","insert":"::f","initial":["active",["é::foo"]],"final":["active",["é::foo"]],"validFor":["é::f"],"calls":1}

@@ -33,7 +33,9 @@ pub struct HtmlNestedLanguage<'a> {
     /// Lowercase `script`, `style`, and `textarea` select raw syntax nodes.
     /// Other names match the exact spelling of the opening tag.
     pub tag: &'a str,
-    /// `None` accepts all attributes.
+    /// `None` accepts all attributes. Raw routes treat the last UTF-16 unit of
+    /// an unfinished quoted value as the closing quote, unless that would
+    /// split a Unicode scalar.
     pub attrs: Option<&'a dyn Fn(&HtmlAttributes<'_>) -> bool>,
     pub parser: HtmlNestedParser<'a>,
 }
@@ -343,19 +345,29 @@ impl<'a> RouteInput<'a> {
         node.child(TagName).map(|name| self.read(name.range()))
     }
 
-    fn attributes(self, node: HtmlNode<'_>) -> impl Iterator<Item = (&'a str, &'a str)> {
+    fn attributes(self, node: HtmlNode<'_>, raw: bool) -> impl Iterator<Item = (&'a str, &'a str)> {
         node.children()
             .filter(|child| child.kind() == Attribute)
             .filter_map(move |attr| {
                 let name = self.read(attr.child(AttributeName)?.range());
-                let value = value_range(attr, self.source).map_or("", |contents| {
+                let value = attribute_value(attr, self.source).map_or("", |(contents, kind)| {
                     let whole = attr.children().next_back().expect("value node").range();
                     let trim_start = contents.start - whole.start;
                     let trim_end = whole.end - contents.end;
                     let value = self.read(whole);
-                    value
+                    let contents = value
                         .get(trim_start..value.len().saturating_sub(trim_end))
-                        .unwrap_or_else(|| &self.source[contents])
+                        .unwrap_or_else(|| &self.source[contents]);
+                    // Lezer slices off one UTF-16 unit even if the quote
+                    // is missing. Keep the last scalar if this would split it.
+                    if raw
+                        && matches!(kind, MountKind::Quoted { closed: false })
+                        && let Some(last) = contents.chars().next_back()
+                        && last.len_utf16() == 1
+                    {
+                        return &contents[..contents.len() - last.len_utf8()];
+                    }
+                    contents
                 });
                 Some((name, value))
             })
@@ -363,7 +375,7 @@ impl<'a> RouteInput<'a> {
 
     fn type_and_lang(self, node: HtmlNode<'_>) -> (&'a str, &'a str) {
         let (mut type_, mut lang) = ("", "");
-        for (name, value) in self.attributes(node) {
+        for (name, value) in self.attributes(node, true) {
             match name {
                 "type" => type_ = value,
                 "lang" => lang = value,
@@ -407,13 +419,14 @@ fn custom_language<'a>(
     input: RouteInput<'_>,
 ) -> Option<HtmlNestedParser<'a>> {
     let mut attrs = None;
+    let raw = is_raw_tag(name);
     nesting
         .nested_languages
         .iter()
         .find(|rule| {
             rule.tag == name
                 && rule.attrs.is_none_or(|accept| {
-                    accept(attrs.get_or_insert_with(|| input.attributes(open).collect()))
+                    accept(attrs.get_or_insert_with(|| input.attributes(open, raw).collect()))
                 })
         })
         .map(|rule| rule.parser)
@@ -462,10 +475,6 @@ impl Route<'_> {
             kind,
         }
     }
-}
-
-fn value_range(node: HtmlNode<'_>, source: &str) -> Option<Range<usize>> {
-    attribute_value(node, source).map(|(range, _)| range)
 }
 
 fn attribute_value(node: HtmlNode<'_>, source: &str) -> Option<(Range<usize>, MountKind)> {
@@ -639,13 +648,16 @@ pub(super) fn foldable(
 
 pub(super) fn indentation(
     doc: &HtmlDocument,
-    position: usize,
+    cx: &IndentContext<'_>,
     settings: StreamSettings,
     options: IndentOptions<'_>,
-) -> Option<usize> {
-    let mount = mount_at(doc, position)?;
+    host: impl FnOnce() -> Option<usize>,
+) -> Option<Option<usize>> {
+    let position = cx.position();
+    let Some(mount) = mount_at(doc, position) else {
+        return host().map(Some);
+    };
     let offset = mount.range.start;
-    let cx = IndentContext::new(doc.text(), position, settings, options)?;
     let over = |position| {
         // The first embedded line can start after an HTML tag. Its base
         // indentation still comes from the original line.
@@ -665,13 +677,26 @@ pub(super) fn indentation(
             .map(|pos| pos - offset),
         simulate_double_break: options.simulate_double_break,
     };
-    match mount.document() {
-        HtmlEmbeddedDocument::Css(css) => css.indentation(position - offset, settings, local),
-        HtmlEmbeddedDocument::Javascript(js) => js.indentation(position - offset, settings, local),
-        HtmlEmbeddedDocument::Custom(custom) => {
-            custom.indentation(position - offset, settings, local)
+    let local_position = position - offset;
+    let indent = match mount.document() {
+        HtmlEmbeddedDocument::Css(css) => css.indentation(local_position, settings, local),
+        HtmlEmbeddedDocument::Javascript(js) => {
+            // The HTML rule can be absent. A script rule for a comment or
+            // template string instead explicitly preserves indentation.
+            let mut continued = false;
+            let indent = js.embedded_indentation(local_position, settings, local, || {
+                continued = true;
+                host()
+            });
+            return if continued {
+                indent.map(Some)
+            } else {
+                Some(indent)
+            };
         }
-    }
+        HtmlEmbeddedDocument::Custom(custom) => custom.indentation(local_position, settings, local),
+    };
+    indent.or_else(host).map(Some)
 }
 
 fn mount_at(doc: &HtmlDocument, position: usize) -> Option<&HtmlMount> {

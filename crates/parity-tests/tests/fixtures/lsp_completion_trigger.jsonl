@@ -1,0 +1,15 @@
+{"package":"@codemirror/lsp-client@6.3.1","integrity":"sha512-8uCLbozDGJKxEHKkPy3np4dNOvN1sLkRogsFkqm9QSK5nWwPktiqIeh+c9PWD1P3PUwnCgwfS1YWWNuuyts/dw==","uri":"file:///fixture.txt","capabilities":{"completionProvider":{"triggerCharacters":[".","_","7","λ","́","🦀","𐐀","::"]}}}
+{"name":"ascii-identifier","doc":"head\n😀 a","caret":11,"explicit":false,"params":{"position":{"line":1,"character":4},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":1}}}
+{"name":"configured-underscore","doc":"head\n😀 _","caret":11,"explicit":false,"params":{"position":{"line":1,"character":4},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":2,"triggerCharacter":"_"}}}
+{"name":"configured-digit","doc":"head\n😀 7","caret":11,"explicit":false,"params":{"position":{"line":1,"character":4},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":2,"triggerCharacter":"7"}}}
+{"name":"configured-punctuation","doc":"head\n😀 .","caret":11,"explicit":false,"params":{"position":{"line":1,"character":4},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":2,"triggerCharacter":"."}}}
+{"name":"configured-bmp-letter","doc":"head\n😀 λ","caret":12,"explicit":false,"params":{"position":{"line":1,"character":4},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":2,"triggerCharacter":"λ"}}}
+{"name":"configured-combining-mark","doc":"head\n😀 á","caret":13,"explicit":false,"params":{"position":{"line":1,"character":5},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":2,"triggerCharacter":"́"}}}
+{"name":"unconfigured-digit","doc":"head\n😀 8","caret":11,"explicit":false,"params":null}
+{"name":"unconfigured-punctuation","doc":"head\n😀 -","caret":11,"explicit":false,"params":null}
+{"name":"unconfigured-bmp-letter","doc":"head\n😀 é","caret":12,"explicit":false,"params":null}
+{"name":"configured-multiple-units","doc":"head\n😀 ::","caret":12,"explicit":false,"params":null}
+{"name":"configured-astral-symbol","doc":"head\n😀 🦀","caret":14,"explicit":false,"params":null}
+{"name":"configured-astral-letter","doc":"head\n😀 𐐀","caret":14,"explicit":false,"params":null}
+{"name":"explicit-after-configured-trigger","doc":"head\n😀 .","caret":11,"explicit":true,"params":{"position":{"line":1,"character":4},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":1}}}
+{"name":"explicit-after-astral-trigger","doc":"head\n😀 🦀","caret":14,"explicit":true,"params":{"position":{"line":1,"character":5},"textDocument":{"uri":"file:///fixture.txt"},"context":{"triggerKind":1}}}

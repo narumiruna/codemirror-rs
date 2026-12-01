@@ -19,9 +19,9 @@ use crate::{
 
 mod special_chars;
 pub use special_chars::{
-    SpecialChar, SpecialCharAppearance, SpecialCharConfig, SpecialCharRender,
+    SpecialChar, SpecialCharAppearance, SpecialCharConfig, SpecialCharRender, SpecialCharWidget,
     highlight_special_chars, special_char_appearance, special_char_decorations,
-    special_char_extension,
+    special_char_extension, special_char_fallback_decorations,
 };
 
 const DEFAULT_CONTEXT: usize = 1000;
@@ -206,10 +206,12 @@ impl<W: PartialEq> MatchDecorator<W> {
 
     /// Update a set from this decorator for the previous view state.
     ///
-    /// Rebuild on viewport movement or when the span of edits that touch the
-    /// viewport exceeds 1000 UTF-16 units. Otherwise map old decorations and
-    /// rescan the affected visible line fragments. Unlike the upstream helper,
-    /// this maps them even when an edit before the viewport only shifts them.
+    /// Rebuild when the visible ranges move beyond edit mapping, or when
+    /// the span of edits that touch the viewport exceeds 1000 UTF-16 units.
+    /// A change to the enclosing interval alone does not cause a rebuild.
+    /// Otherwise map old decorations and rescan the affected visible line
+    /// fragments. Unlike the upstream helper, this maps them even when an
+    /// edit before the viewport only shifts them.
     pub fn update_deco(
         &self,
         update: &ViewUpdate<'_>,
@@ -223,7 +225,7 @@ impl<W: PartialEq> MatchDecorator<W> {
         }
         check_viewport(old_text, update.start_viewport)?;
         check_viewport(text, update.viewport)?;
-        if update.start_viewport.map(changes) != *update.viewport {
+        if update.viewport_moved() {
             return self.create_state_deco(update.state, update.viewport);
         }
         let projection = configured_editor_lines(&update.state.context())?;

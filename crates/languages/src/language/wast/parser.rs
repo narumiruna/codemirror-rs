@@ -1,16 +1,17 @@
 use std::{ops::Range, sync::LazyLock};
 
 use super::{
-    Node,
+    Node, WastLinePolicy,
     WastNodeKind::{self, *},
     WastNodeTypes,
     lexer::Lexer,
     tables,
 };
-use crate::language::{
-    lezer::{NormalizedEdges, ParseError, Parser, ReuseStats, SyntaxTree, TreeFragment},
-    line_projection::NormalizedInput,
+use crate::language::lezer::{
+    NormalizedEdges, ParseError, Parser, ReuseStats, SyntaxTree, TreeFragment,
 };
+#[cfg(test)]
+use crate::language::line_projection::NormalizedInput;
 
 pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
 
@@ -46,8 +47,8 @@ fn parse_tree(
     }
 }
 
-pub(super) fn parse_strict(source: &str) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::new(source);
+pub(super) fn parse_strict(source: &str, policy: WastLinePolicy) -> Result<Vec<Node>, ParseError> {
+    let input = policy.input(source);
     let tree = parse_tree(&input.text, &[], true)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
     Ok(convert(&tree, |at| input.original_byte(at)))
@@ -56,16 +57,18 @@ pub(super) fn parse_strict(source: &str) -> Result<Vec<Node>, ParseError> {
 pub(super) fn parse(
     source: &str,
     reuse: Option<NormalizedEdges<'_>>,
+    policy: WastLinePolicy,
 ) -> (Vec<Node>, Option<SyntaxTree>, ReuseStats) {
-    parse_published(source, reuse)
-        .unwrap_or_else(|| (parse_locally(source), None, ReuseStats::default()))
+    parse_published(source, reuse, policy)
+        .unwrap_or_else(|| (parse_locally(source, policy), None, ReuseStats::default()))
 }
 
 fn parse_published(
     source: &str,
     reuse: Option<NormalizedEdges<'_>>,
+    policy: WastLinePolicy,
 ) -> Option<(Vec<Node>, Option<SyntaxTree>, ReuseStats)> {
-    let input = NormalizedInput::new(source);
+    let input = policy.input(source);
     let fragments = reuse.map_or_else(Vec::new, |edges| {
         edges.fragments(source, input.text.len(), |at| input.normalized_byte(at))
     });
@@ -111,11 +114,11 @@ pub(super) fn convert(tree: &SyntaxTree, original_byte: impl Fn(usize) -> usize)
 }
 
 // Keep a complete tree when the LR runtime reaches a work or recovery limit.
-fn parse_locally(source: &str) -> Vec<Node> {
+fn parse_locally(source: &str, policy: WastLinePolicy) -> Vec<Node> {
     let end = source.len();
     let mut nodes = vec![Node::new(Module, 0..end, None)];
     let mut parent = 0;
-    for (kind, range) in Lexer::new(source) {
+    for (kind, range) in Lexer::new(source, policy) {
         match kind {
             OpenParen => {
                 parent = push(&mut nodes, parent, App, range.start..end);
@@ -190,7 +193,7 @@ mod tests {
         let complete = "(module ;; 🦀\r\n  (func (result funcref)))";
         let input = NormalizedInput::new(complete);
         assert!(PARSER.parse(&input.text).is_ok());
-        let (nodes, _, _) = parse_published(complete, None).unwrap();
+        let (nodes, _, _) = parse_published(complete, None, WastLinePolicy::Default).unwrap();
         assert_eq!(nodes[0].range, 0..complete.len());
         assert!(
             nodes
@@ -201,7 +204,7 @@ mod tests {
         let incomplete = ")(module\r\n  (func $f\r\n";
         let input = NormalizedInput::new(incomplete);
         assert!(PARSER.parse(&input.text).is_err());
-        let (nodes, _, _) = parse_published(incomplete, None).unwrap();
+        let (nodes, _, _) = parse_published(incomplete, None, WastLinePolicy::Default).unwrap();
         let end = incomplete.len();
         assert_eq!(nodes[0].range, 0..end);
         assert_eq!(nodes[1].kind, Error);
@@ -215,7 +218,7 @@ mod tests {
     #[test]
     fn published_recovery_closes_deep_open_expressions_at_the_pinned_cut() {
         let source = "(".repeat(4_000);
-        let (nodes, tree, reuse) = parse_published(&source, None).unwrap();
+        let (nodes, tree, reuse) = parse_published(&source, None, WastLinePolicy::Default).unwrap();
         assert!(tree.is_some());
         assert_eq!(reuse, ReuseStats::default());
         assert_eq!(nodes[0].range, 0..source.len());
@@ -291,11 +294,32 @@ mod tests {
     }
 
     #[test]
+    fn local_fallback_matches_projected_comment_ranges_for_each_line_policy() {
+        let source = ";; 😀\r 0\r\n(module) ;; 猫\r 12";
+        let comments = |nodes: Vec<Node>| {
+            nodes
+                .into_iter()
+                .filter(|node| node.kind == LineComment)
+                .map(|node| node.range)
+                .collect::<Vec<_>>()
+        };
+        for policy in [
+            WastLinePolicy::Default,
+            WastLinePolicy::Explicit,
+            WastLinePolicy::ExplicitLf,
+        ] {
+            let expected = comments(parse_published(source, None, policy).unwrap().0);
+            assert_eq!(expected.len(), 2);
+            assert_eq!(comments(parse_locally(source, policy)), expected);
+        }
+    }
+
+    #[test]
     fn local_fallback_finishes_deep_input_without_recursion() {
         // Test the fallback directly. The pinned recovery can now parse
         // this input without reaching the work limit.
         let source = "(".repeat(4_000);
-        let nodes = parse_locally(&source);
+        let nodes = parse_locally(&source, WastLinePolicy::Default);
         assert_eq!(nodes[0].range, 0..source.len());
         assert_eq!(nodes.len(), 1 + 3 * source.len());
         let error = nodes.iter().find(|node| node.kind == Error).unwrap();

@@ -312,19 +312,37 @@ impl Text {
 
     /// Start a forward cursor over nonempty line content and line endings.
     pub fn cursor(&self) -> TextCursor<'_> {
-        TextCursor::new(self, 0, self.len())
+        TextCursor::new(self, None)
     }
 
     /// Start a cursor between two byte offsets. If `from > to`, walk in reverse
     /// chunk order without reversing bytes. Equal endpoints give no chunks.
     /// Both offsets must be UTF-8 boundaries in the document. An offset inside
     /// CRLF is valid and limits the line-ending chunk to the included byte.
+    /// Once the cursor reaches `to`, a negative skip cannot restart it.
     ///
-    /// This is the directional counterpart to CodeMirror's `iterRange`. For a
-    /// double-ended Rust iterator over an ascending range, use [`Self::iter_range`].
+    /// The first signed skip follows CodeMirror's `iterRange` if neither bound
+    /// splits CRLF:
+    /// - A negative forward skip reads from twice the offset of `from`, capped
+    ///   at `to`, regardless of the skip magnitude. This calculation counts
+    ///   UTF-16 units and counts CRLF as one unit. The resulting offset must
+    ///   map to an original byte boundary.
+    /// - A positive reverse skip reads from the document end, even if the
+    ///   chunk can extend past `from`. A zero step returns to `from` if the
+    ///   cursor is still beyond it.
+    /// - A negative reverse skip can read from that many bytes after `from`.
+    ///   If this would go past the document end, read from `from` instead.
+    ///
+    /// After a reverse cursor enters the range, if neither bound splits CRLF:
+    /// - A positive skip is at most the byte distance back to `from`. If a step
+    ///   lands exactly on `from`, the next positive skip advances without skipping.
+    /// - A negative skip is at most the byte distance to `to`. It can read past
+    ///   `from`. If its target is past the document end, read from `from` instead.
+    ///
+    /// Use [`Self::iter_range`] for a double-ended iterator over an ascending range.
     pub fn cursor_range(&self, from: usize, to: usize) -> Option<TextCursor<'_>> {
         self.is_valid_range(from.min(to)..from.max(to))
-            .then(|| TextCursor::new(self, from, to))
+            .then(|| TextCursor::new(self, Some((from, to))))
     }
 
     /// Iterate over nonempty line content and LF or CRLF endings as separate chunks.
@@ -355,8 +373,12 @@ impl Text {
     /// Start a signed byte-skip cursor over a one-based range of lines.
     /// The end line is excluded and may be `line_count() + 1`. The start
     /// must be an existing line and the range must be ascending or empty.
-    /// An empty range yields one empty item, as in CodeMirror. Once the
-    /// cursor reaches the end of the range it cannot rewind.
+    /// An empty range yields one empty item, as in CodeMirror. The first
+    /// negative skip reads from twice the range's start offset, capped at
+    /// the end, regardless of the skip magnitude. This calculation counts
+    /// UTF-16 units and treats CRLF as one unit. It must land on a byte boundary.
+    /// Other skips count bytes. Once the cursor reaches the end of the range,
+    /// it cannot rewind.
     pub fn line_cursor_range(&self, range: Range<usize>) -> Option<TextLineCursor<'_>> {
         let lines = self.line_count();
         if range.start > range.end || range.end > lines + 1 || range.start > lines {

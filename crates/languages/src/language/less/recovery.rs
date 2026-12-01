@@ -6,6 +6,9 @@ use crate::language::lezer::{ParseError, SyntaxTree};
 
 use super::parser::parse_tree;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_REPAIRS: usize = 12;
 const MAX_REPAIR_BYTES: usize = 256 * 1024;
 const MAX_OPEN: usize = 128;
@@ -66,14 +69,18 @@ pub(super) fn repair(source: &str, error: ParseError) -> Option<(SyntaxTree, Rep
         return None;
     }
     let mut offset = unexpected(error)?;
-    let (mut suffix, open) = scan(source)?;
-    suffix.extend(open.into_iter().rev().map(char::from));
     let mut repair = Repair {
         original: source,
         input: source.to_owned(),
         inserted: Vec::new(),
         erased: Vec::new(),
     };
+    if let Some(tree) = repair_subscript(source, offset) {
+        repair.insert(offset, "]");
+        return Some((tree, repair));
+    }
+    let (mut suffix, open) = scan(source)?;
+    suffix.extend(open.into_iter().rev().map(char::from));
     if !suffix.is_empty() {
         repair.insert(source.len(), &suffix);
         match parse_tree(&repair.input) {
@@ -148,6 +155,50 @@ pub(super) fn repair(source: &str, error: ParseError) -> Option<(SyntaxTree, Rep
         }
     }
     None
+}
+
+// Keep the real delimiter only when inserting one bracket yields a complete
+// tree. The synthetic bracket must close a subscript, with the delimiter as
+// a following sibling of the subscript or of a node that ends there.
+fn repair_subscript(source: &str, offset: usize) -> Option<SyntaxTree> {
+    let delimiter = match *source.as_bytes().get(offset)? {
+        b';' => ";",
+        b'}' => "}",
+        b')' => ")",
+        b',' => ",",
+        b'{' => "{",
+        _ => return None,
+    };
+    if !source[..offset].contains('[') {
+        return None;
+    }
+    let mut candidate = source.to_owned();
+    candidate.insert(offset, ']');
+    let tree = parse_tree(&candidate).ok()?;
+    let mut node = tree.root();
+    let mut has_delimiter = false;
+    loop {
+        let mut children = node.children();
+        let child = children.find(|child| child.range().contains(&offset))?;
+        has_delimiter |= children.next().is_some_and(|next| {
+            let next = if delimiter == "{" && next.name() == "Block" {
+                next.children().next().unwrap_or(next)
+            } else {
+                next
+            };
+            next.name() == delimiter && next.range() == (offset + 1..offset + 2)
+        });
+        if matches!(child.name(), "SubscriptExpression" | "SubscriptQuery")
+            && child
+                .children()
+                .next_back()
+                .is_some_and(|close| close.name() == "]" && close.range() == (offset..offset + 1))
+        {
+            break;
+        }
+        node = child;
+    }
+    has_delimiter.then_some(tree)
 }
 
 fn is_binary_operand(tree: &SyntaxTree, operand: Range<usize>) -> bool {

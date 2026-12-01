@@ -5,22 +5,32 @@ use std::{ops::Range as ByteRange, sync::LazyLock};
 
 pub mod bidi;
 mod clipboard;
+pub mod cursor;
 pub mod decorations;
+mod drag_drop;
+pub mod events;
 mod exception;
 mod focus;
 pub mod gutters;
 pub mod highlights;
 pub mod input;
 pub mod keymap;
+mod layout;
 pub mod matches;
 pub mod measure;
 pub mod panels;
 mod parse_viewport;
 mod plugins;
+mod pointer_selection;
 mod scroll;
 mod scroll_handlers;
 pub mod selection_layers;
+mod tab_focus;
 pub mod tooltips;
+mod transactions;
+
+pub use tab_focus::TabFocusMode;
+pub use transactions::TransactionStep;
 
 pub use clipboard::{
     ClipboardCopy, ClipboardLinewiseMemory, clipboard_input_filter, clipboard_output_filter,
@@ -28,6 +38,8 @@ pub use clipboard::{
     plan_clipboard_paste, plan_linewise_copy, plan_linewise_copy_projected, plan_linewise_paste,
     plan_linewise_paste_projected,
 };
+use drag_drop::TextDrag;
+pub use drag_drop::{TextDrop, TextDropPayload, TextDropTarget, drag_moves_selection};
 pub use exception::{ViewException, exception_sink, log_exception};
 pub use focus::{focus_change_effect, focus_change_transaction};
 pub use highlights::{
@@ -35,11 +47,13 @@ pub use highlights::{
     highlight_trailing_whitespace, highlight_whitespace,
 };
 use input::InputStep;
+pub use layout::ViewMeasurements;
+use layout::{LayoutFlags, validate_viewport};
 pub use matches::{
     MatchContext, MatchDecorator, PlaceholderProjection, SpecialChar, SpecialCharAppearance,
-    SpecialCharConfig, SpecialCharRender, highlight_special_chars, placeholder,
+    SpecialCharConfig, SpecialCharRender, SpecialCharWidget, highlight_special_chars, placeholder,
     placeholder_extension, placeholder_projection, special_char_appearance,
-    special_char_decorations, special_char_extension,
+    special_char_decorations, special_char_extension, special_char_fallback_decorations,
 };
 use parse_viewport::ConfiguredViewport;
 pub use parse_viewport::{
@@ -48,6 +62,9 @@ pub use parse_viewport::{
 };
 use plugins::ConfiguredPlugins;
 pub use plugins::{ViewPluginType, update_listener};
+pub use pointer_selection::{
+    PointerClick, PointerHit, PointerSelection, click_adds_selection_range,
+};
 pub use scroll::{
     CURSOR_SCROLL_MARGIN, CursorScrollMargin, EndScrollPadding, FixedScroller, SCROLL_INTO_VIEW,
     SCROLL_SNAPSHOT, ScrollBlock, ScrollDelta, ScrollOffset, ScrollRect, ScrollSnapshot,
@@ -126,19 +143,19 @@ impl Viewport {
 
     fn map(&self, changes: &ChangeDesc) -> Self {
         let map = |range: &ByteRange<usize>| {
-            let from = changes
-                .map_pos(range.start, Assoc::Before, MapMode::Simple)
-                .expect("viewport start was in the old document");
-            let to = changes
-                .map_pos(range.end, Assoc::After, MapMode::Simple)
-                .expect("viewport end was in the old document");
-            from..to
+            map_viewport_range(range, changes).expect("viewport range was in the old document")
         };
         Self {
             interval: map(&self.interval),
             visible: normalize(self.visible.iter().map(map).collect()),
         }
     }
+}
+
+fn map_viewport_range(range: &ByteRange<usize>, changes: &ChangeDesc) -> Option<ByteRange<usize>> {
+    let from = changes.map_pos(range.start, Assoc::Before, MapMode::Simple)?;
+    let to = changes.map_pos(range.end, Assoc::After, MapMode::Simple)?;
+    Some(from..to)
 }
 
 fn normalize(mut ranges: Vec<ByteRange<usize>>) -> Vec<ByteRange<usize>> {
@@ -232,10 +249,24 @@ pub struct ViewUpdate<'a> {
     /// The original step coordinates and metadata for a headless input.
     /// Other updates leave this slice empty.
     pub input_steps: &'a [InputStep],
+    /// Accepted transaction steps in dispatch order. Includes headless input.
+    /// Includes history replay transactions. Direct selection, geometry,
+    /// and publication reports do not carry transaction steps.
+    pub transactions: &'a [TransactionStep],
     pub start_viewport: &'a Viewport,
     pub viewport: &'a Viewport,
     pub selection_set: bool,
+    /// The visible ranges changed, including when an edit only moved their
+    /// byte offsets. To detect a change to the enclosing interval alone,
+    /// compare the intervals of `start_viewport` and `viewport`.
     pub viewport_changed: bool,
+    /// Measured block heights or vertical padding changed.
+    pub height_changed: bool,
+    /// Host dimensions, scale, padding, or measured text metrics changed.
+    /// Use [`Self::geometry_changed`] to also include height and document edits.
+    pub layout_changed: bool,
+    /// The host reported a focus change, or an accepted transaction marked
+    /// this as a focus update. A transaction marker does not change `focused`.
     pub focus_changed: bool,
     pub focused: bool,
 }
@@ -243,6 +274,24 @@ pub struct ViewUpdate<'a> {
 impl ViewUpdate<'_> {
     pub fn doc_changed(&self) -> bool {
         !self.changes.is_empty()
+    }
+
+    /// A document edit or an observed size change. A viewport translation
+    /// alone is not a size change.
+    pub fn geometry_changed(&self) -> bool {
+        self.doc_changed() || self.height_changed || self.layout_changed
+    }
+
+    /// Return true if the visible ranges changed beyond mapping their offsets
+    /// through the edit. A change in the number of ranges counts as movement,
+    /// even when an edit caused the ranges to join.
+    pub fn viewport_moved(&self) -> bool {
+        let before = self.start_viewport.visible_ranges();
+        let after = self.viewport.visible_ranges();
+        before.len() != after.len()
+            || before.iter().zip(after).any(|(old, new)| {
+                old != new && map_viewport_range(old, self.changes).as_ref() != Some(new)
+            })
     }
 
     /// Plain-text announcements for the host, in dispatch order.
@@ -262,6 +311,26 @@ pub trait ViewPlugin {
     fn try_update(&mut self, update: &ViewUpdate<'_>) -> Result<(), ViewException> {
         self.update(update);
         Ok(())
+    }
+
+    /// Observe an already-routed event before any handler. Check the event
+    /// name before acting. An error goes to the sink without disabling the plugin.
+    fn observe_host_event(
+        &mut self,
+        _state: &EditorState,
+        _event: &events::HostEvent<'_>,
+    ) -> Result<(), ViewException> {
+        Ok(())
+    }
+
+    /// Handle an already-routed event. Return `Ok(true)` to stop routing and
+    /// request cancellation. An error goes to the sink without disabling the plugin.
+    fn handle_host_event(
+        &mut self,
+        _state: &EditorState,
+        _event: &mut events::HostEvent<'_>,
+    ) -> Result<bool, ViewException> {
+        Ok(false)
     }
 
     fn destroy(&mut self) {}
@@ -294,8 +363,12 @@ impl ScrollRequest {
 }
 
 enum Transition<'a> {
-    Edit(CursorScrollMargin, bool),
-    Input(&'a [InputStep]),
+    Direct,
+    Transactions {
+        steps: &'a [TransactionStep],
+        input: bool,
+        focus_changed: bool,
+    },
 }
 
 #[derive(Default)]
@@ -304,14 +377,19 @@ struct UpdateDetails<'a> {
     focus_changed: bool,
     effects: &'a [StateEffect],
     input_steps: &'a [InputStep],
+    transactions: &'a [TransactionStep],
+    layout: LayoutFlags,
 }
 
 /// Editor state and history with the lifecycle needed by a native view host.
 pub struct EditorView<M> {
     history: History<M>,
     viewport: Viewport,
+    measurements: Option<ViewMeasurements>,
     viewport_worker: ConfiguredViewport,
     scroll_request: Option<ScrollRequest>,
+    text_drag: TextDrag,
+    tab_focus: TabFocusMode,
     focused: bool,
     revision: u64,
     next_plugin: usize,
@@ -340,8 +418,11 @@ impl<M: Clone> EditorView<M> {
         Self {
             history,
             viewport,
+            measurements: None,
             viewport_worker,
             scroll_request,
+            text_drag: TextDrag::default(),
+            tab_focus: TabFocusMode::default(),
             focused: false,
             revision: 0,
             next_plugin: 0,
@@ -363,16 +444,18 @@ impl<M: Clone> EditorView<M> {
     /// Replace the state and reset history, viewport and pending scroll. Drop
     /// the old plugins and construct the new state's configured plugins. The
     /// host retains focus and must report geometry for the replacement text.
-    /// Incoming publications are retained, but the old viewport job and
-    /// tickets are discarded.
+    /// Tab focus mode and incoming publications are retained, but the old
+    /// viewport job, tickets, and text drag source are discarded.
     pub fn set_state(&mut self, state: EditorState) {
         self.configured.clear();
         for (_, mut plugin) in self.plugins.drain(..) {
             plugin.destroy();
         }
         self.viewport = Viewport::complete(state.text());
+        self.measurements = None;
         self.viewport_worker = ConfiguredViewport::default();
         self.scroll_request = None;
+        self.end_text_drag();
         self.revision = self.revision.wrapping_add(1);
         self.history = History::new(state);
         self.viewport_worker
@@ -384,6 +467,78 @@ impl<M: Clone> EditorView<M> {
     /// plugin has no instance.
     pub fn plugin<A, P: ViewPlugin + 'static>(&self, kind: &ViewPluginType<A, P>) -> Option<&P> {
         self.configured.get(kind)
+    }
+
+    /// Set Tab focus mode. Pass `None` to toggle between enabled and disabled.
+    /// Toggling from a temporary mode, even an expired one, disables it.
+    /// A temporary request does not replace permanent enabled mode.
+    pub fn set_tab_focus_mode(&mut self, mode: Option<TabFocusMode>) {
+        self.tab_focus.configure(mode);
+    }
+
+    /// Run the observer phase, then the handler phase for an already-routed
+    /// event. In each phase, live configured instances and static callbacks
+    /// follow extension precedence. Plugins added directly to this view run
+    /// after the configured entries. Disabled and removed plugins do not run.
+    /// The editor's default runs last unless a handler accepts or cancels the event.
+    ///
+    /// Use [`events::HostEvent::keydown`] to apply Tab focus mode. During this
+    /// mode, Tab and Shift+Tab bypass both phases and the editor's default.
+    /// This returns `false` without canceling the event, so the host can move
+    /// focus in its normal order. An unhandled, uncanceled Escape starts a
+    /// two-second window unless the mode is already permanently enabled.
+    /// This does not route, defer, or apply the host's event.
+    pub fn run_host_event(
+        &mut self,
+        event: &mut events::HostEvent<'_>,
+        default_handler: impl FnOnce(&mut events::HostEvent<'_>) -> bool,
+    ) -> bool {
+        if let Some((key, time)) = event.focus_key
+            && self.tab_focus.bypass(key, time)
+        {
+            return false;
+        }
+        let history_start = events::HistoryInput::from_event(event).and_then(|_| {
+            let state = self.state();
+            (!state.read_only() && !event.default_prevented()).then(|| state.clone())
+        });
+        let mut replay_report = None;
+        let accepted = if let Some(start) = &history_start {
+            route_host_event(
+                start,
+                &mut self.configured,
+                &mut self.plugins,
+                event,
+                default_handler,
+                &mut |input| {
+                    let result = match input {
+                        events::HistoryInput::Undo => self.history.undo_reporting(true),
+                        events::HistoryInput::Redo => self.history.redo_reporting(true),
+                    };
+                    replay_report = result.map(|(_, report)| report);
+                    replay_report.is_some()
+                },
+            )
+        } else {
+            route_host_event(
+                self.history.state(),
+                &mut self.configured,
+                &mut self.plugins,
+                event,
+                default_handler,
+                &mut |_| false,
+            )
+        };
+        if let (Some(start), Some(report)) = (history_start, replay_report) {
+            self.report_history_replay(start, report);
+        }
+        if !accepted
+            && !event.default_prevented()
+            && let Some((key, time)) = event.focus_key
+        {
+            self.tab_focus.unhandled_key(key, time);
+        }
+        accepted
     }
 
     /// Take the last accepted scroll request at its current document position.
@@ -460,7 +615,21 @@ impl<M: Clone> EditorView<M> {
     /// Report layout and focus without dispatching a focus transaction. Hosts
     /// that use focus effect providers should report focus through [`Self::set_focus`].
     pub fn set_viewport(&mut self, viewport: Viewport, focused: bool) -> Result<(), EditError> {
-        self.report_viewport(viewport, focused, true)
+        self.report_viewport(viewport, focused, true, None)
+    }
+
+    /// Report a measured layout, even if the viewport and focus did not move.
+    /// The first valid sample reports a geometry change. A later report uses
+    /// the last effective scales and the host's block and text-metric flags.
+    /// Invalid measurements or viewport offsets leave the view unchanged.
+    /// Like [`Self::set_viewport`], this does not dispatch a focus transaction.
+    pub fn set_measured_layout(
+        &mut self,
+        viewport: Viewport,
+        focused: bool,
+        measurements: ViewMeasurements,
+    ) -> Result<(), EditError> {
+        self.report_viewport(viewport, focused, true, Some(measurements))
     }
 
     fn report_viewport(
@@ -468,26 +637,36 @@ impl<M: Clone> EditorView<M> {
         viewport: Viewport,
         focused: bool,
         measured: bool,
+        measurements: Option<ViewMeasurements>,
     ) -> Result<(), EditError> {
-        let text = self.state().text();
-        if text.slice(viewport.interval()).is_none()
-            || viewport
-                .visible_ranges()
-                .iter()
-                .any(|range| text.slice(range.clone()).is_none())
-        {
-            return Err(EditError::InvalidRange);
-        }
+        validate_viewport(self.state().text(), &viewport)?;
+        let layout = if let Some(sample) = measurements {
+            sample.validate()?;
+            let (effective, flags) = sample.compare(self.measurements);
+            self.measurements = Some(effective);
+            flags
+        } else {
+            LayoutFlags::default()
+        };
         self.viewport_worker.has_geometry |= measured;
         let focus_changed = focused != self.focused;
-        if !focus_changed && self.viewport == viewport {
+        if !focus_changed && self.viewport == viewport && !layout.any() {
             return Ok(());
         }
         let previous = std::mem::replace(&mut self.viewport, viewport);
         self.focused = focused;
         if let Some(start_state) = self.previous_state() {
             let changes = ChangeSet::default().desc(start_state.text().len())?;
-            self.notify(&start_state, &changes, &previous, false, focus_changed, &[]);
+            self.notify_details(
+                &start_state,
+                &changes,
+                &previous,
+                UpdateDetails {
+                    focus_changed,
+                    layout,
+                    ..Default::default()
+                },
+            );
         }
         Ok(())
     }
@@ -515,26 +694,31 @@ impl<M: Clone> EditorView<M> {
         }
         let Some(transaction) = focus_change_transaction(self.state(), self.focused, focused)?
         else {
-            self.report_viewport(self.viewport.clone(), focused, false)?;
+            self.report_viewport(self.viewport.clone(), focused, false, None)?;
             return Ok(metadata);
         };
         let previous = self.state().clone();
         let transaction = previous.filter_transaction(transaction)?;
         check(&transaction)?;
         let length = previous.text().len();
-        let margin = CursorScrollMargin::configured(&previous);
         let (result, accepted) = self.history.update_resolved_reporting(
-            transaction,
+            transaction.clone(),
             metadata.clone(),
             |_| (None, metadata),
             true,
         )?;
         self.focused = focused;
+        let step =
+            TransactionStep::accepted(previous.clone(), self.state(), transaction, &accepted);
         self.report_transition(
             Some(previous),
             accepted,
             length,
-            Transition::Edit(margin, true),
+            Transition::Transactions {
+                steps: &[step],
+                input: false,
+                focus_changed: true,
+            },
         );
         Ok(result)
     }
@@ -562,13 +746,23 @@ impl<M: Clone> EditorView<M> {
         check(&transaction)?;
         // An accepted transaction can install a listener through a filter,
         // even if neither the old state nor the requested effects list it.
-        let previous = Some(self.state().clone());
-        let length = self.state().text().len();
-        let margin = CursorScrollMargin::configured(self.state());
+        let previous = self.state().clone();
+        let length = previous.text().len();
         let (result, accepted) =
             self.history
-                .update_resolved_reporting(transaction, metadata, finish, true)?;
-        self.report_transition(previous, accepted, length, Transition::Edit(margin, false));
+                .update_resolved_reporting(transaction.clone(), metadata, finish, true)?;
+        let step =
+            TransactionStep::accepted(previous.clone(), self.state(), transaction, &accepted);
+        self.report_transition(
+            Some(previous),
+            accepted,
+            length,
+            Transition::Transactions {
+                steps: &[step],
+                input: false,
+                focus_changed: false,
+            },
+        );
         Ok(result)
     }
 
@@ -582,7 +776,7 @@ impl<M: Clone> EditorView<M> {
                 ..Default::default()
             },
             self.state().text().len(),
-            Transition::Edit(CursorScrollMargin::default(), false),
+            Transition::Direct,
         );
         Ok(())
     }
@@ -630,21 +824,37 @@ impl<M: Clone> EditorView<M> {
     }
 
     fn replay(&mut self, redo: bool, selection: Option<M>) -> Option<M> {
-        let previous = if self.state().has_publications() {
-            Some(self.state().clone())
-        } else {
-            self.previous_state()
-        };
-        let length = self.state().text().len();
-        let margin = CursorScrollMargin::configured(self.state());
+        // A replayed effect can install a listener that only exists in the
+        // resulting state. Keep the start snapshot for that listener too.
+        let previous = self.state().clone();
         let (metadata, accepted) = match (redo, selection) {
             (false, Some(current)) => self.history.undo_selection_reporting(current, true),
             (true, Some(current)) => self.history.redo_selection_reporting(current, true),
             (false, None) => self.history.undo_reporting(true),
             (true, None) => self.history.redo_reporting(true),
         }?;
-        self.report_transition(previous, accepted, length, Transition::Edit(margin, false));
+        self.report_history_replay(previous, accepted);
         Some(metadata)
+    }
+
+    fn report_history_replay(&mut self, previous: EditorState, mut accepted: UpdateReport) {
+        let length = previous.text().len();
+        let transaction = accepted
+            .replayed_transaction
+            .take()
+            .expect("reporting a history replay");
+        let step =
+            TransactionStep::accepted(previous.clone(), self.state(), transaction, &accepted);
+        self.report_transition(
+            Some(previous),
+            accepted,
+            length,
+            Transition::Transactions {
+                steps: &[step],
+                input: false,
+                focus_changed: false,
+            },
+        );
     }
 
     fn previous_state(&self) -> Option<EditorState> {
@@ -661,12 +871,17 @@ impl<M: Clone> EditorView<M> {
         length: usize,
         mode: Transition<'_>,
     ) {
-        let (margin, focus_changed, input_steps) = match mode {
-            Transition::Edit(margin, focus_changed) => (margin, focus_changed, &[][..]),
-            Transition::Input(steps) => (
-                CursorScrollMargin::configured(&steps[0].start_state),
-                false,
+        let (margin, focus_changed, transactions, input_steps) = match mode {
+            Transition::Direct => (CursorScrollMargin::default(), false, &[][..], &[][..]),
+            Transition::Transactions {
                 steps,
+                input,
+                focus_changed,
+            } => (
+                CursorScrollMargin::configured(&steps[0].start_state),
+                focus_changed,
+                steps,
+                if input { steps } else { &[] },
             ),
         };
         let changes = accepted.changes.as_ref().map(|changes| {
@@ -678,7 +893,7 @@ impl<M: Clone> EditorView<M> {
         // removed the old parser publication. In that case sync the worker too.
         let syntax_changes = changes.as_ref().filter(|changes| {
             !changes.is_empty()
-                || input_steps
+                || transactions
                     .iter()
                     .any(|step| !step.transaction.changes().is_empty())
         });
@@ -707,9 +922,10 @@ impl<M: Clone> EditorView<M> {
         let previous = self.viewport.clone();
         if !changes.is_empty() {
             self.viewport = self.viewport.map(&changes);
+            self.text_drag.map(&changes);
             self.revision = self.revision.wrapping_add(1);
         }
-        if input_steps.is_empty() {
+        if transactions.is_empty() {
             self.scroll_request = transition_scroll(
                 self.scroll_request,
                 &changes,
@@ -719,7 +935,7 @@ impl<M: Clone> EditorView<M> {
                 margin,
             );
         } else {
-            for step in input_steps {
+            for step in transactions {
                 let transaction = &step.transaction;
                 let changes = transaction
                     .changes()
@@ -745,6 +961,8 @@ impl<M: Clone> EditorView<M> {
                     focus_changed,
                     effects: &accepted.effects,
                     input_steps,
+                    transactions,
+                    layout: LayoutFlags::default(),
                 },
             );
         }
@@ -785,11 +1003,18 @@ impl<M: Clone> EditorView<M> {
             changes,
             effects: details.effects,
             input_steps: details.input_steps,
+            transactions: details.transactions,
             start_viewport: viewport,
             viewport: &self.viewport,
             selection_set: details.selection_set,
-            viewport_changed: viewport != &self.viewport,
-            focus_changed: details.focus_changed,
+            viewport_changed: viewport.visible_ranges() != self.viewport.visible_ranges(),
+            height_changed: details.layout.height,
+            layout_changed: details.layout.geometry,
+            focus_changed: details.focus_changed
+                || details
+                    .transactions
+                    .iter()
+                    .any(|step| step.transaction.is_focus_change()),
             focused: self.focused,
         };
         self.configured.refresh(update.state, Some(&update));
@@ -804,6 +1029,33 @@ impl<M: Clone> EditorView<M> {
             });
         plugins::notify_listeners(&update);
     }
+}
+
+fn route_host_event(
+    state: &EditorState,
+    configured: &mut ConfiguredPlugins,
+    plugins: &mut [(PluginId, Box<dyn ViewPlugin>)],
+    event: &mut events::HostEvent<'_>,
+    default_handler: impl FnOnce(&mut events::HostEvent<'_>) -> bool,
+    replay: &mut dyn FnMut(events::HistoryInput) -> bool,
+) -> bool {
+    configured.observe_host_event(state, event);
+    for (_, plugin) in &mut *plugins {
+        events::observer_result(state, plugin.observe_host_event(state, event));
+    }
+    if configured.handle_host_event(state, event, replay) {
+        return true;
+    }
+    for (_, plugin) in plugins {
+        if event.default_prevented() {
+            return false;
+        }
+        let result = plugin.handle_host_event(state, event);
+        if events::handler_result(state, event, result) {
+            return true;
+        }
+    }
+    events::run_default(event, default_handler)
 }
 
 fn explicit_scroll(effects: &[StateEffect]) -> Option<ScrollRequest> {

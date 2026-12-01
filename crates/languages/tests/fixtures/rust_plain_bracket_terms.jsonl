@@ -1,0 +1,4 @@
+{"name":"same term across distinct nodes","source":"// 🦀\r\nfn λ() {\r\n  let x = 1 + 2\r\n    - 3;\r\n}","brackets":"+-","maxScanDistance":10000,"checks":[[32,1,126,[[32,33],[41,42],true]],[42,-1,126,[[41,42],[32,33],true]]]}
+{"name":"same term beyond scan limit","source":"// 🦀\r\nfn λ() {\r\n  let x = 1 + 2\r\n    - 3;\r\n}","brackets":"+-","maxScanDistance":1,"checks":[[32,1,126,null],[42,-1,126,null]]}
+{"name":"ignore intervening unary op","source":"fn f() { let x = 0 + ( -1) - 2; }","brackets":"+-","maxScanDistance":10000,"checks":[[19,1,126,[[19,20],[27,28],true]],[24,-1,119,[[23,24],null,false]],[28,-1,126,[[27,28],[19,20],true]]]}
+{"name":"same name but distinct arith terms","source":"fn f() { let x = 1 + 2 * 3; }","brackets":"+*","maxScanDistance":10000,"checks":[[19,1,126,[[19,20],null,false]],[24,-1,127,[[23,24],null,false]]]}

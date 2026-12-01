@@ -85,7 +85,11 @@ pub(super) fn parse(source: &str, prefix: Option<(&Cache, Option<usize>)>) -> Pa
             Err(error) => error,
         },
     };
-    if let ParseError::UnexpectedToken { offset, term, .. } = failure
+    if let ParseError::UnexpectedToken {
+        offset,
+        state,
+        term,
+    } = failure
         && text.len() <= MAX_REPAIR_BYTES
     {
         let suffix = fallback::suffix(text);
@@ -103,15 +107,46 @@ pub(super) fn parse(source: &str, prefix: Option<(&Cache, Option<usize>)>) -> Pa
                         .split_once('\n')
                         .is_some_and(|(_, later)| !later.trim().is_empty())
         });
-        if let Some(closer) = recover_closer
+        let before = &text[..offset.min(text.len())];
+        let line = before.rfind('\n').map_or(0, |at| at + 1);
+        // Use cheap boundary checks before retrying. The recovered tree must
+        // also show that the boundary belongs to the intended construct.
+        let value_boundary = match text.as_bytes().get(offset) {
+            Some(b',') => Some(","),
+            Some(b')') => Some(")"),
+            _ => None,
+        };
+        let statement_boundary = matches!(text.as_bytes().get(offset), None | Some(b'\n' | b';'));
+        let assignment_boundary = statement_boundary && before[line..].contains('=');
+        let member_boundary = statement_boundary && before[line..].contains('.');
+        let header_newline = term == Some(tables::NEWLINE)
+            && PARSER.tables().has_action(state, tables::COLON).is_some();
+        let missing_indent = offset < text.len()
+            && PARSER.tables().has_action(state, tables::INDENT).is_some()
+            && before[line..]
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t'));
+        if (recover_closer.is_some()
+            || value_boundary.is_some()
+            || assignment_boundary
+            || member_boundary
+            || header_newline
+            || missing_indent)
             && let Ok(tree) = PARSER.parse_recovering(text)
-            && is_single_closer_repair(&tree, offset, closer)
+            && (recover_closer.is_some_and(|closer| is_single_closer_repair(&tree, offset, closer))
+                || value_boundary
+                    .is_some_and(|token| is_missing_delimited_value(&tree, text, offset, token))
+                || assignment_boundary
+                    && is_single_trailing_insertion(&tree, offset, "AssignStatement", "AssignOp")
+                || member_boundary
+                    && is_single_trailing_insertion(&tree, offset, "MemberExpression", ".")
+                || header_newline && is_missing_suite_colon(&tree, offset)
+                // Keep the empty suite and the dedented sibling, not a tree
+                // that reparents the line or recovers from multiple errors.
+                || missing_indent && is_single_trailing_insertion(&tree, offset, "Body", ":"))
         {
             return result(Some(&tree), text.len(), source.len(), byte, true);
         }
-        let line = text[..offset.min(text.len())]
-            .rfind('\n')
-            .map_or(0, |at| at + 1);
         if line != 0
             && line < text.len()
             && let Ok(tree) = parse_tree(&text[..line])
@@ -156,6 +191,136 @@ fn is_single_closer_repair(tree: &SyntaxTree, offset: usize, closer: u16) -> boo
                 return false;
             }
             found = true;
+        }
+    }
+    found
+}
+
+// Keep the suffix syntax only when recovery inserted one missing child after
+// the expected token. Do not accept deleted tokens or errors elsewhere.
+fn is_single_trailing_insertion(
+    tree: &SyntaxTree,
+    offset: usize,
+    parent_name: &str,
+    previous_name: &str,
+) -> bool {
+    let mut stack = vec![tree.root()];
+    let mut found = false;
+    while let Some(parent) = stack.pop() {
+        let mut previous = "";
+        for node in parent.children() {
+            if node.is_error() {
+                if found
+                    || parent.name() != parent_name
+                    || parent.range().end != offset
+                    || previous != previous_name
+                    || node.range() != (offset..offset)
+                    || node.children().next().is_some()
+                {
+                    return false;
+                }
+                found = true;
+            } else {
+                stack.push(node);
+            }
+            if node.name() != "Comment" {
+                previous = node.name();
+            }
+        }
+    }
+    found
+}
+
+// Keep the real delimiter when recovery inserts one missing call operand,
+// keyword argument value, or function parameter default.
+fn is_missing_delimited_value(
+    tree: &SyntaxTree,
+    text: &str,
+    offset: usize,
+    boundary: &str,
+) -> bool {
+    let root = tree.root();
+    let mut stack = vec![(root, root.term(), false)];
+    let mut found = false;
+    while let Some((parent, outer_term, in_argument)) = stack.pop() {
+        // Follow binary expressions that reach this argument boundary,
+        // including nested right operands with a higher precedence.
+        let binary =
+            in_argument && parent.name() == "BinaryExpression" && parent.range().end == offset;
+        let call = parent.term() == tables::ARG_LIST;
+        // Lambdas also have a ParamList, but not a parenthesized one.
+        let parameters =
+            parent.term() == tables::PARAM_LIST && outer_term == tables::FUNCTION_DEFINITION;
+        let at_boundary = (call || parameters)
+            && parent
+                .children()
+                .any(|child| child.name() == boundary && child.range() == (offset..offset + 1));
+        let mut after_operator = false;
+        for node in parent.children() {
+            if node.is_error() {
+                if found
+                    || !after_operator
+                    || node.range() != (offset..offset)
+                    || node.children().next().is_some()
+                {
+                    return false;
+                }
+                found = true;
+            } else {
+                stack.push((node, parent.term(), (call && at_boundary) || binary));
+            }
+            match node.name() {
+                "Comment" => {}
+                "ArithOp" => after_operator = binary,
+                // Named expressions use AssignOp too, but their token is `:=`.
+                "AssignOp" => {
+                    after_operator = at_boundary && text.get(node.range()) == Some("=");
+                }
+                _ => after_operator = false,
+            }
+        }
+    }
+    found
+}
+
+// Keep a supported suite only when its opening colon is the sole insertion
+// and a real statement follows it.
+fn is_missing_suite_colon(tree: &SyntaxTree, offset: usize) -> bool {
+    let mut stack = vec![(tree.root(), false)];
+    let mut found = false;
+    while let Some((parent, supported_body)) = stack.pop() {
+        let conditional = parent.term() == tables::IF_STATEMENT;
+        let supported_parent = matches!(
+            parent.term(),
+            tables::FUNCTION_DEFINITION | tables::CLASS_DEFINITION | tables::FOR_STATEMENT
+        );
+        let mut after_else = false;
+        for (index, node) in parent.children().enumerate() {
+            if node.is_error() {
+                if found
+                    || !supported_body
+                    || index != 0
+                    || parent.range().start != offset
+                    || node.range() != (offset..offset)
+                    || node.children().next().is_some()
+                    || !parent
+                        .children()
+                        .any(|child| tables::STATEMENTS.contains(&child.term()))
+                {
+                    return false;
+                }
+                found = true;
+            } else {
+                stack.push((
+                    node,
+                    node.term() == tables::BODY && (supported_parent || after_else),
+                ));
+            }
+            // The pinned grammar recovers a missing conditional `else` colon
+            // as an insertion, but not a missing `if` or `elif` colon.
+            if conditional && node.name() != "Comment" {
+                after_else = node.term() == tables::ELSE;
+            }
         }
     }
     found

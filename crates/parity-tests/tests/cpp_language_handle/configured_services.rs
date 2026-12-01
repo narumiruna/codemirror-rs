@@ -10,7 +10,7 @@ use codemirror_rs::{
         lezer::{BRACKET_MATCHING_HANDLE, LrBracketHandle, LrFoldCallback, LrSyntaxNode},
     },
     setup::minimal_setup,
-    view::keymap::KeyPlatform,
+    view::{EditorView, keymap::KeyPlatform},
 };
 
 use super::*;
@@ -52,6 +52,15 @@ fn reconfigure(state: &mut EditorState, compartment: &Compartment, extension: Ex
 
 fn make(source: &str, language: &CppLanguage) -> EditorState {
     EditorState::with_extensions(source, language.extension()).unwrap()
+}
+
+fn published(source: &str, language: &CppLanguage, options: Extension) -> EditorState {
+    let state = EditorState::with_extensions(
+        source,
+        Extension::group([language.viewport_extension(), options]),
+    )
+    .unwrap();
+    EditorView::<()>::new(state).state().clone()
 }
 
 fn fold_at(state: &EditorState, line: Range<usize>) -> Option<Range<usize>> {
@@ -277,18 +286,26 @@ fn pinned_nested_fold_precedence_and_native_boundary_checks() {
                 }
             })),
         );
-        let state = make(source, &handle);
         let expected = cases
             .get(name)
             .filter(|row| !row["fold"][1].is_null())
             .map_or_else(|| inner.clone(), |row| range(&row["fold"]));
-        assert_eq!(fold_at(&state, line.clone()), Some(expected), "{name}");
-        assert_eq!(
-            json!(std::mem::take(&mut *order.lock().unwrap())),
-            cases["outer returns null order"]["order"]
-        );
-        assert_eq!(fold_at(&state, line.start..line.end + 1), None);
-        assert!(order.lock().unwrap().is_empty());
+        for state in [
+            make(source, &handle),
+            published(source, &handle, Extension::default()),
+        ] {
+            assert_eq!(
+                fold_at(&state, line.clone()),
+                Some(expected.clone()),
+                "{name}"
+            );
+            assert_eq!(
+                json!(std::mem::take(&mut *order.lock().unwrap())),
+                cases["outer returns null order"]["order"]
+            );
+            assert_eq!(fold_at(&state, line.start..line.end + 1), None);
+            assert!(order.lock().unwrap().is_empty());
+        }
     }
     let source = cases["fold inputs"]["source"].as_str().unwrap();
     let line = range(&cases["stock"]["line"]);
@@ -428,7 +445,11 @@ fn pinned_cpp_bracket_roles_and_handles_drive_native_marks() {
                 )
                 .unwrap();
                 let tree = snapshot(&state);
+                let published = published(source, &language, bracket_matching(options.clone()));
                 for query in row["queries"].as_array().unwrap() {
+                    let mut viewport = published.clone();
+                    select(&mut viewport, byte(&query["head"]));
+                    verify_marks(viewport, query, row["label"].as_str().unwrap());
                     let mut selected = state.clone();
                     select(&mut selected, byte(&query["head"]));
                     assert!(Arc::ptr_eq(&snapshot(&selected), &tree));

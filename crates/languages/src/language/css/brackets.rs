@@ -109,8 +109,8 @@ impl CssDocument {
         })
     }
 
-    fn syntax_lines(&self) -> &Text {
-        self.bracket_lines
+    pub(super) fn syntax_lines(&self) -> &Text {
+        self.projected_lines
             .get_or_init(|| editor_lines(self.text.as_str()))
             .as_ref()
             .unwrap_or(&self.text)

@@ -1,34 +1,63 @@
 use std::ops::Range;
 
 use crate::{
+    Assoc,
     language::{
-        cpp::CppNode, json::JsonNode, lezer_grammar::LezerNode, markdown::MarkdownSourceMap,
+        cpp::CppNode,
+        go::GoNode,
+        java::{JavaDocument, JavaNode},
+        json::JsonNode,
+        lezer_grammar::LezerNode,
+        markdown::MarkdownSourceMap,
         rust::RustNode,
+        xml::XmlNode,
+        yaml::YamlServiceNode,
     },
     language_data::NativeSyntax,
 };
 
-use super::NodeType;
+use super::{NodeType, StyledNode};
 
 #[derive(Clone, Copy)]
 pub(super) enum Syntax<'a> {
     Cpp(CppNode<'a>),
+    Go(GoNode<'a>),
+    Java(JavaNode<'a>, &'a JavaDocument),
     Json(JsonNode<'a>),
     Lezer(LezerNode<'a>),
     Rust(RustNode<'a>),
+    Xml(XmlNode<'a>),
+    Yaml(YamlServiceNode<'a>),
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Coordinates<'a> {
+pub(in crate::language) enum Coordinates<'a> {
     Linear(usize),
     Mount(MarkdownSourceMap<'a>),
 }
 
 impl Coordinates<'_> {
-    pub(super) fn source(self, local: usize) -> usize {
+    pub(super) fn same_projection(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Linear(a), Self::Linear(b)) => a == b,
+            (Self::Mount(a), Self::Mount(b)) => a.same_mapping(b),
+            _ => false,
+        }
+    }
+
+    pub(in crate::language) fn source(self, local: usize) -> usize {
         match self {
             Self::Linear(origin) => origin + local,
             Self::Mount(map) => map.source_offset(local),
+        }
+    }
+
+    pub(in crate::language) fn local(self, at: usize, side: Assoc) -> Option<usize> {
+        match self {
+            Self::Linear(origin) => at.checked_sub(origin),
+            Self::Mount(map) => map
+                .segment_at(at, side)
+                .map(|(segment, start)| start + (at - segment.start)),
         }
     }
 }
@@ -45,6 +74,20 @@ impl<'a> LrSyntaxNode<'a> {
     pub(in crate::language) fn cpp(node: CppNode<'a>) -> Self {
         Self {
             syntax: Syntax::Cpp(node),
+            coordinates: Coordinates::Linear(0),
+        }
+    }
+
+    pub(in crate::language) fn go(node: GoNode<'a>) -> Self {
+        Self {
+            syntax: Syntax::Go(node),
+            coordinates: Coordinates::Linear(0),
+        }
+    }
+
+    pub(in crate::language) fn java(node: JavaNode<'a>, doc: &'a JavaDocument) -> Self {
+        Self {
+            syntax: Syntax::Java(node, doc),
             coordinates: Coordinates::Linear(0),
         }
     }
@@ -70,6 +113,27 @@ impl<'a> LrSyntaxNode<'a> {
         }
     }
 
+    pub(in crate::language) fn xml(node: XmlNode<'a>) -> Self {
+        Self {
+            syntax: Syntax::Xml(node),
+            coordinates: Coordinates::Linear(0),
+        }
+    }
+
+    pub(in crate::language) fn yaml(node: YamlServiceNode<'a>) -> Self {
+        Self {
+            syntax: Syntax::Yaml(node),
+            coordinates: Coordinates::Linear(0),
+        }
+    }
+
+    pub(in crate::language) fn with_origin(self, origin: usize) -> Self {
+        Self {
+            coordinates: Coordinates::Linear(origin),
+            ..self
+        }
+    }
+
     pub(super) fn in_mount(self, map: MarkdownSourceMap<'a>) -> Self {
         let coordinates = if map.is_contiguous() {
             Coordinates::Linear(map.bounds().start)
@@ -85,9 +149,13 @@ impl<'a> LrSyntaxNode<'a> {
     pub fn name(self) -> &'static str {
         match self.syntax {
             Syntax::Cpp(node) => node.node_type().name(),
+            Syntax::Go(node) => node.node_type().name(),
+            Syntax::Java(node, _) => node.name(),
             Syntax::Json(node) => node.kind().name(),
             Syntax::Lezer(node) => node.kind().name(),
             Syntax::Rust(node) => node.kind().name(),
+            Syntax::Xml(node) => node.kind().name(),
+            Syntax::Yaml(node) => node.name(),
         }
     }
 
@@ -95,18 +163,26 @@ impl<'a> LrSyntaxNode<'a> {
     pub fn node_type(self) -> Option<&'a NodeType> {
         match self.syntax {
             Syntax::Cpp(node) => Some(node.node_type()),
+            Syntax::Go(node) => Some(node.node_type()),
+            Syntax::Java(node, doc) => doc.node_type(node.term()),
             Syntax::Json(node) => Some(node.node_type()),
             Syntax::Lezer(node) => node.node_type(),
             Syntax::Rust(node) => node.node_type(),
+            Syntax::Xml(node) => node.node_type(),
+            Syntax::Yaml(node) => node.node_type(),
         }
     }
 
     pub fn range(self) -> Range<usize> {
         let local = match self.syntax {
             Syntax::Cpp(node) => node.range(),
+            Syntax::Go(node) => node.range(),
+            Syntax::Java(node, _) => node.range(),
             Syntax::Json(node) => node.range(),
             Syntax::Lezer(node) => node.range(),
             Syntax::Rust(node) => node.range(),
+            Syntax::Xml(node) => node.range(),
+            Syntax::Yaml(node) => node.range(),
         };
         self.coordinates.source(local.start)..self.coordinates.source(local.end)
     }
@@ -114,9 +190,13 @@ impl<'a> LrSyntaxNode<'a> {
     pub fn parent(self) -> Option<Self> {
         let syntax = match self.syntax {
             Syntax::Cpp(node) => Syntax::Cpp(node.parent()?),
+            Syntax::Go(node) => Syntax::Go(node.parent()?),
+            Syntax::Java(node, doc) => Syntax::Java(node.parent()?, doc),
             Syntax::Json(node) => Syntax::Json(node.parent()?),
             Syntax::Lezer(node) => Syntax::Lezer(node.parent()?),
             Syntax::Rust(node) => Syntax::Rust(node.parent()?),
+            Syntax::Xml(node) => Syntax::Xml(node.parent()?),
+            Syntax::Yaml(node) => Syntax::Yaml(node.parent()?),
         };
         Some(Self { syntax, ..self })
     }
@@ -136,9 +216,13 @@ impl<'a> LrSyntaxNode<'a> {
     pub(super) fn same_tree(self, other: Self) -> bool {
         match (self.syntax, other.syntax) {
             (Syntax::Cpp(this), Syntax::Cpp(other)) => this.same_tree(other),
+            (Syntax::Go(this), Syntax::Go(other)) => this.same_tree(other),
+            (Syntax::Java(_, this), Syntax::Java(_, other)) => std::ptr::eq(this, other),
             (Syntax::Json(this), Syntax::Json(other)) => this.same_tree(other),
             (Syntax::Lezer(this), Syntax::Lezer(other)) => this.same_tree(other),
             (Syntax::Rust(this), Syntax::Rust(other)) => this.same_tree(other),
+            (Syntax::Xml(this), Syntax::Xml(other)) => this.same_tree(other),
+            (Syntax::Yaml(this), Syntax::Yaml(other)) => this.same_tree(other),
             _ => false,
         }
     }
@@ -150,23 +234,31 @@ impl<'a> LrSyntaxNode<'a> {
     fn child_count(self) -> usize {
         match self.syntax {
             Syntax::Cpp(node) => node.children().len(),
+            Syntax::Go(node) => node.children().len(),
+            Syntax::Java(node, _) => node.children().len(),
             Syntax::Json(node) => node.children().len(),
             Syntax::Lezer(node) => node.children().len(),
             Syntax::Rust(node) => node.children().len(),
+            Syntax::Xml(node) => node.children().len(),
+            Syntax::Yaml(node) => node.children().len(),
         }
     }
 
     fn child(self, index: usize) -> Option<Self> {
         let syntax = match self.syntax {
             Syntax::Cpp(node) => Syntax::Cpp(node.children().nth(index)?),
+            Syntax::Go(node) => Syntax::Go(node.children().nth(index)?),
+            Syntax::Java(node, doc) => Syntax::Java(node.children().nth(index)?, doc),
             Syntax::Json(node) => Syntax::Json(node.children().nth(index)?),
             Syntax::Lezer(node) => Syntax::Lezer(node.children().nth(index)?),
             Syntax::Rust(node) => Syntax::Rust(node.children().nth(index)?),
+            Syntax::Xml(node) => Syntax::Xml(node.children().nth(index)?),
+            Syntax::Yaml(node) => Syntax::Yaml(node.child(index)?),
         };
         Some(Self { syntax, ..self })
     }
 
-    pub(super) fn resolve_at(mut self, position: usize, include_start: bool) -> Self {
+    pub(in crate::language) fn resolve_at(mut self, position: usize, include_start: bool) -> Self {
         loop {
             let mut first = 0;
             let mut end = self.child_count();
@@ -182,6 +274,29 @@ impl<'a> LrSyntaxNode<'a> {
                 let start = node.range().start;
                 start < position || (include_start && start == position)
             }) else {
+                return self;
+            };
+            self = child;
+        }
+    }
+
+    pub(in crate::language) fn resolve_before(mut self, position: usize) -> Self {
+        loop {
+            let mut first = 0;
+            let mut end = self.child_count();
+            while first < end {
+                let mid = first + (end - first) / 2;
+                if self.child(mid).unwrap().range().start < position {
+                    first = mid + 1;
+                } else {
+                    end = mid;
+                }
+            }
+            let Some(child) = first
+                .checked_sub(1)
+                .and_then(|i| self.child(i))
+                .filter(|node| node.range().end >= position)
+            else {
                 return self;
             };
             self = child;
@@ -220,10 +335,22 @@ impl<'a> LrSyntaxNode<'a> {
 }
 
 impl NativeSyntax {
+    pub(in crate::language) fn lr_editor_root(&self) -> Option<LrSyntaxNode<'_>> {
+        match self {
+            Self::Cpp(doc) => doc.service_root(),
+            Self::Go(doc) => doc.service_root(),
+            Self::Java(doc) => doc.service_root(),
+            Self::Rust(doc) => Some(LrSyntaxNode::rust(doc.root())),
+            _ => self.lr_root(),
+        }
+    }
+
     pub(super) fn lr_root(&self) -> Option<LrSyntaxNode<'_>> {
         match self {
             Self::Json(doc) => Some(LrSyntaxNode::json(doc.root())),
             Self::LezerGrammar(doc) => Some(LrSyntaxNode::lezer(doc.root())),
+            Self::Xml(doc) => Some(LrSyntaxNode::xml(doc.root())),
+            Self::Yaml(doc) => Some(LrSyntaxNode::yaml(doc.service_root()?)),
             _ => None,
         }
     }

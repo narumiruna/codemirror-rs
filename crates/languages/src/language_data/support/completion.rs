@@ -1,10 +1,10 @@
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use crate::{
     Assoc,
     autocomplete::{
         Snippet,
-        session::{CompletionItem, SourceResult},
+        session::{CompletionItem, ListSource, SourceResult},
     },
     language::{
         css::{CssPropertySnapshot, css_completion_source_with_properties},
@@ -25,6 +25,7 @@ use crate::{
         sql::{SqlDialect, SqlKeywordCompletionSource, keyword_completion_source},
         xml::{XmlSchema, xml_completion_source},
     },
+    legacy_modes::LegacyMode,
 };
 
 use super::{
@@ -35,6 +36,8 @@ use super::{
 impl SupportedDocument {
     /// Run the default sources in registration order. Each result uses
     /// original byte offsets. Skip edits that cross a mount's excluded gap.
+    /// A stock legacy mode's `autocomplete` list forms one fixed source.
+    /// This snapshot query does not read state-specific data overrides.
     pub fn completions(&self, position: usize, explicit: bool) -> Vec<SourceResult> {
         self.indexed_completions(position, explicit)
             .map(|(_, result)| result)
@@ -118,6 +121,16 @@ fn source_results(
         ],
         Grammar::Native(syntax) => match syntax {
             NativeSyntax::Css(doc) => [css(doc), None],
+            NativeSyntax::Legacy(doc) => {
+                let NativeLanguage::Legacy(mode) = site.language else {
+                    return [None, None];
+                };
+                [
+                    legacy_list(mode)
+                        .and_then(|source| source.complete_at(doc.syntax_lines(), at, explicit)),
+                    None,
+                ]
+            }
             NativeSyntax::Go(doc) => [
                 go_snippet_completion(doc, at, explicit),
                 go_local_completion(doc, at, explicit),
@@ -150,6 +163,27 @@ fn source_results(
             _ => [None, None],
         },
     }
+}
+
+fn legacy_list(mode: LegacyMode) -> Option<&'static ListSource> {
+    static SOURCES: [OnceLock<Option<ListSource>>; LegacyMode::ALL.len()] =
+        [const { OnceLock::new() }; LegacyMode::ALL.len()];
+    SOURCES[mode as usize]
+        .get_or_init(|| {
+            let words = mode
+                .language()
+                .language_data()
+                .get::<&[&str]>("autocomplete")
+                .copied()?;
+            ListSource::new(
+                words
+                    .iter()
+                    .map(|word| CompletionItem::new(*word))
+                    .collect::<Vec<_>>(),
+            )
+            .ok()
+        })
+        .as_ref()
 }
 
 pub(super) fn sql_keywords(dialect: SqlDialect) -> &'static SqlKeywordCompletionSource {

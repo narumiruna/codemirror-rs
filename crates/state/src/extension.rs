@@ -527,7 +527,7 @@ impl<I: Clone + Send + Sync + 'static> Facet<I, Vec<I>> {
     /// reuse the output when the ordered input allocations are the same.
     pub fn collect_with<'a>(configure: impl FnOnce(&mut FacetOptions<'a, I, Vec<I>>)) -> Self {
         Self::build(
-            |inputs| inputs.iter().map(|input| (*input).clone()).collect(),
+            |inputs| Arc::new(inputs.iter().map(|input| (*input).clone()).collect()),
             configure,
             FacetComparison::Inputs,
         )
@@ -555,11 +555,18 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         combine: impl Fn(&[&I]) -> O + Send + Sync + 'static,
         configure: impl FnOnce(&mut FacetOptions<'a, I, O>),
     ) -> Self {
+        Self::define_shared_output(move |inputs| Arc::new(combine(inputs)), configure)
+    }
+
+    pub(crate) fn define_shared_output<'a>(
+        combine: impl Fn(&[&I]) -> Arc<O> + Send + Sync + 'static,
+        configure: impl FnOnce(&mut FacetOptions<'a, I, O>),
+    ) -> Self {
         Self::build(combine, configure, FacetComparison::Identity)
     }
 
     fn build<'a>(
-        combine: impl Fn(&[&I]) -> O + Send + Sync + 'static,
+        combine: impl Fn(&[&I]) -> Arc<O> + Send + Sync + 'static,
         configure: impl FnOnce(&mut FacetOptions<'a, I, O>),
         default_comparison: FacetComparison,
     ) -> Self {
@@ -572,7 +579,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         let key = next_key();
         let reader = FacetReader {
             key,
-            default: Arc::new(combine(&[])),
+            default: combine(&[]),
         };
         Self {
             definition: Arc::new(FacetDefinition {
@@ -583,7 +590,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
                         .iter()
                         .map(value_ref)
                         .collect::<Result<Vec<_>, _>>()?;
-                    Ok(Arc::new(combine(&inputs)))
+                    Ok(combine(&inputs))
                 }),
                 compare_input: options.compare_input.map(erase_compare),
                 compare_output: options

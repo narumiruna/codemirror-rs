@@ -111,6 +111,18 @@ pub(super) fn parse(
             .rmatch_indices('{')
             .filter(|&(at, _)| marker(&input[at..]))
             .take(3);
+        // An incomplete dict at the start of an interpolation can still leave
+        // a trailing Text branch for the HTML overlay. Do not reuse this tree.
+        if cuts.clone().next().is_some_and(|(at, _)| {
+            input[at..].starts_with("{{{")
+                || input.as_bytes()[at.saturating_sub(1)..].starts_with(b"{{{")
+        }) && let Ok(tree) = PARSER.parse_recovering(input)
+            && tree.root().children().next_back().is_some_and(|node| {
+                NAMES[usize::from(node.term())] == "Text" && node.range().end == input.len()
+            })
+        {
+            return (collect(&tree, 0..0, source.len(), byte), true, None);
+        }
         for (end, _) in cuts {
             if let Ok(tree) = parse_tree(&input[..end]) {
                 return (collect(&tree, 0..0, source.len(), byte), true, None);

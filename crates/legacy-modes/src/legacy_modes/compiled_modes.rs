@@ -1,8 +1,9 @@
 //! Elm, Swift, D, and Crystal streams from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! Byte offsets and columns use the Rust scalar stream. State copies are
-//! independent snapshots. Negative indents are clamped to zero.
+//! Token offsets are UTF-8 bytes. Swift and D use UTF-16 columns for delimiter
+//! alignment. State copies are independent snapshots. Negative indents are
+//! clamped to zero.
 
 use super::{LegacyMode, js_space};
 use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};

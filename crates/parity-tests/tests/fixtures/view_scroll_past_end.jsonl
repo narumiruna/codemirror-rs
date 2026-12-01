@@ -1,0 +1,9 @@
+{"step":"measured","read":true,"source":"a😀\r\nβ\r\nlast","height":140,"lineHeight":20,"topPadding":4,"bottomPadding":115.5}
+{"step":"too short","read":true,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":115.5}
+{"step":"retained install","read":true,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":115.5}
+{"step":"unobserved removal","read":false,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":null}
+{"step":"reinstalled too short","read":true,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":1000}
+{"step":"remeasured","read":true,"source":"a😀\r\nβ\r\nlast","height":90,"lineHeight":20,"topPadding":4,"bottomPadding":65.5}
+{"step":"too short again","read":true,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":65.5}
+{"step":"observed removal","read":true,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":null}
+{"step":"reinstalled after read","read":true,"source":"a😀\r\nβ\r\nlast","height":12,"lineHeight":20,"topPadding":4,"bottomPadding":1000}

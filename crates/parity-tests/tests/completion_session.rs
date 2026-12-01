@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use codemirror_rs::{
     Change, ChangeSet, EditError, EditorSelection, EditorState, READ_ONLY, Transaction,
@@ -7,6 +10,7 @@ use codemirror_rs::{
         CompletionStep, ListSource, SourceId, SourceResult,
     },
 };
+use serde_json::{Value, json};
 
 const A: SourceId = SourceId(1);
 const B: SourceId = SourceId(2);
@@ -128,6 +132,123 @@ fn typing_debounces_and_reuses_valid_late_results_across_edits() {
     assert!(completion.accept(id, at(500)).unwrap().is_none());
 }
 
+// Recapture from the SHA-512-pinned autocomplete 6.20.4, state 6.7.6, and view 6.44.0 archives:
+// node crates/parity-tests/tests/fixtures/capture_browser_fixture.mjs <archives> <chrome> @codemirror/autocomplete crates/parity-tests/tests/fixtures/autocomplete_query_delay.mjs
+#[test]
+fn explicit_query_retries_use_the_typing_delay_without_losing_explicit_intent() {
+    let step = |session: &CompletionSession, time: Duration| {
+        let status = match session.status() {
+            CompletionStatus::Inactive => None,
+            CompletionStatus::Pending => Some("pending"),
+            CompletionStatus::Active => Some("active"),
+        };
+        let delays: Vec<_> = session
+            .deadline()
+            .map(|due| (due - time).as_millis())
+            .into_iter()
+            .collect();
+        json!([status, delays])
+    };
+    let type_text = |session: &mut CompletionSession, state: &mut EditorState, text: &str, time| {
+        let pos = state.selection().main().head();
+        edit(
+            session,
+            state,
+            pos..pos,
+            text,
+            Some(pos + text.len()),
+            Some("input.type"),
+            time,
+        );
+    };
+    let query = |q: &CompletionQuery| json!([q.state().text().as_str(), q.position, q.explicit]);
+
+    for row in include_str!("fixtures/autocomplete_query_delay.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let config = CompletionConfig {
+            typing_delay: at(row["typingDelay"].as_u64().unwrap()),
+            ..CompletionConfig::default()
+        };
+        let mut state = EditorState::new("é f");
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(4, 4)))
+            .unwrap();
+        let mut session = CompletionSession::new(&state, config, [A]);
+        let mut steps = Vec::new();
+        if name != "implicit" {
+            assert!(session.start_completion(at(0)));
+            steps.push(step(&session, at(0)));
+        }
+        type_text(&mut session, &mut state, "o", 10);
+        steps.push(step(&session, at(10)));
+        let due = session.deadline().unwrap();
+        assert!(session.take_queries(due - at(1)).is_empty());
+        let [first] = session.take_queries(due).try_into().unwrap();
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        if name == "abort" {
+            first.abort_on_document_change();
+        } else {
+            let log = updates.clone();
+            let result = candidates(3, &["foo"])
+                .with_valid_for_regex("fo+")
+                .unwrap()
+                .with_update(move |_, range, state| {
+                    log.lock()
+                        .unwrap()
+                        .push(state.text().slice(range).unwrap().to_owned());
+                    None
+                });
+            assert!(session.finish_query(&first, Some(result), due).unwrap());
+        }
+        let mut time = u64::try_from(due.as_millis()).unwrap() + 10;
+        type_text(&mut session, &mut state, "o", time);
+        steps.push(step(&session, at(time)));
+        if name == "abort" {
+            let stale = candidates(3, &["foob stale"]);
+            assert!(!session.finish_query(&first, Some(stale), at(time)).unwrap());
+        } else {
+            time += 10;
+            type_text(&mut session, &mut state, "b", time);
+            steps.push(step(&session, at(time)));
+        }
+        let previous_due = session.deadline().unwrap();
+        time += 10;
+        type_text(
+            &mut session,
+            &mut state,
+            if name == "abort" { "b" } else { "a" },
+            time,
+        );
+        steps.push(step(&session, at(time)));
+        assert_eq!(json!(steps), row["steps"], "{row}");
+        assert!(session.take_queries(previous_due).is_empty());
+        let due = session.deadline().unwrap();
+        assert!(session.take_queries(due - at(1)).is_empty());
+        let [retry] = session.take_queries(due).try_into().unwrap();
+        assert_eq!(json!([query(&first), query(&retry)]), row["calls"], "{row}");
+        assert_eq!(json!(*updates.lock().unwrap()), row["updates"], "{row}");
+        assert_eq!(
+            json!(u8::from(first.is_cancelled())),
+            row["aborted"],
+            "{row}"
+        );
+        assert!(
+            session
+                .finish_query(&retry, Some(candidates(3, &["foobar"])), due)
+                .unwrap()
+        );
+        assert_eq!(session.status(), CompletionStatus::Active);
+        assert_eq!(session.deadline(), None);
+        let options = session.options().unwrap();
+        assert_eq!(
+            json!(options.iter().map(|o| &o.item.label).collect::<Vec<_>>()),
+            row["labels"],
+            "{row}"
+        );
+    }
+}
+
 #[test]
 fn explicit_start_partial_results_and_commit_chars_follow_provider_order() {
     let mut state = EditorState::new("");
@@ -198,7 +319,7 @@ fn change_abort_selection_motion_close_and_reconfiguration_drop_old_responses() 
             .finish_query(&first, Some(candidates(0, &["abc"])), at(90))
             .unwrap()
     );
-    let second = session.take_queries(at(130)).pop().unwrap();
+    let second = session.take_queries(at(180)).pop().unwrap();
     edit(
         &mut session,
         &mut state,
@@ -206,16 +327,16 @@ fn change_abort_selection_motion_close_and_reconfiguration_drop_old_responses() 
         "",
         Some(1),
         Some("select"),
-        140,
+        190,
     );
     assert!(second.is_cancelled());
     assert_eq!(session.status(), CompletionStatus::Inactive);
-    session.start(true, at(140));
-    let third = session.take_queries(at(190)).pop().unwrap();
-    session.set_sources([B], at(192));
+    session.start(true, at(190));
+    let third = session.take_queries(at(240)).pop().unwrap();
+    session.set_sources([B], at(242));
     assert!(third.is_cancelled());
-    assert!(!session.finish_query(&third, None, at(194)).unwrap());
-    let fourth = session.take_queries(at(292)).pop().unwrap();
+    assert!(!session.finish_query(&third, None, at(244)).unwrap());
+    let fourth = session.take_queries(at(342)).pop().unwrap();
     assert_eq!(fourth.source(), B);
     session.close();
     assert!(fourth.is_cancelled());
@@ -552,6 +673,12 @@ fn read_only_state_never_accepts_or_commits() {
     assert_eq!(
         session
             .accept_with(id, at(500), |_, _| -> Result<(), _> { panic!("read-only") })
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        session
+            .accept_pointer_with(id, |_, _| -> Result<(), _> { panic!("read-only") })
             .unwrap(),
         None
     );

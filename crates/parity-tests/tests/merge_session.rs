@@ -145,7 +145,10 @@ fn accept_and_reject_choose_the_chunk_under_the_position_or_cursor() {
 
     let reject = reject_chunk(&state, Some(5)).unwrap().unwrap();
     assert_eq!(reject.user_event(), Some("revert"));
-    assert_eq!(reject.changes(), &changes(5..16, "ligne 🍋\n"));
+    let (expected, _) = changes(5..16, "ligne 🍋\n")
+        .into_scoped(state.text().len())
+        .unwrap();
+    assert_eq!(reject.changes(), &expected);
     state.update(reject).unwrap();
     assert_eq!(original(&state).as_str(), original_text);
     assert_eq!(
@@ -165,8 +168,11 @@ fn actions_handle_blank_lines_empty_sides_and_trailing_newlines() {
         ("same\n🍋", "same\n🍊\n", 10, None),
         // Native actions preserve CRLF rather than normalizing the documents.
         ("same\r\nold\r\ntail", "same\r\nnew\r\ntail", 9, Some(10)),
-        // Unlike the upstream zero-width chunk here, the native chunk covers the edit.
-        ("\na", "\n\na", 0, Some(1)),
+        // Unlike upstream's zero-width chunk, the native chunk includes the extra break.
+        ("\na", "\n\na", 1, Some(2)),
+        ("\n\na", "\na", 1, Some(2)),
+        ("\r\n🍋", "\r\n\r\n🍋", 2, Some(4)),
+        ("\r\n\r\n🍋", "\r\n🍋", 2, Some(4)),
     ] {
         let mut accept_state = state(a, b);
         let mut reject_state = accept_state.clone();
@@ -238,7 +244,7 @@ fn navigation_wraps_and_compares_the_full_line_range() {
         let backward = go_to_previous_chunk(&state).unwrap().unwrap();
         for (tr, expected) in [(forward, next), (backward, previous)] {
             assert!(tr.is_user_event("select.byChunk"));
-            assert!(tr.scroll_into_view());
+            assert!(!tr.scroll_into_view());
             assert!(tr.changes().is_empty());
             assert_eq!(tr.selection().unwrap().main().head(), expected);
         }

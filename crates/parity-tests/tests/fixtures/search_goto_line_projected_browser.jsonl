@@ -1,0 +1,6 @@
+{"name":"lone CR creates another line","source":"lead\r\n😀A\rsecond\n\nlast","separator":null,"anchor":0,"input":"3:2","initial":"1","head":14,"scroll":"center","closed":true}
+{"name":"relative motion reads projected origin","source":"lead\r\n😀A\rsecond\n\nlast","separator":null,"anchor":12,"input":"-1:2","initial":"3","head":10,"scroll":"center","closed":true}
+{"name":"absolute percentage uses projected line count","source":"lead\r\n😀A\rsecond\n\nlast","separator":null,"anchor":0,"input":"60%","initial":"1","head":12,"scroll":"center","closed":true}
+{"name":"blank line remains a target","source":"lead\r\n😀A\rsecond\n\nlast","separator":null,"anchor":12,"input":"+1","initial":"3","head":19,"scroll":"center","closed":true}
+{"name":"invalid input leaves the head unchanged","source":"lead\r\n😀A\rsecond\n\nlast","separator":null,"anchor":20,"input":"1:","initial":"5","head":20,"scroll":null,"closed":true}
+{"name":"explicit CRLF leaves a content CR","source":"lead\r\n😀A\rsecond\r\n\r\nlast","separator":"\r\n","anchor":12,"input":"2:5","initial":"2","head":13,"scroll":"center","closed":true}

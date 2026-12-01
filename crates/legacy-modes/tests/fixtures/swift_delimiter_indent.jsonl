@@ -1,0 +1,10 @@
+{"id":"edit-bmp","source":"// before\r\n\touter(\"β\", inner(first,\r\nnext,\r\n),\r\n)\r\nlet done = true","tabSize":4,"unit":2,"indents":[0,0,21,20,9,0]}
+{"id":"edit-supplementary","source":"// before\r\n\touter(\"🧪\", inner(first,\r\nnext,\r\n),\r\n)\r\nlet done = true","tabSize":4,"unit":2,"indents":[0,0,22,21,9,0]}
+{"id":"aligned-bracket","source":"outer(\"🧪😺\", [first,\nnext,\n],\n)\nlet done = true","tabSize":4,"unit":2,"indents":[0,15,14,5,0]}
+{"id":"aligned-brace","source":"outer(\"🧪\", { first in\nnext\n},\n)\nlet done = true","tabSize":4,"unit":2,"indents":[0,13,12,5,0]}
+{"id":"tab-absorbs-width","source":"f(\"🧪\",\tg(first,\nnext,\n),\n)","tabSize":4,"unit":2,"indents":[0,10,9,1]}
+{"id":"tab-crosses-stop","source":"f(\"🧪\", \tg(first,\nnext,\n),\n)","tabSize":4,"unit":2,"indents":[0,14,13,1]}
+{"id":"wide-tab-crosses-stop","source":"f(\"🧪\", \tg(first,\nnext,\n),\n)","tabSize":8,"unit":3,"indents":[0,18,17,1]}
+{"id":"unmatched-opener-at-line-end","source":"outer(\"🧪\", inner(\nnext\n),\n)","tabSize":4,"unit":2,"indents":[0,2,0,5]}
+{"id":"comment-does-not-align","source":"outer(\"🧪\", inner( // comment\nnext\n),\n)","tabSize":4,"unit":2,"indents":[0,2,0,5]}
+{"id":"supplementary-after-opener","source":"outer(\"🧪\",\nnext,\n)","tabSize":4,"unit":2,"indents":[0,6,5]}

@@ -1,4 +1,5 @@
-// node merge_timeout.mjs <archive-dir> > merge_timeout.jsonl
+// From the repository root:
+// node crates/parity-tests/tests/fixtures/merge_timeout.mjs <archive-dir> > crates/merge/tests/fixtures/merge_timeout.jsonl
 import assert from 'node:assert/strict';
 import {mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -52,6 +53,10 @@ try {
     const text = s => Text.of(s.split('\n'));
     const depth = c => c.repeat(80) + '-----' + c.repeat(80);
     const anchor = c => c.repeat(120) + '-'.repeat(80) + c.repeat(201);
+    // More than 512 UTF-16 units with few edits. The shared runs are too short
+    // for quarter or coarse seeds, but a small Myers search can align them.
+    const nearby = (c, lines = 9, width = 56) => Array.from({length: lines}, (_, i) =>
+        c + '-😀' + String.fromCharCode(97 + i).repeat(width) + '\r\n').join('') + c;
     const scanLimit = 500;
     const emit = row => console.log(JSON.stringify({...row, scanLimit}));
     for (const [name, a, b, timeout, times] of [
@@ -65,6 +70,9 @@ try {
         ['depth-64', depth('a'), depth('b'), 5, [1000, 1005, 1005, 1006]],
         ['depth-control', depth('a'), depth('b'), 5, [1000, 1005]],
         ['coarse-anchor', anchor('a'), anchor('b'), 5, [1000, 1006]],
+        ['large-nearby-expired-entry', nearby('x', 7, 68), nearby('y', 7, 68), 5, [1000, 1006]],
+        ['large-nearby-expired-depth-zero', nearby('x'), nearby('y'), 5, [1000, 1005, 1006]],
+        ['large-nearby-at-deadline', nearby('x'), nearby('y'), 5, [1000, 1005]],
     ]) {
         const config = {scanLimit, timeout};
         const asBytes = ranges(a, b);

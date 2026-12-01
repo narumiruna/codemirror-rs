@@ -1,12 +1,36 @@
 use std::{
     ops::Range,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
-use crate::{EditorState, StateEffectType, Text, Transaction};
+use crate::{EditorState, StateEffectType, StateField, StateFieldOptions, Text, Transaction};
 
-use super::{Diagnostic, DocumentVersion, LintState};
+use super::Diagnostic;
+
+pub(super) type DocumentVersion = Arc<()>;
+
+// Track accepted document edits even when the diagnostic snapshot is unchanged.
+pub(super) static DOCUMENT_VERSION: LazyLock<StateField<()>> = LazyLock::new(|| {
+    StateField::define_shared(
+        |_| Ok(Arc::new(())),
+        |previous, update| {
+            Ok(if update.changes().is_empty() {
+                previous.clone()
+            } else {
+                Arc::new(())
+            })
+        },
+        StateFieldOptions::default(),
+    )
+});
+
+pub(super) fn document_version(state: &EditorState) -> Option<DocumentVersion> {
+    state
+        .context()
+        .field(&DOCUMENT_VERSION)
+        .expect("valid lint document version")
+}
 
 /// The delay used by [`LintScheduler::new`].
 pub const DEFAULT_LINT_DELAY: Duration = Duration::from_millis(750);
@@ -24,7 +48,7 @@ impl LintRun {
     pub fn start(state: &EditorState) -> Option<Self> {
         Some(Self {
             text: state.text().clone(),
-            version: LintState::get(state)?.version.clone(),
+            version: document_version(state)?,
             scope: PublicationScope::Document,
         })
     }
@@ -53,7 +77,11 @@ impl LintRun {
     /// document changed before it is applied, even if the text was restored.
     /// Selection-only updates do not make results stale. Runs of the same
     /// document version can publish in completion order.
-    pub fn finish(self, mut diagnostics: Vec<Diagnostic>) -> Transaction {
+    pub fn finish(self, diagnostics: Vec<Diagnostic>) -> Transaction {
+        self.finish_shared(diagnostics.into_iter().map(Arc::new).collect())
+    }
+
+    pub(super) fn finish_shared(self, mut diagnostics: Vec<Arc<Diagnostic>>) -> Transaction {
         if !matches!(self.scope, PublicationScope::Document) {
             diagnostics.retain(|diagnostic| {
                 self.scope.accepts(&diagnostic.range)
@@ -87,7 +115,7 @@ impl PublicationScope {
 
 pub(super) struct Publication {
     pub(super) version: DocumentVersion,
-    pub(super) diagnostics: Vec<Diagnostic>,
+    pub(super) diagnostics: Vec<Arc<Diagnostic>>,
     pub(super) scope: PublicationScope,
 }
 
@@ -121,13 +149,13 @@ impl LintScheduler {
     /// Call after each editor update to reset the timer on document changes.
     /// Disabling the lint extension clears any pending work.
     pub fn observe(&mut self, state: &EditorState, now: Instant) {
-        if let Some(lint) = LintState::get(state) {
+        if let Some(version) = document_version(state) {
             if self
                 .observed
                 .as_ref()
-                .is_none_or(|old| !old.matches(&lint.version))
+                .is_none_or(|old| !Arc::ptr_eq(old, &version))
             {
-                self.observed = Some(lint.version.clone());
+                self.observed = Some(version);
                 self.pending_since = Some(now);
             }
         } else {

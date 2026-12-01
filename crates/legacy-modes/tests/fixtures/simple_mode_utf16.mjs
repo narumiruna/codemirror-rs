@@ -1,0 +1,65 @@
+// Capture with: node crates/legacy-modes/tests/fixtures/simple_mode_utf16.mjs <archive directory>
+import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
+
+assert.equal(process.argv.length, 3, 'supply a directory of pinned npm archives');
+const scratch = mkdtempSync(join(tmpdir(), 'legacy-simple-mode.'));
+try {
+    const {install, load} = pinnedModules(resolve(process.argv[2]), scratch);
+    const root = dirname(install('@codemirror/legacy-modes').path);
+    const mode = name => import(pathToFileURL(join(root, 'mode', `${name}.js`)));
+    const {factor} = await mode('factor');
+    const {wast} = await mode('wast');
+    const {nsis} = await mode('nsis');
+    const {simpleMode} = await mode('simple-mode');
+    const {StringStream} = await load('@codemirror/streamparser');
+    const factory = simpleMode({start: [
+        {regex: /(?<head>..)(!)/, token: ['string', 'punctuation']},
+        {regex: /(?<half>.)(.)(\?)/, token: match => {
+            assert.equal(match.groups.half.length, 1);
+            return [match[0].codePointAt(0) > 0xFFFF ? 'tag' : 'attribute'];
+        }},
+        {regex: /😀+x/, token: 'keyword'},
+        {regex: /🦀+x/u, token: 'atom'},
+        {regex: /(?:😀)+y/, token: 'builtin'},
+        {regex: /\{/, indent: true},
+        {regex: /.{2}z$/, dedent: true},
+    ]});
+    for (const [name, parser, source] of [
+        ['factor', factor, '123😀456 plain'],
+        ['factor', factor, '123é456 plain'],
+        ['factor', factor, 'M: 😀 éx'],
+        ['wast', wast, 'v128😀load v128Xload v128.load'],
+        ['wast', wast, '(module ;; 😀 comment)'],
+        ['nsis', nsis, '123😀456'],
+        ['factory', factory, '😀! Zé!'],
+        ['factory', factory, '😀? Aé?'],
+        ['factory', factory, '😀x 😀😀x 🦀🦀x 😀😀y'],
+        ['factory', factory, '{'],
+    ]) {
+        const stream = new StringStream(source, 4, 2);
+        const state = parser.startState(2);
+        const tokens = [];
+        const bytes = pos => {
+            // A UTF-8 token cannot end within a scalar. Assign that scalar to
+            // the first token and discard any resulting zero-width token.
+            if (pos > 0 && source.codePointAt(pos - 1) > 0xFFFF) pos++;
+            return Buffer.byteLength(source.slice(0, pos));
+        };
+        while (!stream.eol()) {
+            stream.start = stream.pos;
+            const style = parser.token(stream, state);
+            assert.ok(stream.pos > stream.start);
+            const start = bytes(stream.start), end = bytes(stream.pos);
+            if (start !== end) tokens.push([start, end, style ?? null]);
+        }
+        const indents = ['😀z', 'éz', ')'].map(text => parser.indent(state, text, {unit: 2}));
+        console.log(JSON.stringify({name, source, tokens, indents}));
+    }
+} finally {
+    rmSync(scratch, {recursive: true, force: true});
+}

@@ -1,4 +1,4 @@
-use crate::{Text, language_data::NativeLanguage};
+use crate::{ChangeDesc, Text, language_data::NativeLanguage};
 
 use super::{NodeTypes, ParseError, Parser, SyntaxTree, session::RecoveringSession};
 use crate::language::line_projection::{NormalizedInput, NormalizedOffsets, splits_crlf};
@@ -35,10 +35,41 @@ impl LrParseOutput {
     }
 }
 
+pub(in crate::language) fn rebind_normalized_tail(
+    session: &mut RecoveringSession,
+    old: &mut Text,
+    offsets: &mut NormalizedOffsets,
+    text: &Text,
+    changes: &ChangeDesc,
+    normalize: impl FnOnce(&str) -> NormalizedInput<'_>,
+) -> bool {
+    let Some((first, _)) = changes.changed_ranges().next() else {
+        return false;
+    };
+    let start = first.start;
+    if !old.is_char_boundary(start) || !text.is_char_boundary(start) {
+        return false;
+    }
+    // Include any preceding CR in the edited region. It can become (or
+    // cease to be) the first byte of CRLF.
+    let end = start - usize::from(old.as_str()[..start].ends_with('\r'));
+    let prefix = offsets.normalized_byte(end);
+    let next = normalize(text.as_str());
+    if next.normalized_byte(end) != prefix
+        || !session.rebind_unread_tail(next.text.into_owned(), prefix)
+    {
+        return false;
+    }
+    *old = text.clone();
+    *offsets = next.offsets;
+    true
+}
+
 pub(crate) struct LrParseJob {
     text: Text,
     offsets: Option<NormalizedOffsets>,
     session: RecoveringSession,
+    startup_error: Option<ParseError>,
     node_types: NodeTypes,
     language: NativeLanguage,
     cutoff: usize,
@@ -55,50 +86,141 @@ impl LrParseJob {
     ) -> Self {
         let session = match language {
             NativeLanguage::Json => RecoveringSession::new_json,
-            NativeLanguage::LezerGrammar => RecoveringSession::new_lezer,
-            _ => unreachable!("only JSON and Lezer grammar use the LR viewport job"),
+            NativeLanguage::Cpp | NativeLanguage::LezerGrammar | NativeLanguage::Rust => {
+                RecoveringSession::new_lezer
+            }
+            _ => unreachable!("grammar does not use a context-free LR viewport job"),
         };
-        Self::with_session(text, language, node_types, raw, |input| {
-            session(parser.raw(), input)
+        Self::with_session(
+            text,
+            language,
+            node_types,
+            (!raw).then_some(true),
+            |input| session(parser.raw(), input),
+        )
+    }
+
+    pub(in crate::language) fn new_projected_lezer(
+        text: Text,
+        parser: &'static Parser,
+        language: NativeLanguage,
+        node_types: NodeTypes,
+        strict: bool,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self::with_session(text, language, node_types, Some(lone_cr_breaks), |input| {
+            RecoveringSession::new_tracked_lezer(parser.raw(), input, strict)
         })
     }
 
-    pub(in crate::language) fn new_strict_lezer(
+    pub(in crate::language) fn new_json(
         text: Text,
         parser: &'static Parser,
         node_types: NodeTypes,
+        strict: bool,
+        lone_cr_breaks: bool,
     ) -> Self {
         Self::with_session(
             text,
-            NativeLanguage::LezerGrammar,
+            NativeLanguage::Json,
             node_types,
-            false,
-            |input| RecoveringSession::new_strict_lezer(parser.raw(), input),
+            Some(lone_cr_breaks),
+            |input| {
+                if strict {
+                    RecoveringSession::new_json_strict(parser.raw(), input)
+                } else {
+                    RecoveringSession::new_json(parser.raw(), input)
+                }
+            },
         )
+    }
+
+    pub(in crate::language) fn new_contextual(
+        text: Text,
+        parser: &'static Parser,
+        language: NativeLanguage,
+        node_types: NodeTypes,
+        lone_cr_breaks: Option<bool>,
+        strict: bool,
+    ) -> Self {
+        Self::with_session(text, language, node_types, lone_cr_breaks, |input| {
+            RecoveringSession::new_contextual(parser.raw(), input, strict, lone_cr_breaks.is_some())
+        })
+    }
+
+    pub(in crate::language) fn rejected(
+        text: Text,
+        language: NativeLanguage,
+        node_types: NodeTypes,
+        error: ParseError,
+    ) -> Self {
+        Self {
+            text,
+            offsets: None,
+            session: RecoveringSession::closed(),
+            startup_error: Some(error),
+            node_types,
+            language,
+            cutoff: 0,
+            in_flight: false,
+        }
     }
 
     fn with_session(
         text: Text,
         language: NativeLanguage,
         node_types: NodeTypes,
-        raw: bool,
+        lone_cr_breaks: Option<bool>,
         session: impl FnOnce(String) -> RecoveringSession,
     ) -> Self {
-        let (input, offsets) = if raw {
-            (text.as_str().to_owned(), None)
-        } else {
-            let projected = NormalizedInput::new(text.as_str());
+        let (input, offsets) = if let Some(lone_cr_breaks) = lone_cr_breaks {
+            let projected = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
             (projected.text.into_owned(), Some(projected.offsets))
+        } else {
+            (text.as_str().to_owned(), None)
         };
         Self {
             text,
             offsets,
             session: session(input),
+            startup_error: None,
             node_types,
             language,
             cutoff: 0,
             in_flight: false,
         }
+    }
+
+    pub(crate) fn rebind_unread_editor_tail(
+        &mut self,
+        text: &Text,
+        changes: &ChangeDesc,
+        lone_cr_breaks: bool,
+    ) -> bool {
+        let Some(offsets) = &mut self.offsets else {
+            return false;
+        };
+        rebind_normalized_tail(
+            &mut self.session,
+            &mut self.text,
+            offsets,
+            text,
+            changes,
+            |source| NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks),
+        )
+    }
+
+    pub(crate) fn with_completed_prefix(mut self) -> Self {
+        self.session.enable_completed_prefix();
+        self
+    }
+
+    pub(crate) fn completed_prefix(&self) -> Option<usize> {
+        Some(
+            self.offsets
+                .as_ref()?
+                .original_byte(self.session.completed_prefix()?),
+        )
     }
 
     pub(crate) fn cutoff_after(&self, start: usize, units: usize) -> Option<usize> {
@@ -156,6 +278,9 @@ impl LrParseJob {
     }
 
     fn advance_at(&mut self, cutoff: usize, rounds: usize) -> Result<LrParseStep, ParseError> {
+        if let Some(error) = self.startup_error.take() {
+            return Err(error);
+        }
         let offsets = self.offsets.as_ref();
         let stop = offsets.map_or(cutoff, |offsets| offsets.normalized_byte(cutoff));
         let original_byte = |at| offsets.map_or(at, |offsets| offsets.original_byte(at));
@@ -170,12 +295,21 @@ impl LrParseJob {
         }
         let mut output_work = advance.output_work;
         let output = advance.output.map(|(mut tree, complete)| {
-            if offsets.is_some() {
-                output_work += tree.project_glr_ranges(original_byte);
+            let mapped_endpoints = if offsets.is_some() {
+                tree.project_glr_ranges(original_byte)
+            } else {
+                0
+            };
+            output_work += mapped_endpoints;
+            let mut tree = SyntaxTree::from_raw(tree);
+            if self.language == NativeLanguage::Yaml {
+                crate::language::yaml::move_leading_comments(&mut tree);
+                // The YAML job always projects two endpoints per node. Count
+                // another visit for adjusting the tree's comment links.
+                output_work += mapped_endpoints / 2;
             }
             LrParseOutput {
-                tree: SyntaxTree::from_raw(tree)
-                    .with_node_types(self.language, self.node_types.clone()),
+                tree: tree.with_node_types(self.language, self.node_types.clone()),
                 parsed_to: if complete { self.text.len() } else { cutoff },
                 complete,
                 language: self.language,

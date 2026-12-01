@@ -1,0 +1,29 @@
+{"packages":[{"name":"@codemirror/lang-markdown","version":"6.5.2","integrity":"sha512-AwBOdkWYuA//WcM0xO5PfHPUcmz/O2i5o0Nsg1U69SII/loCJlFI1Romd9xp2HYb1kYJRGZotyqRghuHH5n8Kw==","commit":"f90daf6e56a72f1cf8bbe10b07867f535d0ad2e4"},{"name":"@lezer/markdown","version":"1.8.2","integrity":"sha512-q0kGuKOFrKEMi8d3ExryIOAT5XwjW86x1JO5scQB7gcXr8LobgXP3l6Gq6ArpXUQLeDju9cwRHF2Axjk6VMhLQ==","commit":"8d0600bd5aaf3b16c54399c0c19aa833079a9534"}]}
+["BOM separates attributes and surrounds equals","commonmark","Café 😀 <i﻿data-a﻿=﻿\"猫\"﻿title=x> text","Document:0..50 Paragraph:0..50 HTMLTag:11..45"]
+["BOM before the tag end and self-close","commonmark","Text <span﻿> and <img src=x ﻿/>","Document:0..35 Paragraph:0..35 HTMLTag:5..14 HTMLTag:19..35"]
+["BOM inside an unquoted value splits off an attribute","commonmark","Text <i x=a﻿y=one>","Document:0..20 Paragraph:0..20 HTMLTag:5..20"]
+["BOM inside an unquoted value requires an attribute after it","commonmark","Text <i x=a﻿123>","Document:0..18 Paragraph:0..18"]
+["BOM before the closing tag end","commonmark","Text </span﻿> after","Document:0..21 Paragraph:0..21 HTMLTag:5..15"]
+["NEL does not separate the tag name and attribute","commonmark","Text <ix=x>","Document:0..13 Paragraph:0..13"]
+["NEL does not separate two attributes","commonmark","Text <i a=\"one\"b=two>","Document:0..23 Paragraph:0..23"]
+["NEL is allowed within an unquoted value","commonmark","Text <i x=a猫>","Document:0..17 Paragraph:0..17 HTMLTag:5..17"]
+["NEL immediately after equals is part of the value","commonmark","Text <i x=>","Document:0..13 Paragraph:0..13 HTMLTag:5..13"]
+["NEL is not extra whitespace after equals","commonmark","Text <i a=\"one\">","Document:0..18 Paragraph:0..18"]
+["NEL is not whitespace in a closing tag","commonmark","Text </span> after","Document:0..20 Paragraph:0..20"]
+["quoted values can contain either character","commonmark","Text <i a=\"a﻿b\" b='ab'> after","Document:0..33 Paragraph:0..33 HTMLTag:5..27"]
+["ordinary whitespace still separates attributes","commonmark","Text <i\t a \t=\tb y=two />","Document:0..27 Paragraph:0..27 HTMLTag:5..27"]
+["multiline tag offsets with CRLF and lone CR","commonmark","Text 😀 <i\r\n﻿x=a猫\ry=b> end","Document:0..34 Paragraph:0..34 HTMLTag:10..30"]
+["BOM separates attributes and surrounds equals","extended","Café 😀 <i﻿data-a﻿=﻿\"猫\"﻿title=x> text","Document:0..50 Paragraph:0..50 HTMLTag:11..45"]
+["BOM before the tag end and self-close","extended","Text <span﻿> and <img src=x ﻿/>","Document:0..35 Paragraph:0..35 HTMLTag:5..14 HTMLTag:19..35"]
+["BOM inside an unquoted value splits off an attribute","extended","Text <i x=a﻿y=one>","Document:0..20 Paragraph:0..20 HTMLTag:5..20"]
+["BOM inside an unquoted value requires an attribute after it","extended","Text <i x=a﻿123>","Document:0..18 Paragraph:0..18"]
+["BOM before the closing tag end","extended","Text </span﻿> after","Document:0..21 Paragraph:0..21 HTMLTag:5..15"]
+["NEL does not separate the tag name and attribute","extended","Text <ix=x>","Document:0..13 Paragraph:0..13"]
+["NEL does not separate two attributes","extended","Text <i a=\"one\"b=two>","Document:0..23 Paragraph:0..23"]
+["NEL is allowed within an unquoted value","extended","Text <i x=a猫>","Document:0..17 Paragraph:0..17 HTMLTag:5..17"]
+["NEL immediately after equals is part of the value","extended","Text <i x=>","Document:0..13 Paragraph:0..13 HTMLTag:5..13"]
+["NEL is not extra whitespace after equals","extended","Text <i a=\"one\">","Document:0..18 Paragraph:0..18"]
+["NEL is not whitespace in a closing tag","extended","Text </span> after","Document:0..20 Paragraph:0..20"]
+["quoted values can contain either character","extended","Text <i a=\"a﻿b\" b='ab'> after","Document:0..33 Paragraph:0..33 HTMLTag:5..27"]
+["ordinary whitespace still separates attributes","extended","Text <i\t a \t=\tb y=two />","Document:0..27 Paragraph:0..27 HTMLTag:5..27"]
+["multiline tag offsets with CRLF and lone CR","extended","Text 😀 <i\r\n﻿x=a猫\ry=b> end","Document:0..34 Paragraph:0..34 HTMLTag:10..30"]

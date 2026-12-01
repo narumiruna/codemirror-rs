@@ -376,6 +376,8 @@ pub(super) const REPLACEMENT_START: u16 = 3;
 pub(super) const STRING_END: u16 = 201;
 pub(super) const PAREN_L: u16 = 24;
 pub(super) const PARENTHESIZED_EXPRESSION: u16 = 25;
+pub(super) const ELSE: u16 = 36;
+pub(super) const COLON: u16 = 43;
 pub(super) const TUPLE_EXPRESSION: u16 = 49;
 pub(super) const COMPREHENSION_EXPRESSION: u16 = 50;
 pub(super) const BRACKET_L: u16 = 55;
@@ -396,7 +398,12 @@ pub(super) const FORMAT_REPLACEMENT: u16 = 73;
 pub(super) const NESTED_FORMAT_REPLACEMENT: u16 = 77;
 pub(super) const IMPORT_LIST: u16 = 263;
 pub(super) const TYPE_PARAM_LIST: u16 = 112;
+pub(super) const IF_STATEMENT: u16 = 116;
+pub(super) const BODY: u16 = 117;
+pub(super) const FOR_STATEMENT: u16 = 121;
+pub(super) const FUNCTION_DEFINITION: u16 = 128;
 pub(super) const PARAM_LIST: u16 = 130;
+pub(super) const CLASS_DEFINITION: u16 = 133;
 pub(super) const SEQUENCE_PATTERN: u16 = 151;
 pub(super) const MAPPING_PATTERN: u16 = 152;
 pub(super) const PATTERN_ARG_LIST: u16 = 155;
@@ -409,7 +416,7 @@ pub(super) const SPECIALIZATIONS: &[(&str, Specialization)] = &[
     ("not", Replace(31)),
     ("is", Replace(32)),
     ("if", Replace(35)),
-    ("else", Replace(36)),
+    ("else", Replace(ELSE)),
     ("lambda", Replace(38)),
     ("yield", Replace(47)),
     ("from", Replace(48)),

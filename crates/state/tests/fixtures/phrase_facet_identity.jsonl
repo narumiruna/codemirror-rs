@@ -1,0 +1,14 @@
+{"mode":"static","step":"initial","computes":0,"reads":1,"same":null,"phrase":"Ouvrir","count":2}
+{"mode":"static","step":"same maps","computes":0,"reads":1,"same":true,"phrase":"Ouvrir","count":2}
+{"mode":"static","step":"reordered maps","computes":0,"reads":2,"same":false,"phrase":"Öffnen","count":2}
+{"mode":"static","step":"equal contents","computes":0,"reads":3,"same":false,"phrase":"Öffnen","count":2}
+{"mode":"static","step":"fewer maps","computes":0,"reads":4,"same":false,"phrase":"Öffnen","count":1}
+{"mode":"static","step":"no maps","computes":0,"reads":5,"same":false,"phrase":"Open","count":0}
+{"mode":"single","step":"initial","computes":1,"reads":1,"same":null,"phrase":"Ouvrir","count":1}
+{"mode":"single","step":"same map","computes":2,"reads":1,"same":true,"phrase":"Ouvrir","count":1}
+{"mode":"single","step":"equal contents","computes":3,"reads":2,"same":false,"phrase":"Ouvrir","count":1}
+{"mode":"single","step":"same map again","computes":4,"reads":2,"same":true,"phrase":"Ouvrir","count":1}
+{"mode":"many","step":"initial","computes":1,"reads":1,"same":null,"phrase":"Ouvrir","count":2}
+{"mode":"many","step":"same map","computes":2,"reads":1,"same":true,"phrase":"Ouvrir","count":2}
+{"mode":"many","step":"equal contents","computes":3,"reads":2,"same":false,"phrase":"Ouvrir","count":2}
+{"mode":"many","step":"same map again","computes":4,"reads":2,"same":true,"phrase":"Ouvrir","count":2}

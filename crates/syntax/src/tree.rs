@@ -14,7 +14,7 @@ use arena::Arena;
 const LOOKAHEAD_BARRIER: u16 = u16::MAX;
 const MIN_DEFERRED_REPEAT_CHILDREN: usize = 32;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Node {
     term: u16,
     range: Range<usize>,
@@ -31,6 +31,7 @@ pub(super) struct Roots {
 
 type Link = (usize, Option<usize>);
 
+#[derive(Clone)]
 struct DeferredChildren {
     node: usize,
     tail: usize,
@@ -43,7 +44,7 @@ pub(super) struct OutputPrefix {
     links: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct TreeBuilder {
     nodes: Arena<Node>,
     links: Arena<Link>,
@@ -103,6 +104,15 @@ impl TreeBuilder {
 
     pub(super) fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(super) fn copy_within_budget(&self, limit: usize) -> Option<Self> {
+        let mut remaining =
+            limit.checked_sub(self.nodes.len() + self.links.len() + self.deferred.len())?;
+        for node in 0..self.nodes.len() {
+            remaining = remaining.checked_sub(self.nodes[node].children.len())?;
+        }
+        Some(self.clone())
     }
 
     fn append(&mut self, roots: &mut Roots, node: usize) {

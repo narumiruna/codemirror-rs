@@ -1,0 +1,10 @@
+initial	0	0	1000
+unrelated configuration	0	1	900
+install translation	0	1	1000
+old wake canceled	0	1	500
+new wake starts source	1	1	-
+same map	1	2	-
+distinct map with the same text	1	2	1000
+remove translation	1	2	1000
+removed map wake canceled	1	2	300
+new wake starts source again	2	2	-

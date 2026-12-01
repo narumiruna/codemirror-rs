@@ -226,7 +226,7 @@ fn matches_the_pinned_factory_with_default_and_custom_options() {
 }
 
 #[test]
-fn uses_utf8_boundaries_and_scalar_columns_instead_of_utf16() {
+fn keeps_utf8_token_boundaries_and_uses_pinned_utf16_columns() {
     let oracle = oracle();
     let case = &oracle["utf16"];
     let source = case["source"].as_str().unwrap();
@@ -244,8 +244,7 @@ fn uses_utf8_boundaries_and_scalar_columns_instead_of_utf16() {
     let indents = line_starts(source)
         .map(|pos| doc.indentation(pos, Default::default()).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(json!(indents), json!([null, 7, 6, null]));
-    assert_eq!(case["indents"], json!([null, 8, 7, null]));
+    assert_eq!(json!(indents), case["indents"]);
 }
 
 #[test]

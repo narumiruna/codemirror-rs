@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use super::{ViewPlugin, ViewUpdate};
+use super::{CoveredMargins, ScrollRect, ViewPlugin, ViewUpdate};
 use crate::{EditorState, Extension, Facet};
 
 mod dialogs;
@@ -136,6 +136,36 @@ pub fn get_panel(state: &EditorState, id: PanelId) -> Option<Panel> {
         .iter()
         .find(|panel| panel.id() == id)
         .cloned()
+}
+
+/// Return the covered edges of the editor's built-in panel groups.
+/// Use the measured group bounds, not the height of one panel. The bounds
+/// must use the scroller's clip coordinates. Ignore missing or invalid bounds,
+/// empty sides, and sides moved to an external container. Use this result from
+/// a [`super::covered_margins`] provider after measuring the current layout.
+pub fn panel_covered_margins(
+    state: &EditorState,
+    top_group: Option<ScrollRect>,
+    bottom_group: Option<ScrollRect>,
+) -> Option<CoveredMargins> {
+    let config = panel_config(state);
+    let active = active_panels(state);
+    let open = |side| active.iter().any(|panel| panel.placement() == side);
+    let top = top_group
+        .filter(|bounds| {
+            bounds.is_valid() && config.top_container.is_none() && open(PanelPlacement::Top)
+        })
+        .map(|bounds| bounds.bottom);
+    let bottom = bottom_group
+        .filter(|bounds| {
+            bounds.is_valid() && config.bottom_container.is_none() && open(PanelPlacement::Bottom)
+        })
+        .map(|bounds| bounds.top);
+    (top.is_some() || bottom.is_some()).then_some(CoveredMargins {
+        top,
+        bottom,
+        ..CoveredMargins::default()
+    })
 }
 
 /// The location of one active panel. `index` is zero-based within its side.

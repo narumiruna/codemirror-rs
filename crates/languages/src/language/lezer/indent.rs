@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    CLOSED_BY, NodeProp,
+    CLOSED_BY, NodeProp, NodeTypes,
     service_node::{Coordinates, LrSyntaxNode, Syntax},
 };
 
@@ -36,7 +36,7 @@ enum Resolver<'a> {
     },
     Rust {
         doc: &'a RustDocument,
-        map: Option<MarkdownSourceMap<'a>>,
+        coordinates: Coordinates<'a>,
     },
 }
 
@@ -69,8 +69,13 @@ impl<'a> LrIndentContext<'a> {
     pub fn base_indent(&self) -> Option<usize> {
         let root = match self.resolver {
             Resolver::Lr { root, .. } => root,
-            Resolver::Rust { doc, map } => {
-                return rust_indent::callback_base_indent(doc, self.rust_node(), self.lines, map);
+            Resolver::Rust { doc, coordinates } => {
+                return rust_indent::callback_base_indent(
+                    doc,
+                    self.rust_node(),
+                    self.lines,
+                    coordinates,
+                );
             }
         };
         let text = self.lines.text();
@@ -92,12 +97,31 @@ impl<'a> LrIndentContext<'a> {
         }
     }
 
+    pub(in crate::language) fn base_indent_for(&self, node: LrSyntaxNode<'a>) -> Option<usize> {
+        Self { node, ..*self }.base_indent()
+    }
+
+    pub(in crate::language) fn indent_delimited(&self, closer: &[String]) -> Option<usize> {
+        self.delimited(self.node.children().next()?, closer)
+    }
+
+    pub(in crate::language) fn indent_closing(&self, closing: char) -> Option<usize> {
+        let lines = self.lines;
+        let after = lines.text_after_pos(lines.position(), Assoc::After)?;
+        self.delimiter_column(
+            self.node.children().next()?,
+            trim_space(after).starts_with(closing),
+        )
+    }
+
     /// Get the next ancestor strategy's result. At most 64 custom strategies
     /// run per query, including repeated requests to continue.
     pub fn continue_indent(&self) -> Option<usize> {
         match self.resolver {
             Resolver::Lr { fallback, .. } => self.indent_from(self.node.parent(), fallback),
-            Resolver::Rust { doc, map } => self.rust_from(doc, self.rust_node().parent(), map),
+            Resolver::Rust { doc, coordinates } => {
+                self.rust_from(doc, self.rust_node().parent(), coordinates)
+            }
         }
     }
 
@@ -112,13 +136,13 @@ impl<'a> LrIndentContext<'a> {
         &self,
         doc: &'a RustDocument,
         start: Option<RustNode<'a>>,
-        map: Option<MarkdownSourceMap<'a>>,
+        coordinates: Coordinates<'a>,
     ) -> Option<usize> {
         rust_indent::indentation_from(
             doc,
             start,
             self.lines,
-            map,
+            coordinates,
             Some(&|node, strategy| {
                 Self {
                     node: LrSyntaxNode {
@@ -169,6 +193,11 @@ impl<'a> LrIndentContext<'a> {
         let closed = !lines.at_double_break()
             && last.range().start == pos + leading
             && closers.iter().any(|name| name == last.name());
+        self.delimiter_column(open, closed)
+    }
+
+    fn delimiter_column(&self, open: LrSyntaxNode<'a>, closed: bool) -> Option<usize> {
+        let lines = self.lines;
         if let Some(end) = self.alignment(open) {
             let at = if closed { open.range().start } else { end };
             return Some(lines.column(at, Assoc::After)?.max(0) as usize);
@@ -242,6 +271,31 @@ pub(in crate::language) fn stock_json_indent() -> [LrIndentStrategy; 2] {
     STOCK.clone()
 }
 
+pub(in crate::language) fn changed_indent_rows(rows: &NodeTypes, stock: &NodeTypes) -> bool {
+    !rows.same_set(stock)
+        && rows.iter().zip(stock.iter()).any(|(next, old)| {
+            match (
+                next.prop(&INDENT).and_then(Option::as_ref),
+                old.prop(&INDENT).and_then(Option::as_ref),
+            ) {
+                (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                (None, None) => false,
+                _ => true,
+            }
+        })
+}
+
+pub(in crate::language) fn indent_units(units: fn(&str) -> usize) -> LrIndentStrategy {
+    Arc::new(move |cx| {
+        let lines = cx.line_context();
+        let after = lines.text_after_pos(lines.position(), Assoc::After)?;
+        Some(
+            cx.base_indent()?
+                .saturating_add(lines.unit().saturating_mul(units(after))),
+        )
+    })
+}
+
 fn trim_space(text: &str) -> &str {
     text.trim_start_matches(|ch: char| (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}')
 }
@@ -269,31 +323,60 @@ pub(in crate::language) fn rust_indentation<'a>(
     state: &'a EditorState,
     lines: &'a IndentContext<'a>,
 ) -> Option<usize> {
-    rust_indentation_at(doc, state, lines, lines.position(), None)
+    rust_indentation_at(doc, state, lines, Coordinates::Linear(0))
 }
 
 fn rust_indentation_at<'a>(
     doc: &'a RustDocument,
     state: &'a EditorState,
     lines: &'a IndentContext<'a>,
-    local: usize,
-    map: Option<MarkdownSourceMap<'a>>,
+    coordinates: Coordinates<'a>,
 ) -> Option<usize> {
+    let local = coordinates.local(lines.position(), Assoc::After)?;
     let start = rust_indent::indentation_node(doc, local)?;
-    let node = LrSyntaxNode::rust(start);
+    let node = LrSyntaxNode {
+        coordinates,
+        ..LrSyntaxNode::rust(start)
+    };
     let context = LrIndentContext {
-        resolver: Resolver::Rust { doc, map },
-        node: map.map_or(node, |map| node.in_mount(map)),
+        resolver: Resolver::Rust { doc, coordinates },
+        node,
         state: Some(state),
         lines,
         remaining: &Cell::new(STRATEGY_LIMIT),
     };
-    context.rust_from(doc, Some(start), map)
+    context.rust_from(doc, Some(start), coordinates)
 }
 
 impl MarkdownMount {
     pub(crate) fn has_rust_indentation(&self) -> bool {
-        matches!(self.code_parser(), Some(MarkdownCodeParser::Rust(_)))
+        matches!(self.syntax(), NativeSyntax::Rust(_))
+    }
+
+    pub(crate) fn accepts_prefix_indent(&self) -> bool {
+        matches!(
+            self.code_parser(),
+            Some(
+                MarkdownCodeParser::Cpp(_)
+                    | MarkdownCodeParser::Go(_)
+                    | MarkdownCodeParser::Java(_)
+                    | MarkdownCodeParser::Yaml(_)
+            )
+        )
+    }
+
+    pub(crate) fn keeps_literal_cr(&self) -> bool {
+        match self.syntax() {
+            NativeSyntax::Css(doc) => doc.uses_lone_cr_breaks() == Some(false),
+            NativeSyntax::Json(doc) => !doc.uses_lone_cr_breaks(),
+            NativeSyntax::Less(doc) => !doc.uses_lone_cr_breaks(),
+            NativeSyntax::LezerGrammar(doc) => !doc.uses_lone_cr_breaks(),
+            NativeSyntax::Rust(doc) => !doc.uses_lone_cr_breaks(),
+            NativeSyntax::Sass(doc) => !doc.uses_lone_cr_breaks(),
+            NativeSyntax::Wast(doc) => !doc.line_policy().lone_cr_breaks(),
+            NativeSyntax::Xml(doc) => !doc.uses_lone_cr_breaks(),
+            _ => false,
+        }
     }
 
     pub(crate) fn code_indentation(
@@ -302,28 +385,50 @@ impl MarkdownMount {
         lines: &IndentContext<'_>,
     ) -> Option<usize> {
         let map = self.source_map();
+        let explicit_lines;
+        let lines = if self.keeps_literal_cr() {
+            explicit_lines = IndentContext::new(
+                state.text(),
+                lines.position(),
+                lines.settings(),
+                lines.options(),
+            )?;
+            &explicit_lines
+        } else {
+            lines
+        };
+        if self.language().is_stylesheet() {
+            return stylesheet_indentation(self.syntax(), map, lines);
+        }
         if let Some(wast) = self.wast() {
             return wast.indentation_in_markdown(map, state, lines);
         }
         if let NativeSyntax::Rust(doc) = self.syntax()
             && self.has_rust_indentation()
         {
-            let position = lines.position();
-            let (segment, start) = map.segment_at(position, Assoc::After)?;
-            return rust_indentation_at(
-                doc,
-                state,
-                lines,
-                start + (position - segment.start),
-                Some(map),
-            );
+            return rust_indentation_at(doc, state, lines, Coordinates::Mount(map));
         }
-        indentation(
-            self.syntax().lr_root()?.in_mount(map),
-            Some(state),
-            lines,
-            None,
-        )
+        let root = match self.syntax() {
+            NativeSyntax::Cpp(doc) if self.accepts_prefix_indent() => doc.service_root()?,
+            NativeSyntax::Go(doc) if self.accepts_prefix_indent() => doc.service_root()?,
+            NativeSyntax::Java(doc) if self.accepts_prefix_indent() => doc.service_root()?,
+            NativeSyntax::Yaml(_) if !self.accepts_prefix_indent() => return None,
+            syntax => syntax.lr_root()?,
+        };
+        indentation(root.in_mount(map), Some(state), lines, None)
+    }
+}
+
+fn stylesheet_indentation(
+    syntax: &NativeSyntax,
+    map: MarkdownSourceMap<'_>,
+    lines: &IndentContext<'_>,
+) -> Option<usize> {
+    match syntax {
+        NativeSyntax::Css(doc) => doc.indentation_in_markdown(map, lines),
+        NativeSyntax::Less(doc) => doc.indentation_in_markdown(map, lines),
+        NativeSyntax::Sass(doc) => doc.indentation_in_markdown(map, lines),
+        _ => None,
     }
 }
 
@@ -334,9 +439,12 @@ impl NativeSyntax {
         state: &EditorState,
         lines: &IndentContext<'_>,
     ) -> Option<usize> {
+        if let Self::Rust(doc) = self {
+            return rust_indentation_at(doc, state, lines, Coordinates::Linear(origin));
+        }
         let root = LrSyntaxNode {
             coordinates: Coordinates::Linear(origin),
-            ..self.lr_root()?
+            ..self.lr_editor_root()?
         };
         indentation(root, Some(state), lines, Some(0))
     }

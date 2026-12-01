@@ -1,0 +1,4 @@
+{"name":"explicit","typingDelay":23,"steps":[["pending",[50]],["pending",[50]],["active",[]],["pending",[23]],["pending",[23]]],"calls":[["é fo",5,true],["é fooba",8,true]],"updates":["foob"],"aborted":0,"labels":["foobar"]}
+{"name":"explicit","typingDelay":117,"steps":[["pending",[50]],["pending",[50]],["active",[]],["pending",[117]],["pending",[117]]],"calls":[["é fo",5,true],["é fooba",8,true]],"updates":["foob"],"aborted":0,"labels":["foobar"]}
+{"name":"implicit","typingDelay":23,"steps":[["pending",[23]],["active",[]],["pending",[23]],["pending",[23]]],"calls":[["é fo",5,false],["é fooba",8,false]],"updates":["foob"],"aborted":0,"labels":["foobar"]}
+{"name":"abort","typingDelay":117,"steps":[["pending",[50]],["pending",[50]],["pending",[117]],["pending",[117]]],"calls":[["é fo",5,true],["é foob",7,true]],"updates":[],"aborted":1,"labels":["foobar"]}

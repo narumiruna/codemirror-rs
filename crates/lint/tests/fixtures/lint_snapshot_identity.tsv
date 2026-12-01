@@ -1,0 +1,14 @@
+initial	-	0	0	-
+selection without markers	1	0	0	-
+edit without markers	1	0	0	-
+provider configuration	1	0	0	-
+empty publication	0	0	0	-
+publication	0	2	0	a
+open panel	0	2	1	a
+editor selection with panel open	1	2	1	a
+select next panel row	0	2	1	b
+edit after markers	0	2	1	b
+edit before markers	0	2	1	b
+close panel	0	2	0	b
+clear markers	0	0	0	-
+edit after clear	1	0	0	-

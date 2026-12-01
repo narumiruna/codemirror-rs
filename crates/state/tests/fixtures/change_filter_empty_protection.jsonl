@@ -1,0 +1,5 @@
+{"id":"allow","source":"a😀\r\nz","edit":[7,8,"Ω!?"],"permissions":[true],"filter":true,"result":"a😀\r\nΩ!?","head":11,"effects":["keep","drop"],"events":[["change",0],["transaction",["keep","drop"]]]}
+{"id":"empty-protection","source":"a😀\r\nz","edit":[7,8,"Ω!?"],"permissions":[[]],"filter":true,"result":"a😀\r\nΩ!?","head":11,"effects":["keep"],"events":[["change",0],["map","keep",true,11,11,11],["map","drop",true,11,11,11],["transaction",["keep"]]]}
+{"id":"empty-protection-no-edit","source":"a😀\r\nz","edit":null,"permissions":[true,[]],"filter":true,"result":"a😀\r\nz","head":8,"effects":["keep"],"events":[["change",0],["change",1],["map","keep",true,8,8,8],["map","drop",true,8,8,8],["transaction",["keep"]]]}
+{"id":"empty-result","source":"a😀\r\nz","edit":[0,8,""],"permissions":[[],[]],"filter":true,"result":"","head":0,"effects":["keep"],"events":[["change",0],["change",1],["map","keep",true,0,0,0],["map","drop",true,0,0,0],["transaction",["keep"]]]}
+{"id":"bypass","source":"a😀\r\nz","edit":[7,8,"Ω!?"],"permissions":[[]],"filter":false,"result":"a😀\r\nΩ!?","head":11,"effects":["keep","drop"],"events":[]}

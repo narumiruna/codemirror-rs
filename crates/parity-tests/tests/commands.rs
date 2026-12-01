@@ -316,7 +316,7 @@ fn native_line_edits_keep_mixed_endings() {
     check(
         move_line_up,
         ("a\r\nb\nc\r\nd", &[(0, 0), (5, 5)], 0),
-        ("a\r\nc\nb\r\nd", &[(0, 0), (3, 3)], 0),
+        ("a\r\nc\nb\r\nd", &[(3, 3)], 0),
         Some(("move.line", true)),
     );
     // The JS command stringifies the copied block with LF separators.

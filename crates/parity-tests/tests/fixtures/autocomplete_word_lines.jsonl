@@ -1,0 +1,8 @@
+{"name":"after-lone-cr","doc":"écho\rélan\r\nétoile élan","separator":null,"wordChars":"\r\n","explicit":false,"caret":8,"result":[6,[["text","écho"],["text","étoile"],["text","élan"]]]}
+{"name":"at-line-start","doc":"écho\rélan\r\nétoile élan","separator":null,"wordChars":"\r\n","explicit":false,"caret":6,"result":null}
+{"name":"explicit-at-line-start","doc":"écho\rélan\r\nétoile élan","separator":null,"wordChars":"\r\n","explicit":true,"caret":6,"result":[6,[["text","écho"],["text","étoile"],["text","élan"]]]}
+{"name":"after-crlf","doc":"écho\rélan\r\nétoile élan","separator":null,"wordChars":"\r\n","explicit":false,"caret":15,"result":[13,[["text","écho"],["text","élan"]]]}
+{"name":"after-lone-cr","doc":"écho\rélan\r\nétoile élan","separator":"\r\n","wordChars":"\r\n","explicit":false,"caret":8,"result":[0,[["text","étoile"],["text","élan"]]]}
+{"name":"at-line-start","doc":"écho\rélan\r\nétoile élan","separator":"\r\n","wordChars":"\r\n","explicit":false,"caret":6,"result":[0,[["text","étoile"],["text","élan"]]]}
+{"name":"explicit-at-line-start","doc":"écho\rélan\r\nétoile élan","separator":"\r\n","wordChars":"\r\n","explicit":true,"caret":6,"result":[0,[["text","étoile"],["text","élan"]]]}
+{"name":"after-crlf","doc":"écho\rélan\r\nétoile élan","separator":"\r\n","wordChars":"\r\n","explicit":false,"caret":15,"result":[13,[["text","écho\rélan"],["text","élan"]]]}

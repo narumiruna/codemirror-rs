@@ -1,0 +1,12 @@
+{"name":"@codemirror/lang-markdown","version":"6.5.2","integrity":"sha512-AwBOdkWYuA//WcM0xO5PfHPUcmz/O2i5o0Nsg1U69SII/loCJlFI1Romd9xp2HYb1kYJRGZotyqRghuHH5n8Kw==","commit":"f90daf6e56a72f1cf8bbe10b07867f535d0ad2e4"}
+{"name":"nonbreaking space at the marker-width boundary","source":"- 猫\n  tail","heads":[9],"main":0,"result":{"changes":[[6,9,""]],"text":"- 猫\ntail","heads":[6],"main":0,"event":"delete","scroll":true}}
+{"name":"two multibyte characters can make up the whole prefix","source":"- 猫\n  tail","heads":[10],"main":0,"result":{"changes":[[6,10,""]],"text":"- 猫\ntail","heads":[6],"main":0,"event":"delete","scroll":true}}
+{"name":"excess Unicode padding preserves the prefix","source":"- 猫\n   tail","heads":[12],"main":0,"result":{"changes":[[9,12,""]],"text":"- 猫\n  tail","heads":[9],"main":0,"event":"delete","scroll":true}}
+{"name":"excess ASCII padding preserves the prefix","source":"- 猫\n    tail","heads":[10],"main":0,"result":{"changes":[[8,10,""]],"text":"- 猫\n  tail","heads":[8],"main":0,"event":"delete","scroll":true}}
+{"name":"BOM before the cutoff in a quoted list","source":"> - 犬\n> ﻿  tail","heads":[17],"main":0,"result":{"changes":[[16,17,""]],"text":"> - 犬\n> ﻿ tail","heads":[16],"main":0,"event":"delete","scroll":true}}
+{"name":"a full prefix with nonblank text declines","source":"- 猫\nx tail","heads":[9],"main":0,"result":null}
+{"name":"a cutoff within a surrogate pair declines","source":"- 猫\n 😀 tail","heads":[12],"main":0,"result":null}
+{"name":"a prefix ending within a surrogate pair declines","source":"-  猫\n  😀tail","heads":[9],"main":0,"result":null}
+{"name":"NEL is not command whitespace","source":"- 猫\n  tail","heads":[11],"main":0,"result":null}
+{"name":"two carets delete Unicode whitespace in one transaction","source":"- 猫\n- 犬\n   tail","heads":[2,18],"main":1,"result":{"changes":[[0,2,""],[15,18,""]],"text":"猫\n- 犬\n  tail","heads":[0,13],"main":1,"event":"delete","scroll":true}}
+{"name":"one unsupported caret cancels both edits","source":"- 猫\n- 犬\n  tail","heads":[2,17],"main":1,"result":null}

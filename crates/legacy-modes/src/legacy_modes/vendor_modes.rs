@@ -1,7 +1,8 @@
 //! FCL, Forth, ECL, IDL, Pig, and Puppet streams from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! Tokens and columns follow the native stream's UTF-8 boundaries and scalar columns.
+//! Token ranges use UTF-8 byte offsets. ECL and FCL align delimiters by
+//! tab-expanded UTF-16 columns, as in the upstream modes.
 
 use super::{LegacyMode, js_space};
 use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};

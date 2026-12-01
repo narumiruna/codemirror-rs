@@ -1,0 +1,11 @@
+movement code	é	40	-	1	panel	second	-
+action code	Enter	70	-	1	panel	first	3..5
+home code	Escape	36	-	1	panel	first	-
+unhandled code	ArrowDown	9	-	0	panel	first	-
+zero code with movement name	ArrowDown	0	-	0	panel	first	-
+unknown code with action name	f	255	-	0	panel	first	-
+editor Enter alias	Enter	10	-	0	panel	first	-
+focus code	Process	13	-	1	editor	first	-
+close code	Process	27	-	1	editor	-	-
+shifted action	?	70	shift	1	panel	first	3..5
+modified action	Enter	70	control	0	panel	first	-

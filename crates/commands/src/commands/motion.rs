@@ -1,7 +1,9 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::*;
-use crate::{CharCategory, language::line_projection::command_line_projection};
+use crate::{
+    Assoc, CharCategory, find_cluster_break, language::line_projection::command_line_projection,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum GroupStyle {
@@ -20,23 +22,39 @@ pub(super) fn group_boundary(
 
     let text = state.text();
     let source = text.as_str();
-    let edge = match style {
-        Delete => {
-            let projection = command_line_projection(state);
-            direction.edge(&line_at(projection.as_ref().unwrap_or(text), pos).range)
-        }
-        _ => direction.edge(&(0..source.len())),
+    let projection;
+    let line = if matches!(style, Delete) {
+        projection = command_line_projection(state);
+        Some(line_at(projection.as_ref().unwrap_or(text), pos))
+    } else {
+        None
     };
-    if matches!(style, Delete) && (pos == edge || inside_crlf(source, pos)) {
+    let edge = line.as_ref().map_or_else(
+        || direction.edge(&(0..source.len())),
+        |line| direction.edge(&line.range),
+    );
+    if line.is_some() && (pos == edge || inside_crlf(source, pos)) {
         return direction.grapheme(source, pos);
     }
     let categorize = state.char_categorizer(pos);
+    let side = match direction {
+        Backward => Assoc::Before,
+        Forward => Assoc::After,
+    };
     let mut cursor = GraphemeCursor::new(pos, source.len(), true);
     let mut category = None;
     let mut skipped_space = false;
     let mut at = pos;
     while at != edge {
-        let next = direction.step(source, &mut cursor);
+        // Logical deletion classifies CodeMirror clusters within this line.
+        let next = if let Some(line) = &line {
+            let start = line.range.start;
+            start
+                + find_cluster_break(line.text, at - start, side, true)
+                    .expect("group scan is at a UTF-8 boundary within the line")
+        } else {
+            direction.step(source, &mut cursor)
+        };
         let cluster = &source[at.min(next)..at.max(next)];
         let current = categorize.category(cluster);
         if !match style {
@@ -61,6 +79,17 @@ pub(super) fn group_boundary(
     at
 }
 
+pub(super) fn extension_endpoints(range: SelectionRange, direction: Direction) -> (usize, usize) {
+    let (anchor, head) = (range.anchor(), range.head());
+    // A whole-line selection has no fixed head. Move the edge in the
+    // requested direction and keep the other edge fixed.
+    if range.undirectional() && (head >= anchor) != matches!(direction, Forward) {
+        (head, anchor)
+    } else {
+        (anchor, head)
+    }
+}
+
 fn move_selection(
     state: &EditorState,
     direction: Direction,
@@ -70,7 +99,8 @@ fn move_selection(
 ) -> CommandResult {
     let selection = selection_by(state, |range| {
         if extend {
-            SelectionRange::new(range.anchor(), to(range.head()))
+            let (anchor, head) = extension_endpoints(range, direction);
+            SelectionRange::new(anchor, to(head))
         } else if collapse && !range.range().is_empty() {
             caret(direction.edge(&range.range()))
         } else {
@@ -80,28 +110,77 @@ fn move_selection(
     Ok((&selection != state.selection()).then(|| select(selection, true)))
 }
 
-fn by_char(state: &EditorState, direction: Direction, extend: bool) -> CommandResult {
-    move_selection(state, direction, extend, true, |head| {
-        direction.grapheme(state.text().as_str(), head)
-    })
+pub(super) fn logical_char_step(text: &Text, pos: usize, direction: Direction) -> usize {
+    let source = text.as_str();
+    // Raw byte selections can start between the bytes of a CRLF.
+    if inside_crlf(source, pos) {
+        return match direction {
+            Forward => pos + 1,
+            Backward => pos - 1,
+        };
+    }
+    let line = line_at(text, pos);
+    let side = match direction {
+        Forward if pos == line.range.end => return pos + break_after(source, pos).len(),
+        Backward if pos == line.range.start => return pos - break_before(source, pos).len(),
+        Forward => Assoc::After,
+        Backward => Assoc::Before,
+    };
+    line.range.start
+        + find_cluster_break(line.text, pos - line.range.start, side, true)
+            .expect("the head is at a UTF-8 boundary within the line")
 }
 
-/// Move forward by one grapheme. Collapse nonempty ranges to their end.
+fn by_char(state: &EditorState, direction: Direction, extend: bool) -> CommandResult {
+    let projection = command_line_projection(state);
+    let text = projection.as_ref().unwrap_or(state.text());
+    let assoc = Some(match direction {
+        Forward => Assoc::Before,
+        Backward => Assoc::After,
+    });
+    let selection = selection_by(state, |range| {
+        if extend {
+            let (anchor, head) = extension_endpoints(range, direction);
+            let head = logical_char_step(text, head, direction);
+            EditorSelection::range(anchor, head, None, None, assoc)
+        } else if range.is_empty() {
+            let head = logical_char_step(text, range.head(), direction);
+            EditorSelection::cursor(head, assoc, None, None)
+        } else {
+            caret(direction.edge(&range.range()))
+        }
+    })?;
+    // At a document edge, a cursor move can change only its association.
+    // Selection extension does not dispatch for an association-only change.
+    let unchanged = if extend {
+        &selection == state.selection()
+    } else {
+        selection.eq_with_assoc(state.selection())
+    };
+    Ok((!unchanged).then(|| select(selection, true)))
+}
+
+/// Move forward by one CodeMirror character cluster or line break. Associate
+/// moved cursors with the character before them. Collapse nonempty ranges to
+/// their end without setting an association.
 pub fn cursor_char_forward_logical(state: &EditorState) -> CommandResult {
     by_char(state, Forward, false)
 }
 
-/// Move backward by one grapheme. Collapse nonempty ranges to their start.
+/// Move backward by one CodeMirror character cluster or line break. Associate
+/// moved cursors with the character after them. Collapse nonempty ranges to
+/// their start without setting an association.
 pub fn cursor_char_backward_logical(state: &EditorState) -> CommandResult {
     by_char(state, Backward, false)
 }
 
-/// Move each selection head forward by one grapheme.
+/// Move each selection head forward by one CodeMirror character cluster or line break.
 pub fn select_char_forward_logical(state: &EditorState) -> CommandResult {
     by_char(state, Forward, true)
 }
 
-/// Move each selection head backward by one grapheme.
+/// Extend backward by one CodeMirror character cluster or line break. For a
+/// range with no fixed direction, move its start and keep the other edge fixed.
 pub fn select_char_backward_logical(state: &EditorState) -> CommandResult {
     by_char(state, Backward, true)
 }
@@ -184,7 +263,8 @@ pub fn cursor_line_end(state: &EditorState) -> CommandResult {
     by_boundary(state, Forward, false, false)
 }
 
-/// Extend each selection to the start of its head's hard line.
+/// Extend each selection to the start of the head's hard line. For a range
+/// with no fixed direction, use its start as the head.
 pub fn select_line_start(state: &EditorState) -> CommandResult {
     by_boundary(state, Backward, true, false)
 }
@@ -210,6 +290,7 @@ pub fn select_line_boundary_forward(state: &EditorState) -> CommandResult {
 }
 
 /// Extend each selection to the end of indentation or to the hard line start.
+/// For a range with no fixed direction, start the motion at its first edge.
 pub fn select_line_boundary_backward(state: &EditorState) -> CommandResult {
     by_boundary(state, Backward, true, true)
 }
@@ -262,6 +343,7 @@ pub fn select_line_down(state: &EditorState) -> CommandResult {
 }
 
 /// Extend each selection up one hard line at the head's grapheme column.
+/// For a range with no fixed direction, use its start as the head.
 pub fn select_line_up(state: &EditorState) -> CommandResult {
     by_line(state, Backward, true)
 }

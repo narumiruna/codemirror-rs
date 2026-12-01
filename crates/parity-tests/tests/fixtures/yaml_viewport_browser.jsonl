@@ -1,0 +1,7 @@
+{"step":"install","length":18727,"viewport":639,"coverage":3600,"complete":false,"data":["yaml"],"root":3602,"quote":[18,27,"first"]}
+{"step":"stage","length":18727,"viewport":639,"coverage":5043,"complete":false,"data":["yaml"],"root":3602,"quote":[18,27,"first"],"request":5043,"available":true,"stage":{"root":5044,"quote":[18,27,"first"]},"sameState":true}
+{"step":"publish","length":18727,"viewport":639,"coverage":5043,"complete":false,"data":["yaml"],"root":5044,"quote":[18,27,"first"],"forced":true,"sameTree":true}
+{"step":"edit","length":18726,"viewport":638,"coverage":5042,"complete":false,"data":["yaml"],"root":5043,"quote":[18,26,"first"],"retained":{"root":3602,"quote":[18,27,"first"]}}
+{"step":"idle","length":18726,"viewport":638,"coverage":18726,"complete":true,"data":["yaml"],"root":18726,"quote":[18,26,"first"]}
+{"step":"swap","length":18726,"viewport":638,"coverage":3600,"complete":false,"data":["yaml"],"root":3601,"quote":[18,26,"next"]}
+{"step":"detach","length":18726,"viewport":638,"coverage":0,"complete":false,"data":[],"root":0,"quote":null}

@@ -115,11 +115,12 @@ pub(super) fn parse_incremental(
     let fragment = prefix.map(|(strict, end)| input.fragment(&strict.tree, end));
     match parser.parse_incremental(&input.text, fragment) {
         Ok(tree) => Ok((flatten(&tree, &input), Some(Strict { tree, colors }))),
-        Err(ParseError::Ambiguous { .. }) => {
-            Ok((flatten(&parser.parse_glr(&input.text)?, &input), None))
-        }
+        Err(ParseError::Ambiguous { .. }) => parser
+            .parse_glr(&input.text)
+            .map(|tree| (flatten(&tree, &input), None)),
         Err(error) => Err(error),
     }
+    .map_err(|error| error.map_offset(|at| input.byte(at)))
 }
 
 // Recovery parses temporary inputs without reading or collecting checkpoints.

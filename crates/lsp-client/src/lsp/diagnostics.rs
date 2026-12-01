@@ -10,6 +10,11 @@ use crate::{
 
 use super::{DocumentWorkspace, LspError, PositionIndex, features::byte_range, rpc::RpcMessage};
 
+mod sync;
+
+pub use sync::DiagnosticsSyncTimer;
+pub(super) use sync::{DiagnosticsSync, SYNC_DELAY};
+
 const METHOD: &str = "textDocument/publishDiagnostics";
 
 /// Replace the diagnostics for one open document. Apply to the same draft

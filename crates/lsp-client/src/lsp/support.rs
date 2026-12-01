@@ -5,10 +5,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Text, view::keymap::KeyBinding};
+use crate::{
+    Text,
+    view::{keymap::KeyBinding, tooltips::HoverTooltip},
+};
 
 use super::{
     DiagnosticPublication, DocumentWorkspace, LspError,
+    diagnostics::SYNC_DELAY,
+    features::hover_tooltips,
     rpc::RpcMessage,
     server_diagnostics,
     signature::{SIGNATURE_KEYMAP, SignatureCommand},
@@ -20,6 +25,7 @@ use super::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LanguageServerCommand {
     FormatDocument,
+    /// Plan the prompt with [`super::rename_symbol`].
     RenameSymbol,
     JumpToDefinition,
     FindReferences,
@@ -29,8 +35,8 @@ pub enum LanguageServerCommand {
 
 /// The default LSP feature configuration. Completion, hover, formatting,
 /// rename, navigation, references, and signature help use the native request
-/// adapters. This bundle supplies their capabilities and default bindings. It
-/// does not register event handlers, start timers, or run I/O.
+/// adapters. This bundle supplies their capabilities, default bindings, and
+/// a hover source. The host installs the source, runs timers, and owns I/O.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LanguageServerExtensions {
     diagnostics: bool,
@@ -120,10 +126,17 @@ impl LanguageServerExtensions {
             .collect()
     }
 
-    /// When diagnostics are enabled, wait this long after the last document
-    /// edit before syncing. The host owns the timer and sends the changes.
+    /// Create the stock hover source with the default dwell time. Retain the
+    /// registration and install its extension in the editor state.
+    pub fn hover_tooltips(self) -> HoverTooltip {
+        hover_tooltips(Duration::ZERO)
+    }
+
+    /// The debounce delay for a bundle that supports push diagnostics.
+    /// To get one-shot timer plans for an attached view, use
+    /// [`super::LspClient::attach_with_diagnostics_sync`].
     pub fn diagnostics_sync_delay(self) -> Option<Duration> {
-        self.diagnostics.then_some(Duration::from_millis(500))
+        self.diagnostics.then_some(SYNC_DELAY)
     }
 
     /// Dispatch a server message to the diagnostics adapter if enabled. Pass

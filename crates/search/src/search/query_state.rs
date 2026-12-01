@@ -2,8 +2,9 @@ use std::sync::{Arc, LazyLock};
 
 use super::{SearchOptions, SearchQuery, panel};
 use crate::{
-    EditorState, Extension, Facet, StateContext, StateEffect, StateEffectType, StateField,
-    StateFieldOptions, Transaction,
+    ConfigurationError, EditorState, Extension, Facet, LINE_SEPARATOR, StateContext, StateEffect,
+    StateEffectType, StateField, StateFieldOptions, Transaction,
+    line_projection::splits_crlf,
     view::panels::{Panel, PanelId, PanelPlacement, SHOW_PANEL},
 };
 
@@ -46,7 +47,7 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
     StateField::define(
         |state| {
             Ok(SearchState {
-                query: Arc::new(default_query(state, *state.facet(&SEARCH_OPTIONS)?, None)),
+                query: Arc::new(default_query(state, *state.facet(&SEARCH_OPTIONS)?, None)?),
                 panel_open: false,
                 custom_placement: None,
             })
@@ -112,10 +113,15 @@ pub fn extension(options: SearchOptions) -> Extension {
 
 /// Get the stored query. Without the extension, derive it from the main
 /// selection with default options. Empty selections and selections longer
-/// than 100 UTF-16 units yield an empty query.
+/// than 100 UTF-16 units yield an empty query. With an explicit LF separator,
+/// CR is content, even before LF: it counts toward the limit and stays in
+/// the query. The same rule applies when installing or opening search.
 pub fn get_search_query(state: &EditorState) -> SearchQuery {
     stored_query(state).map_or_else(
-        || default_query(&state.context(), SearchOptions::default(), None),
+        || {
+            default_query(&state.context(), SearchOptions::default(), None)
+                .expect("valid line separator facet")
+        },
         |query| (*query).clone(),
     )
 }
@@ -152,7 +158,8 @@ pub fn open_search_panel(state: &EditorState, input: SearchPanelInput) -> Option
             &state.context(),
             search.query.options(),
             Some(&search.query),
-        );
+        )
+        .ok()?;
         if !search.panel_open {
             effects.push(TOGGLE_PANEL.of(true));
         } else if !query.is_valid() {
@@ -186,24 +193,65 @@ fn default_query(
     state: &StateContext<'_>,
     options: SearchOptions,
     fallback: Option<&SearchQuery>,
-) -> SearchQuery {
-    let selected = state
-        .text()
-        .slice(state.selection().main().range())
-        .expect("valid selection");
-    let selected = if selected.encode_utf16().take(101).count() > 100 {
-        ""
+) -> Result<SearchQuery, ConfigurationError> {
+    let range = state.selection().main().range();
+    let raw = state.text().slice(range.clone()).expect("valid selection");
+    let separator = state.facet(&LINE_SEPARATOR)?;
+    let separator = separator.as_deref().filter(|s| !s.is_empty());
+    // Explicit LF splits only on LF in the pin. The native line slice would
+    // otherwise remove a content CR from before that separator.
+    let raw_lines = separator == Some("\n");
+    let within_limit = if raw_lines {
+        super::take_units(
+            state.text().as_str(),
+            range.clone(),
+            100,
+            super::SearchLines::ExplicitLf,
+            false,
+        ) == (range.len(), 0)
     } else {
-        selected
+        within_selection_limit(raw, true)
     };
-    if selected.is_empty()
-        && let Some(fallback) = fallback
+    if raw.is_empty() || !within_limit {
+        return Ok(fallback
+            .cloned()
+            .unwrap_or_else(|| SearchQuery::from_input("", options)));
+    }
+    let mut selected = if raw_lines {
+        super::SearchLines::ExplicitLf
+            .project(state.text().as_str(), range.clone())
+            .text
+            .into_owned()
+    } else {
+        state
+            .text()
+            .slice_with_line_separator(range.clone(), separator.unwrap_or("\n"))
+            .expect("valid selection")
+    };
+    if separator.is_none()
+        && selected.contains('\r')
+        && !splits_crlf(state.text().as_str(), range.start)
+        && !splits_crlf(state.text().as_str(), range.end)
     {
-        return fallback.clone();
+        selected = selected.replace('\r', "\n");
     }
     if !options.literal && selected.contains('\n') {
-        SearchQuery::from_input(&selected.replace('\n', "\\n"), options)
-    } else {
-        SearchQuery::from_input(selected, options)
+        selected = selected.replace('\n', "\\n");
     }
+    Ok(SearchQuery::from_input(&selected, options))
+}
+
+fn within_selection_limit(raw: &str, normalize_crlf: bool) -> bool {
+    let mut chars = raw.chars().peekable();
+    let mut units = 0;
+    while let Some(ch) = chars.next() {
+        if normalize_crlf && ch == '\r' {
+            chars.next_if_eq(&'\n');
+        }
+        units += ch.len_utf16();
+        if units > 100 {
+            return false;
+        }
+    }
+    true
 }

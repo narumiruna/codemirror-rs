@@ -81,12 +81,31 @@ impl SupportedDocument {
                         NativeSyntax::Json(doc) => doc.node_types(),
                         NativeSyntax::LezerGrammar(doc) => doc.node_types(),
                         NativeSyntax::Rust(doc) => doc.node_types(),
-                        NativeSyntax::Yaml(_) => grammar.node_types(),
+                        NativeSyntax::Xml(doc) => doc.node_types(),
+                        NativeSyntax::Yaml(doc) => doc.node_types(),
                         _ => unreachable!("strict LR attachment has the corresponding grammar"),
                     };
-                    grammar.parse_editor(text, true, node_types)
+                    let lone_cr_breaks = match &self.syntax {
+                        NativeSyntax::Cpp(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::Go(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::Java(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::Json(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::LezerGrammar(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::Rust(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::Xml(doc) => doc.uses_lone_cr_breaks(),
+                        NativeSyntax::Yaml(doc) => doc.uses_lone_cr_breaks(),
+                        _ => true,
+                    };
+                    grammar.parse_editor(text, true, node_types, lone_cr_breaks)
                 }
-                StrictParser::Wast(config) => config.parse_document(text).map(NativeSyntax::Wast),
+                StrictParser::Wast(config) => {
+                    let NativeSyntax::Wast(doc) = &self.syntax else {
+                        unreachable!("strict WAST attachment has WAST syntax");
+                    };
+                    config
+                        .parse_document(text, doc.line_policy())
+                        .map(NativeSyntax::Wast)
+                }
             }
             .map_err(SyntaxUpdateError::StrictSyntax)?
         } else {
@@ -97,6 +116,7 @@ impl SupportedDocument {
             settings: self.settings,
             markdown_parser: self.markdown_parser.clone(),
             strict_parser: self.strict_parser.clone(),
+            html_base: self.html_base.clone(),
             markdown_mounts: markdown_mounts(
                 &mut syntax,
                 self.settings,
@@ -108,15 +128,20 @@ impl SupportedDocument {
     }
 
     fn reparse_permissive(&self, changes: &ChangeSet) -> Result<NativeSyntax, SyntaxUpdateError> {
+        if let Some(base) = &self.html_base {
+            return self.reparse_html_base(base, changes).map_err(Into::into);
+        }
+        let stream = |lone_cr_breaks| {
+            // Stream checkpoints support in-place updates only.
+            let mut text = self.text().clone();
+            changes.apply_to(&mut text)?;
+            self.language
+                .parse_with_stream_line_policy(text, self.settings, lone_cr_breaks)
+                .map_err(SyntaxUpdateError::Tokenize)
+        };
         Ok(match &self.syntax {
-            NativeSyntax::Asn1(_) | NativeSyntax::Legacy(_) => {
-                // Stream checkpoints support in-place updates only.
-                let mut text = self.text().clone();
-                changes.apply_to(&mut text)?;
-                self.language
-                    .parse_with_stream_settings(text, self.settings)
-                    .map_err(SyntaxUpdateError::Tokenize)?
-            }
+            NativeSyntax::Asn1(doc) => stream(doc.uses_lone_cr_breaks())?,
+            NativeSyntax::Legacy(doc) => stream(doc.uses_lone_cr_breaks())?,
             NativeSyntax::Angular(doc) => NativeSyntax::Angular(doc.reparse(changes)?),
             NativeSyntax::Cpp(doc) => NativeSyntax::Cpp(doc.reparse(changes)?),
             NativeSyntax::Css(doc) => NativeSyntax::Css(doc.reparse(changes)?),

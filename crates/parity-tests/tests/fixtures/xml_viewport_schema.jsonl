@@ -1,0 +1,18 @@
+{"name":"top open","source":"<ro","separator":null,"explicit":false,"at":3,"result":{"from":1,"to":null,"options":[["root","type",0]]}}
+{"name":"top open","source":"<ro","separator":"||","explicit":false,"at":3,"result":{"from":1,"to":null,"options":[["root","type",0]]}}
+{"name":"child open","source":"<root id=\"😀\">\r\n  <ch\n</root>","separator":null,"explicit":false,"at":23,"result":{"from":21,"to":null,"options":[["child","type",0]]}}
+{"name":"child open","source":"<root id=\"😀\">\r\n  <ch\n</root>","separator":"||","explicit":false,"at":23,"result":{"from":21,"to":null,"options":[["child","type",0]]}}
+{"name":"close name","source":"<root id=\"😀\">\r\n</>","separator":null,"explicit":false,"at":20,"result":{"from":20,"to":21,"options":[["root>","type",0]]}}
+{"name":"close name","source":"<root id=\"😀\">\r\n</>","separator":"||","explicit":false,"at":20,"result":{"from":20,"to":21,"options":[["root>","type",0]]}}
+{"name":"attr name","source":"<root fl></root>","separator":null,"explicit":false,"at":8,"result":{"from":6,"to":null,"options":[["id","property",0],["flag","property",0]]}}
+{"name":"attr name","source":"<root fl></root>","separator":"||","explicit":false,"at":8,"result":{"from":6,"to":null,"options":[["id","property",0],["flag","property",0]]}}
+{"name":"attr value","source":"<root id=\"😀\" flag=\"o\"></root>","separator":null,"explicit":false,"at":23,"result":{"from":21,"to":24,"options":[["\"on\"","constant",0],["\"off\"","constant",0]]}}
+{"name":"attr value","source":"<root id=\"😀\" flag=\"o\"></root>","separator":"||","explicit":false,"at":23,"result":{"from":21,"to":24,"options":[["\"on\"","constant",0],["\"off\"","constant",0]]}}
+{"name":"text","source":"<root id=\"😀\">\r\n\t</root>","separator":null,"explicit":true,"at":19,"result":{"from":19,"to":null,"options":[["<child","type",0],["yes","text",0]]}}
+{"name":"text","source":"<root id=\"😀\">\r\n\t</root>","separator":"||","explicit":true,"at":19,"result":{"from":19,"to":null,"options":[["<child","type",0]]}}
+{"name":"implicit text","source":"<root id=\"😀\">\r\n\t</root>","separator":null,"explicit":false,"at":19,"result":null}
+{"name":"implicit text","source":"<root id=\"😀\">\r\n\t</root>","separator":"||","explicit":false,"at":19,"result":null}
+{"name":"literal CR whitespace","source":"<root>\r \r\n\t</root>","separator":null,"explicit":true,"at":11,"result":{"from":11,"to":null,"options":[["<child","type",0],["yes","text",0]]}}
+{"name":"literal CR whitespace","source":"<root>\r \r\n\t</root>","separator":"||","explicit":true,"at":11,"result":{"from":11,"to":null,"options":[["<child","type",0]]}}
+{"name":"comment","source":"<root><!--  --></root>","separator":null,"explicit":true,"at":11,"result":null}
+{"name":"comment","source":"<root><!--  --></root>","separator":"||","explicit":true,"at":11,"result":null}
