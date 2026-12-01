@@ -1,4 +1,4 @@
-//! Search and literal Replace All plans for lossless UTF-16 state text.
+//! Search cursors and headless literal search commands for lossless UTF-16 text.
 //!
 //! Literal search defaults to raw case-sensitive matching. Opt in to NFKD and
 //! optional lowercasing with [`SearchCursor::new_normalized`] or
@@ -6,14 +6,17 @@
 //! and content CR stays CR. Replacements take a [`Text`], so their stored
 //! breaks and raw content remain distinct.
 //!
-//! Literal search does not use escape or template expansion, whole-word
-//! checks, custom transforms, or match tests. This module does not run editor
-//! commands or dispatch changes.
-//! For bounded Unicode regex search, see [`RegExpCursor`].
+//! Use [`find_next`] and [`replace_next`] to plan commands for a unit editor
+//! state. Both use normalized matching. The host owns query input, edit
+//! permissions, and dispatch. Find Previous, regex commands, whole-word
+//! checks, custom transforms, match tests, panels, and announcements are not
+//! supported here. For bounded Unicode regex search, see [`RegExpCursor`].
 
+mod commands;
 mod normalized;
 mod regexp;
 
+pub use commands::{SearchCommandPlan, find_next, replace_next};
 pub use regexp::{RegExpCursor, RegExpError, RegExpMatch};
 
 use std::{
