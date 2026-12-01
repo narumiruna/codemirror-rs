@@ -12,6 +12,7 @@ mod cursor;
 mod input;
 mod range_edit;
 mod selection;
+mod spec;
 mod text;
 mod wire;
 
@@ -20,6 +21,7 @@ pub use cursor::{Direction, LineCursor, TextCursor};
 pub use input::{ChangeSpec, StateConfig, TextInput};
 pub use range_edit::{RangeEdit, SelectionEdit};
 pub use selection::{EditorSelection, SelectionRange};
+pub use spec::{TransactionChanges, TransactionPlan, TransactionSpec};
 pub use text::{Line, Text, Units};
 
 /// A lossless document with a selection, measured in UTF-16 units.

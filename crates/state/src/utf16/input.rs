@@ -65,6 +65,14 @@ impl EditorState {
     /// Parse each input and bind the changes to this document's length.
     /// All ranges refer to the original document, as in [`ChangeSet::of`].
     pub fn changes(&self, specs: &[ChangeSpec<'_>]) -> Result<ChangeSet, EditError> {
+        self.changes_for_len(self.text().len(), specs)
+    }
+
+    pub(super) fn changes_for_len(
+        &self,
+        length: usize,
+        specs: &[ChangeSpec<'_>],
+    ) -> Result<ChangeSet, EditError> {
         let changes = specs
             .iter()
             .map(|spec| {
@@ -74,7 +82,7 @@ impl EditorState {
                 ))
             })
             .collect::<Result<Vec<_>, EditError>>()?;
-        ChangeSet::of(self.text().len(), changes)
+        ChangeSet::of(length, changes)
     }
 
     /// Parse the changes with this state's settings and apply them through
