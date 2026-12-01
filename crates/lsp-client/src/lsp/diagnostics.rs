@@ -8,7 +8,11 @@ use crate::{
     lint::{Diagnostic, Severity},
 };
 
-use super::{DocumentWorkspace, LspError, PositionIndex, features::byte_range, rpc::RpcMessage};
+use super::{
+    DocumentWorkspace, LspError,
+    features::{PositionLines, byte_range},
+    rpc::RpcMessage,
+};
 
 mod sync;
 
@@ -32,9 +36,10 @@ pub struct DiagnosticPublication {
 /// Handle a `publishDiagnostics` notification. Ignore other messages, unknown
 /// documents, and versions that do not match the synchronized document.
 /// Missing and null versions refer to the current synchronized snapshot.
-/// Convert UTF-16 ranges there, then map both ends into the draft with left
-/// association, even when edits touch the range. Reject malformed data for a
-/// matching document without returning a partial publication.
+/// Convert UTF-16 ranges there using stored lines for attached explicit text
+/// and protocol line endings otherwise. Then map both ends into the draft
+/// with left association, even when edits touch the range. Reject malformed
+/// data for a matching document without returning a partial publication.
 pub fn server_diagnostics(
     workspace: &DocumentWorkspace,
     message: &RpcMessage,
@@ -70,7 +75,9 @@ pub fn server_diagnostics(
             ))?;
     let mut diagnostics = Vec::with_capacity(items.len());
     if !items.is_empty() {
-        let index = PositionIndex::new(file.synced());
+        let index = PositionLines::AttachedText
+            .for_file(file)
+            .index(file.synced());
         let changes = file.pending_desc();
         let map = |pos| {
             changes
