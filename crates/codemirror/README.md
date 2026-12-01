@@ -73,6 +73,8 @@ For hosts that draw iOS-style selection handles, use `theme_one_dark::selection_
 
 If an input adapter supplies legacy W3C key codes, use `view::keymap::KeyEvent::from_legacy_key_code` before scoped dispatch. Do not pass hardware scan codes. Use `EditorView::run_host_event` after routing a host event to the editor. It calls configured observers, then handlers, then the supplied default when not canceled or accepted. Use `view::events::run_host_event` only for state-only dispatch without view plugin instances. The host still owns event delivery and edits.
 
+Use `plan_clipboard_paste` for the stock plain-text paste policy. It keeps the parsed line boundaries in normal and per-caret insertions. A linewise copy containing a literal LF can still match the next paste.
+
 Use `view::input::plan_observed_input` when the host detects an ordinary text change and wants the default rule for atomic edges or multi-caret selection replacement. Pass the exact old range, optional new primary selection, and current atomic ranges. To choose the replacement rule yourself, keep using `plan_input`.
 
 For a native undo or redo input event, pass a `HistoryInput` payload and the event name `beforeinput` to `EditorView::run_host_event`. Both setup presets install `history_before_input()`. Check event cancellation separately from the return value: an empty history or read-only state can cancel the event without replaying anything.

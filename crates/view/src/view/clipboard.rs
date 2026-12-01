@@ -328,15 +328,10 @@ pub fn plan_clipboard_paste(
     let text = state.to_text(&input);
     let matches_copy = memory
         .copied_text_for_cursors(state)
-        .is_some_and(|copied| text.iter_lines().eq(copied.split('\n')));
+        .is_some_and(|copied| text.as_str() == copied);
     let linewise = matches_copy.then(|| {
         let line_break = state.line_break();
-        move |part: &str| {
-            state
-                .to_text(&format!("{part}{line_break}"))
-                .as_str()
-                .to_owned()
-        }
+        move |part: &str| state.to_text(&format!("{part}{line_break}"))
     });
     let projected = if matches_copy {
         logical_editor_line_view(&state.context())?
@@ -414,7 +409,7 @@ fn paste_lines(
         state,
         input,
         &text,
-        Some(|part: &str| format!("{part}{line_break}")),
+        Some(|part: &str| Text::new(format!("{part}{line_break}"))),
         lines,
     )
     .map(Some)
@@ -424,7 +419,7 @@ fn plan_paste(
     state: &EditorState,
     input: &str,
     text: &Text,
-    linewise_insert: Option<impl Fn(&str) -> String>,
+    linewise_insert: Option<impl Fn(&str) -> Text>,
     target_lines: ClipboardLines<'_>,
 ) -> Result<Transaction, EditError> {
     let by_line = text.line_count() == state.selection().ranges().len();
@@ -452,15 +447,18 @@ fn plan_paste(
             };
             (line.range.start..line.range.start, insert(input))
         } else if by_line {
-            (range, lines.next().expect("one line per range").to_owned())
+            (
+                range,
+                Text::from_lines(&[lines.next().expect("one line per range")]),
+            )
         } else {
-            (range, text.as_str().to_owned())
+            (range, text.clone())
         };
         let end = from
             .checked_add(insert.len())
             .ok_or(EditError::InvalidRange)?;
         Ok(RangeEdit {
-            changes: ChangeSet::single(Change::new(range, insert))?,
+            changes: ChangeSet::single(Change::from_text(range, insert))?,
             selection: EditorSelection::cursor(end, Some(Assoc::Before), None, None),
             effects: Vec::new(),
         })
