@@ -51,25 +51,28 @@ impl ChangeSet {
     /// A number represents unchanged bytes. A replacement is an array with
     /// the old byte length followed by the inserted lines. A deletion has
     /// only the old length. UTF-8 boundaries require the original text and
-    /// are checked on decode.
+    /// are checked on decode. The byte codec splits on all LF bytes. Use
+    /// [`Self::to_utf16_json`] to record explicit line boundaries.
     pub fn to_json(&self, length: usize) -> Result<Value, SerializationError> {
-        self.encode_json(length, |range| Ok(range.len()))
+        self.encode_json(length, false, |range| Ok(range.len()))
     }
 
     /// Encode with CodeMirror's UTF-16 lengths. `source` must hold the exact
-    /// bytes before the edit. A CR byte stays part of its line content.
+    /// bytes before the edit. Each recorded LF boundary starts a new wire
+    /// line. A content LF or CR stays in its line string.
     pub fn to_utf16_json(&self, source: &Text) -> Result<Value, SerializationError> {
         self.check(source)?;
-        self.encode_json(source.len(), |range| utf16_width(source, range))
+        self.encode_json(source.len(), true, |range| utf16_width(source, range))
     }
 
     fn encode_json(
         &self,
         length: usize,
+        logical_lines: bool,
         width: impl Fn(Range<usize>) -> Result<usize, SerializationError>,
     ) -> Result<Value, SerializationError> {
         let desc = self.desc(length)?;
-        let mut changes = self.changes();
+        let mut changes = self.text_changes();
         let mut start = 0;
         desc.section_lengths()
             .map(|(old, new)| {
@@ -82,7 +85,11 @@ impl ChangeSet {
                 let (_, insert) = changes.next().expect("section matches an edit");
                 let mut part = vec![Value::from(old)];
                 if new > 0 {
-                    part.extend(insert.split('\n').map(Value::from));
+                    if logical_lines {
+                        part.extend(insert.change_wire_lines().map(Value::from));
+                    } else {
+                        part.extend(insert.as_str().split('\n').map(Value::from));
+                    }
                 }
                 Ok(Value::Array(part))
             })
@@ -96,7 +103,7 @@ impl ChangeSet {
     /// zero-length unchanged sections, but keep explicit empty replacements.
     /// Inserted lines must not contain LF.
     pub fn from_json(value: &Value, source: &Text) -> Result<Self, SerializationError> {
-        Self::decode_json(value, source, |start, length| {
+        Self::decode_json(value, source, false, |start, length| {
             let end = add_length(start, length)?;
             if end > source.len() {
                 return Err(EditError::MismatchedLength.into());
@@ -110,9 +117,9 @@ impl ChangeSet {
 
     /// Decode CodeMirror wire lengths as UTF-16 code units. Reject a boundary
     /// inside a surrogate pair. Input strings must contain only Unicode scalars.
-    /// Use the same LF-delimited text as on the wire; do not normalize CR bytes.
+    /// Each array entry is one line, even if it contains LF or CR.
     pub fn from_utf16_json(value: &Value, source: &Text) -> Result<Self, SerializationError> {
-        Self::decode_json(value, source, |start, length| {
+        Self::decode_json(value, source, true, |start, length| {
             utf16_end(source, start, length)
         })
     }
@@ -120,6 +127,7 @@ impl ChangeSet {
     fn decode_json(
         value: &Value,
         source: &Text,
+        logical_lines: bool,
         end_at: impl Fn(usize, usize) -> Result<usize, SerializationError>,
     ) -> Result<Self, SerializationError> {
         let invalid = SerializationError::InvalidFormat("change set");
@@ -137,17 +145,19 @@ impl ChangeSet {
             let end = end_at(old, length)?;
             let length = end - old;
             if let Some(lines) = lines {
-                let mut insert = String::new();
-                for (index, line) in lines.iter().enumerate() {
-                    let line = line
-                        .as_str()
-                        .filter(|line| !line.contains('\n'))
-                        .ok_or(invalid)?;
-                    if index > 0 {
-                        insert.push('\n');
-                    }
-                    insert.push_str(line);
-                }
+                let lines = lines
+                    .iter()
+                    .map(|line| {
+                        line.as_str()
+                            .filter(|line| logical_lines || !line.contains('\n'))
+                            .ok_or(invalid)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let insert = if logical_lines {
+                    Text::from_lines(&lines)
+                } else {
+                    Text::new(lines.join("\n"))
+                };
                 new = add_length(new, insert.len())?;
                 sections.push((length, Some(insert)));
             } else {

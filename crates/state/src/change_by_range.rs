@@ -2,7 +2,7 @@
 
 use crate::{
     Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, SelectionRange, StateEffect,
-    Transaction,
+    Text, Transaction,
 };
 
 /// The result of editing one range in a multi-range selection.
@@ -23,6 +23,10 @@ impl EditorState {
     /// selection normalization rules apply. The transaction requires the current
     /// document's byte length.
     pub fn replace_selection(&self, text: &str) -> Result<Transaction, EditError> {
+        self.replace_selection_with_text(Text::new(text))
+    }
+
+    fn replace_selection_with_text(&self, text: Text) -> Result<Transaction, EditError> {
         self.change_by_range(|selection| {
             let range = selection.range();
             let end = range
@@ -30,7 +34,7 @@ impl EditorState {
                 .checked_add(text.len())
                 .ok_or(EditError::InvalidRange)?;
             Ok(RangeEdit {
-                changes: ChangeSet::single(Change::new(range, text))?,
+                changes: ChangeSet::single(Change::from_text(range, text.clone()))?,
                 selection: EditorSelection::cursor(end, Some(Assoc::Before), None, None),
                 effects: Vec::new(),
             })
@@ -40,7 +44,7 @@ impl EditorState {
     /// Parse the replacement using the state's line separator, then use
     /// [`Self::replace_selection`] to replace every selected range.
     pub fn replace_selection_parsed(&self, text: &str) -> Result<Transaction, EditError> {
-        self.replace_selection(self.to_text(text).as_str())
+        self.replace_selection_with_text(self.to_text(text))
     }
 
     /// Combine edits computed independently for each range in the current selection.

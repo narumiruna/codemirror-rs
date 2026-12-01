@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use super::{Assoc, Change, ChangeScope, ChangeSet, EditError, MapMode, ResolvedSpec};
+use super::{Assoc, Change, ChangeScope, ChangeSet, EditError, MapMode, ResolvedSpec, Text};
 
 /// How a change touches an old-document range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -228,7 +228,7 @@ impl ChangeSet {
                 ResolvedSpec::Edit(change) => change,
                 ResolvedSpec::Set(set) => {
                     flush_specs(length, &mut total, &mut group, end)?;
-                    append_specs(&mut total, set.sections(length, str::to_owned)?)?;
+                    append_specs(&mut total, set.sections(length, Text::clone)?)?;
                     end = 0;
                     continue;
                 }
@@ -255,7 +255,7 @@ impl ChangeSet {
     }
 
     pub fn desc(&self, length: usize) -> Result<ChangeDesc, EditError> {
-        ChangeDesc::from_sections(length, self.sections(length, str::len)?)
+        ChangeDesc::from_sections(length, self.sections(length, Text::len)?)
     }
 
     /// Bind this set to its original byte length and return its description.
@@ -268,8 +268,8 @@ impl ChangeSet {
 
     /// Combine these changes with changes measured in their resulting document.
     pub fn compose(&self, after: &Self, length: usize) -> Result<Self, EditError> {
-        let first = self.sections(length, str::to_owned)?;
-        let second = after.sections(output_length(&first)?, str::to_owned)?;
+        let first = self.sections(length, Text::clone)?;
+        let second = after.sections(output_length(&first)?, Text::clone)?;
         let bound = self.scope.is_some() || after.scope.is_some();
         if self.is_empty() || after.is_empty() {
             let result = if self.is_empty() { after } else { self }.clone();
@@ -295,7 +295,7 @@ impl ChangeSet {
     /// Rebase like [`Self::map`], but run the section transform even when the
     /// description is empty. The transform can join adjacent edit boundaries.
     pub fn map_desc(&self, over: &ChangeDesc, before: bool) -> Result<Self, EditError> {
-        let first = self.sections(over.length, str::to_owned)?;
+        let first = self.sections(over.length, Text::clone)?;
         Self::from_sections(
             rebase(&first, &over.sections, before)?,
             self.scope.is_some(),
@@ -305,13 +305,13 @@ impl ChangeSet {
     fn sections<T: Payload>(
         &self,
         length: usize,
-        payload: impl Fn(&str) -> T,
+        payload: impl Fn(&Text) -> T,
     ) -> Result<Vec<Section<T>>, EditError> {
         self.check_length(length)?;
         let mut sections = Vec::new();
         let mut splits = self.split_gaps().iter().copied().peekable();
         let mut start = 0;
-        for (range, text) in self.changes() {
+        for (range, text) in self.text_changes() {
             if range.end > length {
                 return Err(EditError::InvalidRange);
             }
@@ -328,7 +328,7 @@ impl ChangeSet {
     }
 
     pub(crate) fn from_wire_sections(
-        sections: Vec<(usize, Option<String>)>,
+        sections: Vec<(usize, Option<Text>)>,
     ) -> Result<Self, EditError> {
         Self::from_sections(
             sections
@@ -349,7 +349,7 @@ impl ChangeSet {
         Self::from_sections(from_ranges(length, edits)?, true)
     }
 
-    fn from_sections(sections: Vec<Section<String>>, bound: bool) -> Result<Self, EditError> {
+    fn from_sections(sections: Vec<Section<Text>>, bound: bool) -> Result<Self, EditError> {
         output_length(&sections)?;
         let mut start = 0usize;
         let mut changes = Vec::new();
@@ -360,7 +360,7 @@ impl ChangeSet {
                 .checked_add(section.old)
                 .ok_or(EditError::InvalidRange)?;
             if let Some(text) = section.insert {
-                changes.push(Change::new(start..end, text));
+                changes.push(Change::from_text(start..end, text));
                 previous_gap = false;
             } else {
                 if previous_gap {
@@ -407,8 +407,8 @@ fn append_gaps<T>(
 
 fn flush_specs(
     length: usize,
-    total: &mut Vec<Section<String>>,
-    group: &mut Vec<Section<String>>,
+    total: &mut Vec<Section<Text>>,
+    group: &mut Vec<Section<Text>>,
     end: usize,
 ) -> Result<(), EditError> {
     if group.is_empty() {
@@ -418,10 +418,7 @@ fn flush_specs(
     append_specs(total, std::mem::take(group))
 }
 
-fn append_specs(
-    total: &mut Vec<Section<String>>,
-    next: Vec<Section<String>>,
-) -> Result<(), EditError> {
+fn append_specs(total: &mut Vec<Section<Text>>, next: Vec<Section<Text>>) -> Result<(), EditError> {
     if sections_are_empty(total) {
         *total = next;
     } else {
@@ -471,19 +468,17 @@ impl Payload for usize {
     }
 }
 
-impl Payload for String {
+impl Payload for Text {
     fn size(&self) -> usize {
         self.len()
     }
 
     fn part(&self, range: Range<usize>) -> Result<Self, EditError> {
-        self.get(range)
-            .map(str::to_owned)
-            .ok_or(EditError::InvalidRange)
+        self.slice_owned(range).ok_or(EditError::InvalidRange)
     }
 
     fn append(&mut self, other: Self) -> Result<(), EditError> {
-        self.push_str(&other);
+        *self = self.append_text(&other)?;
         Ok(())
     }
 }

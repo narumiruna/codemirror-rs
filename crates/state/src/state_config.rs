@@ -268,7 +268,9 @@ impl EditorState {
         let separator = separator.as_deref().unwrap_or("");
         let changes = changes
             .into_iter()
-            .map(|(range, text)| self.resolve_change(range, parse_lines(text.as_ref(), separator)))
+            .map(|(range, text)| {
+                self.resolve_change(range, Text::new(parse_lines(text.as_ref(), separator)))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         ChangeSet::from_specs(changes, self.text().len())
     }
@@ -286,11 +288,11 @@ impl EditorState {
         while let Some(group) = pending.last_mut() {
             match group.next() {
                 Some(ChangeSpec::String(range, insert)) => {
-                    resolved
-                        .push(self.resolve_change(range.clone(), parse_lines(insert, separator))?);
+                    let insert = Text::new(parse_lines(insert, separator));
+                    resolved.push(self.resolve_change(range.clone(), insert)?);
                 }
                 Some(ChangeSpec::Text(range, insert)) => {
-                    resolved.push(self.resolve_change(range.clone(), insert.as_str().into())?);
+                    resolved.push(self.resolve_change(range.clone(), (*insert).clone())?);
                 }
                 Some(ChangeSpec::Set(set)) => {
                     set.check(self.text())?;
@@ -308,12 +310,12 @@ impl EditorState {
     fn resolve_change<'a>(
         &self,
         range: Range<usize>,
-        insert: String,
+        insert: Text,
     ) -> Result<ResolvedSpec<'a>, EditError> {
         if !self.text().is_valid_range(range.clone()) {
             return Err(EditError::InvalidRange);
         }
-        Ok(ResolvedSpec::Edit(Change::new(range, insert)))
+        Ok(ResolvedSpec::Edit(Change::from_text(range, insert)))
     }
 
     /// Copy a checked byte range using the current separator for complete line

@@ -185,6 +185,53 @@ impl Text {
         true
     }
 
+    /// Compare the bytes and logical line markers in a range with a replacement.
+    /// Also check whether each LF can join a preceding CR after a splice.
+    pub fn range_matches_text(&self, range: Range<usize>, replacement: &Self) -> bool {
+        if range == (0..self.len()) {
+            if Arc::ptr_eq(&self.0, &replacement.0) {
+                return true;
+            }
+            if self.len() != replacement.len() || !self.0.tree.same_bytes(&replacement.0.tree) {
+                return false;
+            }
+        } else if range.len() != replacement.len()
+            || !self.range_eq(range.clone(), replacement.as_str())
+        {
+            return false;
+        }
+        if !self.0.tree.has_explicit_lines() && !replacement.0.tree.has_explicit_lines() {
+            return true;
+        }
+        let breaks_before = |position| {
+            self.0.tree.chunk_at(position).map_or_else(
+                || self.0.tree.breaks(),
+                |chunk| chunk.breaks_before(position),
+            )
+        };
+        let first = breaks_before(range.start);
+        let count = breaks_before(range.end) - first;
+        count == replacement.0.tree.breaks()
+            && (0..count).all(|index| {
+                let offset = replacement.0.tree.break_at(index).unwrap();
+                let lf = range.start + offset;
+                Some(lf) == self.0.tree.break_at(first + index)
+                    && self.lf_joins_cr(lf) == replacement.lf_joins_cr(offset)
+            })
+    }
+
+    /// Split on recorded LF boundaries but retain every CR byte. This is
+    /// the change-set wire format, not the native view of a raw CRLF line.
+    pub(crate) fn change_wire_lines(&self) -> impl Iterator<Item = &str> {
+        let mut start = 0;
+        (0..self.line_count()).map(move |index| {
+            let end = self.0.tree.break_at(index).unwrap_or(self.len());
+            let line = self.borrow(start..end);
+            start = end + 1;
+            line
+        })
+    }
+
     /// Return a new buffer with a byte range replaced. Do not change the original.
     /// Treat inserted LF and CRLF as endings as in [`Self::new`]. To preserve
     /// line content from an explicit-lines insert, use [`Self::replace_text`].
@@ -307,12 +354,16 @@ impl Text {
             .map_or(self.len(), |lf| self.ending_start(lf))
     }
 
+    fn lf_joins_cr(&self, lf: usize) -> bool {
+        self.0
+            .tree
+            .chunk_at(lf)
+            .is_some_and(|chunk| chunk.joins_cr_at(lf))
+    }
+
     fn ending_start(&self, lf: usize) -> usize {
         lf - usize::from(
-            self.0
-                .tree
-                .chunk_at(lf)
-                .is_some_and(|chunk| chunk.joins_cr_at(lf))
+            self.lf_joins_cr(lf)
                 && lf
                     .checked_sub(1)
                     .and_then(|cr| self.0.tree.chunk_at(cr).map(|chunk| chunk.byte(cr)))

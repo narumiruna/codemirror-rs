@@ -35,20 +35,34 @@ impl MapMode {
 }
 
 /// A replacement measured in the old document.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Change {
     range: Range<usize>,
-    insert: String,
+    insert: Text,
 }
 
 impl Change {
+    /// Replace a byte range with raw text, indexing LF and CRLF as endings.
     pub fn new(range: Range<usize>, insert: impl Into<String>) -> Self {
-        Self {
-            range,
-            insert: insert.into(),
-        }
+        Self::from_text(range, Text::new(insert))
+    }
+
+    /// Replace a byte range with an existing document's bytes and line boundaries.
+    pub fn from_text(range: Range<usize>, insert: Text) -> Self {
+        Self { range, insert }
     }
 }
+
+impl PartialEq for Change {
+    fn eq(&self, other: &Self) -> bool {
+        self.range == other.range
+            && self
+                .insert
+                .range_matches_text(0..self.insert.len(), &other.insert)
+    }
+}
+
+impl Eq for Change {}
 
 /// An input to [`EditorState::changes_from_specs`](crate::EditorState::changes_from_specs).
 /// All ranges use UTF-8 byte offsets in the start document.
@@ -168,9 +182,15 @@ impl ChangeSet {
 
     /// Iterate over replacements in old-document order without applying them.
     pub fn changes(&self) -> impl Iterator<Item = (&Range<usize>, &str)> {
+        self.text_changes()
+            .map(|(range, text)| (range, text.as_str()))
+    }
+
+    /// Iterate over replacements with their logical line boundaries intact.
+    pub fn text_changes(&self) -> impl Iterator<Item = (&Range<usize>, &Text)> {
         self.changes
             .iter()
-            .map(|change| (&change.range, change.insert.as_str()))
+            .map(|change| (&change.range, &change.insert))
     }
 
     pub fn from_ordered_changes(changes: Vec<Change>) -> Self {
@@ -237,7 +257,7 @@ impl ChangeSet {
 
     pub fn remove_noops(&mut self, source: &Text) {
         self.changes
-            .retain(|change| !source.range_eq(change.range.clone(), &change.insert));
+            .retain(|change| !source.range_matches_text(change.range.clone(), &change.insert));
     }
 
     pub fn is_boundary_after(&self, source: &Text, mut position: usize) -> bool {
@@ -277,9 +297,9 @@ impl ChangeSet {
             new += change.range.start - old;
             let end = new + change.insert.len();
             let insert = source
-                .slice_string(change.range.clone())
+                .slice_owned(change.range.clone())
                 .expect("change range is valid");
-            inverse.push(Change::new(new..end, insert));
+            inverse.push(Change::from_text(new..end, insert));
             old = change.range.end;
             new = end;
         }
@@ -303,7 +323,9 @@ impl ChangeSet {
 
     pub(crate) fn apply(&self, text: &mut Text) {
         for change in self.changes.iter().rev() {
-            text.replace_range(change.range.clone(), &change.insert);
+            *text = text
+                .replace_text(change.range.clone(), &change.insert)
+                .expect("validated change");
         }
     }
 }

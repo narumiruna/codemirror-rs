@@ -326,13 +326,14 @@ fn validate_receipt(
         .nth(1)
         .is_some()
         || !receipt_changes_match(transaction, &receipt.changes)
-        // Equal geometry pairs each edit with its exact result range. Check
-        // the bytes there without building another copy of the result text.
+        // Equal geometry pairs each edit with its exact result range.
         || !transaction
             .changes()
-            .changes()
+            .text_changes()
             .zip(receipt.changes.changed_ranges())
-            .all(|((_, inserted), (_, result))| receipt.next.optimistic_text.range_eq(result, inserted))
+            .all(|((_, inserted), (_, result))| {
+                receipt.next.optimistic_text.range_matches_text(result, inserted)
+            })
         || (receipt.includes_peer_updates
             && (!transaction.is_remote() || transaction.add_to_history()))
         || reconfiguration.is_some_and(|config| !config.has_facet(&CONFIG))
@@ -346,8 +347,8 @@ fn validate_receipt(
 /// Prepare an authority transaction for this state's collaboration extension.
 /// Dispatch it to the same editor while the extension is still enabled, before
 /// other shared edits or acknowledgements. Dispatch rejects a stale receipt,
-/// changes to the prepared edit's geometry or inserted bytes, multiple receipts
-/// in one transaction, or removal of the extension. These checks run before
+/// changes to the prepared edit's geometry, inserted bytes, or line markers,
+/// multiple receipts in one transaction, or removal of the extension. These checks run before
 /// resolving the result's fields and facets.
 /// The prepared change set is bound to the current editor's byte length,
 /// including pending edits, even when empty. Peer receipts bypass filters and
