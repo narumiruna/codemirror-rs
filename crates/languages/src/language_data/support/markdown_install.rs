@@ -12,7 +12,8 @@ use crate::{
         fold::fold_service,
         line_projection::splits_crlf,
         markdown::{
-            MarkdownMarkupCommand, markdown_completion_source, markdown_keymap, paste_url_as_link,
+            MarkdownMarkupCommand, markdown_completion_source, markdown_keymap, markdown_snapshot,
+            paste_url_as_link, plan_markdown_markup,
         },
     },
     view::{clipboard_paste_handler, keymap::keymap_input},
@@ -148,6 +149,10 @@ pub(crate) fn mounted_indent(
 }
 
 pub fn plan_markup(state: &EditorState, command: MarkdownMarkupCommand) -> CommandResult {
+    // The host uses the same binding for explicit and catalog installations.
+    if markdown_snapshot(state).is_some() {
+        return plan_markdown_markup(state, command);
+    }
     if state.read_only() {
         return Ok(None);
     }

@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use crate::{
     Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, LINE_SEPARATOR,
-    StateContext, StateEffectType, StateField, StateFieldOptions, Transaction,
+    Precedence, StateContext, StateEffectType, StateField, StateFieldOptions, Transaction,
     TransactionValidation,
     autocomplete::session::SourceResult,
     commands::CommandResult,
@@ -11,7 +11,7 @@ use crate::{
         indent_service::syntax_indent_fallback, language_data_provider, wast::WastLinePolicy,
     },
     language_data::{NativeLanguage, NativeSyntax, SupportedDocument, SyntaxUpdateError},
-    view::keymap::KeyBinding,
+    view::keymap::{KeyBinding, keymap_input},
 };
 
 use super::{
@@ -204,9 +204,15 @@ pub fn configured_markdown_parser(state: &EditorState) -> Option<Arc<MarkdownPar
 }
 
 fn install(host: MarkdownConfig, parser: Arc<MarkdownParserConfig>) -> Extension {
+    let keys = if host.add_keymap {
+        keymap_input(Vec::from(markdown_keymap())).with_precedence(Precedence::High)
+    } else {
+        Extension::default()
+    };
     Extension::group([
         CONFIG.of(InstalledConfig { host, parser }),
         DOCUMENT.extension(),
+        keys,
         // The stock HTML support also registers a CSS source for any CSS mount.
         NativeLanguage::Css
             .stylesheet_support_extension()
