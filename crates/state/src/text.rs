@@ -14,19 +14,21 @@ use iter::{Chunks, Lines};
 pub use iter::{TextCursor, TextLineCursor};
 use tree::Tree;
 
-/// A persistent UTF-8 document. LF and CRLF end logical lines. A lone CR is content.
+/// A persistent UTF-8 document with raw or explicit logical line endings.
 ///
 /// Positions and lengths use UTF-8 bytes, not CodeMirror's UTF-16 code units.
 /// Checked ranges do not clip as CodeMirror's `slice` and `replace` do. Equality
-/// compares all bytes. Clones share a snapshot. Edits can share unchanged subtrees.
+/// compares bytes and logical line endings. Clones share a snapshot. Edits can share
+/// unchanged subtrees.
 ///
 /// CodeMirror's `EditorState` splits document and edit strings on CRLF, LF or
 /// lone CR by default. Its `lineSeparator` facet uses the first configured value.
 /// A nonempty value sets the exact string to split on and the separator for
 /// `sliceDoc`. CodeMirror's `Text.toString()` and cursors still use LF.
 ///
-/// Native `Text` has no separator option. [`Self::new`] keeps all bytes and
-/// always treats LF and CRLF as endings. String conversion keeps these endings.
+/// [`Self::new`] keeps all bytes and treats LF and CRLF as endings.
+/// [`Self::from_lines`] treats only the LF between supplied lines as an ending.
+/// String conversion keeps the stored bytes.
 /// For explicit output conversion, use [`Self::slice_with_line_separator`].
 #[derive(Clone, Default)]
 pub struct Text(Arc<Snapshot>);
@@ -60,11 +62,10 @@ impl Text {
     /// Join the given lines with LF. Unlike CodeMirror's `Text.of`, this accepts
     /// an empty array and returns an empty buffer.
     ///
-    /// The joined bytes determine the logical lines. This does not validate the
-    /// line content. To keep the original separators, use [`Self::new`] with the
-    /// original string instead.
+    /// Each entry stays one logical line. Embedded LF and CR are content.
+    /// To index LF and CRLF endings in an existing string, use [`Self::new`].
     pub fn from_lines(lines: &[&str]) -> Self {
-        Self::new(lines.join("\n"))
+        Self::from_tree(Tree::from_lines(lines))
     }
 
     /// Borrow the whole document. A multi-chunk snapshot caches the contiguous string.
@@ -185,6 +186,8 @@ impl Text {
     }
 
     /// Return a new buffer with a byte range replaced. Do not change the original.
+    /// Treat inserted LF and CRLF as endings as in [`Self::new`]. To preserve
+    /// line content from an explicit-lines insert, use [`Self::replace_text`].
     ///
     /// # Errors
     ///
@@ -236,7 +239,9 @@ impl Text {
     /// Replace a byte range that the caller has validated.
     pub(crate) fn replace_range(&mut self, range: Range<usize>, insert: &str) {
         debug_assert!(self.is_valid_range(range.clone()));
-        if !self.range_eq(range.clone(), insert) {
+        if !self.range_eq(range.clone(), insert)
+            || (self.0.tree.has_explicit_lines() && insert.contains('\n'))
+        {
             *self = Self::from_tree(self.0.tree.replace(range, insert));
         }
     }
@@ -304,9 +309,14 @@ impl Text {
 
     fn ending_start(&self, lf: usize) -> usize {
         lf - usize::from(
-            lf.checked_sub(1)
-                .and_then(|cr| self.0.tree.chunk_at(cr).map(|chunk| chunk.byte(cr)))
-                == Some(b'\r'),
+            self.0
+                .tree
+                .chunk_at(lf)
+                .is_some_and(|chunk| chunk.joins_cr_at(lf))
+                && lf
+                    .checked_sub(1)
+                    .and_then(|cr| self.0.tree.chunk_at(cr).map(|chunk| chunk.byte(cr)))
+                    == Some(b'\r'),
         )
     }
 
@@ -413,8 +423,8 @@ impl Text {
     }
 
     /// Collect the same borrowed line content as [`Self::iter_lines`].
-    /// Unlike CodeMirror's `toJSON`, rebuilding from these lines can lose
-    /// information: the strings do not record the original line endings.
+    /// Rebuilding with [`Self::from_lines`] preserves line content but uses
+    /// an LF ending even if the original ending was CRLF.
     pub fn to_lines(&self) -> Vec<&str> {
         self.iter_lines().collect()
     }
@@ -428,7 +438,17 @@ impl PartialEq for Text {
         if self.len() != other.len() || self.line_count() != other.line_count() {
             return false;
         }
-        self.0.tree.same_bytes(&other.0.tree)
+        if !self.0.tree.same_bytes(&other.0.tree) {
+            return false;
+        }
+        if !self.0.tree.has_explicit_lines() && !other.0.tree.has_explicit_lines() {
+            return true;
+        }
+        (0..self.0.tree.breaks()).all(|index| {
+            let left = self.0.tree.break_at(index).unwrap();
+            Some(left) == other.0.tree.break_at(index)
+                && self.ending_start(left) == other.ending_start(left)
+        })
     }
 }
 

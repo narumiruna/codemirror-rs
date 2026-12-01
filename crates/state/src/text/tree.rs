@@ -14,6 +14,7 @@ struct Node {
     len: usize,
     breaks: usize,
     height: u8,
+    explicit_lines: bool,
     kind: Kind,
 }
 
@@ -24,7 +25,13 @@ enum Kind {
 
 struct Leaf {
     text: Box<str>,
-    breaks: Box<[u16]>,
+    breaks: Box<[LeafBreak]>,
+}
+
+#[derive(Clone, Copy)]
+struct LeafBreak {
+    offset: u16,
+    joins_cr: bool,
 }
 
 /// A leaf and its offsets in this tree, not in the tree that created it.
@@ -59,12 +66,21 @@ impl<'a> Chunk<'a> {
             + self
                 .leaf
                 .breaks
-                .partition_point(|&index| usize::from(index) < position - self.start)
+                .partition_point(|ending| usize::from(ending.offset) < position - self.start)
     }
 
     pub(super) fn break_at(self, index: usize) -> Option<usize> {
         let local = index.checked_sub(self.breaks_before)?;
-        Some(self.start + usize::from(*self.leaf.breaks.get(local)?))
+        Some(self.start + usize::from(self.leaf.breaks.get(local)?.offset))
+    }
+
+    pub(super) fn joins_cr_at(self, position: usize) -> bool {
+        let offset = (position - self.start) as u16;
+        let index = self
+            .leaf
+            .breaks
+            .binary_search_by_key(&offset, |ending| ending.offset);
+        index.is_ok_and(|index| self.leaf.breaks[index].joins_cr)
     }
 }
 
@@ -76,20 +92,52 @@ impl Tree {
         if source.len() <= CHUNK_BYTES {
             return Self(Some(Node::leaf(source)));
         }
-        Self::from_str(&source)
+        Self::from_str(&source, None)
     }
 
-    fn from_str(mut source: &str) -> Self {
-        if source.len() <= CHUNK_BYTES {
-            return Self::new(source.to_owned());
-        }
+    pub(super) fn from_lines(lines: &[&str]) -> Self {
+        let source = lines.join("\n");
+        let mut position = 0;
+        let endings: Vec<_> = lines
+            .iter()
+            .take(lines.len().saturating_sub(1))
+            .map(|line| {
+                position += line.len() + 1;
+                position - 1
+            })
+            .collect();
+        Self::from_str(&source, Some(&endings))
+    }
+
+    fn from_str(mut source: &str, mut logical_lfs: Option<&[usize]>) -> Self {
         let mut leaves = Vec::with_capacity(source.len().div_ceil(CHUNK_BYTES));
+        let mut start = 0;
         while !source.is_empty() {
             let (chunk, tail) = source.split_at(source.floor_char_boundary(CHUNK_BYTES));
-            leaves.push(Node::leaf(chunk.to_owned()));
+            let leaf = match &mut logical_lfs {
+                Some(positions) => {
+                    let end = positions.partition_point(|&at| at < start + chunk.len());
+                    let breaks = positions[..end]
+                        .iter()
+                        .map(|at| LeafBreak {
+                            offset: (at - start) as u16,
+                            joins_cr: false,
+                        })
+                        .collect();
+                    *positions = &positions[end..];
+                    Node::leaf_with_breaks(chunk.to_owned(), breaks, true)
+                }
+                None => Node::leaf(chunk.to_owned()),
+            };
+            leaves.push(leaf);
+            start += chunk.len();
             source = tail;
         }
         Self(build(&leaves))
+    }
+
+    pub(super) fn has_explicit_lines(&self) -> bool {
+        self.0.as_ref().is_some_and(|node| node.explicit_lines)
     }
 
     pub(super) fn len(&self) -> usize {
@@ -146,7 +194,7 @@ impl Tree {
         let mut start = 0;
         loop {
             match &node.kind {
-                Kind::Leaf(leaf) => return Some(start + usize::from(leaf.breaks[index])),
+                Kind::Leaf(leaf) => return Some(start + usize::from(leaf.breaks[index].offset)),
                 Kind::Branch(left, right) => {
                     node = if index < left.breaks {
                         left
@@ -242,7 +290,7 @@ impl Tree {
     }
 
     pub(super) fn replace(&self, range: Range<usize>, insert: &str) -> Self {
-        self.replace_tree(range, Self::from_str(insert))
+        self.replace_tree(range, Self::from_str(insert, None))
     }
 
     pub(super) fn replace_tree(&self, range: Range<usize>, insert: Self) -> Self {
@@ -333,16 +381,26 @@ impl<'a> Part<'a> {
 
 impl Node {
     fn leaf(text: String) -> Arc<Self> {
-        debug_assert!(!text.is_empty() && text.len() <= CHUNK_BYTES);
-        let breaks: Box<[_]> = text
+        let breaks = text
             .bytes()
             .enumerate()
-            .filter_map(|(i, byte)| (byte == b'\n').then_some(i as u16))
+            .filter_map(|(i, byte)| {
+                (byte == b'\n').then_some(LeafBreak {
+                    offset: i as u16,
+                    joins_cr: true,
+                })
+            })
             .collect();
+        Self::leaf_with_breaks(text, breaks, false)
+    }
+
+    fn leaf_with_breaks(text: String, breaks: Box<[LeafBreak]>, explicit_lines: bool) -> Arc<Self> {
+        debug_assert!(!text.is_empty() && text.len() <= CHUNK_BYTES);
         Arc::new(Self {
             len: text.len(),
             breaks: breaks.len(),
             height: 1,
+            explicit_lines,
             kind: Kind::Leaf(Leaf {
                 text: text.into_boxed_str(),
                 breaks,
@@ -356,6 +414,7 @@ impl Node {
             len: left.len + right.len,
             breaks: left.breaks + right.breaks,
             height: left.height.max(right.height) + 1,
+            explicit_lines: left.explicit_lines || right.explicit_lines,
             kind: Kind::Branch(left, right),
         })
     }
@@ -389,9 +448,27 @@ fn split(node: Arc<Node>, at: usize) -> (Link, Link) {
     match &node.kind {
         Kind::Leaf(leaf) => {
             let (left, right) = leaf.text.split_at(at);
+            let boundary = leaf
+                .breaks
+                .partition_point(|ending| usize::from(ending.offset) < at);
+            let later = leaf.breaks[boundary..]
+                .iter()
+                .map(|ending| LeafBreak {
+                    offset: ending.offset - at as u16,
+                    ..*ending
+                })
+                .collect();
             (
-                Some(Node::leaf(left.to_owned())),
-                Some(Node::leaf(right.to_owned())),
+                Some(Node::leaf_with_breaks(
+                    left.to_owned(),
+                    leaf.breaks[..boundary].into(),
+                    node.explicit_lines,
+                )),
+                Some(Node::leaf_with_breaks(
+                    right.to_owned(),
+                    later,
+                    node.explicit_lines,
+                )),
             )
         }
         Kind::Branch(left, right) => match at.cmp(&left.len) {
@@ -418,8 +495,22 @@ fn edge_leaf(mut node: &Node, front: bool) -> &Leaf {
 }
 
 fn merge_leaves(left: &Leaf, right: &Leaf) -> Link {
-    (left.text.len() + right.text.len() <= CHUNK_BYTES)
-        .then(|| Node::leaf([&*left.text, &*right.text].concat()))
+    let start = left.text.len();
+    (start + right.text.len() <= CHUNK_BYTES).then(|| {
+        let text = [&*left.text, &*right.text].concat();
+        let breaks: Box<_> = left
+            .breaks
+            .iter()
+            .copied()
+            .chain(right.breaks.iter().map(|ending| LeafBreak {
+                offset: ending.offset + start as u16,
+                ..*ending
+            }))
+            .collect();
+        let explicit_lines = breaks.iter().any(|ending| !ending.joins_cr)
+            || text.bytes().filter(|&byte| byte == b'\n').count() != breaks.len();
+        Node::leaf_with_breaks(text, breaks, explicit_lines)
+    })
 }
 
 fn join(left: Link, right: Link) -> Link {
@@ -442,13 +533,19 @@ impl Tree {
                     assert_eq!(node.len, leaf.text.len());
                     assert_eq!(node.height, 1);
                     assert_eq!(node.breaks, leaf.breaks.len());
-                    assert!(
-                        leaf.breaks.iter().map(|&i| usize::from(i)).eq(leaf
-                            .text
-                            .bytes()
-                            .enumerate()
-                            .filter_map(|(i, b)| (b == b'\n').then_some(i)))
-                    );
+                    let offsets = leaf.breaks.iter().map(|ending| usize::from(ending.offset));
+                    assert!(offsets.clone().is_sorted());
+                    assert!(offsets.clone().all(|at| leaf.text.as_bytes()[at] == b'\n'));
+                    if !node.explicit_lines {
+                        assert!(leaf.breaks.iter().all(|ending| ending.joins_cr));
+                        assert!(
+                            offsets.eq(leaf
+                                .text
+                                .bytes()
+                                .enumerate()
+                                .filter_map(|(i, b)| (b == b'\n').then_some(i)))
+                        );
+                    }
                 }
                 Kind::Branch(left, right) => {
                     assert!(left.height.abs_diff(right.height) <= 1);

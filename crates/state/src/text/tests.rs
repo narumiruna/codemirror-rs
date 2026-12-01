@@ -43,6 +43,38 @@ fn only_cross_chunk_borrows_cache_the_contiguous_snapshot() {
 }
 
 #[test]
+fn explicit_endings_and_embedded_line_content_survive_a_leaf_seam() {
+    let first = "x".repeat(1023) + "\r";
+    let second = "a\nb";
+    let text = Text::from_lines(&[&first, second]);
+    assert_eq!(text.0.tree.chunk_at(0).unwrap().end(), 1024);
+    assert_eq!(text.line_at(1024).unwrap().text, first);
+    assert_eq!(text.line_at(1026).unwrap().text, second);
+    assert!(text.iter().eq([first.as_str(), "\n", second]));
+    assert!(text.iter().rev().eq([second, "\n", first.as_str()]));
+    assert!(text.line_cursor().eq([first.as_str(), second]));
+    assert_eq!(text.0.flat.get(), None);
+    assert_eq!(
+        text.slice_with_line_separator(1023..1028, "|").as_deref(),
+        Some("\r|a\nb")
+    );
+
+    // Raw replacement turns the embedded LF into a line ending even though
+    // it does not change the bytes.
+    let edited = text.replace(1026..1027, "\n").unwrap();
+    assert_eq!(text.as_str(), edited.as_str());
+    assert_ne!(text, edited);
+    assert!(edited.iter_lines().eq([first.as_str(), "a", "b"]));
+
+    let end = Text::from_lines(&["", second]);
+    let joined = Text::from_lines(&[&first]).append_text(&end).unwrap();
+    assert_eq!(joined, text);
+    for snapshot in [&text, &edited, &joined] {
+        snapshot.0.tree.check_structure();
+    }
+}
+
+#[test]
 fn a_line_crossing_several_chunks_has_one_contiguous_borrow() {
     let line = "abc💡".repeat(2000);
     let text = Text::new(format!("top\r\n{line}\nend"));
