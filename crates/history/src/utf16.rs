@@ -40,13 +40,9 @@ impl Branch {
         } else {
             self.base_selections.get_or_insert_with(Vec::new)
         };
-        if let Some(previous) = selections.last()
-            && previous.main_index() == selection.main_index()
-            && previous
-                .ranges()
-                .iter()
-                .map(|r| (r.anchor(), r.head()))
-                .eq(selection.ranges().iter().map(|r| (r.anchor(), r.head())))
+        if selections
+            .last()
+            .is_some_and(|previous| previous.equals(selection, false))
         {
             return;
         }

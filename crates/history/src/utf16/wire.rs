@@ -1,8 +1,8 @@
 //! History field JSON for edits measured in UTF-16 units.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::collections::BTreeMap;
 
-use codemirror_state::{EditError, SerializationError, utf16::SelectionRange};
+use codemirror_state::{EditError, SerializationError};
 use serde_json::value::RawValue;
 
 use super::{Branch, ChangeDesc, ChangeSet, EditorSelection, EditorState, Entry, History};
@@ -60,7 +60,7 @@ fn encode_branch(out: &mut String, branch: &Branch) {
             out.push_str(&mapping.to_json());
         }
         out.push_str(",\"startSelection\":");
-        encode_selection(out, &entry.selection);
+        out.push_str(&entry.selection.to_json());
         out.push_str(",\"selectionsAfter\":");
         encode_selections(out, &entry.selections_after);
         out.push('}');
@@ -74,26 +74,9 @@ fn encode_selections(out: &mut String, selections: &[EditorSelection]) {
         if index != 0 {
             out.push(',');
         }
-        encode_selection(out, selection);
+        out.push_str(&selection.to_json());
     }
     out.push(']');
-}
-
-fn encode_selection(out: &mut String, selection: &EditorSelection) {
-    out.push_str("{\"ranges\":[");
-    for (index, range) in selection.ranges().iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        write!(
-            out,
-            "{{\"anchor\":{},\"head\":{}}}",
-            range.anchor(),
-            range.head()
-        )
-        .unwrap();
-    }
-    write!(out, "],\"main\":{}}}", selection.main_index()).unwrap();
 }
 
 // Walk each branch from its newest event to its oldest. The deferred map
@@ -150,22 +133,19 @@ fn decode_selection(
     value: &RawValue,
     length: usize,
 ) -> Result<EditorSelection, SerializationError> {
-    let fields = object(value)?;
-    let main = count(required(&fields, "main")?)?;
-    let ranges = array(required(&fields, "ranges")?)?
-        .into_iter()
-        .map(|range| {
-            let fields = object(range)?;
-            let anchor = count(required(&fields, "anchor")?)?;
-            let head = count(required(&fields, "head")?)?;
-            if anchor.max(head) > length {
-                return Err(EditError::InvalidSelection.into());
-            }
-            Ok(SelectionRange::new(anchor, head))
-        })
-        .collect::<Result<Vec<_>, SerializationError>>()?;
-    let selection = EditorSelection::new(ranges.clone(), main)?;
-    if selection.ranges() != ranges || selection.main_index() != main {
+    let selection = EditorSelection::from_json(value.get()).map_err(|error| match error {
+        SerializationError::LengthOverflow => error,
+        _ => INVALID,
+    })?;
+    if selection
+        .ranges()
+        .iter()
+        .any(|range| range.anchor().max(range.head()) > length)
+    {
+        return Err(EditError::InvalidSelection.into());
+    }
+    let normalized = EditorSelection::new(selection.ranges().to_vec(), selection.main_index())?;
+    if normalized != selection {
         return Err(INVALID);
     }
     Ok(selection)
@@ -182,14 +162,4 @@ fn array(value: &RawValue) -> Result<Vec<&RawValue>, SerializationError> {
 
 fn required<'a>(fields: &Fields<'a>, key: &str) -> Result<&'a RawValue, SerializationError> {
     fields.get(key).copied().ok_or(INVALID)
-}
-
-fn count(value: &RawValue) -> Result<usize, SerializationError> {
-    let token = value.get();
-    if !token.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(INVALID);
-    }
-    token
-        .parse()
-        .map_err(|_| SerializationError::LengthOverflow)
 }

@@ -136,6 +136,57 @@ impl ChangeDesc {
     }
 }
 
+impl SelectionRange {
+    /// Encode the anchor and head. The wire format omits other metadata.
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        self.write_json(&mut out);
+        out
+    }
+
+    /// Restore endpoints with the default metadata. The document validates
+    /// their bounds when the range is installed in a state.
+    pub fn from_json(json: &str) -> Result<Self, SerializationError> {
+        read_range(raw(json, SELECTION)?)
+    }
+
+    fn write_json(&self, out: &mut String) {
+        write!(
+            out,
+            "{{\"anchor\":{},\"head\":{}}}",
+            self.anchor(),
+            self.head()
+        )
+        .unwrap();
+    }
+}
+
+impl EditorSelection {
+    /// Encode exact endpoint order and the main index, omitting metadata.
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        self.write_json(&mut out);
+        out
+    }
+
+    /// Restore the serialized ranges in their original order, without
+    /// merging, and check that the main index refers to one of them.
+    pub fn from_json(json: &str) -> Result<Self, SerializationError> {
+        read_selection(raw(json, SELECTION)?)
+    }
+
+    fn write_json(&self, out: &mut String) {
+        out.push_str("{\"ranges\":[");
+        for (index, range) in self.ranges().iter().enumerate() {
+            if index != 0 {
+                out.push(',');
+            }
+            range.write_json(out);
+        }
+        write!(out, "],\"main\":{}}}", self.main_index()).unwrap();
+    }
+}
+
 impl EditorState {
     /// Encode `doc` with the retained separator, or LF by default. Selection
     /// offsets count each stored break as one unit. The JSON does not include
@@ -160,20 +211,9 @@ impl EditorState {
             prefix.iter().chain(line).copied()
         });
         write_string(&mut out, units);
-        out.push_str(",\"selection\":{\"ranges\":[");
-        for (index, range) in self.selection().ranges().iter().enumerate() {
-            if index != 0 {
-                out.push(',');
-            }
-            write!(
-                out,
-                "{{\"anchor\":{},\"head\":{}}}",
-                range.anchor(),
-                range.head()
-            )
-            .unwrap();
-        }
-        write!(out, "],\"main\":{}}}}}", self.selection().main_index()).unwrap();
+        out.push_str(",\"selection\":");
+        self.selection().write_json(&mut out);
+        out.push('}');
         out
     }
 
@@ -312,17 +352,19 @@ fn read_selection(value: &RawValue) -> Result<EditorSelection, SerializationErro
     let main = count(main, SELECTION)?;
     let ranges = ranges
         .into_iter()
-        .map(|range| {
-            let [Some(anchor), Some(head)] = fields(range, ["anchor", "head"], SELECTION)? else {
-                return Err(SELECTION);
-            };
-            Ok(SelectionRange::new(
-                count(anchor, SELECTION)?,
-                count(head, SELECTION)?,
-            ))
-        })
-        .collect::<Result<_, SerializationError>>()?;
+        .map(read_range)
+        .collect::<Result<_, _>>()?;
     EditorSelection::from_wire_ranges(ranges, main).map_err(|_| SELECTION)
+}
+
+fn read_range(value: &RawValue) -> Result<SelectionRange, SerializationError> {
+    let [Some(anchor), Some(head)] = fields(value, ["anchor", "head"], SELECTION)? else {
+        return Err(SELECTION);
+    };
+    Ok(SelectionRange::new(
+        count(anchor, SELECTION)?,
+        count(head, SELECTION)?,
+    ))
 }
 
 fn read_string(

@@ -77,6 +77,34 @@ impl SelectionRange {
         };
         Ok(Self { from, to, ..self })
     }
+
+    /// Extend to cover the endpoints. Use the anchor when it lies outside
+    /// the given interval. When both endpoints are equally far from the
+    /// anchor, use the second one as the head. Reset goal column, bidi level,
+    /// and undirectional status.
+    pub fn extend(&self, from: usize, to: usize, assoc: Option<Assoc>) -> Self {
+        let anchor = self.anchor();
+        if from <= anchor && to >= anchor {
+            EditorSelection::range(from, to, None, None, assoc)
+        } else {
+            let head = if from.abs_diff(anchor) > to.abs_diff(anchor) {
+                from
+            } else {
+                to
+            };
+            EditorSelection::range(anchor, head, None, None, assoc)
+        }
+    }
+
+    /// Compare as CodeMirror does: compare endpoints and the goal column.
+    /// If requested, also compare the association of a caret. Ignore bidi
+    /// level and the undirectional flag. Rust `==` compares all stored fields.
+    pub fn equals(&self, other: &Self, include_assoc: bool) -> bool {
+        self.anchor() == other.anchor()
+            && self.head() == other.head()
+            && self.goal_column() == other.goal_column()
+            && (!include_assoc || !self.is_empty() || self.assoc() == other.assoc())
+    }
 }
 
 /// A selection with one or more ranges and a primary range index.
@@ -211,6 +239,39 @@ impl EditorSelection {
         self.ranges[self.main]
     }
 
+    /// Compare the main index and each range with [`SelectionRange::equals`].
+    pub fn equals(&self, other: &Self, include_assoc: bool) -> bool {
+        self.main == other.main
+            && self.ranges.len() == other.ranges.len()
+            && self
+                .ranges
+                .iter()
+                .zip(&other.ranges)
+                .all(|(a, b)| a.equals(b, include_assoc))
+    }
+
+    /// Add a range and normalize. If `make_main` is false, keep the existing
+    /// main range, or the merged range that includes it.
+    pub fn add_range(&self, range: SelectionRange, make_main: bool) -> Self {
+        let mut ranges = Vec::with_capacity(self.ranges.len() + 1);
+        ranges.push(range);
+        ranges.extend_from_slice(&self.ranges);
+        Self::new(ranges, if make_main { 0 } else { self.main + 1 }).expect("a valid main index")
+    }
+
+    /// Replace a range and normalize. `None` selects the main range.
+    pub fn replace_range(
+        &self,
+        range: SelectionRange,
+        index: Option<usize>,
+    ) -> Result<Self, EditError> {
+        let mut ranges = self.ranges.clone();
+        *ranges
+            .get_mut(index.unwrap_or(self.main))
+            .ok_or(EditError::InvalidSelection)? = range;
+        Self::new(ranges, self.main)
+    }
+
     /// Map through the edit. `assoc` sets the side of insertions for carets
     /// without changing stored association. Keep the mapped endpoint order
     /// when endpoints cross, then normalize as in [`Self::new`].
@@ -245,7 +306,8 @@ impl EditorSelection {
         }
     }
 
-    pub(super) fn into_single(mut self) -> Self {
+    /// Keep only the main range, including its metadata.
+    pub fn into_single(mut self) -> Self {
         if self.ranges.len() > 1 {
             self.ranges[0] = self.ranges[self.main];
             self.ranges.truncate(1);
