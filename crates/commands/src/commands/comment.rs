@@ -2,7 +2,7 @@
 //! See `docs/licenses/codemirror-commands.txt`.
 
 use super::{lines::LineEditText, *};
-use crate::{Assoc, MapMode, language::line_projection::command_line_projection};
+use crate::{Assoc, language::line_projection::command_line_projection};
 
 pub use codemirror_state::CommentTokens;
 
@@ -24,6 +24,11 @@ pub enum CommentStyle {
 
 /// Build a comment transaction. The caller supplies the language's tokens at
 /// each requested UTF-8 byte offset. Markers must be nonempty.
+/// When adding line comments, map carets at an insertion point after the
+/// marker without changing their selection metadata.
+/// Recognize overlapping block markers in a selection, and remove their
+/// shared text only once when uncommenting. In a block marker search window,
+/// count each CRLF as one UTF-16 unit and do not split it at the window edge.
 pub fn comment<'a>(
     state: &EditorState,
     mode: CommentMode,
@@ -204,26 +209,10 @@ fn line_comment<'a>(
                 })
                 .collect(),
         )?;
-        let desc = changes.desc(text.raw.len())?;
         let selection = state
             .selection()
-            .ranges()
-            .iter()
-            .copied()
-            .map(|range| {
-                if range.range().is_empty() {
-                    let at = desc
-                        .map_pos(range.head(), Assoc::After, MapMode::Simple)
-                        .ok_or(EditError::InvalidSelection)?;
-                    Ok(caret(at))
-                } else {
-                    range.map(&desc)
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        return Ok(Some(Transaction::new(changes).with_selection(
-            EditorSelection::new(selection, state.selection().main_index())?,
-        )));
+            .map_desc_with_assoc(&changes.desc(text.raw.len())?, Assoc::After)?;
+        return Ok(Some(Transaction::new(changes).with_selection(selection)));
     }
     if mode == CommentMode::Comment {
         return Ok(None);
@@ -337,6 +326,11 @@ fn edge(text: &str, direction: Direction, limit: usize) -> usize {
         Forward => iter.next(),
         Backward => iter.next_back(),
     } {
+        // At the forward limit, neither byte of the next CRLF fits. In a
+        // backward scan, the CR can still belong to an LF already counted.
+        if units == limit && matches!(direction, Forward) {
+            break;
+        }
         let crlf = ch == '\r' && text.as_bytes().get(start + 1) == Some(&b'\n');
         units += if crlf { 0 } else { ch.len_utf16() };
         if units > limit {
@@ -385,9 +379,7 @@ fn comment_parts(
     let before_close = end_trimmed.strip_suffix(close)?;
     let a = range.start + start.len() - start_trimmed.len();
     let b = range.end - (end.len() - end_trimmed.len());
-    if a + open.len() > b - close.len() {
-        return None;
-    }
+    // CodeMirror tests the two markers independently. Their removals can overlap.
     Some([
         a..a + open.len() + first_space(after_open),
         b - close.len() - last_space(before_close)..b,

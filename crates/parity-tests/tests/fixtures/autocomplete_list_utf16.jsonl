@@ -1,0 +1,12 @@
+{"name":"leading class uses the first UTF-16 unit","doc":"é 😃 rest","at":7,"labels":["😀tail","!😃tag"],"from":[3,3]}
+{"name":"tail joins UTF-16 units from different labels","doc":"é a🐀 rest","at":8,"labels":["a😀","!𐐀"],"from":[3,3]}
+{"name":"tail rejects an absent low surrogate","doc":"é a😄 rest","at":8,"labels":["a😀","!𐐀"],"from":[null,8]}
+{"name":"tail rejects an absent high surrogate","doc":"é a🀀 rest","at":8,"labels":["a😀","!𐐀"],"from":[null,8]}
+{"name":"match starts after a character outside the classes","doc":"é a😄a🐀 rest","at":13,"labels":["a😀","!𐐀"],"from":[8,8]}
+{"name":"tail units cannot start a match","doc":"é 🐀 rest","at":7,"labels":["a😀","!𐐀"],"from":[null,7]}
+{"name":"ordinary supplementary prefix","doc":"é !😀 rest","at":8,"labels":["!😀note"],"from":[3,3]}
+{"name":"ASCII word list","doc":"é xy rest","at":5,"labels":["alpha","axis"],"from":[3,3]}
+{"name":"BMP symbolic list","doc":"é §文 rest","at":8,"labels":["§文note"],"from":[3,3]}
+{"insert":"🐀","labels":["a😀","!𐐀"],"before":"active","after":null}
+{"insert":"😄","labels":["a😀","!𐐀"],"before":"active","after":"pending"}
+{"insert":"😀","labels":["a😀","!𐐀"],"before":"active","after":"active"}

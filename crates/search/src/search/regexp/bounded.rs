@@ -1,6 +1,8 @@
-use std::{iter::Peekable, str::Chars};
+use std::{collections::HashMap, fmt::Write, iter::Peekable, ops::Range, str::Chars};
 
 use crate::search::SearchError;
+
+use super::translate::{CaptureNames, capture_name, hex, scoped_modifiers};
 
 const MAX_PATTERN_BYTES: usize = 384;
 const MAX_DEPTH: usize = 12;
@@ -10,72 +12,187 @@ const MAX_CAPTURE_WORK: u32 = 96;
 
 type Input<'a> = Peekable<Chars<'a>>;
 
+pub(super) enum Purpose {
+    Fallback,
+    Linear { line_anchor: bool },
+    SplitEdge,
+}
+
+pub(super) struct CheckedRegex {
+    pub(super) regex: regress::Regex,
+    pub(super) anchors_only: bool,
+}
+
 /// Admit only patterns with bounded work per starting position. This backend
 /// has no fuel counter, so unbounded quantifiers are not admissible, even in
 /// a successful assertion. Bound both the number of paths and the work to
 /// try all of them. The pattern length also bounds capture storage and the
 /// size of class tests. There is no limit on the length of the editor text.
-pub(super) fn compile(pattern: &str, ignore_case: bool) -> Result<regress::Regex, SearchError> {
+pub(super) fn compile(
+    pattern: &str,
+    ignore_case: bool,
+    purpose: Purpose,
+) -> Result<CheckedRegex, SearchError> {
+    let syntax = check(pattern, &[])?;
+    let anchors_only = match purpose {
+        Purpose::Fallback if syntax.advanced || syntax.modifiers && syntax.word_boundary => false,
+        Purpose::Linear { .. } if syntax.needs_repeat_compatibility => false,
+        Purpose::Linear { line_anchor: true } if syntax.anchor => true,
+        Purpose::SplitEdge => false,
+        _ => return Err(invalid()),
+    };
+    let lowered = syntax.lower_duplicate_refs(pattern);
+    if let Some(source) = &lowered {
+        // Check both the user's pattern and the actual program. In the latter,
+        // each numbered reference can use the bound for its specific capture.
+        check(source, &syntax.capture_work)?;
+    }
+    let regex = regress::Regex::with_flags(
+        lowered.as_deref().unwrap_or(pattern),
+        if ignore_case { "miu" } else { "mu" },
+    )
+    .map_err(|error| SearchError::InvalidRegExp(error.to_string()))?;
+    Ok(CheckedRegex {
+        regex,
+        anchors_only,
+    })
+}
+
+fn check<'a>(pattern: &str, reference_work: &'a [u32]) -> Result<Syntax<'a>, SearchError> {
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err(too_complex());
     }
     let mut rest = pattern.chars().peekable();
-    let mut syntax = Syntax::default();
+    let mut syntax = Syntax {
+        source_len: pattern.len(),
+        reference_work,
+        ..Syntax::default()
+    };
     branch(&mut rest, 0, false, &mut syntax)?;
-    if !syntax.advanced || syntax.max_numbered_ref > syntax.captures || rest.next().is_some() {
+    if syntax.max_numbered_ref > syntax.capture_work.len() || rest.next().is_some() {
         return Err(invalid());
     }
-    regress::Regex::with_flags(pattern, if ignore_case { "miu" } else { "mu" })
-        .map_err(|error| SearchError::InvalidRegExp(error.to_string()))
+    Ok(syntax)
 }
 
 #[derive(Default)]
-struct Syntax {
+struct Syntax<'a> {
     advanced: bool,
-    captures: u32,
-    max_numbered_ref: u32,
+    modifiers: bool,
+    word_boundary: bool,
+    anchor: bool,
+    capture_work: Vec<u32>,
+    needs_repeat_compatibility: bool,
+    max_numbered_ref: usize,
+    source_len: usize,
+    named_slots: HashMap<String, Vec<usize>>,
+    named_refs: Vec<(Range<usize>, String)>,
+    reference_work: &'a [u32],
+}
+
+impl Syntax<'_> {
+    fn closed_capture_work(&self, slot: usize) -> Result<u32, SearchError> {
+        // A copy adds to the enclosing capture's bound. Use only completed
+        // slots, so dependencies cannot form a cycle.
+        self.capture_work
+            .get(slot - 1)
+            .copied()
+            .filter(|work| *work != 0)
+            .ok_or_else(too_complex)
+    }
+
+    fn offset(&self, rest: &Input<'_>) -> usize {
+        self.source_len - rest.clone().map(char::len_utf8).sum::<usize>()
+    }
+
+    fn lower_duplicate_refs(&self, pattern: &str) -> Option<String> {
+        let mut lowered = None;
+        let mut last = 0;
+        for (span, name) in &self.named_refs {
+            let Some(slots) = self.named_slots.get(name).filter(|slots| slots.len() > 1) else {
+                continue;
+            };
+            let output = lowered.get_or_insert_with(|| String::with_capacity(pattern.len()));
+            output.push_str(&pattern[last..span.start]);
+            // The groups are in disjoint alternatives, so only one slot can
+            // participate. Unset slots match empty text. The backend's native
+            // alternation instead lets an unset slot bypass the active one.
+            output.push_str("(?:");
+            for slot in slots {
+                write!(output, "\\{slot}").expect("writing to a string succeeds");
+            }
+            output.push(')');
+            last = span.end;
+        }
+        if let Some(output) = &mut lowered {
+            output.push_str(&pattern[last..]);
+        }
+        lowered
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Work {
     steps: u32,
     paths: u32,
+    can_match_empty: bool,
 }
 
 impl Work {
-    const EMPTY: Self = Self { steps: 0, paths: 1 };
+    const EMPTY: Self = Self {
+        steps: 0,
+        paths: 1,
+        can_match_empty: true,
+    };
 
     fn atom(steps: u32) -> Result<Self, SearchError> {
-        Self::checked(steps, 1)
+        Self::checked(steps, 1, false)
     }
 
-    fn checked(steps: u32, paths: u32) -> Result<Self, SearchError> {
+    fn zero_width(steps: u32) -> Result<Self, SearchError> {
+        Self::checked(steps, 1, true)
+    }
+
+    fn checked(steps: u32, paths: u32, can_match_empty: bool) -> Result<Self, SearchError> {
         if steps > MAX_WORK || paths > MAX_WORK {
             return Err(too_complex());
         }
-        Ok(Self { steps, paths })
+        Ok(Self {
+            steps,
+            paths,
+            can_match_empty,
+        })
     }
 
     fn then(self, next: Self) -> Result<Self, SearchError> {
         Self::checked(
             self.steps + self.paths * next.steps,
             self.paths * next.paths,
+            self.can_match_empty && next.can_match_empty,
         )
     }
 
     fn or(self, next: Self) -> Result<Self, SearchError> {
-        Self::checked(self.steps + next.steps + 2, self.paths + next.paths)
+        Self::checked(
+            self.steps + next.steps + 2,
+            self.paths + next.paths,
+            self.can_match_empty || next.can_match_empty,
+        )
     }
 
     fn repeat(self, min: u32, max: u32) -> Result<Self, SearchError> {
         let mut powers = Self::EMPTY;
-        let mut total = Self { steps: 0, paths: 0 };
+        let mut total = Self {
+            steps: 0,
+            paths: 0,
+            can_match_empty: false,
+        };
         for count in 0..=max {
             if count >= min {
                 total = total.or(powers)?;
             }
             if count < max {
-                powers = powers.then(self)?.then(Self::atom(2)?)?;
+                powers = powers.then(self)?.then(Self::zero_width(2)?)?;
             }
         }
         Ok(total)
@@ -86,15 +203,17 @@ fn branch(
     rest: &mut Input<'_>,
     depth: usize,
     in_capture: bool,
-    syntax: &mut Syntax,
-) -> Result<Work, SearchError> {
+    syntax: &mut Syntax<'_>,
+) -> Result<(Work, CaptureNames), SearchError> {
     if depth > MAX_DEPTH {
         return Err(too_complex());
     }
     let mut alternatives = None::<Work>;
     let mut current = Work::EMPTY;
+    let mut names = CaptureNames::default();
     while let Some(ch) = rest.next_if(|ch| *ch != ')') {
         if ch == '|' {
+            names.end_alternative();
             alternatives = Some(match alternatives {
                 Some(branch) => branch.or(current)?,
                 None => current,
@@ -103,6 +222,7 @@ fn branch(
             continue;
         }
         let mut assertion = false;
+        let captures_before = syntax.capture_work.len();
         let atom = match ch {
             '(' => {
                 let capture = if rest.next_if_eq(&'?').is_none() {
@@ -110,6 +230,11 @@ fn branch(
                 } else {
                     match rest.next() {
                         Some(':') => false,
+                        Some(first @ ('i' | 'm' | 's' | '-')) => {
+                            scoped_modifiers(first, rest)?;
+                            syntax.modifiers = true;
+                            false
+                        }
                         Some('=' | '!') => {
                             syntax.advanced = true;
                             assertion = true;
@@ -121,20 +246,34 @@ fn branch(
                                 assertion = true;
                                 false
                             } else {
-                                after_name(rest)?;
+                                let name = capture_name(rest)?;
+                                names.insert(name.clone())?;
+                                syntax
+                                    .named_slots
+                                    .entry(name)
+                                    .or_default()
+                                    .push(captures_before + 1);
                                 true
                             }
                         }
                         _ => return Err(invalid()),
                     }
                 };
-                syntax.captures += u32::from(capture);
-                let body = branch(rest, depth + 1, in_capture || capture, syntax)?;
-                if capture && body.steps > MAX_CAPTURE_WORK {
-                    return Err(too_complex());
+                if capture {
+                    syntax.capture_work.push(0);
+                }
+                let (body, group_names) = branch(rest, depth + 1, in_capture || capture, syntax)?;
+                names.append_group(group_names)?;
+                if capture {
+                    if body.steps > MAX_CAPTURE_WORK {
+                        return Err(too_complex());
+                    }
+                    syntax.capture_work[captures_before] = body.steps + 1;
                 }
                 rest.next_if_eq(&')').ok_or_else(invalid)?;
-                Work::atom(4)?.then(body)?.then(Work::atom(4)?)?
+                Work::zero_width(4)?
+                    .then(body)?
+                    .then(Work::zero_width(4)?)?
             }
             '[' => {
                 let mut size = 1;
@@ -142,60 +281,92 @@ fn branch(
                     if ch == ']' {
                         break;
                     }
-                    if ch == '\\' {
+                    size += if ch == '\\' {
                         match rest.next() {
-                            Some('p' | 'P') => return Err(too_complex()),
+                            Some('p' | 'P') => ascii_property_work(rest)?,
                             Some('1'..='9') => return Err(invalid()),
                             Some('0') if rest.peek().is_some_and(char::is_ascii_digit) => {
                                 return Err(invalid());
                             }
-                            Some(_) => {}
+                            Some(_) => 1,
                             None => return Err(invalid()),
                         }
-                    }
-                    size += 1;
+                    } else {
+                        1
+                    };
                 }
                 Work::atom(size)?
             }
             '\\' => match rest.next().ok_or_else(invalid)? {
                 ch @ ('k' | '1'..='9') => {
-                    // Capturing a backreference could in turn make another
-                    // capture wider, even with no repetition in the pattern.
-                    if in_capture {
-                        return Err(too_complex());
-                    }
-                    if ch == 'k' {
+                    let steps = if ch == 'k' {
+                        let start = syntax.offset(rest) - 2; // Include the `\k`.
                         rest.next_if_eq(&'<').ok_or_else(invalid)?;
-                        after_name(rest)?;
+                        let name = capture_name(rest)?;
+                        let end = syntax.offset(rest);
+                        let work = if in_capture {
+                            let slots = syntax.named_slots.get(&name).ok_or_else(too_complex)?;
+                            // Count every possible copy. The lowered program is
+                            // also checked for slots declared later in the pattern.
+                            slots.iter().try_fold(0, |sum, &slot| {
+                                Ok(sum + syntax.closed_capture_work(slot)?)
+                            })?
+                        } else {
+                            MAX_CAPTURE_WORK + 1
+                        };
+                        syntax.named_refs.push((start..end, name));
+                        work
                     } else {
-                        let mut index = ch.to_digit(10).unwrap();
+                        let mut index = ch.to_digit(10).unwrap() as usize;
                         while let Some(digit) = rest.next_if(char::is_ascii_digit) {
-                            index = index * 10 + digit.to_digit(10).unwrap();
-                            if index as usize > MAX_PATTERN_BYTES {
+                            index = index * 10 + digit.to_digit(10).unwrap() as usize;
+                            if index > MAX_PATTERN_BYTES {
                                 return Err(invalid());
                             }
                         }
                         syntax.max_numbered_ref = syntax.max_numbered_ref.max(index);
-                    }
+                        if in_capture {
+                            syntax.closed_capture_work(index)?
+                        } else {
+                            syntax
+                                .reference_work
+                                .get(index - 1)
+                                .copied()
+                                .unwrap_or(MAX_CAPTURE_WORK + 1)
+                        }
+                    };
                     syntax.advanced = true;
-                    Work::atom(MAX_CAPTURE_WORK + 1)?
+                    // An unset backreference can match empty text.
+                    Work::zero_width(steps)?
                 }
                 'u' if rest.next_if_eq(&'{').is_some() => {
                     while rest.next_if(char::is_ascii_hexdigit).is_some() {}
                     rest.next_if_eq(&'}').ok_or_else(invalid)?;
                     Work::atom(1)?
                 }
-                'p' | 'P' => return Err(too_complex()),
+                'u' => unicode_atom(rest)?,
+                'x' => {
+                    hex(rest, 2)?;
+                    Work::atom(3)?
+                }
+                'c' => {
+                    rest.next_if(char::is_ascii_alphabetic)
+                        .ok_or_else(invalid)?;
+                    Work::atom(2)?
+                }
+                'p' | 'P' => Work::atom(ascii_property_work(rest)?)?,
                 '0' if rest.peek().is_some_and(char::is_ascii_digit) => return Err(invalid()),
                 'b' | 'B' => {
+                    syntax.word_boundary = true;
                     assertion = true;
-                    Work::atom(1)?
+                    Work::zero_width(1)?
                 }
                 _ => Work::atom(1)?,
             },
             '^' | '$' => {
+                syntax.anchor = true;
                 assertion = true;
-                Work::atom(1)?
+                Work::zero_width(1)?
             }
             '*' | '+' | '?' | '{' | '}' => return Err(invalid()),
             _ => Work::atom(1)?,
@@ -220,16 +391,62 @@ fn branch(
                     (min, max)
                 };
                 rest.next_if_eq(&'?');
+                // The linear matcher can retain stale captures after multiple
+                // iterations. ECMAScript also skips empty iterations after
+                // the minimum is reached.
+                if (max > 1 && syntax.capture_work.len() > captures_before)
+                    || (max > min && atom.can_match_empty)
+                {
+                    syntax.needs_repeat_compatibility = true;
+                }
                 atom.repeat(min, max)?
             }
         };
-        current = current.then(atom)?;
+        // A successful assertion always consumes no input, even when its
+        // body needs to check for a consuming match.
+        current = current.then(Work {
+            can_match_empty: assertion || atom.can_match_empty,
+            ..atom
+        })?;
     }
-    if let Some(branch) = alternatives {
-        branch.or(current)
+    let work = if let Some(branch) = alternatives {
+        branch.or(current)?
     } else {
-        Ok(current)
+        current
+    };
+    Ok((work, names))
+}
+
+fn ascii_property_work(rest: &mut Input<'_>) -> Result<u32, SearchError> {
+    rest.next_if_eq(&'{').ok_or_else(invalid)?;
+    let mut name = String::new();
+    while let Some(ch) = rest.next_if(|ch| ch.is_ascii_alphanumeric() || *ch == '_') {
+        name.push(ch);
     }
+    rest.next_if_eq(&'}').ok_or_else(invalid)?;
+    match name.as_str() {
+        // Charge for the single-code-point test and all possible ranges,
+        // including the case-folded complement in ECMAScript Unicode mode.
+        "ASCII" | "ASCII_Hex_Digit" | "AHex" => Ok(8),
+        _ => Err(too_complex()),
+    }
+}
+
+fn unicode_atom(rest: &mut Input<'_>) -> Result<Work, SearchError> {
+    // An adjacent surrogate pair is a single quantified atom in Unicode
+    // mode. Keep conservative work estimates for all escape units.
+    let high = hex(rest, 4)?;
+    if (0xD800..=0xDBFF).contains(&high) {
+        let mut pair = rest.clone();
+        if pair.next_if_eq(&'\\').is_some()
+            && pair.next_if_eq(&'u').is_some()
+            && hex(&mut pair, 4).is_ok_and(|low| (0xDC00..=0xDFFF).contains(&low))
+        {
+            *rest = pair;
+            return Work::atom(10);
+        }
+    }
+    Work::atom(5)
 }
 
 fn count(rest: &mut Input<'_>) -> Result<u32, SearchError> {
@@ -245,14 +462,6 @@ fn count(rest: &mut Input<'_>) -> Result<u32, SearchError> {
         }
     }
     Ok(number)
-}
-
-fn after_name(rest: &mut Input<'_>) -> Result<(), SearchError> {
-    if rest.by_ref().any(|ch| ch == '>') {
-        Ok(())
-    } else {
-        Err(invalid())
-    }
 }
 
 fn invalid() -> SearchError {

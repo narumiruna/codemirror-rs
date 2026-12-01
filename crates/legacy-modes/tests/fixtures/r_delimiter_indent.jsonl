@@ -1,0 +1,9 @@
+{"id":"edit-bmp","source":"result <- list(\r\n\t\"β\", sum(first,\r\nsecond\r\n),\r\nlast\r\n)\r\n","tabSize":4,"unit":2,"indents":[0,2,13,12,2,0,0]}
+{"id":"edit-supplementary","source":"result <- list(\r\n\t\"🧪\", sum(first,\r\nsecond\r\n),\r\nlast\r\n)\r\n","tabSize":4,"unit":2,"indents":[0,2,14,13,2,0,0]}
+{"id":"aligned-bracket","source":"matrix(\"🧪😺\")[row,\ncol\n]","tabSize":4,"unit":2,"indents":[0,15,14]}
+{"id":"aligned-brace","source":"list(\"🧪\", { first\nsecond\n})","tabSize":4,"unit":2,"indents":[0,12,11]}
+{"id":"same-tab-stop","source":"f(\"🧪\",\tg(first,\nsecond\n)\n)","tabSize":8,"unit":3,"indents":[0,10,9,1]}
+{"id":"next-tab-stop","source":"f(\"🧪\", \tg(first,\nsecond\n)\n)","tabSize":8,"unit":3,"indents":[0,18,17,1]}
+{"id":"unaligned-after-comment","source":"\tlist(\"🧪\", sum( # comment\nsecond\n)\n)","tabSize":4,"unit":2,"indents":[0,6,4,8]}
+{"id":"ascii","source":"list(\"a\", sum(first,\nsecond\n),\nlast\n)","tabSize":4,"unit":2,"indents":[0,14,13,5,4]}
+{"id":"supplementary outside a string","source":"🙂 f(first,\nsecond)","tabSize":4,"unit":2,"indents":[0,5]}

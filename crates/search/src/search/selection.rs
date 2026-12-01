@@ -1,14 +1,18 @@
 use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
-use super::{SearchCursor, SearchQuery, literal::LiteralPattern, query_state::stored_query};
+use super::{
+    SearchCursor, SearchLines, SearchQuery, literal::LiteralPattern, query_state::stored_query,
+};
 use crate::{
-    Assoc, CharCategorizer, ConfigurationError, EditError, EditorSelection, EditorState, Extension,
-    Facet, MapMode, RangeSet, SelectionRange, StateEffectType, StateField, Transaction,
-    line_projection::{splits_crlf, uses_default_editor_lines},
+    Assoc, CharCategorizer, CharCategory, ConfigurationError, EditError, EditorSelection,
+    EditorState, Extension, Facet, MapMode, RangeSet, SelectionRange, StateEffectType, StateField,
+    Text, Transaction,
+    line_projection::splits_crlf,
     view::{MarkDecoration, SCROLL_INTO_VIEW, ScrollTarget, Viewport},
 };
 
 const MATCH_LIMIT: usize = 1000;
+const MAX_MARKED_SELECTION: usize = 200;
 
 /// A scroll request for the newly added occurrence. The byte position is in
 /// the resulting document. New hosts can use [`SCROLL_INTO_VIEW`] instead.
@@ -38,46 +42,130 @@ impl SearchQuery {
 }
 
 /// Select all non-overlapping matches of the sole nonempty selection.
-/// Matching is case sensitive and does not interpret escapes. Keep the match
-/// at the original start as primary, or use the first match if none starts there.
-/// Like upstream, this command accepts one more match than [`select_matches`].
+/// Matching is case sensitive and does not interpret escapes. With projected
+/// lines, read the selection with the configured output separator but scan the
+/// document with LF breaks. Explicit LF and selections that split CRLF keep
+/// raw bytes.
+/// Keep the match at the original start as primary, or use the first match if
+/// none starts there. Return `None` when no match is found. Like upstream,
+/// this command accepts one more match than [`select_matches`].
 pub fn select_selection_matches(state: &EditorState) -> Option<Transaction> {
     let selection = state.selection();
     let range = selection.main().range();
     if selection.ranges().len() != 1 || range.is_empty() {
         return None;
     }
-    let text = state.text();
-    let logical = uses_logical_selection_lines(state);
-    let selected = selection_text(&text.as_str()[range.clone()], logical);
+    let search = SelectionSearch::new(state);
+    let pattern = LiteralPattern::new(&search.slice(range.clone()), false);
     select_all_matches(
-        SearchCursor::selected_text(
-            text,
-            0..text.len(),
-            LiteralPattern::new(&selected, false),
-            logical,
-        )
-        .map(|found| found.range),
+        search
+            .cursor(0..state.text().len(), &pattern)
+            .map(|found| found.range),
         MATCH_LIMIT + 1,
         Some(range.start),
     )
 }
 
-// A native caret can be inside CRLF, which has no corresponding CodeMirror
-// position. Keep raw matching for selections with such an endpoint.
-fn uses_logical_selection_lines(state: &EditorState) -> bool {
-    uses_default_editor_lines(&state.context()).expect("valid line policy")
-        && state.selection().ranges().iter().all(|range| {
-            let source = state.text().as_str();
-            !splits_crlf(source, range.anchor()) && !splits_crlf(source, range.head())
-        })
+struct SelectionSearch<'a> {
+    text: &'a Text,
+    lines: SearchLines,
+    separator: Option<String>,
 }
 
-fn selection_text(source: &str, logical: bool) -> Cow<'_, str> {
-    if logical && source.as_bytes().contains(&b'\r') {
-        Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(source)
+impl<'a> SelectionSearch<'a> {
+    fn new(state: &'a EditorState) -> Self {
+        let text = state.text();
+        let selection = state.selection();
+        let mut lines = SearchLines::for_scan(text, &selection.main().range(), Some(state));
+        // A native caret inside CRLF has no corresponding CodeMirror position.
+        if lines.normalizes_crlf()
+            && selection.ranges().iter().any(|range| {
+                splits_crlf(text.as_str(), range.anchor())
+                    || splits_crlf(text.as_str(), range.head())
+            })
+        {
+            lines = SearchLines::Raw;
+        }
+        let separator = matches!(lines, SearchLines::Explicit).then(|| state.line_break());
+        Self {
+            text,
+            lines,
+            separator,
+        }
+    }
+
+    fn slice(&self, range: Range<usize>) -> Cow<'a, str> {
+        let raw = &self.text.as_str()[range.clone()];
+        if let Some(separator) = &self.separator
+            && raw.contains('\n')
+        {
+            return Cow::Owned(
+                self.text
+                    .slice_with_line_separator(range, separator)
+                    .expect("valid selection"),
+            );
+        }
+        if matches!(self.lines, SearchLines::Default | SearchLines::ExplicitLf)
+            && raw.contains('\r')
+        {
+            self.lines.project(self.text.as_str(), range).text
+        } else {
+            Cow::Borrowed(raw)
+        }
+    }
+
+    fn bounded_length(&self, range: Range<usize>) -> usize {
+        // Count positions, not units in the rendered query. One LF in the
+        // editor may be two CRLF bytes or render as a long output separator.
+        let source = self.text.as_str();
+        let start = range.start;
+        let mut chars = source[range].char_indices().peekable();
+        let mut len = 0;
+        while len <= MAX_MARKED_SELECTION {
+            let Some((at, ch)) = chars.next() else { break };
+            if ch == '\r' && self.lines.projects_pair(source, start + at) {
+                chars.next_if(|&(_, next)| next == '\n');
+            }
+            len += ch.len_utf16();
+        }
+        len
+    }
+
+    fn cursor(&self, range: Range<usize>, pattern: &LiteralPattern) -> SearchCursor<'a> {
+        SearchCursor::selected_text(self.text, range, pattern.clone(), self.lines)
+    }
+
+    fn at_word_boundaries(&self, range: &Range<usize>, cat: &CharCategorizer) -> bool {
+        !self.word_unit_at(range.start, Assoc::Before, cat)
+            && !self.word_unit_at(range.end, Assoc::After, cat)
+    }
+
+    fn word_unit_at(&self, at: usize, side: Assoc, cat: &CharCategorizer) -> bool {
+        let source = self.text.as_str();
+        if let Some(separator) = &self.separator {
+            let at_break = match side {
+                Assoc::Before => source[..at].ends_with('\n'),
+                Assoc::After => source[at..].starts_with('\n') || source[at..].starts_with("\r\n"),
+            };
+            if at_break {
+                // Upstream slices one logical unit, which renders as the
+                // entire configured separator here.
+                return cat.category(separator) == CharCategory::Word;
+            }
+        }
+        let ch = match side {
+            Assoc::Before => source[..at].chars().next_back(),
+            Assoc::After => source[at..].chars().next(),
+        };
+        ch.is_some_and(|ch| {
+            let mut buffer = [0; 2];
+            let units = ch.encode_utf16(&mut buffer);
+            let index = match side {
+                Assoc::Before => units.len() - 1,
+                Assoc::After => 0,
+            };
+            cat.is_word_unit(units[index])
+        })
     }
 }
 
@@ -107,8 +195,9 @@ fn select_all_matches(
 
 /// If any range is empty, select the word at each range's head. Otherwise,
 /// add the next occurrence after the last range, wrapping once if necessary.
-/// All ranges must contain the same text to add an occurrence. Keep the
-/// primary range and its direction when adding a disjoint range.
+/// All ranges must contain the same text when read with the configured
+/// separator. The scan uses the same line policy as [`select_selection_matches`].
+/// Keep the primary range and its direction when adding a disjoint range.
 pub fn select_next_occurrence(state: &EditorState) -> Option<Transaction> {
     let selection = state.selection();
     let ranges = selection.ranges();
@@ -124,11 +213,11 @@ pub fn select_next_occurrence(state: &EditorState) -> Option<Transaction> {
         return (&next != selection).then(|| Transaction::default().with_selection(next));
     }
 
-    let logical = uses_logical_selection_lines(state);
-    let query = selection_text(&source[ranges[0].range()], logical);
+    let search = SelectionSearch::new(state);
+    let query = search.slice(ranges[0].range());
     if ranges[1..]
         .iter()
-        .any(|range| selection_text(&source[range.range()], logical) != query)
+        .any(|range| search.slice(range.range()) != query)
     {
         return None;
     }
@@ -136,11 +225,11 @@ pub fn select_next_occurrence(state: &EditorState) -> Option<Transaction> {
     let whole_word = state.word_range_at(main.head()) == Some(main.range());
     let last = ranges.last()?.range();
     let pattern = LiteralPattern::new(&query, false);
-    let search = |range| SearchCursor::selected_text(state.text(), range, pattern.clone(), logical);
     let is_match = |range: &Range<usize>| {
         !whole_word || state.word_range_at(range.start).as_ref() == Some(range)
     };
-    let found = search(last.end..source.len())
+    let found = search
+        .cursor(last.end..source.len(), &pattern)
         .find(|found| is_match(&found.range))
         .or_else(|| {
             // Upstream stops one UTF-16 unit before the last range's start.
@@ -149,7 +238,7 @@ pub fn select_next_occurrence(state: &EditorState) -> Option<Transaction> {
                 .char_indices()
                 .next_back()
                 .map_or(0, |(at, _)| at);
-            search(0..end).find(|found| {
+            search.cursor(0..end, &pattern).find(|found| {
                 ranges
                     .binary_search_by_key(&found.range.start, |range| range.range().start)
                     .is_err()
@@ -179,7 +268,8 @@ fn forward(range: Range<usize>) -> SelectionRange {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HighlightSelectionOptions {
     pub highlight_word_around_cursor: bool,
-    /// Minimum selection length in UTF-16 units. The maximum is 200 units.
+    /// Minimum selection length in logical UTF-16 positions, before rendering
+    /// the line separator. The maximum is 200 units.
     pub min_selection_length: usize,
     /// Do not mark any matches if more than this many marks are visible.
     pub max_matches: usize,
@@ -270,8 +360,9 @@ pub fn selection_match_decorations(
 /// Calculate selection-match marks within the viewport's visible ranges.
 /// Call again after a document, selection, or viewport change. A nonempty
 /// selection is not itself marked. For cursor-word matching, the mark at
-/// the cursor also has the `cm-selectionMatch-main` class.
-/// Return an error if a visible range is not valid in this state.
+/// the cursor also has the `cm-selectionMatch-main` class. Use the same line
+/// policy as [`select_selection_matches`]. Return an error if a visible range
+/// is not valid in this state.
 pub fn highlight_selection_matches(
     state: &EditorState,
     viewport: &Viewport,
@@ -289,11 +380,10 @@ pub fn highlight_selection_matches(
     if selection.ranges().len() != 1 {
         return Ok(RangeSet::empty());
     }
-    let source = text.as_str();
     let range = selection.main().range();
     let category = (range.is_empty() || options.whole_words)
         .then(|| state.char_categorizer(selection.main().head()));
-    let logical = uses_logical_selection_lines(state);
+    let search = SelectionSearch::new(state);
     let query = if range.is_empty() {
         if !options.highlight_word_around_cursor {
             return Ok(RangeSet::empty());
@@ -301,31 +391,30 @@ pub fn highlight_selection_matches(
         let Some(word) = state.word_range_at(range.start) else {
             return Ok(RangeSet::empty());
         };
-        Cow::Borrowed(&source[word])
+        search.slice(word)
     } else {
-        let selected = selection_text(&source[range.clone()], logical);
-        let length = selected.encode_utf16().take(201).count();
-        if length < options.min_selection_length || length > 200 {
+        let length = search.bounded_length(range.clone());
+        if length < options.min_selection_length || length > MAX_MARKED_SELECTION {
             return Ok(RangeSet::empty());
         }
         if let Some(category) = &category
-            && !(at_word_boundaries(source, &range, category)
-                && word_unit_at(&selected, 0, Assoc::After, category)
-                && word_unit_at(&selected, selected.len(), Assoc::Before, category))
+            && !(search.at_word_boundaries(&range, category)
+                && search.word_unit_at(range.start, Assoc::After, category)
+                && search.word_unit_at(range.end, Assoc::Before, category))
         {
             return Ok(RangeSet::empty());
         }
-        selected
+        search.slice(range.clone())
     };
 
     let mut marks = Vec::new();
     let pattern = LiteralPattern::new(&query, false);
     for part in viewport.visible_ranges() {
-        for found in SearchCursor::selected_text(text, part.clone(), pattern.clone(), logical) {
+        for found in search.cursor(part.clone(), &pattern) {
             let found = found.range;
             if category
                 .as_ref()
-                .is_some_and(|cat| !at_word_boundaries(source, &found, cat))
+                .is_some_and(|cat| !search.at_word_boundaries(&found, cat))
             {
                 continue;
             }
@@ -344,25 +433,4 @@ pub fn highlight_selection_matches(
         }
     }
     Ok(RangeSet::of(marks, false).expect("visible ranges and matches are ordered"))
-}
-
-fn at_word_boundaries(source: &str, range: &Range<usize>, cat: &CharCategorizer) -> bool {
-    !word_unit_at(source, range.start, Assoc::Before, cat)
-        && !word_unit_at(source, range.end, Assoc::After, cat)
-}
-
-fn word_unit_at(source: &str, at: usize, side: Assoc, cat: &CharCategorizer) -> bool {
-    let ch = match side {
-        Assoc::Before => source[..at].chars().next_back(),
-        Assoc::After => source[at..].chars().next(),
-    };
-    ch.is_some_and(|ch| {
-        let mut buffer = [0; 2];
-        let units = ch.encode_utf16(&mut buffer);
-        let index = match side {
-            Assoc::Before => units.len() - 1,
-            Assoc::After => 0,
-        };
-        cat.is_word_unit(units[index])
-    })
 }

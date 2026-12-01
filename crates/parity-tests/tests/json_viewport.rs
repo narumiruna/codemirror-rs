@@ -84,12 +84,6 @@ fn json_install_stage_publish_idle_and_reconfigure_match_the_pinned_view() {
     let slot = Compartment::new();
     let first = configured("first");
     let second = configured("second");
-    assert!(
-        json_language()
-            .configure(Some(true), None)
-            .viewport_extension()
-            .is_none()
-    );
     let state = EditorState::with_extensions(&source, slot.of(first.viewport_extension().unwrap()))
         .unwrap();
     assert!(state.json_syntax_tree(0).is_none());

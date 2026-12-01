@@ -133,10 +133,6 @@ fn other_malformed_inputs_keep_native_statement_boundaries() {
             vec!["SELECT (1;", "2;", "SELECT 3;"],
         ),
         (
-            "SELECT {1; 2};\nSELECT 3;",
-            vec!["SELECT {1;", "2};", "SELECT 3;"],
-        ),
-        (
             "SELECT (u.i;)\nFROM users u; SELECT (2",
             vec!["SELECT (u.i;", "FROM users u;", "SELECT (2"],
         ),

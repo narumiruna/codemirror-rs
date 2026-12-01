@@ -2,11 +2,13 @@
 //!
 //! Commands build a transaction but do not apply it. The caller checks whether
 //! edits are allowed, then applies the transaction through the state or history.
-//! Positions are UTF-8 bytes. Motions use Unicode grapheme boundaries in
-//! logical order. A line break is LF or CRLF. When a command inserts a line
-//! break, it uses the break after the source line, then the break before it,
-//! then LF. Commands do not use visual layout or atomic view ranges. Syntax-aware
-//! commands take the required syntax or language information from the caller.
+//! Positions are UTF-8 bytes. Logical character motion uses CodeMirror
+//! cluster boundaries within each line. A line break is LF or CRLF; the
+//! editor line projection also treats lone CR as a break. When a command
+//! inserts a line break, it uses the break after the source line, then the
+//! break before it, then LF. For commands that use caller-supplied layout or
+//! atomic view ranges, see [`visual`]. Syntax-aware commands take the required
+//! syntax or language information from the caller.
 //!
 //! See `docs/licenses/codemirror-commands.txt` for the upstream MIT notice.
 
@@ -27,8 +29,8 @@ use std::ops::Range;
 use unicode_segmentation::GraphemeCursor;
 
 use crate::{
-    Change, ChangeSet, EditError, EditorSelection, EditorState, Line, RangeEdit, SelectionRange,
-    Text, Transaction,
+    Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, Line, RangeEdit,
+    SelectionRange, Text, Transaction,
 };
 
 pub use comment::{
@@ -147,9 +149,18 @@ fn replace_range(
     text: impl Into<String>,
     pos: usize,
 ) -> Result<RangeEdit, EditError> {
+    replace_range_with_assoc(range, text, pos, None)
+}
+
+fn replace_range_with_assoc(
+    range: Range<usize>,
+    text: impl Into<String>,
+    pos: usize,
+    assoc: Option<Assoc>,
+) -> Result<RangeEdit, EditError> {
     Ok(range_edit(
         ChangeSet::single(Change::new(range, text))?,
-        caret(pos),
+        EditorSelection::cursor(pos, assoc, None, None),
     ))
 }
 

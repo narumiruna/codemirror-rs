@@ -1,0 +1,9 @@
+paint=lsp-hover value=#353a42
+lsp=initial text=🦀alpha head=0 requests=[] hover=- focused=true
+lsp=wait text=🦀alpha head=0 requests=[4] hover=- focused=true
+lsp=type text=x🦀alpha head=1 requests=[4] hover=- focused=true
+lsp=retry text=x🦀alpha head=1 requests=[4,4] hover=- focused=true
+lsp=stale text=x🦀alpha head=1 requests=[4,4] hover=- focused=true
+lsp=fresh text=x🦀alpha head=1 requests=[4,4] hover=alpha <literal> focused=true
+lsp=caret text=x🦀alpha head=5 requests=[4,4] hover=alpha <literal> focused=true
+lsp=edit text=x🦀yalpha head=6 requests=[4,4] hover=- focused=true

@@ -1,9 +1,14 @@
 use codemirror_rs::{
-    Text,
+    EditorSelection, EditorState, Extension, Text,
     language::{
-        brackets::{BracketConfig, bracket_near},
-        java::JavaDocument,
+        brackets::{
+            BracketConfig, BracketMatchingOptions, bracket_matching, bracket_near,
+            state_bracket_matches,
+        },
+        java::{JavaDocument, JavaTop},
     },
+    language_data::{NativeLanguage, java_language},
+    view::{EditorView, LrViewportExt},
 };
 use serde_json::{Value, json};
 
@@ -19,6 +24,50 @@ fn plain_scan_confuses_a_string_closer_with_a_java_delimiter() {
         JavaDocument::parse(text).bracket_near(from).unwrap().end,
         Some(expected..expected + 1)
     );
+}
+
+#[test]
+fn java_viewport_bracket_feedback_uses_java_syntax() {
+    for row in include_str!("fixtures/java_brackets.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let source = row["source"].as_str().unwrap();
+        let top = if row["top"] == "ClassContent" {
+            JavaTop::ClassContent
+        } else {
+            JavaTop::Program
+        };
+        let state = EditorState::with_extensions(
+            source,
+            Extension::group([
+                java_language()
+                    .configure(Some(top), None, None)
+                    .viewport_extension(),
+                bracket_matching(BracketMatchingOptions::default()),
+            ]),
+        )
+        .unwrap();
+        let mut view = EditorView::<()>::new(state);
+        assert!(
+            view.lr_syntax_tree(NativeLanguage::Java, source.len())
+                .unwrap()
+                .complete
+        );
+        for probe in row["hits"].as_array().unwrap() {
+            let pos = usize::try_from(probe[0].as_u64().unwrap()).unwrap();
+            view.set_selection(EditorSelection::single(pos, pos))
+                .unwrap();
+            let marks = state_bracket_matches(view.state()).unwrap();
+            assert!(marks.len() <= 1);
+            let actual = marks.first().map_or(Value::Null, |hit| {
+                json!([
+                    [hit.start.start, hit.start.end],
+                    hit.end.as_ref().map(|end| [end.start, end.end]),
+                    hit.matched,
+                ])
+            });
+            assert_eq!(actual, probe[1], "{source:?} at byte {pos}");
+        }
+    }
 }
 
 #[test]

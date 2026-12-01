@@ -1,0 +1,8 @@
+submitted	7	é🦊x	é🦊λ	[[3,[1,"λ"]]]
+peer receipt	8	ab🦊x	ab🦊λ	[[4,[1,"λ"]]]
+partial echo	9	ab🦊λ	ab🦊λ?	[[5,[0,"?"]]]
+retry	9	ab🦊λ	ab🦊λ?	[[5,[0,"?"]]]
+final echo	10	ab🦊λ?	ab🦊λ?	[]
+first origin result	7	é🦊x	é🦊λ	[[3,[1,"λ"]]]
+second origin start	8	ab🦊x	ab🦊λ	[[4,[1,"λ"]]]
+second origin result	8	ab🦊x	ab🦊λ?	[[4,[1,"λ"]],[5,[0,"?"]]]

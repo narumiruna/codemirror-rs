@@ -4,13 +4,15 @@ use std::{
 };
 
 use crate::{
-    Assoc, EditorState, Extension,
+    Assoc, EditorState, Extension, Text,
     language::{
-        LanguageData,
+        LanguageData, StreamSettings,
         java::{JavaTop, NAME},
         lezer::{NodePropSource, NodeType, ParseError, SyntaxTree},
     },
-    language_data::{LrDataFacet, NativeLanguage, NativeLanguageSupport, support::LrGrammar},
+    language_data::{
+        LrDataFacet, NativeLanguage, NativeLanguageSupport, SupportedDocument, support::LrGrammar,
+    },
 };
 
 use super::lr::LrLanguage;
@@ -47,7 +49,12 @@ impl JavaLanguage {
 
     /// Create a distinct parser identity with updated node-type properties.
     /// Metadata and presence read the selected root's language data property.
-    /// Native editor services keep their stock rules.
+    /// Verified grammar trees use the configured style rules. Local fallback
+    /// and unordered trees retain stock highlighting. Java's bidi query reads
+    /// configured isolate directions. State-aware folds and indentation, and
+    /// configured bracket matching, also read typed rows on verified trees.
+    /// State-aware indentation reads configured `CLOSED_BY` roles even when no
+    /// indentation callback changes.
     pub fn with_node_props(&self, sources: &[NodePropSource]) -> Self {
         Self(self.0.with_node_props(sources))
     }
@@ -76,9 +83,24 @@ impl JavaLanguage {
 
     /// Track synchronous syntax and metadata without input handlers or keys.
     /// Parse normalized line breaks and report original UTF-8 byte positions.
+    /// A nonempty explicit line separator keeps lone CR as line content.
     /// Strict mode checks the final text without recovery.
     pub fn extension(&self) -> Extension {
         self.0.extension()
+    }
+
+    /// Start a bounded parse job with the configured rows and strictness.
+    /// Without an editor state, use the default line policy.
+    pub fn parse_job(&self, text: Text) -> crate::language::java::JavaParseJob {
+        self.0.java_parse_job(text)
+    }
+
+    /// Install opt-in viewport parsing instead of synchronous syntax.
+    /// A nonempty explicit line separator keeps lone CR as line content.
+    /// A strict live error stops the parse job without rejecting editor edits.
+    /// Both roots can retain live work across edits in unread text.
+    pub fn viewport_extension(&self) -> Extension {
+        self.0.viewport_extension()
     }
 
     /// The stock data facet shared by both top rules and all configurations.
@@ -100,12 +122,31 @@ impl JavaLanguage {
         self.0.find_regions(state)
     }
 
-    /// Parse original bytes without normalizing editor line breaks. Permissive
-    /// parsing uses bounded grammar recovery, not local editor fallback.
+    /// Parse original bytes without normalizing editor line breaks. The nodes
+    /// expose stock and configured style rules for the selected top rule.
+    /// Permissive parsing uses bounded grammar recovery, not local editor fallback.
     /// A work limit returns [`ParseError::LimitExceeded`]. Neither setting
     /// checks Java compiler rules.
     pub fn parse(&self, source: &str) -> Result<SyntaxTree, ParseError> {
         self.0.parse(source)
+    }
+
+    pub(crate) fn parse_for_editor(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+    ) -> Result<SupportedDocument, ParseError> {
+        self.parse_for_editor_with_lines(text, settings, true)
+    }
+
+    pub(crate) fn parse_for_editor_with_lines(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<SupportedDocument, ParseError> {
+        self.0
+            .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
     }
 }
 

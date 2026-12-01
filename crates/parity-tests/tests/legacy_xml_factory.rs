@@ -165,7 +165,7 @@ fn matches_pinned_state_hooks_and_copies_open_state() {
 }
 
 #[test]
-fn uses_scalar_columns_instead_of_upstream_utf16_columns() {
+fn matches_upstream_utf16_columns_without_changing_byte_ranges() {
     let samples = oracle();
     let unicode = &samples["unicodeIndent"];
     let mode = mk_xml(LegacyXmlConfig::default());
@@ -173,10 +173,9 @@ fn uses_scalar_columns_instead_of_upstream_utf16_columns() {
     let line = unicode["firstLine"].as_str().unwrap();
     let tokens = read_line(&mode, &mut state, line);
     assert_eq!(tokens[1], json!([1, line.len(), "tag"]));
-    assert_eq!(unicode["indent"], 4);
     assert_eq!(
-        mode.indent(&state, unicode["nextLine"].as_str().unwrap(), 2),
-        Some(3)
+        json!(mode.indent(&state, unicode["nextLine"].as_str().unwrap(), 2)),
+        unicode["indent"]
     );
 }
 

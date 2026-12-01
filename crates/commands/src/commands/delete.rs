@@ -1,7 +1,10 @@
 use super::indent::Indentation;
 use super::motion::{GroupStyle, group_boundary};
 use super::*;
-use crate::language::line_projection::{command_line_projection, keeps_separate_breaks};
+use crate::{
+    Assoc, find_cluster_break,
+    language::line_projection::{command_line_projection, keeps_separate_breaks},
+};
 
 fn delete_by(state: &EditorState, to: impl Fn(usize) -> usize) -> CommandResult {
     if state.read_only() {
@@ -21,11 +24,27 @@ fn delete_by(state: &EditorState, to: impl Fn(usize) -> usize) -> CommandResult 
             };
             range = at.min(next)..at.max(next);
         }
-        let range = include_crlf(source, range);
-        let start = range.start;
-        replace_range(range, "", start)
+        delete_range(source, range, selection.head())
     })?;
     Ok(finish_deletion(state, transaction, event))
+}
+
+pub(super) fn delete_range(
+    source: &str,
+    range: Range<usize>,
+    original_head: usize,
+) -> Result<RangeEdit, EditError> {
+    let range = include_crlf(source, range);
+    let start = range.start;
+    let side = if start < original_head {
+        Assoc::Before
+    } else {
+        Assoc::After
+    };
+    Ok(range_edit(
+        ChangeSet::single(Change::new(range, ""))?,
+        EditorSelection::cursor(start, Some(side), None, None),
+    ))
 }
 
 pub(super) fn finish_deletion(
@@ -51,95 +70,106 @@ pub fn announce_selection_deleted(state: &EditorState) -> crate::StateEffect {
     crate::view::ANNOUNCE.of(state.phrase("Selection deleted", &[]))
 }
 
-/// Delete each selection, or the following grapheme at a caret.
-pub fn delete_char_forward(state: &EditorState) -> CommandResult {
-    delete_by(state, |pos| Forward.grapheme(state.text().as_str(), pos))
-}
-
-// CodeMirror backspace can remove extending characters one at a time. Keep
-// flags and ZWJ sequences together, and do not leave a base variation behind.
-fn backspace_cluster(source: &str, pos: usize) -> usize {
-    let prefix = &source[..pos];
-    if prefix.ends_with('\n') || inside_crlf(source, pos) {
-        return Backward.grapheme(source, pos);
-    }
-    let step = |at: usize| {
-        let mut chars = source[..at].char_indices().rev();
-        let Some((mut start, mut current)) = chars.next() else {
-            return at;
+fn delete_character(
+    state: &EditorState,
+    direction: Direction,
+    indent: Option<Indentation>,
+) -> CommandResult {
+    let projection = command_line_projection(state);
+    let lines = projection.as_ref().unwrap_or(state.text());
+    let source = lines.as_str();
+    delete_by(state, |pos| {
+        // `delete_by` expands either byte of CRLF to include the entire break.
+        if inside_crlf(source, pos) {
+            return match direction {
+                Forward => pos + 1,
+                Backward => pos - 1,
+            };
+        }
+        let line = line_at(lines, pos);
+        let local = pos - line.range.start;
+        let side = match direction {
+            Forward if pos == line.range.end => return pos + break_after(source, pos).len(),
+            Backward if pos == line.range.start => return pos - break_before(source, pos).len(),
+            Forward => Assoc::After,
+            Backward => Assoc::Before,
         };
-        if ('\u{1f1e6}'..='\u{1f1ff}').contains(&current) {
-            return Backward.grapheme(source, at);
-        }
-        for (before, previous) in chars {
-            if previous == '\n' || current != '\u{200d}' && previous != '\u{200d}' {
-                break;
+        if let Some(indent) = indent
+            && (1..200).contains(&local)
+        {
+            let prefix = &line.text[..local];
+            if prefix.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
+                if prefix.ends_with('\t') {
+                    return pos - 1;
+                }
+                let width = indent.width();
+                let remainder = indent.columns(prefix) % width;
+                let drop = if remainder == 0 { width } else { remainder };
+                return pos
+                    - prefix
+                        .bytes()
+                        .rev()
+                        .take(drop)
+                        .take_while(|&byte| byte == b' ')
+                        .count();
             }
-            start = before;
-            current = previous;
         }
-        start
-    };
-    let start = step(pos);
-    if source[start..pos]
-        .chars()
-        .any(|c| ('\u{fe00}'..='\u{fe0f}').contains(&c))
-    {
-        step(start)
-    } else {
-        start
-    }
+        // Forward deletion includes extending characters. Backspace removes
+        // them separately, except that a variation selector also takes its base.
+        let cluster = |at| {
+            find_cluster_break(line.text, at, side, matches!(direction, Forward))
+                .expect("the caret is at a UTF-8 boundary within the line")
+        };
+        let mut target = cluster(local);
+        if matches!(direction, Backward)
+            && line.text[target..local]
+                .chars()
+                .any(|c| ('\u{fe00}'..='\u{fe0f}').contains(&c))
+        {
+            target = cluster(target);
+        }
+        line.range.start + target
+    })
 }
 
-/// Delete each selection, or backspace without removing an entire indent unit.
+/// Delete each selection, or the next CodeMirror character cluster at a caret.
+/// At the end of a logical line, delete only the following line break.
+/// For each deletion, associate the new caret with the preceding text if the
+/// deletion starts before the original head, or with the following text otherwise.
+pub fn delete_char_forward(state: &EditorState) -> CommandResult {
+    delete_character(state, Forward, None)
+}
+
+/// Delete each selection, or the preceding CodeMirror backspace cluster at a
+/// caret, without using indent stops. At line start, delete only the line break.
+/// Use the same caret association rule as [`delete_char_forward`].
 pub fn delete_char_backward_strict(state: &EditorState) -> CommandResult {
-    delete_by(state, |pos| backspace_cluster(state.text().as_str(), pos))
+    delete_character(state, Backward, None)
 }
 
-/// Backspace with the default two-space indentation and four-column tab stops.
+/// Backspace with the state's indent unit and tab stop width.
 pub fn delete_char_backward(state: &EditorState) -> CommandResult {
     delete_char_backward_with(state, Indentation::for_state(state))
 }
 
-/// Delete each selection, or backspace to the previous indent stop in leading spaces.
+/// Use the supplied indent stops in leading spaces. Elsewhere, use the same
+/// line-scoped cluster rules as [`delete_char_backward_strict`].
 pub fn delete_char_backward_with(state: &EditorState, indent: Indentation) -> CommandResult {
-    let projection = command_line_projection(state);
-    let lines = projection.as_ref().unwrap_or(state.text());
-    delete_by(state, |pos| {
-        let line = line_at(lines, pos);
-        if let Some(prefix) = line.text.get(..pos - line.range.start)
-            && !prefix.is_empty()
-            && prefix.len() < 200
-            && prefix.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
-        {
-            if prefix.ends_with('\t') {
-                return pos - 1;
-            }
-            let width = indent.width();
-            let remainder = indent.columns(prefix) % width;
-            let drop = if remainder == 0 { width } else { remainder };
-            return pos
-                - prefix
-                    .bytes()
-                    .rev()
-                    .take(drop)
-                    .take_while(|&byte| byte == b' ')
-                    .count();
-        }
-        backspace_cluster(state.text().as_str(), pos)
-    })
+    delete_character(state, Backward, Some(indent))
 }
 
-/// Delete each selection, or delete forward by a group on the same hard line.
-/// Skip one leading ASCII space. At the line end, delete only the line break.
+/// Delete each selection, or delete forward by a group of CodeMirror character
+/// clusters on the same hard line. Skip one leading ASCII space. At the line
+/// end, delete only the line break.
 pub fn delete_group_forward(state: &EditorState) -> CommandResult {
     delete_by(state, |pos| {
         group_boundary(state, pos, Forward, GroupStyle::Delete)
     })
 }
 
-/// Delete each selection, or delete backward by a group on the same hard line.
-/// Skip one trailing ASCII space. At the line start, delete only the line break.
+/// Delete each selection, or delete backward by a group of CodeMirror character
+/// clusters on the same hard line. Skip one trailing ASCII space. At the line
+/// start, delete only the line break.
 pub fn delete_group_backward(state: &EditorState) -> CommandResult {
     delete_by(state, |pos| {
         group_boundary(state, pos, Backward, GroupStyle::Delete)

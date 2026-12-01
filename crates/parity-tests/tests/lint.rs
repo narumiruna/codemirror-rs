@@ -161,7 +161,7 @@ fn newline_points_and_end_of_document_follow_upstream() {
         .unwrap();
     assert_eq!(
         positions(&state),
-        [("CRLF".into(), 1..1, 1..3), ("CR".into(), 4..5, 4..5)]
+        [("CRLF".into(), 1..1, 1..3), ("CR".into(), 4..4, 4..5)]
     );
 }
 
@@ -311,7 +311,7 @@ fn scoped_runs_constrain_both_marker_layers_and_discard_does_not_run_filters() {
 }
 
 #[test]
-fn explicit_selection_and_action_use_the_full_current_diagnostic_range() {
+fn split_selection_does_not_truncate_the_mapped_action_range() {
     let mut state = state("text after");
     let mut fix = diagnostic(0..4, "word");
     let mut action = Action::new("Replace word", |state, range| {
@@ -344,7 +344,7 @@ fn explicit_selection_and_action_use_the_full_current_diagnostic_range() {
     state
         .update(select_diagnostic(&state, &fix).unwrap())
         .unwrap();
-    assert_eq!(state.selection().main().range(), 4..8);
+    assert_eq!(state.selection().main().range(), 4..6);
     assert!(Arc::ptr_eq(
         &LintState::get(&state)
             .unwrap()

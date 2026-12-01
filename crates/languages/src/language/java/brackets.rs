@@ -2,13 +2,20 @@ use std::ops::Range;
 
 use super::{JavaDocument, JavaNode};
 use crate::{
-    Assoc,
+    Assoc, EditorState,
     autocomplete::brackets::CloseBracketSyntax,
-    language::brackets::{
-        BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch, bracket_pairs,
-        directional_bracket_near, editor_bracket_index, match_configured_editor_text,
-        match_editor_siblings, match_editor_text, match_named_siblings, named_delimiter,
+    language::{
+        brackets::{
+            BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
+            bracket_pairs, directional_bracket_near, editor_bracket_index,
+            match_configured_editor_text, match_editor_siblings, match_editor_text,
+            match_named_siblings, named_delimiter,
+        },
+        lezer::{CLOSED_BY, LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
+        line_projection::splits_crlf,
+        markdown::markdown_snapshot,
     },
+    language_data::NativeSyntax,
 };
 
 impl JavaDocument {
@@ -26,8 +33,8 @@ impl JavaDocument {
     }
 
     /// Find a bracket near a UTF-8 caret with explicit matching options.
-    /// Grammar delimiters and configured node names match siblings. The
-    /// UTF-16 scan limit applies only to plain text fallback.
+    /// Grammar delimiters use configured roles and handles on verified trees.
+    /// The UTF-16 scan limit applies only to plain text fallback.
     pub fn bracket_near_with_config(
         &self,
         head: usize,
@@ -39,16 +46,33 @@ impl JavaDocument {
             head,
             config.after_cursor,
             |pos, direction| {
+                if splits_crlf(self.text().as_str(), pos) {
+                    return None;
+                }
                 let side = if direction == Forward {
                     Assoc::After
                 } else {
                     Assoc::Before
                 };
                 let node = self.resolve(pos, Some(side));
-                for token in std::iter::successors(Some(node), |node| node.parent()) {
-                    if !token.data().range.is_empty()
-                        && let Some(expected) = matching_name(token, direction, pairs)
-                    {
+                if self.grammar_tree {
+                    if let Some(hit) = match_lr_marked(
+                        self.text(),
+                        LrSyntaxNode::java(node, self),
+                        pos,
+                        direction,
+                        pairs,
+                    ) {
+                        return Some(hit);
+                    }
+                } else {
+                    for token in std::iter::successors(Some(node), |node| node.parent()) {
+                        if token.data().range.is_empty() {
+                            continue;
+                        }
+                        let Some(expected) = matching_name(token, direction, pairs) else {
+                            continue;
+                        };
                         return Some(match_named_siblings(
                             token.range(),
                             direction,
@@ -64,6 +88,17 @@ impl JavaDocument {
                 })
             },
         )
+    }
+
+    pub(in crate::language) fn bracket_node(
+        &self,
+        at: usize,
+        side: Assoc,
+    ) -> Option<LrSyntaxNode<'_>> {
+        (self.grammar_tree
+            && self.text().is_char_boundary(at)
+            && !splits_crlf(self.text().as_str(), at))
+        .then(|| LrSyntaxNode::java(self.resolve(at, Some(side)), self))
     }
 
     fn match_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {
@@ -85,29 +120,129 @@ impl JavaDocument {
         })
     }
 
+    pub(crate) fn bracket_gap_for_indent(&self, at: usize) -> Option<Range<usize>> {
+        self.covered_bracket_gap(at, |_| true)
+    }
+
+    fn covered_bracket_gap(
+        &self,
+        at: usize,
+        covers: impl Fn(usize) -> bool,
+    ) -> Option<Range<usize>> {
+        if !self.grammar_tree
+            || !covers(at)
+            || !self.text().is_char_boundary(at)
+            || splits_crlf(self.text().as_str(), at)
+        {
+            return None;
+        }
+        let node = self.resolve(at, None);
+        let before = node
+            .children()
+            .rev()
+            .find(|child| child.range().start < at)?;
+        let after = node.children().find(|child| child.range().end > at)?;
+        let gap = before.range().end..after.range().start;
+        let closes = self.node_type(before.term())?.prop(&CLOSED_BY)?;
+        (gap.start <= at
+            && at <= gap.end
+            && covers(after.range().end)
+            && closes.iter().any(|name| name == after.name()))
+        .then_some(gap)
+    }
+
     /// Adapt the parsed nodes to quote input in a host document. `origin`
     /// is the byte offset of the Java body in that document.
     pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
-        Quotes { doc: self, origin }
+        Quotes {
+            doc: self,
+            origin,
+            output: None,
+        }
     }
+}
+
+/// Find a delimiter gap from the current published Java viewport syntax.
+/// A host must still verify same-line whitespace before editing the gap.
+/// Staged trees and tokens beyond published coverage cannot supply a gap.
+pub fn viewport_bracket_gap(state: &EditorState, at: usize) -> Option<Range<usize>> {
+    let (doc, output) = LrPublication::java_document(state)?;
+    doc.covered_bracket_gap(at, |end| output.covers(end, state.text().len()))
+}
+
+/// Find a delimiter gap in an installed Java fence in Markdown. The gap
+/// must be in one source segment and uses parent byte coordinates.
+pub fn mounted_bracket_gap(state: &EditorState, at: usize) -> Option<Range<usize>> {
+    if !state.text().is_char_boundary(at) || splits_crlf(state.text().as_str(), at) {
+        return None;
+    }
+    let snapshot = markdown_snapshot(state)?;
+    snapshot.markdown_mounts().find_map(|mount| {
+        let NativeSyntax::Java(doc) = mount.syntax() else {
+            return None;
+        };
+        let map = mount.source_map();
+        let (segment, local) = map
+            .segment_at(at, Assoc::After)
+            .or_else(|| map.segment_at(at, Assoc::Before))?;
+        let gap = doc.bracket_gap_for_indent(local + (at - segment.start))?;
+        if gap.start < local || gap.end - local > segment.len() {
+            return None;
+        }
+        Some(segment.start + (gap.start - local)..segment.start + (gap.end - local))
+    })
+}
+
+pub(crate) fn published_quote_syntax(
+    state: &EditorState,
+    use_syntax: &mut dyn FnMut(&dyn CloseBracketSyntax),
+) -> bool {
+    let Some((doc, output)) = LrPublication::java_document(state) else {
+        return false;
+    };
+    use_syntax(&Quotes {
+        doc,
+        origin: 0,
+        output: Some(output),
+    });
+    true
 }
 
 struct Quotes<'a> {
     doc: &'a JavaDocument,
     origin: usize,
+    output: Option<&'a LrParseOutput>,
+}
+
+impl Quotes<'_> {
+    fn covers(&self, at: usize) -> bool {
+        self.output
+            .is_none_or(|out| out.covers(at, self.doc.text().len()))
+    }
+
+    fn covers_node(&self, node: usize) -> bool {
+        self.covers(self.doc.editor_nodes()[node].range.end)
+    }
 }
 
 impl CloseBracketSyntax for Quotes<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let position = pos.checked_sub(self.origin)?;
-        self.doc
-            .text()
-            .is_char_boundary(position)
-            .then(|| self.doc.resolve(position, side).id)
+        if !self.doc.text().is_char_boundary(position)
+            || !self.covers(position)
+            || (self.output.is_some() && splits_crlf(self.doc.text().as_str(), position))
+        {
+            return None;
+        }
+        let node = self.doc.resolve(position, side).id;
+        self.covers_node(node).then_some(node)
     }
 
     fn range(&self, node: usize) -> Range<usize> {
-        let range = &self.doc.editor_nodes()[node].range;
+        let mut range = self.doc.editor_nodes()[node].range.clone();
+        if let Some(output) = self.output {
+            range.end = range.end.min(output.parsed_to);
+        }
         self.origin + range.start..self.origin + range.end
     }
 
@@ -116,7 +251,11 @@ impl CloseBracketSyntax for Quotes<'_> {
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.doc.editor_nodes()[node].children.first().copied()
+        self.doc.editor_nodes()[node]
+            .children
+            .first()
+            .copied()
+            .filter(|&node| self.covers_node(node))
     }
 }
 

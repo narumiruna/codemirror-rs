@@ -1,0 +1,55 @@
+{
+  "source": "# 😀\r\n\r\n> ```JsOn5\t meta\r\n> {\"😀\": 1}\r\n> ```\r\n\r\n```json\r\n{\"b\": 2}\r\n```\r\n\r\n```C\r\n```\r\n\r\n```unrecognized\r\n(module)\r\n```\r\n",
+  "cold": [],
+  "pending": [
+    "C",
+    "JSON"
+  ],
+  "initial": {
+    "support": [],
+    "regions": [
+      [],
+      [
+        [
+          108,
+          116
+        ]
+      ]
+    ]
+  },
+  "joined": true,
+  "settled": {
+    "support": [
+      "C",
+      "JSON"
+    ],
+    "regions": [
+      [],
+      [
+        [
+          108,
+          116
+        ]
+      ]
+    ],
+    "cached": true
+  },
+  "published": [
+    [
+      [
+        30,
+        41
+      ],
+      [
+        61,
+        69
+      ]
+    ],
+    [
+      [
+        108,
+        116
+      ]
+    ]
+  ]
+}

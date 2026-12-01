@@ -1,0 +1,11 @@
+{"id":"edit-bmp","source":"render \"β\", call(first,\r\n  second\r\n  )\r\nnext","tabSize":4,"unit":2,"indents":[[0,0],[26,17],[36,16],[41,0]]}
+{"id":"edit-supplementary","source":"render \"🧪\", call(first,\r\n  second\r\n  )\r\nnext","tabSize":4,"unit":2,"indents":[[0,0],[28,18],[38,17],[43,0]]}
+{"id":"aligned-square","source":"render \"🧪😺\", values[first +\n  second\n  ]","tabSize":4,"unit":2,"indents":[[0,0],[34,22],[43,21]]}
+{"id":"aligned-brace","source":"render \"🧪\", {title: first,\n  size: second\n  }","tabSize":4,"unit":2,"indents":[[0,0],[30,14],[45,13]]}
+{"id":"nested-call","source":"render \"🧪\", {items: call(first,\n    second),\n  }","tabSize":4,"unit":2,"indents":[[0,0],[35,26],[48,13]]}
+{"id":"tab-crosses-stop","source":"render \"🧪\",\tcall(first,\r\n  second\r\n  )\r\nnext","tabSize":4,"unit":2,"indents":[[0,0],[28,21],[38,20],[43,0]]}
+{"id":"tab-absorbs-width","source":"render \"🧪\", \tcall(first,\r\n  second\r\n  )\r\nnext","tabSize":4,"unit":2,"indents":[[0,0],[29,21],[39,20],[44,0]]}
+{"id":"wide-tab-crosses-stop","source":"render \"🧪\",    \tcall(first,\n   second\n   )","tabSize":8,"unit":3,"indents":[[0,0],[31,29],[41,28]]}
+{"id":"unaligned","source":"render \"🧪\", call(\n  first\n  )","tabSize":4,"unit":2,"indents":[[0,0],[21,2],[29,0]]}
+{"id":"comment-does-not-align","source":"render \"🧪\", call( # note\n  first\n  )","tabSize":4,"unit":2,"indents":[[0,0],[28,2],[36,0]]}
+{"id":"supplementary-after-opener","source":"call(\"🧪\",\n  second\n  )","tabSize":4,"unit":2,"indents":[[0,0],[13,5],[22,4]]}

@@ -8,12 +8,16 @@ use std::{
 };
 
 use codemirror_rs::{
-    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditError, EditorSelection, EditorState,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState,
     Extension, History, Precedence, SelectionRange, StateEffectType, StateField, Transaction,
+    setup::{basic_setup, try_minimal_setup},
     transaction_filter,
-    view::input::{
-        DefaultInput, InputChange, InputHandling, InputProposal, input_handler, plan_input,
-        run_input_handlers,
+    view::{
+        input::{
+            DefaultInput, InputChange, InputHandling, InputProposal, input_handler, plan_input,
+            run_input_handlers,
+        },
+        keymap::KeyPlatform,
     },
 };
 use serde_json::{Value, json};
@@ -209,6 +213,85 @@ fn input_matches_trusted_chromium_oracle() {
             }
             assert_eq!(actual, Value::Object(expected), "{}: {op}", row["name"]);
         }
+    }
+}
+
+#[test]
+fn replacing_selections_keeps_the_stock_caret_and_reveal_association() {
+    fn with_assoc(doc: &str, range: SelectionRange) -> Value {
+        let assoc = match range.assoc() {
+            Some(Assoc::Before) => -1,
+            Some(Assoc::After) => 1,
+            None => 0,
+        };
+        json!([utf16(doc, range.anchor()), utf16(doc, range.head()), assoc])
+    }
+
+    let describe_selection = |doc: &str, selection: &EditorSelection| {
+        selection
+            .ranges()
+            .iter()
+            .map(|&range| with_assoc(doc, range))
+            .collect::<Vec<_>>()
+    };
+    for line in include_str!("fixtures/view_input_caret_assoc.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let doc = row["doc"].as_str().unwrap();
+        let original = row["ranges"].as_array().unwrap();
+        let selection = EditorSelection::new(
+            original.iter().map(|pair| range(doc, pair)).collect(),
+            row["main"].as_u64().unwrap().try_into().unwrap(),
+        )
+        .unwrap();
+        let make = || match row["preset"].as_str().unwrap() {
+            "basic" => basic_setup::<()>(EditorState::new(doc), KeyPlatform::Linux).unwrap(),
+            "minimal" => {
+                try_minimal_setup::<()>(EditorState::new(doc), KeyPlatform::Linux).unwrap()
+            }
+            preset => panic!("unknown preset {preset}"),
+        };
+        let mut typed = make();
+        typed.view_mut().set_selection(selection.clone()).unwrap();
+        assert!(
+            typed
+                .insert_text(row["text"].as_str().unwrap(), std::time::Duration::ZERO, ())
+                .unwrap()
+        );
+        let typed_doc = typed.view().state().text().as_str();
+        assert_eq!(typed_doc, row["result"]["doc"].as_str().unwrap());
+        assert_eq!(
+            json!(describe_selection(
+                typed_doc,
+                typed.view().state().selection()
+            )),
+            row["result"]["selection"]
+        );
+        let reveal = typed.view_mut().take_scroll_target().unwrap().range;
+        assert_eq!(
+            with_assoc(typed.view().state().text().as_str(), reveal),
+            row["result"]["reveal"]
+        );
+        let mut setup = make();
+        let view = setup.view_mut();
+        view.set_selection(selection).unwrap();
+        let input = InputProposal::ReplaceSelection(row["text"].as_str().unwrap());
+        let tr = plan_input(view.state(), input).unwrap().unwrap();
+        view.update(tr.clone(), (), |_| (None, ())).unwrap();
+        let reveal = view.take_scroll_target().unwrap().range;
+        let state = view.state();
+        let doc = state.text().as_str();
+        assert_eq!(
+            json!({
+                "dispatched": {"event": tr.user_event(), "scroll": tr.scroll_into_view(),
+                    "selection": describe_selection(doc, tr.selection().unwrap())},
+                "reveal": with_assoc(doc, reveal), "doc": doc,
+                "selection": describe_selection(doc, state.selection()),
+                "main": state.selection().main_index(),
+            }),
+            row["result"],
+            "{}",
+            row["name"],
+        );
     }
 }
 

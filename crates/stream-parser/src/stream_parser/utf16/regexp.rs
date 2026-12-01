@@ -15,22 +15,36 @@ mod compat;
 ///
 /// Matching and most syntax rules come from `regress`. The wrapper
 /// adapts surrogate escapes, Unicode ignore-case word escapes, and some
-/// legacy (Annex B) escapes. It resolves named backreferences and permits
+/// legacy (Annex B) escapes. In `v` classes, `\b` denotes backspace, including
+/// at either end of a range. Outside classes it remains a word boundary.
+/// The wrapper resolves named backreferences and permits
 /// duplicate names only in disjoint alternatives. This is not a full JavaScript
 /// engine. Backreferences honor the case flag at each reference site. Some
 /// non-Unicode case-insensitive reference comparisons can still differ.
 /// Negated Unicode sets reject expressions that may contain strings, including
-/// through nested classes. The backend can reject a string property directly in
-/// a valid negated intersection or subtraction. A positive class consisting
+/// through nested classes. In short patterns, valid negated intersections and
+/// subtractions can use direct Unicode string property operands. A positive class consisting
 /// only of `\q` retains empty alternatives and tries longer strings first.
 /// Standalone singleton strings follow pinned V8 case folding. Small positive
 /// case-sensitive expressions of literal sets and `\q` also use these rules.
 /// Mixed or nested case-folded, complemented, or property sets can differ.
-/// Supported ASCII-only classes in short legacy patterns fold only within
-/// ASCII. Other legacy classes and Unicode set operations can differ under
-/// ignore-case matching. Unicode matches start at
-/// code point boundaries. Node can match an empty string inside a surrogate
-/// pair, for example with `/\B/gu` on `x🦀a`.
+/// In `v` mode, `\P` complements the property after case folding when
+/// ignore-case is active and the normalized pattern has at most 4096 UTF-16
+/// units. This applies to bare `\P` atoms and top-level classes whose only
+/// operand is `\P`, with or without an outer `^`.
+/// In legacy patterns up to 256 UTF-16 units, standalone I, K, and S atoms
+/// fold only to their other ASCII case. Dotless i, Kelvin sign, and long s
+/// remain distinct. This includes literal escapes and scoped case flags.
+/// Short legacy classes with ASCII literals, ASCII ranges, control escapes
+/// (`\c`), ASCII decimal escapes (such as `\153` and `\8`), and standard
+/// class escapes (`\d`, `\s`, `\w`, and their negations) fold only within
+/// ASCII. This includes identity escapes for ASCII letters and punctuation.
+/// In these classes, an incomplete `\x` or `\u` keeps the letter as a literal.
+/// A range with a class escape as an endpoint includes both endpoints and
+/// a literal hyphen. Other legacy classes and Unicode set operations can
+/// differ under ignore-case matching.
+/// Unicode matches start at code point boundaries. Node can match an empty
+/// string inside a surrogate pair, for example with `/\B/gu` on `x🦀a`.
 /// Use trusted mode patterns: the engine backtracks.
 #[derive(Clone, Debug)]
 pub struct RegExp {
@@ -104,7 +118,17 @@ impl RegExp {
         let captures::CapturePattern { source, names } =
             captures::resolve(&pattern, engine).map_err(RegExpError::Pattern)?;
         let regex = if engine.unicode {
-            let validated = compile_unicode(&source, engine).map_err(RegExpError::Pattern)?;
+            let (source, validated) = match compile_unicode(&source, engine) {
+                Ok(regex) => (source, regex),
+                Err(error) if engine.unicode_sets && error.text == "Invalid character escape" => {
+                    let Cow::Owned(nested) = compat::wrap_negated_string_properties(&source) else {
+                        return Err(RegExpError::Pattern(error));
+                    };
+                    let regex = compile_unicode(&nested, engine).map_err(RegExpError::Pattern)?;
+                    (Cow::Owned(nested), regex)
+                }
+                Err(error) => return Err(RegExpError::Pattern(error)),
+            };
             let compatible = compat::unicode_pattern(&source, engine.unicode_sets, engine.icase)
                 .map_err(RegExpError::Pattern)?;
             if let Cow::Owned(source) = compatible {
@@ -200,6 +224,12 @@ impl RegExp {
 }
 
 fn compile_unicode(pattern: &[u16], flags: Flags) -> Result<Regex, regress::Error> {
+    // Rewrite only the backend input, not the source used for compatibility limits.
+    let pattern = if flags.unicode_sets {
+        compat::unicode_set_backspaces(pattern)
+    } else {
+        Cow::Borrowed(pattern)
+    };
     let codepoints = char::decode_utf16(pattern.iter().copied()).map(|result| match result {
         Ok(ch) => u32::from(ch),
         Err(error) => u32::from(error.unpaired_surrogate()),

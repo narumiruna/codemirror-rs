@@ -16,6 +16,7 @@ use codemirror_rs::{
     language_data::{
         NativeSyntax, RustLanguage, SupportedDocument, attached_language_snapshot, rust_language,
     },
+    view::EditorView,
 };
 use serde_json::{Value, json};
 
@@ -65,6 +66,38 @@ fn with_block(base: &RustLanguage, callback: Option<LrFoldCallback>) -> RustLang
 
 fn replace(range: Range<usize>, value: &str) -> Transaction {
     Transaction::new(ChangeSet::single(Change::new(range, value)).unwrap())
+}
+
+#[test]
+fn published_rust_folds_follow_configured_rows_and_service_precedence() {
+    let rows = fixture();
+    let source = rows["inputs"]["source"].as_str().unwrap();
+    let line = range(&rows["configured"]["line"]);
+    let expected = range(&rows["configured"]["fold"]);
+    let configured = with_block(
+        rust_language(),
+        Some(Arc::new(|node, state| {
+            let span = node.fold_inside()?;
+            let step = 1 + usize::from(state.text().as_str()[..span.end].ends_with("\r\n"));
+            Some(span.start..span.end - step)
+        })),
+    );
+    let check = |language: &RustLanguage, service| {
+        let state = EditorState::with_extensions(
+            source,
+            Extension::group([language.viewport_extension(), service]),
+        )
+        .unwrap();
+        let view = EditorView::<()>::new(state);
+        foldable_in_state(view.state(), line.start, line.end)
+    };
+    assert_eq!(check(&configured, Extension::default()), Some(expected));
+    assert_eq!(
+        check(&with_block(&configured, None), Extension::default()),
+        None
+    );
+    let service = fold_service(|_, _, _| Some(0..1));
+    assert_eq!(check(&configured, service), Some(0..1));
 }
 
 #[test]

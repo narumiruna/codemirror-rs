@@ -11,14 +11,21 @@ use crate::{
 
 use super::{
     Chunk, CollapseConfig, DiffConfig, DiffOverride, SessionDiff, Side,
-    projection::{build_collapsed_ranges, update_collapsed_range},
+    projection::{build_collapsed_ranges, map_collapsed_range, prune_collapsed_ranges},
 };
 
 mod actions;
+mod deleted;
+mod inline;
 pub use actions::{
     MergeControl, MergeControlKind, accept_chunk, go_to_next_chunk, go_to_previous_chunk,
     reject_chunk,
 };
+pub use deleted::{
+    MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, unified_merge_deleted_block,
+    unified_merge_expanded_deleted_block,
+};
+pub use inline::{InlineMergeChunk, InlineMergeDeletion, inline_merge_chunk};
 
 /// Settings for a headless unified merge. The editor document is side B.
 #[derive(Clone, Debug)]
@@ -64,14 +71,20 @@ impl UnifiedMerge {
         &self.chunks
     }
 
-    /// Hidden ranges in the editor document, in UTF-8 bytes. The ranges
-    /// exclude the last hidden line's ending and do not block edits or selections.
+    /// Hidden ranges in the editor document, in UTF-8 bytes. Initial ranges
+    /// exclude the last hidden line's ending. Edits map both endpoints
+    /// inclusively and can leave part of a line or a zero-width range. A
+    /// mapped range is dropped if it splits CRLF. When a mapped range
+    /// touches a changed chunk, all ranges at that start are dropped.
+    /// These ranges do not block edits or selections.
     pub fn collapsed_ranges(&self) -> &[Range<usize>] {
         &self.collapsed
     }
 
-    /// Expand the range that starts at `byte_start` in the transaction's
+    /// Expand all ranges that start at `byte_start` in the transaction's
     /// resulting editor document. If no range starts there, do nothing.
+    /// In [`super::MergeView`], this affects only the pane that receives the
+    /// transaction. Use [`super::MergeView::expand`] to expand both panes.
     pub fn expand_effect(byte_start: usize) -> StateEffect {
         EXPAND_UNCHANGED.of(byte_start)
     }
@@ -109,11 +122,16 @@ impl UnifiedMerge {
             }
             next.original = edit.after.clone();
             if !edit.changes.is_empty() {
-                next.update_chunks(update.start().text(), Side::A, &edit.changes)?;
+                next.update_chunks(update.start().text(), Side::A, &edit.before, &edit.changes)?;
             }
         }
         if !update.changes().is_empty() {
-            next.update_chunks(update.state().text(), Side::B, update.changes())?;
+            next.update_chunks(
+                update.state().text(),
+                Side::B,
+                update.start().text(),
+                update.changes(),
+            )?;
         }
         next.update_collapsed_ranges(self, update);
         Ok(next)
@@ -123,13 +141,14 @@ impl UnifiedMerge {
         &mut self,
         editor: &Text,
         edited: Side,
+        previous: &Text,
         changes: &ChangeDesc,
     ) -> Result<(), ConfigurationError> {
         self.chunks = Chunk::update_for_session(
             &self.chunks,
-            &self.original,
-            editor,
+            (&self.original, editor),
             edited,
+            previous,
             changes,
             self.config,
             &self.diff,
@@ -148,28 +167,20 @@ impl UnifiedMerge {
             return;
         }
         let changes = (!update.changes().is_empty()).then_some(update.changes());
-        self.collapsed = self
+        let mut collapsed: Vec<_> = self
             .collapsed
             .iter()
-            .filter_map(|range| {
-                if chunks_changed {
-                    update_collapsed_range(
-                        update.state().text(),
-                        &self.chunks,
-                        Side::B,
-                        range,
-                        changes,
-                    )
-                } else {
-                    Some(range.clone())
-                }
-            })
+            .filter_map(|range| map_collapsed_range(update.state().text(), range, changes))
             .filter(|range| !expanded.clone().any(|&at| at == range.start))
             .collect();
+        if chunks_changed {
+            prune_collapsed_ranges(&mut collapsed, &self.chunks, Side::B);
+        }
+        self.collapsed = collapsed.into();
     }
 }
 
-static EXPAND_UNCHANGED: LazyLock<StateEffectType<usize>> = LazyLock::new(|| {
+pub(super) static EXPAND_UNCHANGED: LazyLock<StateEffectType<usize>> = LazyLock::new(|| {
     StateEffectType::with_mapping(|at, changes| {
         changes.map_pos(*at, Assoc::Before, MapMode::Simple)
     })
@@ -193,6 +204,7 @@ static UNIFIED_MERGE: LazyLock<StateField<UnifiedMerge>> = LazyLock::new(|| {
 
 /// Install unified merge state. The extension does not render a view.
 /// Chunks update from the actual document changes after transaction filtering.
+/// Incremental diff starts with 1,000 UTF-16 units of context around each edit.
 /// Installing a new extension rebuilds the collapsed ranges. Edits can remove
 /// ranges but do not add them back, and keeping the same extension preserves expansions.
 pub fn unified_merge_view(config: UnifiedMergeConfig) -> Extension {

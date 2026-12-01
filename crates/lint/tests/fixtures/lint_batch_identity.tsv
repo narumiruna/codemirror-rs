@@ -1,0 +1,5 @@
+waiting	-	-	0	0	-
+partial	first:3..7	first	1	1	-
+complete	second:0..2,first:3..7	second	1	1	3..7
+mapped	second:1..3,first:4..8	second	1	1	4..8
+replacement	second:1..3,first:4..8	second	0	0	-

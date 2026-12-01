@@ -7,7 +7,11 @@ use std::{
 
 use crate::{EditorState, Extension, Facet};
 
-use super::{ViewException, ViewPlugin, ViewUpdate, log_exception};
+use super::{
+    ViewException, ViewPlugin, ViewUpdate,
+    events::{EventHook, HistoryInput, HostEvent, handler_result, observer_result, run_default},
+    log_exception,
+};
 
 type Listener = Arc<dyn Fn(&ViewUpdate<'_>) -> Result<(), ViewException> + Send + Sync>;
 static UPDATE_LISTENERS: LazyLock<Facet<Listener, Vec<Listener>>> = LazyLock::new(Facet::collect);
@@ -48,6 +52,16 @@ type Create = dyn Fn(&EditorState) -> Result<Box<dyn BoundPlugin>, ViewException
 trait BoundPlugin {
     fn value(&self) -> &dyn Any;
     fn update(&mut self, update: &ViewUpdate<'_>) -> Result<(), ViewException>;
+    fn observe_host_event(
+        &mut self,
+        state: &EditorState,
+        event: &HostEvent<'_>,
+    ) -> Result<(), ViewException>;
+    fn handle_host_event(
+        &mut self,
+        state: &EditorState,
+        event: &mut HostEvent<'_>,
+    ) -> Result<bool, ViewException>;
     fn destroy(&mut self);
 }
 
@@ -57,6 +71,20 @@ impl<P: ViewPlugin + 'static> BoundPlugin for P {
     }
     fn update(&mut self, update: &ViewUpdate<'_>) -> Result<(), ViewException> {
         self.try_update(update)
+    }
+    fn observe_host_event(
+        &mut self,
+        state: &EditorState,
+        event: &HostEvent<'_>,
+    ) -> Result<(), ViewException> {
+        ViewPlugin::observe_host_event(self, state, event)
+    }
+    fn handle_host_event(
+        &mut self,
+        state: &EditorState,
+        event: &mut HostEvent<'_>,
+    ) -> Result<bool, ViewException> {
+        ViewPlugin::handle_host_event(self, state, event)
     }
     fn destroy(&mut self) {
         ViewPlugin::destroy(self);
@@ -97,14 +125,59 @@ impl<A: Send + Sync + 'static, P: ViewPlugin + 'static> ViewPluginType<A, P> {
         let create = self.create.clone();
         PLUGINS.of(Arc::new(Spec {
             identity: self.identity.clone(),
-            create: Box::new(move |state| Ok(Box::new(create(state, &argument)?))),
+            source: SpecSource::Plugin(Box::new(move |state| {
+                Ok(Box::new(create(state, &argument)?))
+            })),
         }))
     }
 }
 
+enum SpecSource {
+    Plugin(Box<Create>),
+    Hook(EventHook),
+}
+
 struct Spec {
     identity: Arc<()>,
-    create: Box<Create>,
+    source: SpecSource,
+}
+
+pub(super) fn event_extension(hook: EventHook) -> Extension {
+    // The same facet as the configured plugins keeps both kinds of callback
+    // in extension precedence order without an extra instance for a hook.
+    PLUGINS.of(Arc::new(Spec {
+        identity: Arc::new(()),
+        source: SpecSource::Hook(hook),
+    }))
+}
+
+pub(super) fn run_static_host_event(
+    state: &EditorState,
+    event: &mut HostEvent<'_>,
+    default: impl FnOnce(&mut HostEvent<'_>) -> bool,
+) -> bool {
+    let specs = state
+        .context()
+        .facet(&PLUGINS)
+        .expect("typed view plugin facet");
+    let hooks = || {
+        specs.iter().filter_map(|spec| match &spec.source {
+            SpecSource::Hook(hook) => Some(hook),
+            SpecSource::Plugin(_) => None,
+        })
+    };
+    for hook in hooks() {
+        hook.observe(state, event);
+    }
+    for hook in hooks() {
+        if event.default_prevented() {
+            return false;
+        }
+        if hook.handle(state, event, None) {
+            return true;
+        }
+    }
+    run_default(event, default)
 }
 
 type Specs = Vec<Arc<Spec>>;
@@ -143,12 +216,55 @@ struct Entry {
 enum Instance {
     New,
     Live(Box<dyn BoundPlugin>),
+    Hook,
     Disabled,
 }
 
 impl ConfiguredPlugins {
     pub(super) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        // Static event hooks don't require a clone of the previous state.
+        self.entries
+            .iter()
+            .all(|entry| matches!(entry.instance, Instance::Hook))
+    }
+
+    pub(super) fn observe_host_event(&mut self, state: &EditorState, event: &HostEvent<'_>) {
+        for entry in &mut self.entries {
+            match (&entry.spec.source, &mut entry.instance) {
+                (SpecSource::Hook(hook), Instance::Hook) => hook.observe(state, event),
+                (_, Instance::Live(plugin)) => {
+                    observer_result(state, plugin.observe_host_event(state, event))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn handle_host_event(
+        &mut self,
+        state: &EditorState,
+        event: &mut HostEvent<'_>,
+        replay: &mut dyn FnMut(HistoryInput) -> bool,
+    ) -> bool {
+        for entry in &mut self.entries {
+            if event.default_prevented() {
+                return false;
+            }
+            let accepted = match (&entry.spec.source, &mut entry.instance) {
+                (SpecSource::Hook(hook), Instance::Hook) => {
+                    hook.handle(state, event, Some(&mut *replay))
+                }
+                (_, Instance::Live(plugin)) => {
+                    let result = plugin.handle_host_event(state, event);
+                    handler_result(state, event, result)
+                }
+                _ => false,
+            };
+            if accepted {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn get<A, P: ViewPlugin + 'static>(
@@ -195,12 +311,18 @@ impl ConfiguredPlugins {
         for entry in &mut self.entries {
             match &mut entry.instance {
                 Instance::New => {
-                    entry.instance = match (entry.spec.create)(state) {
-                        Ok(plugin) => Instance::Live(plugin),
-                        Err(error) => {
-                            log_exception(state, &error.with_context("view plugin construction"));
-                            Instance::Disabled
-                        }
+                    entry.instance = match &entry.spec.source {
+                        SpecSource::Plugin(create) => match create(state) {
+                            Ok(plugin) => Instance::Live(plugin),
+                            Err(error) => {
+                                log_exception(
+                                    state,
+                                    &error.with_context("view plugin construction"),
+                                );
+                                Instance::Disabled
+                            }
+                        },
+                        SpecSource::Hook(_) => Instance::Hook,
                     };
                 }
                 Instance::Live(plugin) => {
@@ -211,7 +333,7 @@ impl ConfiguredPlugins {
                         entry.destroy();
                     }
                 }
-                Instance::Disabled => {}
+                Instance::Hook | Instance::Disabled => {}
             }
         }
     }

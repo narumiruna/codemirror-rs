@@ -13,6 +13,7 @@ use codemirror_rs::{
         go_to_previous_chunk, original_doc_change_effect, reject_chunk, unified_merge_state,
         unified_merge_view,
     },
+    view::SCROLL_INTO_VIEW,
 };
 use serde_json::{Value, json};
 
@@ -219,7 +220,12 @@ fn action(state: &EditorState, tr: Option<Transaction>, nav: bool) -> Value {
         .changes()
         .map(|(range, insert)| json!([range.start, range.end, insert]))
         .collect::<Vec<_>>();
-    let mut result = json!({"event":tr.user_event(), "scroll":tr.scroll_into_view(), "edit":edit});
+    let scroll = tr.scroll_into_view()
+        || tr
+            .effects()
+            .iter()
+            .any(|effect| effect.get(&SCROLL_INTO_VIEW).is_some());
+    let mut result = json!({"event":tr.user_event(), "scroll":scroll, "edit":edit});
     let mut state = state.clone();
     state.update(tr).unwrap();
     if nav {

@@ -2,8 +2,9 @@
 //!
 //! The native HTML host enables self-closing tags. Default and custom HTML
 //! routes select parsers for block bodies. Outside those bodies, the Vue
-//! grammar handles directives and interpolations. Expressions use the
-//! JavaScript single-expression parser and its local recovery. All public
+//! grammar handles directives and interpolations. Bounded attribute recovery
+//! can mount an unquoted value as a JavaScript expression. Expressions use
+//! the JavaScript single-expression parser and its local recovery. All public
 //! positions are UTF-8 bytes. See
 //! `docs/licenses/codemirror-lang-vue.txt`.
 
@@ -19,7 +20,7 @@ use super::{
         HtmlNestedLanguage, HtmlNesting, HtmlOptions,
     },
     javascript::{JavascriptDocument, JavascriptOptions},
-    lezer::ReuseStats,
+    lezer::{ReuseStats, SyntaxTree},
 };
 
 mod tables;
@@ -177,6 +178,10 @@ impl VueDocument {
         &self.template.expressions
     }
 
+    pub(in crate::language) fn template_syntax(&self) -> &[(usize, SyntaxTree)] {
+        &self.template.syntax
+    }
+
     /// Highlight the host, Vue syntax, and child languages. Clip to `range`,
     /// or return `None` if the range is invalid or splits a UTF-8 character.
     pub fn highlights(
@@ -188,20 +193,58 @@ impl VueDocument {
     }
 
     /// Get a fold that starts on this line and continues past it.
+    /// A fold from a mounted body or expression takes precedence over HTML
+    /// elements that start on earlier lines, but not those on this line.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text().slice(line_start..line_end)?;
         let host_end = self.replaced_value_start(line_end).unwrap_or(line_end);
-        self.host
-            .foldable(line_start, host_end)
-            .filter(|fold| fold.end > line_end)
-            .or_else(|| {
-                let expression = self.template.expression_at(line_end)?;
+        let mut earlier_element = None;
+        for node in self.host.path(host_end, Some(Assoc::After)) {
+            let Some(fold) = node.fold_range().filter(|fold| {
+                (line_start..=host_end).contains(&fold.start) && fold.end > line_end
+            }) else {
+                continue;
+            };
+            if node.range().start >= line_start {
+                return Some(fold);
+            }
+            earlier_element = Some(fold);
+        }
+        self.template
+            .expression_at(line_end)
+            .and_then(|expression| {
                 let offset = expression.range.start;
-                let range = expression
+                let fold = expression
                     .document
                     .foldable(line_start.saturating_sub(offset), line_end - offset)?;
-                Some(offset + range.start..offset + range.end)
+                Some(offset + fold.start..offset + fold.end)
             })
+            .or_else(|| {
+                // A Vue directive hides the base parser for its value.
+                if host_end == line_end {
+                    self.mounted_fold(line_start, line_end)
+                } else {
+                    None
+                }
+            })
+            .or(earlier_element)
+    }
+
+    fn mounted_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+        let mount = self.mount_at(line_end)?;
+        let bounds = mount.range();
+        let from = line_start.saturating_sub(bounds.start);
+        let to = line_end - bounds.start;
+        let fold = match mount.document() {
+            HtmlEmbeddedDocument::Css(css) => css.foldable(from, to),
+            HtmlEmbeddedDocument::Javascript(js) => js.foldable(from, to),
+            HtmlEmbeddedDocument::Custom(custom) => custom.foldable(from, to),
+        }?;
+        if !(from..=to).contains(&fold.start) || fold.end <= to || fold.end > bounds.len() {
+            return None;
+        }
+        let fold = bounds.start + fold.start..bounds.start + fold.end;
+        self.text().is_valid_range(fold.clone()).then_some(fold)
     }
 
     /// Compute indentation in columns at a UTF-8 byte position.
@@ -229,21 +272,11 @@ impl VueDocument {
             .filter(|_| host_position == position)
         {
             let range = mount.range();
-            // At the start of a mount, the HTML host applies its own indent
-            // rule for the enclosing tag. Keep this rule when a child has no
-            // applicable indent strategy of its own.
-            let outer = || self.host.indentation(range.start, settings, options);
-            match mount.document() {
-                HtmlEmbeddedDocument::Javascript(script) => {
-                    return javascript_indentation(script, &range, &cx, settings, options, outer);
-                }
-                HtmlEmbeddedDocument::Css(css)
-                    if mount.language() == HtmlEmbeddedLanguage::Css
-                        && at_stylesheet_root(css, position - range.start) =>
-                {
-                    return outer();
-                }
-                _ => {}
+            if let HtmlEmbeddedDocument::Css(css) = mount.document()
+                && mount.language() == HtmlEmbeddedLanguage::Css
+                && at_stylesheet_root(css, position - range.start)
+            {
+                return self.host.indentation(range.start, settings, options);
             }
         }
         host_indent()

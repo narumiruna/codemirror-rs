@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Extension,
@@ -7,8 +7,8 @@ use codemirror_rs::{
         SectionRank, Snippet, insert_completion_text,
         session::{
             CompletionConfig, CompletionItem, CompletionQuery, CompletionSession, CompletionStatus,
-            SourceId, SourceResult, activate_on_completion, compare_completion_ties,
-            picked_completion,
+            CompletionStep, SourceId, SourceResult, activate_on_completion,
+            compare_completion_ties, picked_completion,
         },
         start_snippet,
     },
@@ -133,6 +133,755 @@ fn apply(
     session
         .update_after_apply(view.state(), proposal, &accepted.unwrap(), now)
         .map(|_| ())
+}
+
+fn type_text(
+    view: &mut EditorView<()>,
+    session: &mut CompletionSession,
+    text: &str,
+    now: Duration,
+) {
+    let pos = view.state().selection().main().head();
+    let caret = pos + text.len();
+    let tx = Transaction::new(ChangeSet::single(Change::new(pos..pos, text)).unwrap())
+        .with_selection(EditorSelection::single(caret, caret))
+        .with_user_event("input.type");
+    apply(view, session, &tx, now).unwrap();
+}
+
+#[test]
+fn page_navigation_falls_back_to_one_row_without_a_tooltip_view() {
+    for line in include_str!("fixtures/autocomplete_page_navigation.jsonl").lines() {
+        let expected: Value = serde_json::from_str(line).unwrap();
+        let config = CompletionConfig {
+            interaction_delay: Duration::ZERO,
+            select_on_open: false,
+            ..CompletionConfig::default()
+        };
+        let state = EditorState::new("");
+        let mut session = CompletionSession::new(&state, config, [A]);
+        session.start(true, ms(0));
+        let [query] = session.take_queries(ms(50)).try_into().unwrap();
+        let items: Vec<_> = expected["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|label| CompletionItem::new(label.as_str().unwrap()))
+            .collect();
+        session
+            .finish_query(&query, Some(SourceResult::new(0, items)), ms(50))
+            .unwrap();
+        assert_eq!(session.status(), CompletionStatus::Active);
+        assert_eq!(json!(labels(&session)), expected["options"]);
+        for step in expected["steps"].as_array().unwrap() {
+            let from = step["from"].as_u64().map(|index| index as usize);
+            session.set_selected_completion(from).unwrap();
+            let handled = session
+                .move_selection(
+                    step["forward"].as_bool().unwrap(),
+                    CompletionStep::Page(step["visible"].as_u64().unwrap() as usize),
+                    ms(50),
+                )
+                .unwrap();
+            assert_eq!(json!(handled), step["handled"]);
+            assert_eq!(
+                json!(session.selected_completion_index().unwrap()),
+                step["to"],
+                "{}: {step}",
+                expected["mode"],
+            );
+        }
+    }
+}
+
+#[test]
+fn reranking_keeps_selection_only_when_it_was_not_at_the_default_index() {
+    for line in include_str!("fixtures/autocomplete_selection_reset.jsonl").lines() {
+        let expected: Value = serde_json::from_str(line).unwrap();
+        let select_on_open = expected["selectOnOpen"].as_bool().unwrap();
+        let mut state = EditorState::new("前 a");
+        let end = state.text().len();
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(end, end)))
+            .unwrap();
+        let mut view = EditorView::new(state);
+        let config = CompletionConfig {
+            select_on_open,
+            ..CompletionConfig::default()
+        };
+        let mut session = CompletionSession::new(view.state(), config, [A]);
+        let check = |session: &CompletionSession, step: &str| {
+            let [status, labels, selected] = read(session);
+            let index = session.selected_completion_index().unwrap();
+            assert_eq!(
+                json!([status, labels, index, selected]),
+                expected[step],
+                "selectOnOpen={select_on_open}, step={step}"
+            );
+        };
+
+        assert!(session.start_completion(ms(0)));
+        let [query] = session.take_queries(ms(50)).try_into().unwrap();
+        assert_eq!(json!([snapshot(&query)]), expected["calls"]);
+        let result = SourceResult::new(
+            end - 1,
+            vec![CompletionItem::new("aa"), CompletionItem::new("ab")],
+        )
+        .with_valid_for_regex("[a-z]*")
+        .unwrap();
+        assert!(session.finish_query(&query, Some(result), ms(50)).unwrap());
+        check(&session, "opened");
+        assert!(session.set_selected_completion(Some(1)).unwrap());
+        check(&session, "selected");
+        type_text(&mut view, &mut session, "b", ms(51));
+        check(&session, "narrowed");
+        let backspace = Transaction::new(ChangeSet::single(Change::new(end..end + 1, "")).unwrap())
+            .with_selection(EditorSelection::single(end, end))
+            .with_user_event("delete.backward");
+        apply(&mut view, &mut session, &backspace, ms(52)).unwrap();
+        check(&session, "restored");
+        assert_eq!(session.deadline(), None);
+    }
+}
+
+#[test]
+fn refreshed_results_keep_the_manual_selection_only_with_shared_items() {
+    for line in include_str!("fixtures/autocomplete_refresh_selection.jsonl").lines() {
+        let expected: Value = serde_json::from_str(line).unwrap();
+        let select_on_open = expected["selectOnOpen"].as_bool().unwrap();
+        let reuse_options = expected["reuseOptions"].as_bool().unwrap();
+        let config = CompletionConfig {
+            select_on_open,
+            typing_delay: ms(25),
+            interaction_delay: Duration::ZERO,
+            ..CompletionConfig::default()
+        };
+        let mut state = EditorState::new("前 a");
+        let end = state.text().len();
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(end, end)))
+            .unwrap();
+        let mut view = EditorView::new(state);
+        let mut session = CompletionSession::new(view.state(), config, [A]);
+        let check = |session: &CompletionSession, step: &str| {
+            let [status, labels, selected] = read(session);
+            let index = session.selected_completion_index().unwrap();
+            assert_eq!(
+                json!([status, labels, index, selected]),
+                expected[step],
+                "selectOnOpen={select_on_open}, reuseOptions={reuse_options}, step={step}"
+            );
+        };
+        let options: Arc<[_]> = ["abacus", "apple", "apricot"]
+            .map(CompletionItem::new)
+            .into();
+        assert!(session.start_completion(ms(0)));
+        let [first] = session.take_queries(ms(50)).try_into().unwrap();
+        session
+            .finish_query(
+                &first,
+                Some(SourceResult::new(end - 1, options.clone())),
+                ms(50),
+            )
+            .unwrap();
+        check(&session, "opened");
+        assert!(session.set_selected_completion(Some(2)).unwrap());
+        let old_id = session.selected().unwrap();
+        check(&session, "selected");
+        type_text(&mut view, &mut session, "p", ms(51));
+        check(&session, "pending");
+        let [refresh] = session.take_queries(ms(76)).try_into().unwrap();
+        assert_eq!(
+            json!([snapshot(&first), snapshot(&refresh)]),
+            expected["calls"]
+        );
+        let refreshed_options = if reuse_options {
+            options
+        } else {
+            Arc::from(options.as_ref())
+        };
+        session
+            .finish_query(
+                &refresh,
+                Some(SourceResult::new(end - 1, refreshed_options)),
+                ms(76),
+            )
+            .unwrap();
+        assert!(session.accept(old_id, ms(76)).unwrap().is_none());
+        check(&session, "refreshed");
+        let pick = session.accept_selected(ms(76)).unwrap();
+        assert_eq!(json!(pick.is_some()), expected["picked"]);
+        if let Some(tx) = pick {
+            apply(&mut view, &mut session, &tx, ms(76)).unwrap();
+        }
+        assert_eq!(json!(view.state().text().as_str()), expected["doc"]);
+    }
+}
+
+#[test]
+fn explicit_start_supersedes_a_running_query_without_cancelling_it() {
+    for line in include_str!("fixtures/autocomplete_restart_running.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let explicit = name == "explicit_result";
+        let empty = name == "implicit_empty";
+        let mut state = EditorState::new(if explicit { "前 f" } else { "前 " });
+        let end = state.text().len();
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(end, end)))
+            .unwrap();
+        let mut view = EditorView::new(state);
+        let typing_delay = ms(row["typingDelay"].as_u64().unwrap());
+        let config = CompletionConfig {
+            typing_delay,
+            ..CompletionConfig::default()
+        };
+        let mut session = CompletionSession::new(view.state(), config, [A]);
+        let start = if explicit {
+            assert!(session.start_completion(ms(0)));
+            ms(50)
+        } else {
+            type_text(&mut view, &mut session, "f", ms(0));
+            typing_delay
+        };
+        let [first] = session.take_queries(start).try_into().unwrap();
+        let mut calls = vec![snapshot(&first)];
+        let status = |session: &CompletionSession| json!(read(session)[..2]);
+        let restart = start + ms(1);
+        assert_eq!(json!(session.start_completion(restart)), row["handled"]);
+        assert_eq!(
+            json!(first.is_cancelled()),
+            row["whileRunning"]["aborted"],
+            "{name}"
+        );
+        assert_eq!(session.deadline(), None, "{name}");
+        let reply = restart + typing_delay;
+        calls.extend(session.take_queries(reply).iter().map(snapshot));
+        assert_eq!(json!(calls), row["whileRunning"]["calls"], "{name}");
+        assert_eq!(status(&session), row["whileRunning"]["status"], "{name}");
+
+        let old = (!empty).then(|| SourceResult::new(4, [CompletionItem::new("fox")]));
+        assert!(session.finish_query(&first, old, reply).unwrap());
+        let next = if empty {
+            assert_eq!(session.deadline(), None, "{name}");
+            assert_eq!(status(&session), row["afterReply"]["status"], "{name}");
+            assert_eq!(json!(calls), row["afterReply"]["calls"], "{name}");
+            let typed = reply + typing_delay;
+            calls.extend(session.take_queries(typed).iter().map(snapshot));
+            assert_eq!(
+                json!(calls),
+                row["afterReply"]["callsAfterWaiting"],
+                "{name}"
+            );
+            type_text(&mut view, &mut session, "o", typed);
+            let due = session.deadline().unwrap();
+            assert_eq!(
+                json!([(due - typed).as_millis()]),
+                row["nextDelays"],
+                "{name}"
+            );
+            assert!(session.take_queries(due - ms(1)).is_empty());
+            due
+        } else {
+            assert_eq!(session.deadline(), Some(reply), "{name}");
+            reply
+        };
+        let [fresh] = session.take_queries(next).try_into().unwrap();
+        calls.push(snapshot(&fresh));
+        if !empty {
+            assert_eq!(
+                json!({"calls": calls, "status": status(&session)}),
+                row["afterReply"],
+                "{name}"
+            );
+        }
+        assert_eq!(json!(calls), row["calls"], "{name}");
+        let result = SourceResult::new(4, [CompletionItem::new("follow")]);
+        assert!(session.finish_query(&fresh, Some(result), next).unwrap());
+        assert_eq!(status(&session), row["final"], "{name}");
+        assert_eq!(session.deadline(), None, "{name}");
+    }
+}
+
+#[test]
+fn retry_publication_wakes_a_restarted_peer_with_the_explicit_delay() {
+    check_provider_restart("retry_publication");
+}
+
+#[test]
+fn scheduled_publication_wakes_a_restarted_peer_with_the_typing_delay() {
+    check_provider_restart("scheduled_publication");
+}
+
+#[test]
+fn superseded_empty_replies_do_not_schedule_each_other() {
+    check_provider_restart("both_empty");
+}
+
+fn check_provider_restart(name: &str) {
+    let row = include_str!("fixtures/autocomplete_restart_providers.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["name"] == name)
+        .unwrap();
+    let typing_delay = ms(row["typingDelay"].as_u64().unwrap());
+    let sync = ms(row["updateSyncTime"].as_u64().unwrap());
+    let scheduled = name == "scheduled_publication";
+    let both_empty = name == "both_empty";
+    let mut state = EditorState::new("前 ");
+    let end = state.text().len();
+    state
+        .update(Transaction::default().with_selection(EditorSelection::single(end, end)))
+        .unwrap();
+    let mut view = EditorView::new(state);
+    let config = CompletionConfig {
+        typing_delay,
+        update_sync_time: sync,
+        ..CompletionConfig::default()
+    };
+    let mut session = CompletionSession::new(view.state(), config, [A, B]);
+    let observe = |session: &CompletionSession, queries: &[CompletionQuery]| {
+        let calls: Vec<_> = queries
+            .iter()
+            .map(|q| {
+                json!([
+                    if q.source() == A { "primary" } else { "late" },
+                    q.state().text().as_str(),
+                    q.position,
+                    q.explicit,
+                ])
+            })
+            .collect();
+        let aborts = queries.iter().filter(|q| q.is_cancelled()).count();
+        json!({"calls": calls, "state": read(session), "aborts": aborts})
+    };
+    let delays = |session: &CompletionSession, now| {
+        json!(
+            session
+                .deadline()
+                .map(|due| (due - now).as_millis())
+                .as_slice()
+        )
+    };
+    let result = |label| Some(SourceResult::new(4, [CompletionItem::new(label)]));
+
+    type_text(&mut view, &mut session, "f", ms(0));
+    let mut now = typing_delay;
+    let mut queries = session.take_queries(now);
+    let [primary, late] = queries.clone().try_into().unwrap();
+    if scheduled {
+        assert!(session.finish_query(&primary, result("fox"), now).unwrap());
+        now += sync;
+        assert!(session.take_queries(now).is_empty());
+    }
+    assert_eq!(observe(&session, &queries), row["beforeRestart"]);
+    now += ms(1);
+    assert!(session.start_completion(now));
+    let restart_delays = delays(&session, now);
+    if scheduled {
+        let due = session.deadline().unwrap();
+        assert!(session.take_queries(due - ms(1)).is_empty());
+        now = due;
+    } else {
+        now += typing_delay + ms(2);
+    }
+    queries.extend(session.take_queries(now));
+    let mut restarted = observe(&session, &queries);
+    restarted["delays"] = restart_delays;
+    assert_eq!(restarted, row["afterRestart"]);
+
+    if scheduled {
+        assert!(session.finish_query(&late, None, now).unwrap());
+    } else {
+        assert!(session.finish_query(&primary, None, now).unwrap());
+        assert_eq!(session.deadline(), Some(now + sync));
+        now += sync;
+        assert!(session.take_queries(now).is_empty());
+        now += typing_delay + ms(2);
+        assert!(session.take_queries(now).is_empty());
+        let mut after_empty = observe(&session, &queries);
+        after_empty["delays"] = delays(&session, now);
+        assert_eq!(after_empty, row["afterEmpty"]);
+
+        let superseded = if both_empty { None } else { result("fox") };
+        assert!(session.finish_query(&late, superseded, now).unwrap());
+        queries.extend(session.take_queries(now));
+        let mut after_superseded = observe(&session, &queries);
+        after_superseded["delays"] = delays(&session, now);
+        assert_eq!(after_superseded, row["afterSuperseded"]);
+    }
+    if both_empty {
+        assert!(session.take_queries(now + typing_delay + ms(2)).is_empty());
+    } else {
+        assert!(
+            session
+                .finish_query(queries.last().unwrap(), result("follow"), now)
+                .unwrap()
+        );
+        let mut after_publish = observe(&session, &queries);
+        after_publish["delays"] = delays(&session, now);
+        assert_eq!(after_publish, row["afterPublish"]);
+        let due = session.deadline().unwrap();
+        assert!(session.take_queries(due - ms(1)).is_empty());
+        let [woken] = session.take_queries(due).try_into().unwrap();
+        assert!(session.finish_query(&woken, None, due).unwrap());
+        queries.push(woken);
+    }
+    assert_eq!(session.deadline(), None);
+    assert_eq!(observe(&session, &queries), row["final"]);
+}
+
+#[test]
+fn empty_late_reply_waits_for_a_new_update_without_losing_explicit_activation() {
+    for line in include_str!("fixtures/autocomplete_late_empty.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let mut state = EditorState::new("前 a");
+        let end = state.text().len();
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(end, end)))
+            .unwrap();
+        let mut view = EditorView::new(state);
+        let typing_delay = ms(row["typingDelay"].as_u64().unwrap());
+        let config = CompletionConfig {
+            activate_on_typing: row["activateOnTyping"].as_bool().unwrap(),
+            typing_delay,
+            ..CompletionConfig::default()
+        };
+        let mut session = CompletionSession::new(view.state(), config, [A]);
+        assert!(session.start_completion(ms(0)));
+        let first = session.take_queries(ms(50)).pop().unwrap();
+        let mut calls = vec![snapshot(&first)];
+        if row["edited"].as_bool().unwrap() {
+            type_text(&mut view, &mut session, "b", ms(51));
+        }
+        assert!(session.finish_query(&first, None, ms(52)).unwrap());
+        assert_eq!(json!(read(&session)[..2]), row["afterReply"], "{name}");
+        assert_eq!(session.deadline(), None, "{name}");
+        let timeout = ms(52) + 2 * typing_delay;
+        assert!(session.take_queries(timeout).is_empty(), "{name}");
+        assert_eq!(
+            json!({"calls": calls, "status": read(&session)[..2]}),
+            row["withoutUpdate"],
+            "{name}"
+        );
+        if !row["afterNext"].is_null() {
+            type_text(&mut view, &mut session, "c", timeout);
+            assert_eq!(session.deadline(), Some(timeout + typing_delay));
+            assert!(
+                session
+                    .take_queries(timeout + typing_delay - ms(1))
+                    .is_empty()
+            );
+            let now = timeout + typing_delay;
+            let next = session.take_queries(now).pop().unwrap();
+            calls.push(snapshot(&next));
+            session
+                .finish_query(
+                    &next,
+                    Some(SourceResult::new(4, vec![CompletionItem::new("abcdef")])),
+                    now,
+                )
+                .unwrap();
+            assert_eq!(json!(read(&session)[..2]), row["afterNext"]);
+        }
+        assert_eq!(json!(calls), row["calls"], "{name}");
+    }
+}
+
+// Replay the SHA-512-pinned browser capture from fixtures/autocomplete_late_retry.mjs.
+#[test]
+fn invalid_late_results_retry_with_the_original_explicit_flag() {
+    check_late_retry("explicit_map");
+    check_late_retry("implicit_invalid");
+}
+
+#[test]
+fn retrying_an_invalid_late_result_keeps_other_providers_debounced() {
+    check_late_retry("independent_sources");
+}
+
+fn check_late_retry(name: &str) {
+    let expected = include_str!("fixtures/autocomplete_late_retry.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["name"] == name)
+        .unwrap();
+    let implicit = name == "implicit_invalid";
+    let multiple = name == "independent_sources";
+    let typing_delay = ms(expected["typingDelay"].as_u64().unwrap());
+    let sync = ms(expected["updateSyncTime"].as_u64().unwrap());
+    let mut state = EditorState::new(if implicit { "é " } else { "é f" });
+    let end = state.text().len();
+    state
+        .update(Transaction::default().with_selection(EditorSelection::single(end, end)))
+        .unwrap();
+    let mut view = EditorView::new(state);
+    let config = CompletionConfig {
+        typing_delay,
+        update_sync_time: sync,
+        ..CompletionConfig::default()
+    };
+    let sources: &[_] = if multiple { &[A, B] } else { &[B] };
+    let mut session = CompletionSession::new(view.state(), config, sources.iter().copied());
+
+    let start = if implicit {
+        type_text(&mut view, &mut session, "f", ms(0));
+        typing_delay
+    } else {
+        assert!(session.start_completion(ms(0)));
+        ms(50)
+    };
+    let observe = |q: &CompletionQuery| {
+        json!([
+            if q.source() == A { "primary" } else { "late" },
+            q.state().text().as_str(),
+            q.position,
+            q.explicit,
+        ])
+    };
+    let mut queries = session.take_queries(start);
+    let mut calls = queries.iter().map(observe).collect::<Vec<_>>();
+    let stale = queries.pop().unwrap();
+    let result = |label| SourceResult::new(3, vec![CompletionItem::new(label)]);
+    if multiple {
+        session
+            .finish_query(&queries.pop().unwrap(), Some(result("fox")), start)
+            .unwrap();
+        assert!(session.take_queries(start + sync).is_empty());
+    }
+    let status = |session: &CompletionSession| json!(read(session)[..2]);
+    assert_eq!(status(&session), expected["initial"]);
+
+    let typed = start + sync + ms(1);
+    type_text(&mut view, &mut session, "o", typed);
+    let typing_delays = session
+        .deadline()
+        .map(|due| (due - typed).as_millis())
+        .into_iter()
+        .collect::<Vec<_>>();
+    assert_eq!(json!(typing_delays), expected["typingDelays"]);
+    let rejected = if implicit {
+        result("foo").with_valid_for_regex("^f$").unwrap()
+    } else {
+        result("foo").with_map(|_, _| None)
+    };
+    let reply = typed + ms(1);
+    assert!(session.finish_query(&stale, Some(rejected), reply).unwrap());
+    assert_eq!(session.deadline(), Some(reply));
+    assert!(session.take_queries(reply - ms(1)).is_empty());
+    let retries = session.take_queries(reply);
+    calls.extend(retries.iter().map(observe));
+    assert_eq!(
+        json!({"calls": calls, "status": status(&session)}),
+        expected["afterReply"],
+        "{name}"
+    );
+    let [retry] = retries.try_into().unwrap();
+    let finished_at = if multiple {
+        // The reply refreshes the disabled list. The publication debounce
+        // replay covers this timing separately from the immediate retry.
+        let due = reply + typing_delay;
+        assert_eq!(session.deadline(), Some(due));
+        assert!(session.take_queries(due - ms(1)).is_empty());
+        let [primary] = session.take_queries(due).try_into().unwrap();
+        calls.push(observe(&primary));
+        session
+            .finish_query(&primary, Some(result("follow")), due)
+            .unwrap();
+        due
+    } else {
+        assert_eq!(session.deadline(), None);
+        reply
+    };
+    assert_eq!(json!(calls), expected["calls"]);
+    assert!(
+        session
+            .finish_query(&retry, Some(result("foo")), finished_at)
+            .unwrap()
+    );
+    assert_eq!(status(&session), expected["final"]);
+    assert_eq!(session.deadline(), None);
+}
+
+// Recapture with capture_browser_fixture.mjs <archives> <chrome> @codemirror/autocomplete
+// and fixtures/autocomplete_disabled_popup.mjs. Uses autocomplete 6.20.4, state 6.7.6, view 6.44.0.
+#[test]
+fn disabled_popup_blocks_keyboard_and_commit() {
+    check_disabled_popup("commands");
+}
+
+#[test]
+fn disabled_popup_pointer_picks_require_a_live_source() {
+    for name in ["surviving_pointer", "updated_pointer", "pending_pointer"] {
+        check_disabled_popup(name);
+    }
+}
+
+#[test]
+fn disabled_popup_rebuilds_on_reply_or_sync() {
+    for name in ["reply", "sync", "empty"] {
+        check_disabled_popup(name);
+    }
+}
+
+fn check_disabled_popup(name: &str) {
+    let expected = include_str!("fixtures/autocomplete_disabled_popup.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["name"] == name)
+        .unwrap();
+    let duration = |key: &str| ms(expected[key].as_u64().unwrap());
+    let config = CompletionConfig {
+        typing_delay: duration("typingDelay"),
+        update_sync_time: duration("updateSyncTime"),
+        interaction_delay: duration("interactionDelay"),
+        ..CompletionConfig::default()
+    };
+    let mut state = EditorState::new("é f!");
+    state
+        .update(Transaction::default().with_selection(EditorSelection::single(4, 4)))
+        .unwrap();
+    let mut view = EditorView::new(state);
+    let sources: &[_] = if name == "empty" { &[A] } else { &[A, B] };
+    let mut session = CompletionSession::new(view.state(), config, sources.iter().copied());
+    let observe = |q: &CompletionQuery| {
+        let mut call = vec![json!(if q.source() == A { "stable" } else { "refresh" })];
+        call.extend(snapshot(q).as_array().unwrap().iter().cloned());
+        json!(call)
+    };
+    assert!(session.start_completion(ms(0)));
+    let start = ms(50);
+    let queries = session.take_queries(start);
+    let mut calls = queries.iter().map(observe).collect::<Vec<_>>();
+    let mut format = CompletionItem::new("format");
+    format.commit_characters = Some(vec!['.']);
+    let initial = SourceResult::new(3, [format, CompletionItem::new("follow")]);
+    let initial = if name == "updated_pointer" {
+        initial.with_update(|_, range, _| {
+            let mut result = SourceResult::new(4, [CompletionItem::new("other")]);
+            result.to = Some(range.end);
+            result.filter = false;
+            Some(result)
+        })
+    } else {
+        initial
+            .with_valid_for_regex(if name == "empty" { "f" } else { "fo?" })
+            .unwrap()
+    };
+    session
+        .finish_query(&queries[0], Some(initial), start)
+        .unwrap();
+    if let Some(query) = queries.get(1) {
+        let result = SourceResult::new(3, [CompletionItem::new("fox")]);
+        session.finish_query(query, Some(result), start).unwrap();
+    }
+    let now = start + config.interaction_delay;
+    let ready = session
+        .move_selection(true, CompletionStep::Option, now)
+        .unwrap();
+    assert_eq!(json!(ready), expected["ready"], "{name}");
+    assert_eq!(json!(read(&session)), expected["initial"], "{name}");
+    let old_ids = session.options().unwrap();
+    let target = if name == "pending_pointer" {
+        "fox"
+    } else {
+        "format"
+    };
+    let id = old_ids.iter().find(|o| o.item.label == target).unwrap().id;
+    let fox = old_ids.iter().find(|o| o.item.label == "fox").map(|o| o.id);
+    // The browser retains the old DOM rows, while public queries hide them.
+    assert_eq!(expected["disabled"][1], json!([true, labels(&session)]));
+    type_text(&mut view, &mut session, "o", now);
+    let disabled = read(&session);
+    let mut picked_at = now;
+    let edit = match name {
+        "commands" => {
+            let accept = session.accept_selected(now).unwrap().is_some();
+            let moved = session
+                .move_selection(true, CompletionStep::Option, now)
+                .unwrap();
+            assert_eq!(json!([accept, moved]), expected["action"], "{name}");
+            assert!(session.accept(id, now).unwrap().is_none());
+            assert!(session.commit(id, '.').unwrap().is_none());
+            None
+        }
+        name if name.ends_with("_pointer") => {
+            assert_eq!(expected["action"], true, "browser consumed the click");
+            let edit = session
+                .accept_pointer_with(id, |state, option| {
+                    Ok(
+                        insert_completion_text(state, option.range, &option.item.label)?
+                            .with_annotation(picked_completion().of(option.item.clone())),
+                    )
+                })
+                .unwrap();
+            assert_eq!(edit.is_some(), name != "pending_pointer", "{name}");
+            edit
+        }
+        "reply" | "sync" | "empty" => {
+            let due = now + config.typing_delay;
+            assert_eq!(session.deadline(), Some(due), "{name}");
+            assert!(session.take_queries(due - ms(1)).is_empty());
+            let [query] = session.take_queries(due).try_into().unwrap();
+            calls.push(observe(&query));
+            if name == "empty" {
+                session.finish_query(&query, None, due).unwrap();
+                assert_eq!(session.deadline(), None);
+                assert!(
+                    session
+                        .accept_pointer_with(id, |_, _| Ok(()))
+                        .unwrap()
+                        .is_none()
+                );
+                None
+            } else {
+                if name == "reply" {
+                    let result = SourceResult::new(3, [CompletionItem::new("foobar")]);
+                    session.finish_query(&query, Some(result), due).unwrap();
+                    assert_eq!(session.deadline(), None);
+                    assert!(
+                        session
+                            .accept_pointer_with(fox.unwrap(), |_, _| Ok(()))
+                            .unwrap()
+                            .is_none(),
+                        "the old row is not displayed even though its source now has a result"
+                    );
+                    picked_at = due;
+                } else {
+                    picked_at = due + config.update_sync_time;
+                    assert_eq!(session.deadline(), Some(picked_at));
+                    assert!(session.take_queries(picked_at - ms(1)).is_empty());
+                    assert_eq!(read(&session), disabled);
+                    assert!(session.take_queries(picked_at).is_empty());
+                    assert!(!query.is_cancelled());
+                }
+                assert_eq!(json!(read(&session)), expected["action"][0], "{name}");
+                let edit = session.accept_selected(picked_at).unwrap();
+                assert_eq!(json!(edit.is_some()), expected["action"][2], "{name}");
+                edit
+            }
+        }
+        _ => unreachable!(),
+    };
+    assert_eq!(json!(disabled), expected["disabled"][0], "{name}");
+    if let Some(edit) = &edit {
+        apply(&mut view, &mut session, edit, picked_at).unwrap();
+    }
+    let picks: Vec<_> = edit
+        .as_ref()
+        .and_then(|edit| edit.annotation(picked_completion()))
+        .map(|pick| &pick.label)
+        .into_iter()
+        .collect();
+    assert_eq!(json!(picks), expected["picks"], "{name}");
+    assert_eq!(json!(calls), expected["calls"], "{name}");
+    assert_eq!(
+        json!(view.state().text().as_str()),
+        expected["doc"],
+        "{name}"
+    );
+    assert_eq!(json!(read(&session)), expected["final"], "{name}");
 }
 
 fn pick() -> CompletionItem {

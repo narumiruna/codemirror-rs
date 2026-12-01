@@ -128,6 +128,7 @@ name = "codemirror-merge"
 version = "0.1.0"
 dependencies = [
  "codemirror-state",
+ "codemirror-view",
  "serde_json",
 ]
 
@@ -170,9 +171,9 @@ dependencies = [
  "codemirror-state",
  "codemirror-view",
  "regex",
+ "regex-syntax",
  "regress",
  "unicode-normalization",
- "unicode-segmentation",
 ]
 
 [[package]]

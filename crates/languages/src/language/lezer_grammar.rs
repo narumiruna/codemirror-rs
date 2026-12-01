@@ -10,15 +10,17 @@
 //! - Use [`parse_raw`] for direct parsing. A [language handle](crate::language_data::lezer_language)
 //!   configures the synchronous editor attachment. These are native APIs, not
 //!   the JavaScript `LRLanguage` or `LanguageSupport` APIs. They do not compile
-//!   grammars, schedule background parsing, or expose partial editor trees.
+//!   grammars or schedule background parsing. An opt-in viewport attachment
+//!   exposes covered published syntax.
 //! - Strict parsing can resume from a verified prefix, including a prefix
 //!   retained after recovery, and replay supported shifted suffix decisions.
 //!   Each parse rebuilds the native node and highlight views. Recovery parses
 //!   from the start and does not reuse recovered nodes. The tree omits anonymous
 //!   repeat nodes and packed buffers. Configured grammar rows are available on
 //!   LR nodes. Bracket and indentation queries use the configured properties.
-//! - Syntax and line queries recognize LF, CRLF, and lone CR. Original text and
-//!   UTF-8 byte offsets do not change.
+//! - Syntax and line queries recognize LF, CRLF, and lone CR by default. A
+//!   synchronous attachment with an explicit line separator keeps lone CR as
+//!   content. Original text and UTF-8 byte offsets do not change.
 //! - Bounded recovery can choose different branches or leave partial output.
 //!   A local parser supplies a tree if LR recovery cannot finish within the
 //!   allowed work and stack limits.
@@ -39,8 +41,8 @@ use super::{
     BidiIsolateOptions, HighlightSpan, IndentContext, IndentOptions, LanguageData, StreamSettings,
     bidi::IsolateRanges,
     lezer::{
-        ConfiguredHighlights, ISOLATE, NodeType, NodeTypes, NormalizedEdges, ParseError,
-        ReuseStats, StyleTags, StyledNode, select_tags,
+        ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, NormalizedEdges,
+        ParseError, ReuseStats, StyleTags, StyledNode, SyntaxTree, select_tags,
     },
     lezer::{indent, service_node::LrSyntaxNode},
     line_projection::editor_lines,
@@ -54,9 +56,24 @@ mod lr;
 mod parser;
 mod tables;
 
+pub(crate) use brackets::published_quote_syntax;
+pub use brackets::viewport_bracket_gap;
 pub use job::{LezerParseJob, LezerParseOutput, LezerParseStep};
 pub use lr::parse_raw;
 pub(crate) use lr::{stock_data_facet, stock_node_types};
+
+/// Return configured isolation marks from published viewport syntax.
+/// Exclude private stages and nodes outside the publication's coverage.
+pub fn viewport_bidi_isolate_marks(
+    state: &EditorState,
+    viewport: &Viewport,
+    options: BidiIsolateOptions,
+) -> Result<Arc<RangeSet<MarkDecoration>>, EditError> {
+    let Some((doc, output)) = LrPublication::lezer_document(state) else {
+        return Ok(Arc::new(RangeSet::empty()));
+    };
+    output.covered_bidi_marks(doc.bidi_isolate_marks(viewport, options))
+}
 
 /// The upstream language name.
 pub const NAME: &str = "lezer";
@@ -239,6 +256,7 @@ impl<'a> StyledNode<'a> for LezerNode<'a> {
 pub struct LezerDocument {
     text: Text,
     editor_lines: Option<Text>,
+    lone_cr_breaks: bool,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
     published: Option<Box<lr::Cache>>,
@@ -250,7 +268,7 @@ pub struct LezerDocument {
 
 impl LezerDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_reuse(text, None)
+        Self::parse_with_reuse(text, None, true)
     }
 
     /// Apply byte edits and reparse. A valid prefix checkpoint and shifted
@@ -264,7 +282,7 @@ impl LezerDocument {
             .published
             .as_deref()
             .map(|cache| NormalizedEdges::new(&cache.tree, self.text.len(), changes));
-        let mut document = Self::parse_with_reuse(text, reuse);
+        let mut document = Self::parse_with_reuse(text, reuse, self.lone_cr_breaks);
         document.node_types = self.node_types.clone();
         Ok(document)
     }
@@ -284,20 +302,42 @@ impl LezerDocument {
             .map_or(0, |cache| cache.tree.reused_suffix_actions())
     }
 
-    pub(crate) fn parse_strict(text: Text) -> Result<Self, ParseError> {
-        let nodes = lr::parse_strict(text.as_str())?;
-        Ok(Self::from_nodes(text, nodes, None))
+    pub(crate) fn parse_editor(
+        text: Text,
+        strict: bool,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
+        if strict {
+            let nodes = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+            Ok(Self::from_nodes(text, nodes, None, lone_cr_breaks))
+        } else {
+            Ok(Self::parse_with_reuse(text, None, lone_cr_breaks))
+        }
     }
 
-    fn parse_with_reuse(text: Text, reuse: Option<NormalizedEdges<'_>>) -> Self {
-        let (nodes, published) = lr::parse(text.as_str(), reuse);
-        Self::from_nodes(text, nodes, published)
+    fn parse_with_reuse(
+        text: Text,
+        reuse: Option<NormalizedEdges<'_>>,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        let (nodes, published) = lr::parse(text.as_str(), reuse, lone_cr_breaks);
+        Self::from_nodes(text, nodes, published, lone_cr_breaks)
     }
 
-    fn from_nodes(text: Text, nodes: Vec<Node>, published: Option<lr::Cache>) -> Self {
+    fn from_nodes(
+        text: Text,
+        nodes: Vec<Node>,
+        published: Option<lr::Cache>,
+        lone_cr_breaks: bool,
+    ) -> Self {
         let highlights = highlight::collect(&nodes);
         Self {
-            editor_lines: editor_lines(text.as_str()),
+            editor_lines: if lone_cr_breaks {
+                editor_lines(text.as_str())
+            } else {
+                None
+            },
+            lone_cr_breaks,
             text,
             nodes,
             highlights,
@@ -307,6 +347,24 @@ impl LezerDocument {
             configured_highlights: OnceLock::new(),
             configured_folds: OnceLock::new(),
         }
+    }
+
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self::from_nodes(
+            text,
+            lr::nodes(tree, std::convert::identity),
+            None,
+            lone_cr_breaks,
+        )
+        .with_node_types(
+            tree.configured_node_types()
+                .expect("configured viewport rows")
+                .clone(),
+        )
     }
 
     pub(crate) fn with_node_types(mut self, node_types: NodeTypes) -> Self {
@@ -331,10 +389,14 @@ impl LezerDocument {
         &self.text
     }
 
-    /// Text for syntax line queries. Treat lone CR as a break without changing
-    /// the original byte offsets. Use [`Self::text`] for original bytes.
+    /// Text for syntax line queries. Project lone CR to LF only under the
+    /// default line policy. Use [`Self::text`] for original bytes.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     /// The root spans the full document, including skipped whitespace.

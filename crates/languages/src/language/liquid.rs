@@ -16,7 +16,7 @@ use super::{
     lezer::{ReuseStats, SyntaxTree},
 };
 
-mod completion;
+pub(crate) mod completion;
 mod highlight;
 mod overlay;
 mod parser;
@@ -296,6 +296,7 @@ impl LiquidDocument {
         Some(spans.into_iter())
     }
 
+    /// Find a fold in original UTF-8 bytes, including an HTML body that spans Liquid syntax.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         services::foldable(self, line_start, line_end)
     }

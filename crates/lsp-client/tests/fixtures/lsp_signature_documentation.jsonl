@@ -1,0 +1,6 @@
+{"package":"@codemirror/lsp-client@6.3.1","integrity":"sha512-8uCLbozDGJKxEHKkPy3np4dNOvN1sLkRogsFkqm9QSK5nWwPktiqIeh+c9PWD1P3PUwnCgwfS1YWWNuuyts/dw==","uri":"file:///signature.txt","doc":"😀f(x)","caret":6,"method":"textDocument/signatureHelp","params":{"context":{"triggerKind":1,"isRetrigger":false},"position":{"line":0,"character":4},"textDocument":{"uri":"file:///signature.txt"}},"result":{"signatures":[{"label":"f(x)"},{"label":"f(x, y)","documentation":"Two values"},{"label":"f(a)","documentation":" "},{"label":"f(b)","documentation":{"kind":"plaintext","value":""}},{"label":"f(c)","documentation":""}]}}
+{"name":"omitted","label":"f(x)","documentation":null}
+{"name":"nonempty","label":"f(x, y)","documentation":"Two values"}
+{"name":"whitespace","label":"f(a)","documentation":" "}
+{"name":"structured-empty","label":"f(b)","documentation":""}
+{"name":"empty-string","label":"f(c)","documentation":null}

@@ -6,7 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Text, Transaction,
+    EditorSelection, EditorState, Extension, Text, Transaction,
+    line_projection::editor_line_extension,
     search::{self, RegExpCursor, SearchError, SearchOptions, SearchQuery},
     view::{ANNOUNCE, SCROLL_INTO_VIEW},
 };
@@ -16,6 +17,7 @@ fn fixtures(kind: &'static str) -> impl Iterator<Item = Value> {
     include_str!("fixtures/search_regexp.jsonl")
         .lines()
         .chain(include_str!("fixtures/search_regexp_hyphen.jsonl").lines())
+        .chain(include_str!("fixtures/search_regexp_unicode_anchors.jsonl").lines())
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(move |row| row["kind"] == kind)
 }
@@ -96,7 +98,7 @@ fn unsupported_patterns_do_not_enable_backtracking() {
     for pattern in [
         r"(a+)\1",
         r"(?<word>a+)\k<word>",
-        r"(x)(\1\1)\2",
+        r"(x)(\1\1)\2+",
         r"(x{16}x{16}x{16}x{16}x)\1",
         "(?!(a+)+$)",
         "^(?:(?=(x))){80000}x$",
@@ -208,6 +210,43 @@ fn hyphen_ranges_preserve_utf8_and_native_crlf_when_replacing() {
 }
 
 #[test]
+fn raw_crlf_anchor_captures_do_not_change_editor_projection() {
+    let raw = "🦀A\r\né";
+    let state = EditorState::with_extensions(raw, editor_line_extension()).unwrap();
+    let query = SearchQuery::new(
+        r"^(\n)(é)",
+        SearchOptions {
+            regexp: true,
+            ..SearchOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        query
+            .in_state(&state)
+            .cursor(0..raw.len())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+
+    let mut text = Text::new(raw);
+    let hit = RegExpCursor::new(&text, query.search())
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!(hit.range, 6..9);
+    assert_eq!(hit.captures, [Some("\né"), Some("\n"), Some("é")]);
+    let changes = query.replace_all(&text, "$1<$2>").unwrap();
+    assert_eq!(changes.changes().collect::<Vec<_>>(), [(&(6..9), "\n<é>")]);
+    let inverse = changes.inverted(&text).unwrap();
+    changes.apply_to(&mut text).unwrap();
+    assert_eq!(text.as_str(), "🦀A\r\n<é>");
+    inverse.apply_to(&mut text).unwrap();
+    assert_eq!(text.as_str(), raw);
+}
+
+#[test]
 fn bounded_assertion_captures_can_be_used_by_replace_all() {
     let options = SearchOptions {
         regexp: true,
@@ -244,9 +283,12 @@ fn regexp_command_transactions_match_the_pinned_search() {
         )
         .unwrap()
         .with_replacement(spec["replace"].as_str().unwrap_or(""));
+        let mut extensions = vec![search::extension(SearchOptions::default())];
+        if row["editorLines"] == true {
+            extensions.push(editor_line_extension());
+        }
         let mut state =
-            EditorState::with_extensions(source(&row), search::extension(SearchOptions::default()))
-                .unwrap();
+            EditorState::with_extensions(source(&row), Extension::group(extensions)).unwrap();
         let [anchor, head]: [usize; 2] = serde_json::from_value(row["before"].clone()).unwrap();
         state
             .update(

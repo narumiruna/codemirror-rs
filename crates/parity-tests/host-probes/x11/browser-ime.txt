@@ -1,0 +1,4 @@
+event=f1 text=🦀 a anchor=6 head=6 undo=0 mark=-
+event=preedit text=🦀 a´ anchor=8 head=8 undo=1 mark=6..8
+event=commit text=🦀 aé anchor=8 head=8 undo=1 mark=-
+event=z text=🦀 a anchor=6 head=6 undo=0 mark=-

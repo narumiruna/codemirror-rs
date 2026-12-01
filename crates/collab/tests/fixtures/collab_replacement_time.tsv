@@ -1,0 +1,4 @@
+text replacement	λ🦊x	[[1,"λ"],3]	epoch	epoch	epoch	true	8	0
+effect-only replacement	é🦊x	[4]	epoch	epoch	epoch	true	8	0
+explicit zero	λ🦊x	[[1,"λ"],3]	0	0	0	true	8	0
+unchanged draft	é🦊!	[3,[1,"!"]]	19	19	19	true	8	0

@@ -19,6 +19,7 @@ use codemirror_rs::{
         brackets::{BracketConfig, bracket_matching_options},
         cpp::{CppDocument, CppNode},
         fold::foldable_in_state,
+        get_indentation,
         lezer::{
             CLOSED_BY, FOLD, GROUP, INDENT, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet,
             LrIndentContext, LrIndentStrategy, NodeProp, OPENED_BY, ParseError, SyntaxNode,
@@ -430,7 +431,7 @@ fn direct_c_and_cpp_share_one_parser_and_metadata_provider() {
 }
 
 #[test]
-fn root_props_change_data_and_presence_without_changing_stock_document_services() {
+fn typed_rows_change_data_presence_and_paint() {
     let row = fixture("props").next().unwrap();
     let data = fixture("data").next().unwrap();
     let source = data["source"].as_str().unwrap();
@@ -453,8 +454,7 @@ fn root_props_change_data_and_presence_without_changing_stock_document_services(
     for (old, new) in stock.node_types().zip(marked.node_types()) {
         if new.prop(&mark).is_some()
             || matches!(new.prop(&FOLD), Some(None))
-            || new.prop(&INDENT).is_some()
-            || matches!(new.name(), "{" | "Number")
+            || matches!(new.name(), "{" | "Number" | "CompoundStatement")
         {
             assert!(!ptr::eq(old, new));
         } else {
@@ -491,8 +491,15 @@ fn root_props_change_data_and_presence_without_changing_stock_document_services(
             spans,
         )
     };
-    let expected = services(&CppDocument::parse(Text::new(source)));
+    let mut expected = services(&CppDocument::parse(Text::new(source)));
     assert!(expected.0.is_some() && expected.1 == Some(2));
+    let (_, tags) = expected
+        .2
+        .iter_mut()
+        .find(|(range, _)| *range == number.range())
+        .unwrap();
+    assert_eq!(*tags, [HighlightTag::new("number")]);
+    *tags = vec![HighlightTag::new("invalid")];
     let assert_marked = |state: &EditorState, handle: &CppLanguage| {
         let doc = snapshot(state);
         let doc = cpp(&doc);
@@ -504,6 +511,10 @@ fn root_props_change_data_and_presence_without_changing_stock_document_services(
         }
         assert!(ptr::eq(doc.root().node_type(), root));
         assert_eq!(services(doc), expected);
+        assert_eq!(
+            get_indentation(state, inner, IndentOptions::default(), None).unwrap(),
+            Some(17)
+        );
         assert_eq!(
             foldable_in_state(state, source.find("int").unwrap(), open + 1),
             None

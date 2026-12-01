@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Chunk, Side, near, offset};
+use super::{Chunk, Diff, Side, build_window, ending_width, near, offset};
 use crate::{ChangeDesc, Text};
 
 const MARGIN: usize = 1_000;
@@ -8,91 +8,271 @@ const MARGIN: usize = 1_000;
 // None requests a full rebuild. A build error must reach the caller instead.
 pub(super) fn update<E>(
     chunks: &[Chunk],
-    a: &Text,
-    b: &Text,
+    docs: (&Text, &Text),
     side: Side,
+    previous: Option<&Text>,
     changes: &ChangeDesc,
-    build: impl Fn(&str, &str) -> Result<Vec<Chunk>, E>,
+    diff: impl Fn(&str, &str) -> Result<Diff, E>,
 ) -> Option<Result<Vec<Chunk>, E>> {
-    let (edited, other) = sides(side, a.as_str(), b.as_str());
-    let (old_len, new_len) = (changes.length(), changes.new_length());
-    if new_len != edited.len() {
+    let (edited_text, other_text) = sides(side, docs.0, docs.1);
+    let docs = (docs.0.as_str(), docs.1.as_str());
+    let (edited, other) = sides(side, docs.0, docs.1);
+    if changes.new_length() != edited.len()
+        || previous.is_some_and(|text| text.len() != changes.length())
+    {
         return None;
     }
     if changes.is_empty() {
         return Some(Ok(chunks.to_vec()));
     }
-    // Give each edit its own context, rounded out to paired line boundaries.
-    // Join overlapping windows, but retain chunks between distant edits.
-    let mut windows: Vec<Window> = Vec::new();
-    for (old, new) in changes.changed_ranges() {
-        edited.get(new.clone())?;
-        let lo = old.start.saturating_sub(MARGIN);
-        let hi = old.end.saturating_add(MARGIN).min(old_len);
-        let (first, from, other_from) = if lo == 0 {
-            (0, 0, 0)
-        } else {
-            start_anchor(chunks, side, other, lo)?
-        };
-        let (last, to, other_to) = if hi == old_len {
-            (chunks.len(), old_len, other.len())
-        } else {
-            end_anchor(chunks, side, other, hi)?
-        };
-        let to_new = new.end.checked_add(to.checked_sub(old.end)?)?;
-        if let Some(previous) = windows.last_mut()
-            && (from <= previous.old_to || other_from <= previous.other.end)
-        {
-            previous.chunks.end = last;
-            previous.old_to = to;
-            previous.edited.end = to_new;
-            previous.other.end = other_to;
-        } else {
-            let from_new = new.start.checked_sub(old.start.checked_sub(from)?)?;
-            windows.push(Window {
-                chunks: first..last,
-                old_to: to,
-                edited: from_new..to_new,
-                other: other_from..other_to,
-            });
-        }
-    }
+    let windows = plan(
+        chunks,
+        side,
+        previous.map(Text::as_str),
+        edited,
+        other,
+        changes,
+    )?;
+    // Check that the exact callback windows can be grouped on real lines before
+    // calling an override. Use only unchanged padding, outside retained chunks.
+    let groups = if previous.is_some() {
+        Some(grouping_windows(
+            &windows,
+            chunks,
+            side,
+            (edited_text, other_text),
+            changes.length(),
+        )?)
+    } else {
+        None
+    };
+    // The pinned session groups changes inside each diff window, not across
+    // boundaries with retained chunks. Keep coalescing for standalone updates.
+    let coalesce = previous.is_none().then_some(docs);
     let mut result = Vec::new();
     let (mut index, mut old_base, mut new_base) = (0, 0, 0);
-    for window in windows {
+    for (i, window) in windows.into_iter().enumerate() {
         reuse(
             &mut result,
             chunks.get(index..window.chunks.start)?,
             side,
             old_base,
             new_base,
+            coalesce,
         )?;
-        let (off_a, off_b) = sides(side, window.edited.start, window.other.start);
-        let (a, b) = sides(
-            side,
-            edited.get(window.edited.clone())?,
-            other.get(window.other)?,
-        );
-        let rebuilt = match build(a, b) {
-            Ok(chunks) => chunks,
+        let (a, b) = sides(side, &window.edited, &window.other);
+        let (ga, gb) = groups
+            .as_ref()
+            .map_or((a, b), |groups| sides(side, &groups[i].0, &groups[i].1));
+        let mut diff = match diff(docs.0.get(a.clone())?, docs.1.get(b.clone())?) {
+            Ok(diff) => diff,
             Err(error) => return Some(Err(error)),
         };
-        for mut chunk in rebuilt {
-            chunk.a = offset(&chunk.a, off_a);
-            chunk.b = offset(&chunk.b, off_b);
-            push(&mut result, chunk)?;
+        for change in &mut diff.changes {
+            change.a = offset(&change.a, a.start - ga.start);
+            change.b = offset(&change.b, b.start - gb.start);
         }
-        (index, old_base, new_base) = (window.chunks.end, window.old_to, window.edited.end);
+        let ends_at_eof = [ga.end == docs.0.len(), gb.end == docs.1.len()];
+        for mut chunk in build_window(
+            docs.0.get(ga.clone())?,
+            docs.1.get(gb.clone())?,
+            diff,
+            ends_at_eof,
+        ) {
+            chunk.a = offset(&chunk.a, ga.start);
+            chunk.b = offset(&chunk.b, gb.start);
+            push(&mut result, chunk, coalesce)?;
+        }
+        (index, old_base, new_base) = (window.chunks.end, window.old.end, window.edited.end);
     }
-    reuse(&mut result, chunks.get(index..)?, side, old_base, new_base)?;
+    reuse(
+        &mut result,
+        chunks.get(index..)?,
+        side,
+        old_base,
+        new_base,
+        coalesce,
+    )?;
     Some(Ok(result))
 }
 
 struct Window {
     chunks: Range<usize>,
-    old_to: usize,
+    old: Range<usize>,
     edited: Range<usize>,
     other: Range<usize>,
+}
+
+fn plan(
+    chunks: &[Chunk],
+    side: Side,
+    previous: Option<&str>,
+    edited: &str,
+    other: &str,
+    changes: &ChangeDesc,
+) -> Option<Vec<Window>> {
+    let old_len = changes.length();
+    let round_lines = previous.is_none();
+    let mut windows: Vec<Window> = Vec::new();
+    let mut changed = changes.changed_ranges().peekable();
+    while let Some((mut old, mut new)) = changed.next() {
+        if previous.is_some() {
+            // The pinned session joins adjacent edit sections before adding
+            // context. Only the outer endpoints can define a window cut.
+            while let Some((next_old, next_new)) =
+                changed.next_if(|(a, b)| old.end == a.start && new.end == b.start)
+            {
+                old.end = next_old.end;
+                new.end = next_new.end;
+            }
+        }
+        edited.get(new.clone())?;
+        let (lo, hi) = if let Some(previous) = previous {
+            if ![old.start, old.end]
+                .into_iter()
+                .all(|p| boundary(previous, p))
+                || ![new.start, new.end]
+                    .into_iter()
+                    .all(|p| boundary(edited, p))
+            {
+                return None;
+            }
+            (
+                utf16_margin(previous, old.start, true)?,
+                utf16_margin(previous, old.end, false)?,
+            )
+        } else {
+            (
+                old.start.saturating_sub(MARGIN),
+                old.end.saturating_add(MARGIN).min(old_len),
+            )
+        };
+        let (first, from, other_from) = if lo == 0 {
+            (0, 0, 0)
+        } else {
+            start_anchor(chunks, side, other, lo, round_lines)?
+        };
+        let (last, to, other_to) = if hi == old_len {
+            (chunks.len(), old_len, other.len())
+        } else {
+            end_anchor(chunks, side, other, hi, round_lines)?
+        };
+        let to_new = new.end.checked_add(to.checked_sub(old.end)?)?;
+        if let Some(previous) = windows.last_mut()
+            && (from <= previous.old.end || other_from <= previous.other.end)
+        {
+            previous.chunks.end = last;
+            previous.old.end = to;
+            previous.edited.end = to_new;
+            previous.other.end = other_to;
+        } else {
+            let from_new = new.start.checked_sub(old.start.checked_sub(from)?)?;
+            windows.push(Window {
+                chunks: first..last,
+                old: from..to,
+                edited: from_new..to_new,
+                other: other_from..other_to,
+            });
+        }
+    }
+    Some(windows)
+}
+
+// Walk at most MARGIN UTF-16 units from an edit endpoint, not from the
+// start of the document. Upstream Text counts a CRLF as one separator.
+fn utf16_margin(text: &str, pos: usize, backwards: bool) -> Option<usize> {
+    let mut chars = if backwards {
+        text.get(..pos)?
+    } else {
+        text.get(pos..)?
+    }
+    .chars();
+    let mut remaining = MARGIN;
+    while remaining != 0 {
+        let ch = if backwards {
+            chars.next_back()
+        } else {
+            chars.next()
+        };
+        let Some(ch) = ch else { break };
+        let width = if backwards && ch == '\n' && chars.as_str().ends_with('\r') {
+            chars.next_back();
+            1
+        } else if !backwards && ch == '\r' && chars.as_str().starts_with('\n') {
+            chars.next();
+            1
+        } else {
+            ch.len_utf16()
+        };
+        // A native slice cannot represent half of a surrogate pair.
+        remaining = remaining.checked_sub(width)?;
+    }
+    let rest = chars.as_str().len();
+    Some(if backwards { rest } else { text.len() - rest })
+}
+
+pub(super) fn boundary(text: &str, pos: usize) -> bool {
+    text.is_char_boundary(pos) && (pos == 0 || text.as_bytes().get(pos - 1..=pos) != Some(b"\r\n"))
+}
+
+fn grouping_windows(
+    windows: &[Window],
+    chunks: &[Chunk],
+    side: Side,
+    (edited, other): (&Text, &Text),
+    old_len: usize,
+) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+    let mut groups = Vec::with_capacity(windows.len());
+    let (mut end_edit, mut end_other) = (0, 0);
+    for window in windows {
+        let edit = line_window(edited, &window.edited)?;
+        let peer = line_window(other, &window.other)?;
+        if edit.start < end_edit || peer.start < end_other {
+            return None;
+        }
+        let old_start = window
+            .old
+            .start
+            .checked_sub(window.edited.start - edit.start)?;
+        let old_end = window.old.end.checked_add(edit.end - window.edited.end)?;
+        if old_end > old_len
+            || chunks
+                .get(..window.chunks.start)?
+                .last()
+                .is_some_and(|chunk| {
+                    let (a, b) = ranges(chunk, side);
+                    a.end > old_start || b.end > peer.start
+                })
+            || chunks.get(window.chunks.end).is_some_and(|chunk| {
+                let (a, b) = ranges(chunk, side);
+                a.start < old_end || b.start < peer.end
+            })
+            || edited.as_str().get(edit.start..window.edited.start)?
+                != other.as_str().get(peer.start..window.other.start)?
+            || edited.as_str().get(window.edited.end..edit.end)?
+                != other.as_str().get(window.other.end..peer.end)?
+        {
+            return None;
+        }
+        (end_edit, end_other) = (edit.end, peer.end);
+        groups.push((edit, peer));
+    }
+    Some(groups)
+}
+
+fn line_window(text: &Text, range: &Range<usize>) -> Option<Range<usize>> {
+    let raw = text.as_str();
+    if range.start > range.end || !boundary(raw, range.start) || !boundary(raw, range.end) {
+        return None;
+    }
+    let start = text.line_at(range.start)?.range.start;
+    let end = text.line_at(range.end)?.range;
+    let end = if range.end == end.start {
+        range.end
+    } else {
+        end.end + ending_width(raw, end.end)
+    };
+    Some(start..end)
 }
 
 fn reuse(
@@ -101,6 +281,7 @@ fn reuse(
     side: Side,
     old_base: usize,
     new_base: usize,
+    coalesce: Option<(&str, &str)>,
 ) -> Option<()> {
     let shift = |pos: usize| new_base.checked_add(pos.checked_sub(old_base)?);
     for mut chunk in chunks.iter().cloned() {
@@ -109,7 +290,7 @@ fn reuse(
             Side::B => &mut chunk.b,
         };
         *range = shift(range.start)?..shift(range.end)?;
-        push(result, chunk)?;
+        push(result, chunk, coalesce)?;
     }
     Some(())
 }
@@ -130,8 +311,12 @@ fn start_anchor(
     side: Side,
     other: &str,
     pos: usize,
+    round_lines: bool,
 ) -> Option<(usize, usize, usize)> {
-    let index = chunks.partition_point(|chunk| ranges(chunk, side).0.end < pos);
+    let index = chunks.partition_point(|chunk| {
+        let end = ranges(chunk, side).0.end;
+        end < pos || (!round_lines && end == pos)
+    });
     if let Some(chunk) = chunks.get(index) {
         let (edit, stable) = ranges(chunk, side);
         if edit.start <= pos {
@@ -139,6 +324,9 @@ fn start_anchor(
         }
     }
     let other_pos = corresponding(chunks, side, index, pos)?;
+    if !round_lines {
+        return Some((index, pos, other_pos));
+    }
     let anchor = other
         .as_bytes()
         .get(..other_pos)?
@@ -157,6 +345,7 @@ fn end_anchor(
     side: Side,
     other: &str,
     pos: usize,
+    round_lines: bool,
 ) -> Option<(usize, usize, usize)> {
     let index = chunks.partition_point(|chunk| ranges(chunk, side).0.start <= pos);
     if index > 0 {
@@ -166,6 +355,9 @@ fn end_anchor(
         }
     }
     let other_pos = corresponding(chunks, side, index, pos)?;
+    if !round_lines {
+        return Some((index, pos, other_pos));
+    }
     let bytes = other.as_bytes();
     let after = bytes.get(other_pos..)?;
     let other_end = if other_pos == 0 || bytes[other_pos - 1] == b'\n' {
@@ -188,14 +380,15 @@ fn corresponding(chunks: &[Chunk], side: Side, index: usize, pos: usize) -> Opti
     }
 }
 
-fn push(chunks: &mut Vec<Chunk>, chunk: Chunk) -> Option<()> {
+fn push(chunks: &mut Vec<Chunk>, chunk: Chunk, coalesce: Option<(&str, &str)>) -> Option<()> {
     if let Some(previous) = chunks.last()
         && (previous.a.end > chunk.a.start || previous.b.end > chunk.b.start)
     {
         return None;
     }
-    if let Some(previous) = chunks.last_mut()
-        && near(previous, chunk.a.start, chunk.b.start)
+    if let Some(docs) = coalesce
+        && let Some(previous) = chunks.last_mut()
+        && near(previous, chunk.a.start, chunk.b.start, docs)
     {
         let (off_a, off_b) = (
             chunk.a.start - previous.a.start,
@@ -210,6 +403,7 @@ fn push(chunks: &mut Vec<Chunk>, chunk: Chunk) -> Option<()> {
             }));
         previous.a.end = chunk.a.end;
         previous.b.end = chunk.b.end;
+        previous.terminal_line = chunk.terminal_line;
         previous.precise &= chunk.precise;
     } else {
         chunks.push(chunk);

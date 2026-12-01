@@ -16,7 +16,7 @@ use codemirror_rs::{
         StreamSettings, get_indentation, indent_service,
         lezer::{
             CLOSED_BY, FOLD, GROUP, INDENT, LANGUAGE_DATA, LrIndentContext, LrIndentStrategy,
-            LrSyntaxNode,
+            LrStateExt, LrSyntaxNode,
         },
         markdown::{
             MarkdownCodeLanguages, MarkdownCodeParser, MarkdownConfig, MarkdownParserConfig,
@@ -24,10 +24,12 @@ use codemirror_rs::{
         },
         rust::RustDocument,
     },
-    language_data::{NativeSyntax, RustLanguage, attached_language_snapshot, rust_language},
+    language_data::{
+        NativeLanguage, NativeSyntax, RustLanguage, attached_language_snapshot, rust_language,
+    },
     setup::basic_setup,
     transaction_extender,
-    view::keymap::KeyPlatform,
+    view::{EditorView, keymap::KeyPlatform},
 };
 use serde_json::{Value, json};
 
@@ -101,8 +103,17 @@ fn log_call(cx: &LrIndentContext<'_>, term: u16, ticks: Option<&StateFieldReader
             actual.node_type().unwrap(),
             node.node_type().unwrap()
         ));
-    } else {
-        assert!(markdown_snapshot(state).is_some());
+    } else if markdown_snapshot(state).is_none() {
+        let output = state
+            .lr_syntax_tree(NativeLanguage::Rust, node.range().end)
+            .unwrap();
+        let row = output
+            .tree
+            .configured_node_types()
+            .unwrap()
+            .get(term)
+            .unwrap();
+        assert!(ptr::eq(row, node.node_type().unwrap()));
     }
     let lines = cx.line_context();
     let pos = lines.position();
@@ -169,6 +180,22 @@ fn configure(
     lang
 }
 
+fn closed_by(lang: &RustLanguage, rows: &Value) -> RustLanguage {
+    let Some(rows) = rows.as_object().cloned() else {
+        return lang.clone();
+    };
+    lang.with_node_props(&[CLOSED_BY.add(move |ty| {
+        Some(
+            rows.get(ty.name())?
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect(),
+        )
+    })])
+}
+
 fn unrelated(lang: &RustLanguage) -> RustLanguage {
     lang.with_node_props(&[
         FOLD.add(|ty| (ty.term() == 43).then_some(None)),
@@ -202,7 +229,25 @@ fn stock_rules_use_exact_term_rows_and_four_shared_strategies() {
 
 #[test]
 fn attached_rust_uses_typed_indentation_on_matching_pinned_trees() {
+    check_queries(false);
+}
+
+#[test]
+fn published_rust_uses_typed_indentation_on_matching_pinned_trees() {
+    check_queries(true);
+}
+
+fn check_queries(viewport: bool) {
     for row in records("query") {
+        if viewport
+            && row["tree"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node[0] == 0)
+        {
+            continue;
+        }
         let id = row["case"].as_str().unwrap();
         let source = row["raw"].as_str().unwrap();
         let at = byte(&row["pos"]);
@@ -214,12 +259,9 @@ fn attached_rust_uses_typed_indentation_on_matching_pinned_trees() {
         );
         let opt = &row["opt"];
         let seen = Trace::default();
-        let mut lang = rust_language().clone();
+        let mut lang = closed_by(rust_language(), &opt["closedBy"]);
         if opt["unrelated"] == true {
             lang = unrelated(&lang);
-        }
-        if opt["closedByEmpty"] == true {
-            lang = lang.with_node_props(&[CLOSED_BY.add(|ty| (ty.term() == 48).then(Vec::new))]);
         }
         lang = configure(&lang, &opt["before"], &seen, None);
         lang = configure(&lang, &row["props"], &seen, None);
@@ -237,28 +279,42 @@ fn attached_rust_uses_typed_indentation_on_matching_pinned_trees() {
             };
             indent_service(move |_, _| decision)
         });
-        let mut state = state(source, lang.extension(), service);
-        let snapshot = attached_language_snapshot(&state).unwrap();
+        let extension = if viewport {
+            lang.viewport_extension()
+        } else {
+            lang.extension()
+        };
+        let mut state = state(source, extension, service);
+        if viewport {
+            state = EditorView::<()>::new(state).state().clone();
+        }
+        let snapshot = attached_language_snapshot(&state);
         if head != 0 {
             select(&mut state, head);
-            assert!(Arc::ptr_eq(
-                &snapshot,
-                &attached_language_snapshot(&state).unwrap()
-            ));
+            if let Some(snapshot) = &snapshot {
+                assert!(Arc::ptr_eq(
+                    snapshot,
+                    &attached_language_snapshot(&state).unwrap()
+                ));
+            }
         }
-        let doc = rust_doc(snapshot.syntax());
-        let projected: Vec<_> = doc
-            .nodes()
-            .map(|n| {
-                json!([
-                    n.node_type().map(|r| r.term()),
-                    n.kind().name(),
-                    n.range().start,
-                    n.range().end
-                ])
-            })
-            .collect();
-        assert_eq!(json!(projected), row["tree"], "{id}");
+        let doc = snapshot
+            .as_ref()
+            .map(|snapshot| rust_doc(snapshot.syntax()));
+        if let Some(doc) = doc {
+            let projected: Vec<_> = doc
+                .nodes()
+                .map(|n| {
+                    json!([
+                        n.node_type().map(|r| r.term()),
+                        n.kind().name(),
+                        n.range().start,
+                        n.range().end
+                    ])
+                })
+                .collect();
+            assert_eq!(json!(projected), row["tree"], "{id}");
+        }
         let override_at = if opt["overrideAtQuery"] == true {
             at
         } else {
@@ -281,31 +337,15 @@ fn attached_rust_uses_typed_indentation_on_matching_pinned_trees() {
             tab_size: state.tab_size(),
             indent_unit: 4,
         };
-        let direct = doc.indentation(at, settings, options);
-        let mut expected_calls = row["calls"].clone();
-        // Keep the legacy stock line base and delimiter metadata policy. The
-        // callback context also keeps the native simulated offset and text cap.
-        let expected = match id {
-            "lone-cr-stock-scout" | "lone-cr-unrelated" | "lone-cr-unused-indent" => json!(4),
-            "closed-by-empty-scout" => json!(8),
-            "zero-break-scout" => {
-                expected_calls[0]["simulated"] = json!(0);
-                row["result"].clone()
-            }
-            "utf16-100-vs-scalars" => {
-                expected_calls[0]["textAfter"] = json!(&source[at..]);
-                row["result"].clone()
-            }
-            _ => row["result"].clone(),
-        };
-        assert_eq!(json!(result), expected, "{id}");
-        assert_eq!(json!(*seen.lock().unwrap()), expected_calls, "{id}");
-        let expected_stock = if id.starts_with("lone-cr-") {
-            json!(4)
-        } else {
-            row["stock"].clone()
-        };
-        assert_eq!(json!(direct), expected_stock, "{id}");
+        assert_eq!(json!(result), row["result"], "{id}");
+        assert_eq!(json!(*seen.lock().unwrap()), row["calls"], "{id}");
+        if let Some(doc) = doc {
+            assert_eq!(
+                json!(doc.indentation(at, settings, options)),
+                row["stock"],
+                "{id}"
+            );
+        }
     }
 }
 
@@ -373,7 +413,8 @@ fn rowless_rust_nodes_keep_native_indentation() {
     let mut source = String::from("fn f() { \r\n  1\r\n}\r\n");
     source.push_str(&"r#\"x\";".repeat(2048));
     let seen = Trace::default();
-    let lang = configure(rust_language(), &json!([[43, "17"]]), &seen, None);
+    let base = closed_by(rust_language(), &json!({"{": []}));
+    let lang = configure(&base, &json!([[43, "17"]]), &seen, None);
     let state = state(&source, lang.extension(), []);
     let attached = attached_language_snapshot(&state).unwrap();
     let doc = rust_doc(attached.syntax());
@@ -385,6 +426,11 @@ fn rowless_rust_nodes_keep_native_indentation() {
     assert_eq!(
         get_indentation(&state, 11, IndentOptions::default(), None).unwrap(),
         Some(4)
+    );
+    let close = source.find('}').unwrap();
+    assert_eq!(
+        get_indentation(&state, close, IndentOptions::default(), None).unwrap(),
+        Some(0)
     );
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -442,7 +488,8 @@ fn markdown_rust(parser: &MarkdownCodeParser, fallback: bool) -> Extension {
 fn markdown_rust_mounts_project_typed_queries_without_granting_edits() {
     for row in records("markdown") {
         let seen = Trace::default();
-        let lang = configure(rust_language(), &row["props"], &seen, None);
+        let base = closed_by(rust_language(), &row["closedBy"]);
+        let lang = configure(&base, &row["props"], &seen, None);
         let parser = MarkdownCodeParser::Rust(lang.clone());
         let id = row["case"].as_str().unwrap();
         let extension = markdown_rust(&parser, id.ends_with("fallback"));
@@ -563,10 +610,12 @@ fn attached_rust_input_uses_one_resolved_candidate_and_commits_atomically() {
         let props = match id {
             "stop" => json!([[43, "stop"]]),
             "disabled-if" => json!([[64, null]]),
+            "closed-by-only" => Value::Null,
             _ => json!([[43, "17"]]),
         };
         let stock = rust_language();
-        let watch = configure(stock, &props, &seen, Some(field.reader()));
+        let base = closed_by(stock, &row["closedBy"]);
+        let watch = configure(&base, &props, &seen, Some(field.reader()));
         let strict = watch.configure(Some(true), None);
         let slot = Compartment::new();
         let initial = match id {

@@ -1,0 +1,15 @@
+{"entries":[0,1,2],"file":"🦀-cfg.json","set":null,"match":"Primary","lastIndex":[11,0,0,0,0]}
+{"entries":[0,1,2],"file":"🦀-cfg.json","set":null,"match":"Shadow","lastIndex":[11,0,0,0,0]}
+{"entries":[0,3,2],"file":"🦀-cfg.json","set":null,"match":"Independent","lastIndex":[11,11,0,0,0]}
+{"entries":[0,1],"file":"🦀-cfg.json","set":null,"match":"JSON","lastIndex":[0,11,0,0,0]}
+{"entries":[0,1],"file":"🦀-cfg.json","set":null,"match":"Primary","lastIndex":[11,11,0,0,0]}
+{"entries":[0,1],"file":"other.json","set":null,"match":"JSON","lastIndex":[0,11,0,0,0]}
+{"entries":[0,1],"file":"unknown","set":[0,1],"match":null,"lastIndex":[0,11,0,0,0]}
+{"entries":[0,4],"file":"🦀-cfg.json","set":null,"match":"JSON","lastIndex":[0,11,0,0,0]}
+{"entries":[0,4],"file":"🦀-cfg.json","set":[2,3],"match":"Sticky","lastIndex":[0,11,6,0,0]}
+{"entries":[0,4],"file":"🦀-cfg.json","set":null,"match":"JSON","lastIndex":[0,11,0,0,0]}
+{"entries":[0,5],"file":"🦀-cfg.json","set":null,"match":"Empty","lastIndex":[0,11,0,0,0]}
+{"entries":[0,5],"file":"🦀-cfg.json","set":null,"match":"Empty","lastIndex":[0,11,0,0,0]}
+{"entries":[0,5],"file":"🦀-cfg.json","set":[3,2],"match":"JSON","lastIndex":[0,11,0,0,0]}
+{"entries":[0,6],"file":"🦀-CFG.JSON","set":[4,99],"match":"Plain","lastIndex":[0,11,0,0,99]}
+{"entries":[0,6],"file":"other.json","set":null,"match":"JSON","lastIndex":[0,11,0,0,99]}

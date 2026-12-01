@@ -1,8 +1,9 @@
 //! R, Julia, Lua, and Perl streams from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! Streams use UTF-8 scalar boundaries. Negative upstream indentation is
-//! clamped to zero, and a token always advances the cursor.
+//! Token offsets stay on UTF-8 scalar boundaries. R counts UTF-16 code units
+//! and expands tabs when aligning delimiters. Negative upstream indentation
+//! is clamped to zero, and a token always advances the cursor.
 
 use super::LegacyMode;
 use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};

@@ -1,19 +1,22 @@
 //! Native signature help based on `@codemirror/lsp-client` 6.3.1.
 //! See `docs/licenses/codemirror-lsp-client.txt`.
 //!
-//! The host owns selection tracking, debounce, and RPC. Sync the document and
-//! send its notifications before sending a request. When a selection is set
-//! or a newer request starts, discard the outstanding reply. Use the matching
-//! RPC ID and the same workspace when resolving. This module does not send
-//! requests or render server text.
+//! The host owns debounce and RPC. Sync the document and send its notifications
+//! before sending a request. Discard a reply if a newer request has started.
+//! An attached editor invalidates pending replies when it sets a selection.
+//! Without an attachment, the host must discard replies after a selection is
+//! set. Use the matching RPC ID and the same workspace when resolving.
+//! This module does not send requests or render server text.
 
 use std::{fmt, ops::Range, sync::Arc};
 
 use serde_json::{Value, json};
 
-use crate::{Assoc, MapMode};
-
-use super::{DocumentWorkspace, LspError, PositionIndex, WorkspaceMapping, features::FeatureError};
+use super::{
+    DocumentWorkspace, LspError, PositionIndex,
+    features::FeatureError,
+    workspace::{AnchorKind, DraftAnchor},
+};
 
 mod data;
 
@@ -134,8 +137,7 @@ pub fn signature_request(
     let location = SignatureLocation {
         uri: uri.into(),
         version: file.version(),
-        offset: byte_offset,
-        mapping: workspace.workspace_mapping(),
+        anchor: file.track_draft_anchor(byte_offset, AnchorKind::Request),
     };
     Ok(SignatureRequest {
         params,
@@ -163,14 +165,17 @@ impl SignatureRequest {
 
     /// Compare the result with the plan currently shown by the host, if any.
     /// The current overload may have changed since the request was prepared.
-    /// Do not apply an effect for a canceled or superseded request.
+    /// Return `StaleResponse` if the attached editor explicitly set a selection
+    /// after preparation, even at the same position. Leave the current tooltip
+    /// unchanged on a stale reply. The host must discard canceled or superseded
+    /// replies.
     pub fn resolve(
         &self,
         workspace: &DocumentWorkspace,
         result: &Value,
         current: Option<&SignaturePlan>,
     ) -> Result<SignatureEffect, FeatureError> {
-        self.location.anchor(workspace)?;
+        let anchor = self.location.anchor(workspace)?;
         if let Some(current) = current {
             current.location.check_uri(workspace, &self.location.uri)?;
         }
@@ -181,20 +186,28 @@ impl SignatureRequest {
                 SignatureEffect::Keep
             });
         };
-        let mut location = &self.location;
-        if let Some(current) = current.filter(|current| current.data.same_labels(&data)) {
-            if self.trigger == SignatureTrigger::ContentChange {
-                active = current.active;
-            }
-            // Upstream compares the parameter index at the chosen overload,
-            // not documentation or the previous overload index.
-            if current.data.parameter_index(active) == data.parameter_index(active) {
-                return Ok(SignatureEffect::Keep);
-            }
-            location = &current.location;
-        }
+        let location =
+            if let Some(current) = current.filter(|current| current.data.same_labels(&data)) {
+                if self.trigger == SignatureTrigger::ContentChange {
+                    active = current.active;
+                }
+                // Upstream compares the parameter index at the chosen overload,
+                // not documentation or the previous overload index.
+                if current.data.parameter_index(active) == data.parameter_index(active) {
+                    return Ok(SignatureEffect::Keep);
+                }
+                current.location.clone()
+            } else {
+                let file = workspace
+                    .file(&self.location.uri)
+                    .expect("the request anchor's file is open");
+                SignatureLocation {
+                    anchor: file.track_draft_anchor(anchor, AnchorKind::Tooltip),
+                    ..self.location.clone()
+                }
+            };
         Ok(SignatureEffect::Show(SignaturePlan {
-            location: location.clone(),
+            location,
             version: self.version(),
             data: Arc::new(data),
             active,
@@ -229,8 +242,10 @@ impl SignaturePlan {
         self.version
     }
 
-    /// The tooltip anchor as a byte offset in the current draft. This maps
-    /// edits before the anchor and refuses deleted anchors and closed files.
+    /// The tooltip anchor as a byte offset in the current draft. Each accepted
+    /// transaction maps the previous position. Keep the anchor before an
+    /// insertion at that position, or move it to the start of an edit that
+    /// covers it. A closed file or disconnected client makes the plan stale.
     pub fn anchor(&self, workspace: &DocumentWorkspace) -> Result<usize, FeatureError> {
         self.location.anchor(workspace)
     }
@@ -278,9 +293,8 @@ impl SignaturePlan {
 #[derive(Clone)]
 struct SignatureLocation {
     uri: String,
-    offset: usize,
     version: i32,
-    mapping: WorkspaceMapping,
+    anchor: DraftAnchor,
 }
 
 impl SignatureLocation {
@@ -292,11 +306,9 @@ impl SignatureLocation {
     }
 
     fn anchor(&self, workspace: &DocumentWorkspace) -> Result<usize, FeatureError> {
-        if !self.mapping.belongs_to(workspace) {
-            return Err(self.stale(workspace));
-        }
-        self.mapping
-            .map_offset(&self.uri, self.offset, Assoc::Before, MapMode::TrackDel)
+        workspace
+            .file(&self.uri)
+            .and_then(|file| file.draft_anchor_offset(&self.anchor))
             .ok_or_else(|| self.stale(workspace))
     }
 
@@ -313,7 +325,6 @@ impl fmt::Debug for SignatureLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignatureLocation")
             .field("uri", &self.uri)
-            .field("offset", &self.offset)
             .field("version", &self.version)
             .finish_non_exhaustive()
     }

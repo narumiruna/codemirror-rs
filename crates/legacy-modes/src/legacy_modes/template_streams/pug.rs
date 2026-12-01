@@ -1,9 +1,11 @@
 use std::sync::LazyLock;
 
-use codemirror_syntax::{ParseError, Parser, javascript};
+use codemirror_syntax::{Parser, SyntaxNode, javascript};
 
 use super::{js_state, prefix, remaining, web_modes};
 use crate::{legacy_modes::js_space, stream_parser::StringStream};
+
+mod escaped_labels;
 
 #[derive(Debug)]
 pub(super) struct State {
@@ -309,13 +311,247 @@ fn valid_binding(value: &str) -> bool {
         .strip_suffix(',')
         .unwrap_or(value);
     let value = value.strip_prefix('!').unwrap_or(value);
-    // Upstream uses a Function constructor to check whether `var x …` parses.
-    // Use the native JavaScript parser and do not evaluate the attribute.
-    let source = format!("var x {value}");
-    match PARSER.parse(&source) {
-        Ok(_) => true,
-        Err(ParseError::Ambiguous { .. }) => PARSER.parse_glr(&source).is_ok(),
-        Err(_) => false,
+    // Upstream checks `var x …` as a function body without evaluating it.
+    let mut source = format!("var x {value}");
+    let Some((tree, escapes)) = escaped_labels::parse(&PARSER, &mut source) else {
+        return false;
+    };
+    let mut remaining_escapes = escapes.as_slice();
+    let check_import = value.contains("import");
+    let check_coalescing = value.contains("??") && (value.contains("&&") || value.contains("||"));
+    let check_exponentiation = value.contains("**");
+    let check_jump = value.contains("break") || value.contains("continue");
+    let check_label = value.contains(':');
+    let check_regexp = value.contains('/');
+    let check_optional_chain = value.contains("?.");
+    if check_import
+        || check_coalescing
+        || check_exponentiation
+        || check_jump
+        || check_label
+        || check_regexp
+        || check_optional_chain
+        || !remaining_escapes.is_empty()
+    {
+        let mut nodes = vec![(tree.root(), 0)];
+        let mut ancestors = Vec::new();
+        while let Some((node, depth)) = nodes.pop() {
+            ancestors.truncate(depth);
+            if escaped_labels::take_label_escapes(node, &source, &mut remaining_escapes).is_none() {
+                return false;
+            }
+            // The grammar accepts module-only import.meta in scripts.
+            if check_import && node.name() == "ImportMeta" {
+                return false;
+            }
+            // The grammar also accepts mixed short-circuit chains. Check direct
+            // binary operands so parentheses and other expressions separate chains.
+            if check_coalescing
+                && let Some(op) = short_circuit_op(node, &source)
+                && node
+                    .children()
+                    .any(|child| short_circuit_op(child, &source).is_some_and(|child| child != op))
+            {
+                return false;
+            }
+            if check_exponentiation && has_invalid_power_base(node, &source) {
+                return false;
+            }
+            if check_optional_chain && has_invalid_optional_chain(node, &source) {
+                return false;
+            }
+            // The grammar tokenizes regexps without checking flag combinations.
+            if check_regexp && node.name() == "RegExp" && !valid_regexp_flags(&source[node.range()])
+            {
+                return false;
+            }
+            // The grammar parses jumps without checking for a valid target.
+            if check_jump
+                && matches!(node.name(), "BreakStatement" | "ContinueStatement")
+                && !has_jump_target(node, &ancestors, &source)
+            {
+                return false;
+            }
+            // Only an enclosing label in the same scope conflicts. Siblings can reuse it.
+            if check_label
+                && node.name() == "LabeledStatement"
+                && has_enclosing_label(node, &ancestors, &source)
+            {
+                return false;
+            }
+            ancestors.push(node);
+            nodes.extend(node.children().rev().map(|child| (child, depth + 1)));
+        }
+    }
+    remaining_escapes.is_empty()
+}
+
+fn valid_regexp_flags(literal: &str) -> bool {
+    let Some((_, flags)) = literal
+        .strip_prefix('/')
+        .and_then(|body| body.rsplit_once('/'))
+    else {
+        return false;
+    };
+    !(flags.contains('u') && flags.contains('v'))
+        && flags
+            .char_indices()
+            .all(|(index, flag)| "dgimsuvy".contains(flag) && !flags[..index].contains(flag))
+}
+
+fn has_invalid_optional_chain(node: SyntaxNode<'_>, source: &str) -> bool {
+    let mut children = expression_children(node);
+    let (operand, assignment_target) = match node.name() {
+        "AssignmentExpression" | "PostfixExpression" => (children.next(), true),
+        "UnaryExpression"
+            if children
+                .next()
+                .is_some_and(|op| matches!(&source[op.range()], "++" | "--")) =>
+        {
+            (children.next(), true)
+        }
+        "NewExpression" => (children.nth(1), false),
+        "TaggedTemplateExpression" => (children.next(), false),
+        _ => return false,
+    };
+    let Some(mut operand) = operand else {
+        return false;
+    };
+    // Grouping the entire assignment or update target does not make it valid.
+    while assignment_target && operand.name() == "ParenthesizedExpression" {
+        let Some(inner) = expression_children(operand).nth(1) else {
+            return false;
+        };
+        operand = inner;
+    }
+    // Follow the receiver only. A group in that chain ends the optional access.
+    // Index expressions and call arguments are not part of the receiver chain.
+    while matches!(operand.name(), "MemberExpression" | "CallExpression") {
+        let mut children = expression_children(operand);
+        let Some(receiver) = children.next() else {
+            break;
+        };
+        if children.next().is_some_and(|op| op.name() == "?.") {
+            return true;
+        }
+        operand = receiver;
+    }
+    false
+}
+
+fn expression_children(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    node.children()
+        .filter(|child| !matches!(child.name(), "LineComment" | "BlockComment"))
+}
+
+fn has_invalid_power_base(node: SyntaxNode<'_>, source: &str) -> bool {
+    let Some((left, _)) = exponent_operands(node, source) else {
+        return false;
+    };
+    // The tree groups `a ** b ** c` as `(a ** b) ** c`. Here `b`, not
+    // the entire left subtree, is the unparenthesized base before the second `**`.
+    let base = exponent_operands(left, source).map_or(left, |(_, right)| right);
+    match base.name() {
+        "AwaitExpression" => true,
+        // The grammar also groups prefix updates under UnaryExpression. They
+        // are valid bases, unlike ordinary unary expressions such as `-x`.
+        "UnaryExpression" => !base
+            .children()
+            .next()
+            .is_some_and(|operator| matches!(&source[operator.range()], "++" | "--")),
+        _ => false,
+    }
+}
+
+fn exponent_operands<'tree>(
+    node: SyntaxNode<'tree>,
+    source: &str,
+) -> Option<(SyntaxNode<'tree>, SyntaxNode<'tree>)> {
+    if node.name() != "BinaryExpression" {
+        return None;
+    }
+    let mut children = expression_children(node);
+    let left = children.next()?;
+    let operator = children.next()?;
+    if operator.name() == "ArithOp" && &source[operator.range()] == "**" {
+        Some((left, children.next()?))
+    } else {
+        None
+    }
+}
+
+fn has_enclosing_label(node: SyntaxNode<'_>, ancestors: &[SyntaxNode<'_>], source: &str) -> bool {
+    let Some(label) = label_name(node, source) else {
+        return false;
+    };
+    ancestors
+        .iter()
+        .rev()
+        .take_while(|node| !ends_label_scope(node.name()))
+        .any(|&node| node.name() == "LabeledStatement" && label_name(node, source) == Some(label))
+}
+
+fn has_jump_target(jump: SyntaxNode<'_>, ancestors: &[SyntaxNode<'_>], source: &str) -> bool {
+    let is_break = jump.name() == "BreakStatement";
+    let label = label_name(jump, source);
+    for (index, &ancestor) in ancestors.iter().enumerate().rev() {
+        match ancestor.name() {
+            name if ends_label_scope(name) => break,
+            "LabeledStatement" if label.is_some() && label_name(ancestor, source) == label => {
+                // A continue label must immediately enclose a loop, possibly
+                // through other labels. A break can target any enclosing label.
+                return is_break
+                    || ancestors[index + 1..]
+                        .iter()
+                        .find(|node| node.name() != "LabeledStatement")
+                        .is_some_and(|node| is_loop(node.name()));
+            }
+            name if label.is_none() && (is_loop(name) || is_break && name == "SwitchBody") => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn ends_label_scope(name: &str) -> bool {
+    // Object methods are represented by Property nodes.
+    matches!(
+        name,
+        "ArrowFunction"
+            | "FunctionDeclaration"
+            | "FunctionExpression"
+            | "MethodDeclaration"
+            | "Property"
+            | "StaticBlock"
+    )
+}
+
+fn label_name<'a>(node: SyntaxNode<'_>, source: &'a str) -> Option<&'a str> {
+    let label = node.children().find(|child| child.name() == "Label")?;
+    Some(&source[label.range()])
+}
+
+fn is_loop(name: &str) -> bool {
+    matches!(name, "DoStatement" | "ForStatement" | "WhileStatement")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortCircuitOp {
+    Nullish,
+    Logical,
+}
+
+fn short_circuit_op(node: SyntaxNode<'_>, source: &str) -> Option<ShortCircuitOp> {
+    if node.name() != "BinaryExpression" {
+        return None;
+    }
+    let op = node.children().find(|child| child.name() == "LogicOp")?;
+    match &source[op.range()] {
+        "??" => Some(ShortCircuitOp::Nullish),
+        "&&" | "||" => Some(ShortCircuitOp::Logical),
+        _ => None,
     }
 }
 

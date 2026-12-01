@@ -6,10 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{EditorState, Extension, Facet, StateContext, Transaction, view::ViewUpdate};
+use crate::{
+    EditorState, Extension, Facet, PHRASES, PhraseMap, StateContext, Transaction, view::ViewUpdate,
+};
 
 use super::{
-    DEFAULT_LINT_DELAY, Diagnostic, DocumentVersion, LintRun, LintState, LintTooltipHide, extension,
+    DEFAULT_LINT_DELAY, Diagnostic, LintRun, LintTooltipHide, extension,
+    scheduler::{DocumentVersion, document_version},
 };
 
 const BATCH_DELAY: Duration = Duration::from_millis(200);
@@ -50,12 +53,15 @@ pub struct LintConfig {
     pub delay: Option<Duration>,
     /// Schedule a run if any predicate accepts the view update.
     pub needs_refresh: Option<NeedsRefresh>,
-    /// Apply configured list filters in extension order, before native predicates.
+    /// Apply value-list filters in extension order, before native marker filters.
+    /// Value-list filters replace diagnostic identities. Use
+    /// [`super::marker_list_filter`] instead to retain identities.
     pub marker_filter: Option<DiagnosticFilter>,
     /// Filter the hover list without changing the stored diagnostics or markers.
     pub tooltip_filter: Option<DiagnosticFilter>,
-    /// Override lint hover dismissal for an accepted transaction.
-    /// Return `None` to use the default policy.
+    /// Override lint tooltip dismissal for an accepted update. An open gutter
+    /// tooltip checks this only for document changes. Return `None` to use
+    /// the default policy.
     pub hide_on: Option<LintTooltipHide>,
     /// Open on nonempty publications and close when the diagnostics are cleared.
     pub auto_panel: bool,
@@ -145,11 +151,16 @@ struct Pending {
 struct Observed {
     version: DocumentVersion,
     configuration: LintConfiguration,
+    phrases: Arc<Vec<Arc<PhraseMap>>>,
 }
 
 /// The caller-driven scheduler for the [`linter`] extensions of one editor.
 /// The host feeds updates, wakes the scheduler, and executes the returned
 /// futures. A run can complete while another run for the same editor is pending.
+/// A new resolved lint configuration schedules work even if consecutive state
+/// transactions restore the previous registrations before the host observes them.
+/// A change to the resolved phrase maps restarts the full delay and replaces any
+/// pending wake, as when the upstream view recreates the lint plugin.
 #[derive(Default)]
 pub struct LintSession {
     observed: Option<Observed>,
@@ -173,13 +184,16 @@ impl LintSession {
         session
     }
 
-    /// Call after each editor update to track document and configuration changes.
-    /// Use [`Self::observe_update`] instead if using `needs_refresh` predicates.
+    /// Track document versions, lint configuration, and phrase maps from state snapshots.
+    /// If the host has a view update, use [`Self::observe_update`] instead to
+    /// check the composed changes and `needs_refresh` predicates.
     pub fn observe(&mut self, state: &EditorState, now: Instant) {
         self.observe_inner(state, now, None);
     }
 
     /// Observe a native view update, including non-document refresh requests.
+    /// Edits that cancel out within one update do not schedule a run unless
+    /// the configuration changes or a refresh predicate accepts the update.
     pub fn observe_update(&mut self, update: &ViewUpdate<'_>, now: Instant) {
         self.observe_inner(update.state, now, Some(update));
     }
@@ -192,16 +206,28 @@ impl LintSession {
     ) {
         let configuration = LintConfiguration::get(state);
         let inputs = &configuration.0;
-        let Some(lint) =
-            LintState::get(state).filter(|_| !inputs.is_empty() || self.fallback.is_some())
+        let Some(version) =
+            document_version(state).filter(|_| !inputs.is_empty() || self.fallback.is_some())
         else {
             self.observed = None;
             self.pending = None;
             return;
         };
-        let changed = self.observed.as_ref().is_none_or(|old| {
-            !old.version.matches(&lint.version) || old.configuration != configuration
-        });
+        let phrases = state.context().facet(&PHRASES).expect("valid phrase maps");
+        let phrases_changed = self
+            .observed
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(&old.phrases, &phrases));
+        let changed = phrases_changed
+            || self.observed.as_ref().is_none_or(|old| {
+                let document_changed = update.map_or_else(
+                    || !Arc::ptr_eq(&old.version, &version),
+                    ViewUpdate::doc_changed,
+                );
+                // The facet keeps its allocation when the inputs stay the same.
+                // A reconfiguration cycle can produce a new facet with the old inputs.
+                document_changed || !Arc::ptr_eq(&old.configuration.0, inputs)
+            });
         if changed
             || update.is_some_and(|update| {
                 combine_callbacks(
@@ -218,15 +244,18 @@ impl LintSession {
                 .max()
                 .unwrap_or(DEFAULT_LINT_DELAY);
             let due = Timer { since: now, delay };
-            if let Some(pending) = &mut self.pending {
+            if let Some(pending) = &mut self.pending
+                && !phrases_changed
+            {
                 pending.due = due;
             } else {
                 self.pending = Some(Pending { wake: due, due });
             }
         }
         self.observed = Some(Observed {
-            version: lint.version.clone(),
+            version,
             configuration,
+            phrases,
         });
     }
 
@@ -293,12 +322,13 @@ pub fn force_linting(
 
 /// Coalesce results from one run in completion order. Publish immediately when
 /// every provider succeeds, or after a 200 ms gap between successful results.
-/// Later results can publish a new batch that includes the earlier results.
+/// Later publications include the earlier results with the same diagnostic
+/// identities, unless a value-list filter or a shared-list filter replaces them.
 pub struct LintBatch {
     run: LintRun,
     finished: Vec<bool>,
     remaining: usize,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Arc<Diagnostic>>,
     timer: Option<Timer>,
 }
 
@@ -324,14 +354,14 @@ impl LintBatch {
         if std::mem::replace(finished, true) {
             return Ok(None);
         }
-        self.diagnostics.extend(result?);
+        self.diagnostics.extend(result?.into_iter().map(Arc::new));
         self.remaining -= 1;
         if self.remaining == 0 {
             self.timer = None;
             Ok(Some(
                 self.run
                     .clone()
-                    .finish(std::mem::take(&mut self.diagnostics)),
+                    .finish_shared(std::mem::take(&mut self.diagnostics)),
             ))
         } else {
             self.timer = Some(Timer {
@@ -352,6 +382,6 @@ impl LintBatch {
             return None;
         }
         self.timer = None;
-        Some(self.run.clone().finish(self.diagnostics.clone()))
+        Some(self.run.clone().finish_shared(self.diagnostics.clone()))
     }
 }

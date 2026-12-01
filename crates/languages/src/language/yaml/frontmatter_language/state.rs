@@ -4,17 +4,19 @@ use std::{
 };
 
 use crate::{
-    Assoc, ConfigurationError, EditorState, Extension, Facet, StateField, StateFieldOptions,
-    StateFieldReader,
+    Assoc, ConfigurationError, EditorState, Extension, Facet, LINE_SEPARATOR, Precedence,
+    StateContext, StateField, StateFieldOptions, StateFieldReader,
+    autocomplete::brackets::close_bracket_syntax_provider,
     language::{
         IndentContext, IndentDecision, LanguageData,
         fold::syntax_fold_fallback,
         indent_service::syntax_indent_fallback,
         language_data_provider,
+        lezer::LrSyntaxNode,
         line_projection::{EditorOffsets, splits_crlf},
-        yaml,
+        wast::WastLinePolicy,
     },
-    language_data::{NativeSyntax, SyntaxUpdateError},
+    language_data::{LrDataFacet, NativeLanguage, NativeSyntax, SyntaxUpdateError},
 };
 
 use super::{ContentParser, YamlFrontmatterDocument, YamlFrontmatterLanguage};
@@ -27,10 +29,20 @@ fn snapshot(
     result: Result<YamlFrontmatterDocument, SyntaxUpdateError>,
 ) -> Result<Arc<Option<YamlFrontmatterDocument>>, ConfigurationError> {
     match result {
-        Ok(document) => Ok(Arc::new(Some(document))),
+        Ok(document) => {
+            // Selection reads the same published wrapper and mounted trees.
+            let _ = document.wrapper_tree();
+            Ok(Arc::new(Some(document)))
+        }
         Err(SyntaxUpdateError::StrictSyntax(error)) => Err(ConfigurationError::StrictSyntax(error)),
         Err(_) => Ok(Arc::new(None)),
     }
+}
+
+fn line_policy(state: &StateContext<'_>) -> Result<WastLinePolicy, ConfigurationError> {
+    Ok(WastLinePolicy::for_editor(
+        state.facet(&LINE_SEPARATOR)?.as_deref(),
+    ))
 }
 
 impl YamlFrontmatterLanguage {
@@ -39,19 +51,39 @@ impl YamlFrontmatterLanguage {
     ///
     /// The supplied extensions are installed unchanged in the editor's
     /// configuration, not scoped to the body. Pass support extensions only,
-    /// not a separate positional provider for the body parser.
+    /// not a separate positional provider for the body parser. To install
+    /// stock stylesheet completions, pass
+    /// [`NativeLanguage::stylesheet_support_extension`] as `support`.
     ///
-    /// The field parses at installation and updates after accepted text edits.
-    /// It retains the snapshot on other updates and reuses validated mount
-    /// checkpoints when available. A strict body parse error rejects state
-    /// creation or the transaction. A tokenization error leaves the snapshot
-    /// and its language data absent until a later edit parses.
+    /// The field parses its wrapper and mounts at installation and updates
+    /// them on accepted text edits.
+    /// With an explicit separator, the header parser, folds, and indentation
+    /// keep lone CR as line content. Header delimiter detection is unchanged.
+    /// C++, Go, Java, JSON, Lezer grammar, Rust, WAST, XML, YAML, stylesheet,
+    /// and stream bodies also keep lone CR as content. An explicit LF keeps CR before LF
+    /// in outer wrapper syntax and WAST body syntax without changing native
+    /// editor line bounds.
+    /// The field retains unchanged snapshots and reuses validated checkpoints
+    /// when available. Changing only the outer syntax policy keeps the mounts.
+    /// A strict body parse error rejects state creation or the transaction.
+    /// A tokenization error leaves the snapshot and its language data absent
+    /// until a later edit parses.
     pub fn state_field(&self, support: Extension) -> StateField<Option<YamlFrontmatterDocument>> {
         let initial = self.clone();
         let language = self.clone();
+        let quote_syntax = matches!(
+            self.content,
+            ContentParser::Rust(_)
+                | ContentParser::Json(_)
+                | ContentParser::Lezer(_)
+                | ContentParser::Native(
+                    NativeLanguage::Rust | NativeLanguage::Json | NativeLanguage::LezerGrammar
+                )
+        );
         StateField::define_shared(
             move |state| {
-                let parsed = initial.parse(state.text().clone());
+                let parsed =
+                    initial.parse_with_editor_lines(state.text().clone(), line_policy(state)?);
                 if state.is_reconfiguration_preview()
                     && matches!(parsed, Err(SyntaxUpdateError::StrictSyntax(_)))
                 {
@@ -62,22 +94,73 @@ impl YamlFrontmatterLanguage {
             },
             move |document, update| {
                 let changes = update.transaction().changes();
-                if changes.is_empty()
-                    && (document.is_some() || matches!(language.content, ContentParser::Native(_)))
+                let state = update.state();
+                let policy = line_policy(state)?;
+                if let Some(old) = document.as_ref() {
+                    if old.line_policy == policy {
+                        if changes.is_empty() {
+                            return Ok(Arc::clone(document));
+                        }
+                        if let result @ (Ok(_) | Err(SyntaxUpdateError::StrictSyntax(_))) =
+                            old.reparse(changes)
+                        {
+                            return snapshot(result);
+                        }
+                    } else if changes.is_empty()
+                        && old.line_policy.lone_cr_breaks() == policy.lone_cr_breaks()
+                        && !matches!(
+                            language.content,
+                            ContentParser::Wast(_) | ContentParser::Native(NativeLanguage::Wast)
+                        )
+                    {
+                        return snapshot(Ok(YamlFrontmatterDocument {
+                            text: old.text.clone(),
+                            frontmatter: old.frontmatter.clone(),
+                            body_start: old.body_start,
+                            body: old.body.clone(),
+                            content: old.content.clone(),
+                            line_policy: policy,
+                            editor_offsets: Default::default(),
+                            isolate_ranges: Default::default(),
+                            wrapper: Default::default(),
+                        }));
+                    }
+                } else if changes.is_empty() && matches!(language.content, ContentParser::Native(_))
                 {
                     return Ok(Arc::clone(document));
                 }
-                if let Some(old) = document.as_ref()
-                    && let result @ (Ok(_) | Err(SyntaxUpdateError::StrictSyntax(_))) =
-                        old.reparse(changes)
-                {
-                    return snapshot(result);
-                }
-                snapshot(language.parse(update.state().text().clone()))
+                snapshot(language.parse_with_editor_lines(state.text().clone(), policy))
             },
-            StateFieldOptions::<Option<YamlFrontmatterDocument>>::default().provide(|field| {
+            StateFieldOptions::<Option<YamlFrontmatterDocument>>::default().provide(move |field| {
+                let quote_syntax = if quote_syntax {
+                    close_bracket_syntax_provider(move |state, visit| {
+                        let snapshot = state
+                            .context()
+                            .field(&field)
+                            .expect("typed front matter field");
+                        if let Some(doc) = snapshot.as_deref().and_then(Option::as_ref) {
+                            match doc.body() {
+                                NativeSyntax::Rust(body) => {
+                                    visit(&body.quote_syntax_in(doc.body_start))
+                                }
+                                NativeSyntax::Json(body) => {
+                                    visit(&body.quote_syntax_in(doc.body_start))
+                                }
+                                NativeSyntax::LezerGrammar(body) => {
+                                    visit(&body.quote_syntax_in(doc.body_start))
+                                }
+                                _ => (),
+                            }
+                        }
+                    })
+                    .with_precedence(Precedence::Low)
+                } else {
+                    Extension::default()
+                };
                 Extension::group([
                     WRAPPER_FIELD.of(field),
+                    crate::language::stock_brackets::yaml_frontmatter_bracket_provider(),
+                    quote_syntax,
                     language_data_provider(move |state, position, side| {
                         state
                             .context()
@@ -127,12 +210,20 @@ impl YamlFrontmatterDocument {
         context.field(&field?).expect("typed front matter field")
     }
 
+    fn unverified_mapped_body(&self) -> bool {
+        matches!(
+            self.body(),
+            NativeSyntax::Cpp(_) | NativeSyntax::Go(_) | NativeSyntax::Java(_)
+        ) && self.body().lr_editor_root().is_none()
+    }
+
     fn foldable_in_state(&self, state: &EditorState, line: Range<usize>) -> Option<Range<usize>> {
         if line.start >= self.body_start
-            && !matches!(
+            && !self.unverified_mapped_body()
+            && (!matches!(
                 self.content,
                 ContentParser::Native(_) | ContentParser::Yaml(_)
-            )
+            ) || self.body().has_configured_folds())
         {
             return self
                 .body()
@@ -149,15 +240,27 @@ impl YamlFrontmatterDocument {
         let position = context.position();
         let settings = context.settings();
         let options = context.options();
-        if !matches!(
+        if (!matches!(
             self.content,
             ContentParser::Native(_) | ContentParser::Yaml(_)
-        ) && (position > self.body_start || self.frontmatter.is_none())
+        ) || matches!(
+            self.body(),
+            NativeSyntax::Json(_)
+                | NativeSyntax::LezerGrammar(_)
+                | NativeSyntax::Rust(_)
+                | NativeSyntax::Xml(_)
+        ) || matches!(self.body(), NativeSyntax::Yaml(doc) if doc.has_configured_indent()))
+            && (position > self.body_start || self.frontmatter.is_none())
+            && !self.unverified_mapped_body()
         {
-            let source = self.frontmatter.as_ref().map_or_else(
-                || self.body().projected_lines().unwrap_or(&self.text),
-                |frontmatter| frontmatter.yaml().syntax_lines(),
-            );
+            let source = if self.line_policy.lone_cr_breaks() {
+                self.frontmatter.as_ref().map_or_else(
+                    || self.body().projected_lines().unwrap_or(&self.text),
+                    |frontmatter| frontmatter.yaml().syntax_lines(),
+                )
+            } else {
+                &self.text
+            };
             if splits_crlf(source.as_str(), position) {
                 return None;
             }
@@ -172,29 +275,112 @@ impl YamlFrontmatterDocument {
         self.indentation(position, settings, options)
     }
 
-    pub(crate) fn yaml_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.frontmatter()
-            .map(|front| front.yaml().root().range())
-            .into_iter()
-            .chain(matches!(self.body(), NativeSyntax::Yaml(_)).then(|| self.body_range()))
+    pub(in crate::language) fn bracket_node(
+        &self,
+        at: usize,
+        side: Assoc,
+    ) -> Option<LrSyntaxNode<'_>> {
+        if let Some(front) = self.frontmatter.as_ref()
+            && enters(front.yaml().root().range(), at, side)
+        {
+            return front.yaml().bracket_node(at, side);
+        }
+        if !enters(self.body_range(), at, side)
+            || !self.text.is_char_boundary(at)
+            || splits_crlf(self.text.as_str(), at)
+        {
+            return None;
+        }
+        let local = at - self.body_start;
+        let node = match self.body() {
+            NativeSyntax::Yaml(yaml) => yaml.bracket_node(local, side)?,
+            NativeSyntax::Json(json) => LrSyntaxNode::json(json.node_at(local, Some(side))?),
+            NativeSyntax::Rust(rust) => LrSyntaxNode::rust(rust.bracket_node(local, side)?),
+            syntax @ (NativeSyntax::Cpp(_) | NativeSyntax::Go(_) | NativeSyntax::Java(_)) => {
+                let root = syntax.lr_editor_root()?;
+                match side {
+                    Assoc::Before => root.resolve_before(local),
+                    Assoc::After => root.resolve_at(local, true),
+                }
+            }
+            _ => return None,
+        };
+        Some(node.with_origin(self.body_start))
     }
 
-    pub(crate) fn yaml_at(&self, position: usize, side: Assoc) -> bool {
+    fn yaml_facets(&self) -> impl Iterator<Item = (Range<usize>, &LrDataFacet)> {
+        let front = self.frontmatter().map(|front| {
+            let yaml = front.yaml();
+            (yaml.root().range(), yaml)
+        });
+        let body = match self.body() {
+            NativeSyntax::Yaml(yaml) => Some((self.body_range(), yaml)),
+            _ => None,
+        };
+        front
+            .into_iter()
+            .chain(body)
+            .filter_map(|(range, yaml)| Some((range, yaml.data_root_type().data_facet()?)))
+    }
+
+    pub(crate) fn yaml_ranges<'a>(
+        &'a self,
+        facet: &'a LrDataFacet,
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.yaml_facets()
+            .filter_map(move |(range, data)| (data == facet).then_some(range))
+    }
+
+    pub(crate) fn yaml_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
+        if !self.text.is_char_boundary(position) || splits_crlf(self.text.as_str(), position) {
+            return None;
+        }
+        self.yaml_facets()
+            .find_map(|(range, facet)| enters(range, position, side).then_some(facet))
+    }
+
+    pub(crate) fn xml_body_with_facet(&self, facet: &LrDataFacet) -> Option<Range<usize>> {
+        let NativeSyntax::Xml(xml) = self.body() else {
+            return None;
+        };
+        (xml.root().node_type()?.data_facet() == Some(facet)).then(|| self.body_range())
+    }
+
+    pub(crate) fn xml_at(&self, position: usize, side: Assoc, facet: &LrDataFacet) -> bool {
         self.text.is_char_boundary(position)
             && !splits_crlf(self.text.as_str(), position)
             && self
-                .yaml_ranges()
-                .any(|range| enters(range, position, side))
+                .xml_body_with_facet(facet)
+                .is_some_and(|range| enters(range, position, side))
+    }
+
+    pub(crate) fn body_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
+        (self.content.has_typed_data()
+            && self.text.is_char_boundary(position)
+            && !splits_crlf(self.text.as_str(), position)
+            && enters(self.body_range(), position, side))
+        .then(|| self.body.root_facet_at(position - self.body_start, side))
+        .flatten()
+    }
+
+    pub(crate) fn stylesheet_body_at(
+        &self,
+        at: usize,
+        facet: &LrDataFacet,
+    ) -> Option<(usize, &crate::language_data::SupportedDocument)> {
+        (matches!(self.content, ContentParser::Native(language) if language.is_stylesheet())
+            && self.body_facet_at(at, Assoc::Before)? == facet)
+            .then_some((self.body_start, &self.body))
     }
 
     fn data_at(&self, state: &EditorState, position: usize, side: Assoc) -> Vec<Arc<LanguageData>> {
-        if self.yaml_at(position, side) {
-            return yaml::stock_data_facet().read(state);
+        if let Some(facet) = self.yaml_facet_at(position, side) {
+            return facet.read(state);
         }
         if enters(self.body_range(), position, side)
             && !matches!(self.body(), NativeSyntax::Yaml(_))
         {
-            if !matches!(self.content, ContentParser::Native(_)) {
+            if self.content.has_typed_data() {
                 if splits_crlf(state.text().as_str(), position) {
                     return Vec::new();
                 }
@@ -211,8 +397,7 @@ impl YamlFrontmatterDocument {
                     });
                 }
                 return self
-                    .body
-                    .root_facet_at(position - self.body_start, side)
+                    .body_facet_at(position, side)
                     .map_or_else(Vec::new, |facet| facet.read(state));
             }
             return self.body.data_at(position - self.body_start, side);

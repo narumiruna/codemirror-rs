@@ -21,6 +21,6 @@ pub use ranking::{
 pub use snippet::{Snippet, SnippetSession};
 pub use snippet_state::{
     active_snippet, clear_snippet, has_next_snippet_field, has_previous_snippet_field,
-    next_snippet_field, previous_snippet_field, snippet_range_in_active_field,
-    snippet_state_extension, start_snippet,
+    next_snippet_field, previous_snippet_field, select_snippet_field_at,
+    snippet_range_in_active_field, snippet_state_extension, start_snippet,
 };

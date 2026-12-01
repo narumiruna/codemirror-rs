@@ -9,7 +9,7 @@ use std::{
 use crate::{
     Assoc, Change, ChangeSet, ConfigurationError, EditError, EditorSelection, EditorState,
     Extension, Facet, Line, RangeEdit, Text, Transaction,
-    line_projection::{is_editor_line_view, keeps_separate_breaks},
+    line_projection::{is_editor_line_view, keeps_separate_breaks, logical_editor_line_view},
 };
 
 type Filter = Arc<dyn Fn(String, &EditorState) -> String + Send + Sync>;
@@ -155,8 +155,9 @@ impl ClipboardLinewiseMemory {
 
 /// Plan a copy or cut for the current selection. The host decides whether to
 /// handle the event. A copy with any nonempty selection ignores empty ranges.
-/// With only cursors, copy each distinct line once. Join parts with the state
-/// separator, then run the output filters once on the whole string.
+/// With only cursors, copy each distinct line once. The default separator
+/// recognizes lone CR in preserved text. Join parts with the state separator,
+/// then run the output filters once on the whole string.
 /// Return `None` when an ordinary copy has empty output after filtering.
 pub fn plan_clipboard_copy(
     state: &EditorState,
@@ -171,7 +172,9 @@ pub fn plan_clipboard_copy(
         }
     }
     if ranges.is_empty() {
-        return plan_linewise_copy(state, 0..state.text().len(), &state.line_break());
+        let projected = logical_editor_line_view(&state.context())?;
+        let lines = ClipboardLines::whole(state, projected.as_ref());
+        return copy_lines(state, 0..state.text().len(), &state.line_break(), lines);
     }
     let text = filter_clipboard_output(state, parts.join(&state.line_break()))?;
     Ok((!text.is_empty()).then_some(ClipboardCopy {
@@ -191,10 +194,14 @@ struct ClipboardLines<'a> {
 
 impl<'a> ClipboardLines<'a> {
     fn raw(state: &'a EditorState) -> Self {
+        Self::whole(state, None)
+    }
+
+    fn whole(state: &'a EditorState, projected: Option<&'a Text>) -> Self {
         Self {
-            text: state.text(),
+            text: projected.unwrap_or(state.text()),
             origin: 0,
-            projected: false,
+            projected: projected.is_some(),
         }
     }
 
@@ -302,7 +309,9 @@ fn copy_lines(
 /// linewise paste, all ranges must be cursors and the parsed text joined with
 /// LF must match the exact last linewise copy. Insert above each distinct
 /// target line. Extra cursors on that line do not consume clipboard lines.
-/// Parsing follows native [`EditorState::to_text`] line rules.
+/// Parsing follows native [`EditorState::to_text`] line rules. With the default
+/// separator, linewise paste also recognizes lone CR in preserved target text.
+/// Reject a projected edit that joins separate CR and LF breaks.
 pub fn plan_clipboard_paste(
     state: &EditorState,
     input: &str,
@@ -329,7 +338,17 @@ pub fn plan_clipboard_paste(
                 .to_owned()
         }
     });
-    plan_paste(state, &input, &text, linewise, ClipboardLines::raw(state)).map(Some)
+    let projected = if matches_copy {
+        logical_editor_line_view(&state.context())?
+    } else {
+        None
+    };
+    let lines = ClipboardLines::whole(state, projected.as_ref());
+    let transaction = plan_paste(state, &input, &text, linewise, lines)?;
+    if lines.projected && !keeps_separate_breaks(state.text().as_str(), transaction.changes()) {
+        return Err(EditError::InvalidRange);
+    }
+    Ok(Some(transaction))
 }
 
 /// Plan a paste above each distinct cursor line when the already-filtered

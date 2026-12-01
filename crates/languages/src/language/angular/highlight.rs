@@ -72,7 +72,11 @@ pub(super) fn collect(doc: &AngularDocument, range: Range<usize>) -> Vec<Highlig
             add_gaps(
                 &mut spans,
                 clipped,
-                node.children().map(|child| child.range()),
+                node.children().filter_map(|child| {
+                    let span = child.range();
+                    // An empty script mount separates the two quote spans.
+                    (!span.is_empty() || child.name() == "AttributeInterpolation").then_some(span)
+                }),
                 tags,
             );
         }
@@ -111,7 +115,7 @@ fn add_gaps<'a>(
         if area.start >= range.end {
             break;
         }
-        if area.end > area.start && area.end > start {
+        if area.end > start {
             if start < area.start {
                 spans.push(HighlightSpan {
                     range: start..area.start,

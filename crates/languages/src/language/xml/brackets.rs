@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{
     super::{
         brackets::{
@@ -6,10 +8,11 @@ use super::{
             BracketMatch, bracket_pairs, directional_bracket_near, editor_bracket_index,
             match_configured_editor_text, match_editor_text, named_delimiter,
         },
-        line_projection::editor_lines,
+        lezer::{BRACKET_MATCHING_HANDLE, CLOSED_BY, LrSyntaxNode, OPENED_BY, match_lr_marked},
     },
     Side, XmlDocument, XmlNode,
     XmlNodeKind::{self, *},
+    stock_node_types,
 };
 
 impl XmlDocument {
@@ -47,6 +50,79 @@ impl XmlDocument {
         let side = if forward { Side::Right } else { Side::Left };
         let node = self.path(pos, side).last()?;
         let pairs = config.map(bracket_pairs);
+        let configured = self.has_configured_brackets();
+        let marked = if configured {
+            match_lr_marked(
+                &self.text,
+                LrSyntaxNode::xml(node),
+                pos,
+                direction,
+                pairs.unwrap_or("()[]{}"),
+            )
+        } else {
+            Self::match_stock_marked(node, pos, direction, pairs)
+        };
+        if marked.is_some() {
+            return marked;
+        }
+
+        let same_syntax = |at| {
+            self.path(at, Side::Right).last().is_some_and(|candidate| {
+                if configured && let (Some(a), Some(b)) = (candidate.node_type(), node.node_type())
+                {
+                    std::ptr::eq(a, b)
+                } else {
+                    candidate.kind() == node.kind()
+                }
+            })
+        };
+        if let Some(config) = config {
+            return match_configured_editor_text(
+                self.editor_lines(),
+                pos,
+                direction,
+                config,
+                same_syntax,
+            );
+        }
+        let at = if forward { pos } else { pos.checked_sub(1)? };
+        let index = editor_bracket_index(*self.text.as_str().as_bytes().get(at)?)?;
+        if index.is_multiple_of(2) != forward {
+            return None;
+        }
+        match_editor_text(self.editor_lines(), at..at + 1, index, same_syntax)
+    }
+
+    fn has_configured_brackets(&self) -> bool {
+        let stock = stock_node_types();
+        !self.node_types.same_set(stock)
+            && self
+                .node_types
+                .iter()
+                .zip(stock.iter())
+                .any(|(row, original)| {
+                    row.prop(&CLOSED_BY) != original.prop(&CLOSED_BY)
+                        || row.prop(&OPENED_BY) != original.prop(&OPENED_BY)
+                        || match (
+                            row.prop(&BRACKET_MATCHING_HANDLE).and_then(Option::as_ref),
+                            original
+                                .prop(&BRACKET_MATCHING_HANDLE)
+                                .and_then(Option::as_ref),
+                        ) {
+                            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                            (None, None) => false,
+                            _ => true,
+                        }
+                })
+    }
+
+    fn match_stock_marked(
+        node: XmlNode<'_>,
+        pos: usize,
+        direction: BracketDirection,
+        pairs: Option<&str>,
+    ) -> Option<BracketMatch> {
+        let forward = direction == Forward;
         for token in std::iter::successors(Some(node), |node| node.parent()) {
             let Some(mates) = matching(token.kind(), direction, pairs) else {
                 continue;
@@ -67,33 +143,7 @@ impl XmlDocument {
             return Some(match_marked(token, handle, mates, direction, pairs));
         }
 
-        let same_syntax = |candidate| {
-            self.path(candidate, Side::Right)
-                .last()
-                .is_some_and(|candidate| candidate.kind() == node.kind())
-        };
-        if let Some(config) = config {
-            return match_configured_editor_text(
-                self.bracket_lines(),
-                pos,
-                direction,
-                config,
-                same_syntax,
-            );
-        }
-        let at = if forward { pos } else { pos.checked_sub(1)? };
-        let index = editor_bracket_index(*self.text.as_str().as_bytes().get(at)?)?;
-        if index.is_multiple_of(2) != forward {
-            return None;
-        }
-        match_editor_text(self.bracket_lines(), at..at + 1, index, same_syntax)
-    }
-
-    fn bracket_lines(&self) -> &crate::Text {
-        self.bracket_lines
-            .get_or_init(|| editor_lines(self.text.as_str()))
-            .as_ref()
-            .unwrap_or(&self.text)
+        None
     }
 }
 

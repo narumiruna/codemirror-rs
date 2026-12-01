@@ -3,7 +3,8 @@
 //! tab size 4 and indent unit 2. It ran `StreamLanguage.define` and `parser.parse`
 //! from `@codemirror/language` 6.13.1, and read the node styles with `getStyleTags`
 //! from `@lezer/highlight` 1.2.5. It also queried language data and indentation.
-//! It normalized CRLF to LF for parsing, then mapped UTF-16 offsets to original
+//! Raw mode fixtures split LF and CRLF only. The Diff highlight row uses
+//! the default editor model, which also splits lone CR. All ranges use original
 //! bytes. A token split inside a surrogate pair was joined to the other half
 //! with the same style. The tests require only Rust and do not run the oracle.
 
@@ -168,17 +169,18 @@ fn replays_state_from_the_start_of_edited_lines() {
 }
 
 #[test]
-fn toml_strings_advance_through_unicode_line_separators() {
+fn raw_toml_strings_advance_through_unicode_line_separators() {
     // The JS scanner can stall on a separator directly after a quote or
-    // escape. Rust treats it as a scalar in the token, not as a line ending.
+    // escape. The native raw tokenizer consumes it as part of the token.
     let mode = LegacyMode::Toml;
     let source = "value = \"\u{2028}x\\a\r\u{2029}b\"";
     let settings = StreamSettings::default();
-    let doc = mode.language().parse(Text::new(source), settings).unwrap();
-    let mut tokens = doc.tokens(8..source.len()).unwrap();
-    let span = tokens.next().unwrap();
-    assert_eq!(span.range, 8..source.len());
-    assert_eq!(span.tags, &[HighlightTag::new("string")]);
+    let mut tokens = Tokenizer::new(&mode, source, settings.tab_size, settings.indent_unit)
+        .map(Result::unwrap)
+        .skip_while(|token| token.range.start < 8);
+    let token = tokens.next().unwrap();
+    assert_eq!(token.range, 8..source.len());
+    assert_eq!(token.style.as_deref(), Some("string"));
     assert!(tokens.next().is_none());
 }
 
@@ -266,7 +268,7 @@ const ORACLE: &str = r###"
       "highlighted": [
         [0,4,"inserted"],[4,7,"inserted"],[9,14,"deleted"],[14,15,"deleted"],[16,23,"meta"],[23,24,"meta"],
         [33,35,"invalid"],[36,41,"invalid"],[49,52,"inserted"],[53,54,"deleted"],[55,56,"meta"],
-        [57,64,"inserted"],[65,66,"deleted"],[66,67,"deleted"],[69,79,"inserted"]
+        [57,64,"inserted"],[65,66,"deleted"],[66,67,"deleted"],[69,70,"inserted"],[70,71,"inserted"]
       ]
     },
     {

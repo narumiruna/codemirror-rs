@@ -7,7 +7,7 @@ use super::{
 
 pub use super::super::lezer::{LrParseOutput as JsonParseOutput, LrParseStep as JsonParseStep};
 
-/// An owned, bounded JSON recovery parse. It does not
+/// An owned, bounded JSON parse job. It does not
 /// publish output, retain edit checkpoints, or fall back to another parser.
 pub struct JsonParseJob(pub(crate) LrParseJob);
 
@@ -15,7 +15,7 @@ impl JsonParseJob {
     /// Project LF, CRLF, and CR to one logical line break. Setup can scan and
     /// copy the entire text. Output ranges use the original bytes.
     pub fn new(text: Text) -> Self {
-        Self::with_node_types(text, stock_node_types().clone())
+        Self::with_config(text, stock_node_types().clone(), false, true)
     }
 
     /// Parse the original bytes without editor line normalization.
@@ -29,13 +29,18 @@ impl JsonParseJob {
         ))
     }
 
-    pub(crate) fn with_node_types(text: Text, node_types: NodeTypes) -> Self {
-        Self(LrParseJob::new(
+    pub(crate) fn with_config(
+        text: Text,
+        node_types: NodeTypes,
+        strict: bool,
+        lone_cr_breaks: bool,
+    ) -> Self {
+        Self(LrParseJob::new_json(
             text,
             &PARSER,
-            NativeLanguage::Json,
             node_types,
-            false,
+            strict,
+            lone_cr_breaks,
         ))
     }
 

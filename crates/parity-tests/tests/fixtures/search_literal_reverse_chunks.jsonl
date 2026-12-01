@@ -1,0 +1,10 @@
+{"kind":"pin","name":"@codemirror/search","version":"6.7.3","integrity":"sha512-pD3bONMUhzkg4+cTpk3mkh3UAveJbZ5fhqPlRhYsP7mgBPEGhyy+8aUvy7Nggsc8MlZMkS1SKGzC7iFGh4YkUw=="}
+{"kind":"pin","name":"@codemirror/state","version":"6.7.6","integrity":"sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w=="}
+{"kind":"pin","name":"@codemirror/view","version":"6.44.0","integrity":"sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ=="}
+{"kind":"search","id":"cut before the supplementary scalar","prefix":"𝔘ffi","fill":"x","count":9998,"query":"𝔘ﬃ","at":10005,"matches":[[0,7]],"handled":true,"selection":[0,7]}
+{"kind":"search","id":"cut inside the supplementary scalar","prefix":"𝔘ffi","fill":"x","count":9999,"query":"𝔘ﬃ","at":10006,"matches":[[0,7]],"handled":false,"selection":[10006,10006]}
+{"kind":"search","id":"cut after the supplementary scalar","prefix":"𝔘ffi","fill":"x","count":10000,"query":"𝔘ﬃ","at":10007,"matches":[[0,7]],"handled":true,"selection":[0,7]}
+{"kind":"search","id":"cut inside the scalar in the second reverse chunk","prefix":"𝔘ffi","fill":"x","count":19999,"query":"𝔘ﬃ","at":20006,"matches":[[0,7]],"handled":false,"selection":[20006,20006]}
+{"kind":"search","id":"wrapped reverse chunk cuts inside the scalar","prefix":"𝔘ffi","fill":"x","count":9999,"query":"𝔘ﬃ","at":0,"matches":[[0,7]],"handled":false,"selection":[0,0]}
+{"kind":"search","id":"cut uses logical CRLF units","prefix":"𝔘ffi\r\n","fill":"x","count":9998,"query":"𝔘ﬃ","at":10007,"matches":[[0,7]],"handled":false,"selection":[10007,10007]}
+{"kind":"search","id":"earlier complete match remains eligible","prefix":"𝔘ffi / 𝔘ffi","fill":"x","count":9999,"query":"𝔘ﬃ","at":10016,"matches":[[0,7],[10,17]],"handled":true,"selection":[0,7]}

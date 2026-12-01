@@ -3,11 +3,59 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::language::{
-    ParseJob, ParseRequest, ParseService, ParseStep,
-    line_projection::splits_crlf,
-    wast::{WastDocument, parse_raw},
+use crate::{
+    Change, ChangeSet,
+    language::{
+        ParseJob, ParseRequest, ParseService, ParseStep,
+        line_projection::splits_crlf,
+        wast::{WastDocument, parse_raw},
+    },
 };
+
+#[test]
+fn tail_rebind_rejects_token_lookahead_and_reuses_unfinished_rounds() {
+    let source = "(module (i32.const 42) (nop))";
+    let head = source.find("42").unwrap();
+    let end = source.len();
+    let text = Text::new(source);
+    let changed = |at, insert| {
+        let set = ChangeSet::single(Change::new(at..at, insert)).unwrap();
+        (
+            Text::new(format!("{}{insert}{}", &source[..at], &source[at..])),
+            set.desc(end).unwrap(),
+        )
+    };
+    let mut job = WastParseJob::new(text.clone());
+    assert!(job.advance(end, 1).unwrap().output.is_none());
+    let frontier = job.in_flight_progress().unwrap();
+    let (new, desc) = changed(end - 1, " ");
+    assert!(job.rebind_tail(&new, &desc));
+    assert_eq!(job.in_flight_progress(), Some(frontier));
+    let complete = drive(&mut job, new.len(), 1).unwrap();
+    let fresh = drive(&mut WastParseJob::new(new.clone()), new.len(), 2).unwrap();
+    assert_eq!(
+        records(&complete.tree, new.as_str()),
+        records(&fresh.tree, new.as_str())
+    );
+
+    let mut job = WastParseJob::new(text.clone());
+    // At the cutoff, a staging fork can see the number. Move the live parser
+    // one round past it so the following `)` is real tokenizer lookahead.
+    let staged = drive(&mut job, head, 1).unwrap();
+    assert!(!staged.complete);
+    while job.session.position().unwrap() <= head {
+        assert!(job.advance(end, 1).unwrap().output.is_none());
+    }
+    assert_eq!(job.session.position(), Some(head + 2));
+    let (different, desc) = changed(head + 2, "3");
+    assert!(!job.rebind_tail(&different, &desc));
+    let unchanged = drive(&mut job, end, 1).unwrap();
+    let fresh = drive(&mut WastParseJob::new(text), end, 2).unwrap();
+    assert_eq!(
+        records(&unchanged.tree, source),
+        records(&fresh.tree, source)
+    );
+}
 
 type Row<'a> = (usize, &'a str, usize, usize);
 

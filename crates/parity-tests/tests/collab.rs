@@ -272,7 +272,7 @@ fn described_echo_can_split_a_gap_or_insertion_but_not_a_replacement() {
     let local = update("a", 4, 4..4, "語!");
     let remote = update("b", 4, 0..0, "🦊");
     let rebased = rebase_updates(slice::from_ref(&local), slice::from_ref(&remote)).unwrap();
-    assert_eq!(rebased[0].changes(), &changes(8..8, "語!"));
+    assert!(rebased[0].changes().changes().eq([(&(8..8), "語!")]));
     let split = ChangeDesc::from_json(&serde_json::json!([4, -1, 4, -1, 0, 3, 0, 1])).unwrap();
     let accepted = [
         UpdateDescription {
@@ -322,7 +322,8 @@ fn shared_effect_policy_and_origin_keep_same_text_change_geometry() {
     assert_eq!(state.text().as_str(), "aé語");
     let pending = &client.sendable_updates()[0];
     let origin = pending.origin().unwrap();
-    assert_eq!(origin.changes(), &proposed);
+    let (expected, _) = proposed.into_scoped("aé🦊".len()).unwrap();
+    assert_eq!(origin.changes(), &expected);
     assert_eq!(origin.changes(), pending.changes());
     assert_eq!(origin.user_event(), Some("input.type"));
     assert_eq!(pending.effects()[0].get(&mark), Some(&2));
@@ -632,10 +633,13 @@ fn incompatible_batch_paths_are_rejected_even_if_the_resulting_text_matches() {
         let batched_echo = rebase_updates(&stale_push, &remote).unwrap();
         let first = rebase_updates(&stale_push, &remote[..1]).unwrap();
         let sequential_echo = rebase_updates(&first, &remote[1..]).unwrap();
-        assert_eq!(batched_echo[0].changes(), &changes(0..0, "X"));
-        assert_eq!(
-            sequential_echo[0].changes(),
-            &changes(replacement.len()..replacement.len(), "X")
+        assert!(batched_echo[0].changes().changes().eq([(&(0..0), "X")]));
+        let at = replacement.len();
+        assert!(
+            sequential_echo[0]
+                .changes()
+                .changes()
+                .eq([(&(at..at), "X")])
         );
         assert_eq!(apply(base.as_str(), &batched_echo).as_str(), want_batch);
         assert_eq!(

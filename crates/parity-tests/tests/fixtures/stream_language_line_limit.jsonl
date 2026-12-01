@@ -1,0 +1,7 @@
+{"name":"below threshold","base":"x","count":9998,"tail":"xy","ending":"\n","calls":10001,"ranges":[["keyword",0,9999],["number",9999,10000],["number",10001,10002]]}
+{"name":"first token starting beyond 10000","base":"x","count":10001,"tail":"yzxyz","ending":"\n","calls":10003,"ranges":[["keyword",0,10001],["number",10001,10002],["number",10007,10008]]}
+{"name":"supplementary units and CRLF","base":"😀","count":5010,"tail":"y","ending":"\r\n","calls":5003,"ranges":[["keyword",0,20008],["number",20043,20044]]}
+{"name":"unstyled token still stops the line","base":"x","count":10001,"tail":"_yyyyy","ending":"\r\n","calls":10003,"ranges":[["keyword",0,10001],["number",10009,10010]]}
+{"name":"token that crosses the threshold is retained","base":"x","count":9998,"tail":"#xxxxxxxxxxxxxxxxxxxx","ending":"\n","calls":10000,"ranges":[["keyword",0,9998],["comment",9998,10019],["string",10020,10021]]}
+{"name":"one long token from the start of the line","base":"#x","count":6000,"tail":"y","ending":"\r\n","calls":2,"ranges":[["comment",0,12001],["string",12003,12004]]}
+{"name":"resume after a blank line","base":"x","count":10001,"tail":"yyyyy","ending":"\n\n","calls":10003,"ranges":[["keyword",0,10001],["number",10001,10002],["string",10008,10009]]}

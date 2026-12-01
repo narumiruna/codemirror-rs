@@ -4,7 +4,10 @@ use std::{ops::Range, sync::Arc};
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Assoc, EditorState, Extension, LanguageData, language_data_provider};
+use crate::{
+    Assoc, EditorState, Extension, LanguageData, language_data_provider,
+    line_projection::configured_editor_lines,
+};
 
 /// Supply extra word characters at a UTF-8 byte position. The first provider
 /// that returns a value wins. Return `None` outside its scope. An all-space
@@ -45,6 +48,37 @@ impl CharCategorizer {
                 .as_deref()
                 .is_some_and(|extra| extra.encode_utf16().any(|part| part == unit))
         }
+    }
+
+    /// Find consecutive clusters with the same category at a position in one
+    /// line. At a boundary, use `side` to choose the initial cluster.
+    pub fn group_at(&self, line: &str, at: usize, side: Assoc) -> Option<Range<usize>> {
+        if !line.is_char_boundary(at) {
+            return None;
+        }
+        let mut clusters = ClusterBreaks::new(line);
+        let (mut from, mut to) = (at, at);
+        if at == line.len() || (at > 0 && side == Assoc::Before) {
+            from = clusters.previous(at, true);
+        } else {
+            to = clusters.next(at, true);
+        }
+        let category = self.category(&line[from..to]);
+        while from > 0 {
+            let before = clusters.previous(from, true);
+            if self.category(&line[before..from]) != category {
+                break;
+            }
+            from = before;
+        }
+        while to < line.len() {
+            let after = clusters.next(to, true);
+            if self.category(&line[to..after]) != category {
+                break;
+            }
+            to = after;
+        }
+        Some(from..to)
     }
 
     pub fn category(&self, cluster: &str) -> CharCategory {
@@ -99,10 +133,13 @@ impl EditorState {
     }
 
     /// Return the word around the given byte offset on one logical line, or
-    /// `None` when no adjacent cluster has category `Word`. Return `None` at
-    /// an invalid UTF-8 offset or inside a CRLF ending.
+    /// `None` when no adjacent cluster has category `Word`. Use the installed
+    /// editor line view for line bounds when present; otherwise use the raw
+    /// text's lines. Return `None` at an invalid UTF-8 offset or inside CRLF.
     pub fn word_range_at(&self, position: usize) -> Option<Range<usize>> {
-        let line = self.text().line_at(position)?;
+        let projected = configured_editor_lines(&self.context()).expect("valid editor lines");
+        let text = projected.as_ref().as_ref().unwrap_or(self.text());
+        let line = text.line_at(position)?;
         let local = position.checked_sub(line.range.start)?;
         if local > line.text.len() {
             return None;

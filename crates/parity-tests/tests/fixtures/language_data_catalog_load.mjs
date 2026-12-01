@@ -9,7 +9,7 @@ import {pinnedModules} from './pinned_modules.mjs';
 
 const catalogPackage = '@codemirror/language-data';
 const ownerPackage = '@codemirror/language';
-const oracle = JSON.parse(readFileSync(new URL('../../src/language_data/oracle.json', import.meta.url)));
+const oracle = JSON.parse(readFileSync(new URL('./language_data_oracle.json', import.meta.url)));
 const id = (catalog, match) => match === null ? null : catalog.indexOf(match);
 const metadata = d => [d.name, d.alias, d.extensions,
     d.filename ? [d.filename.source, d.filename.flags] : null];

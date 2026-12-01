@@ -14,8 +14,14 @@ pub(super) fn convert(
     mut block: Node,
     line_head: impl Fn(usize) -> (usize, usize),
 ) -> (Option<Node>, Node) {
-    static DELIMITER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[>\s]*\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$").unwrap());
+    static DELIMITER: LazyLock<Regex> = LazyLock::new(|| {
+        // Match JavaScript's \s in delimiter lines. Cell trimming still uses only space and tab.
+        let space = r"[\s\u{feff}--\u{85}]";
+        Regex::new(&format!(
+            r"^[>{space}]*\|?({space}*:?-+:?{space}*\|)+({space}*:?-+:?{space}*)?$"
+        ))
+        .unwrap()
+    });
     let setext = matches!(block.kind, SetextHeading1 | SetextHeading2);
     let range = if setext {
         let Some(mark) = block.children.first() else {

@@ -9,12 +9,12 @@ use super::{
         },
         line_projection::NormalizedInput,
     },
-    Node, RustNodeKind,
+    Node, RustNodeKind, highlight,
     indent::stock_strategy,
     tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -125,11 +125,12 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 }
             },
         )
+        .extend(&[highlight::stock_style_tags()])
     });
     &TYPES
 }
 
-const MAX_RECOVERY_SEED_BYTES: usize = 16 * 1024;
+const MAX_RECOVERY_RETRY_BYTES: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Cache {
@@ -164,8 +165,9 @@ pub(super) fn parse(
     source: &str,
     prefix: Option<(&Cache, usize)>,
     strict: bool,
+    lone_cr_breaks: bool,
 ) -> Result<Parsed, ParseError> {
-    let input = NormalizedInput::new(source);
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let fragment = prefix.map(|(cache, mut end)| {
         // The edit can join or split CRLF at the prefix boundary.
@@ -185,8 +187,17 @@ pub(super) fn parse(
         PARSER.parse_incremental(&input.text, fragment.clone())
     };
     let (tree, recovered) = match finish_strict(&input.text, lr) {
-        Err(ParseError::UnexpectedToken { .. }) if !strict => {
-            let tree = if source.len() <= MAX_RECOVERY_SEED_BYTES {
+        Err(ParseError::UnexpectedToken { offset, .. }) if !strict => {
+            let tree = if source.len() <= MAX_RECOVERY_RETRY_BYTES {
+                if let Some(tree) = repair_struct_type_parameters(&input.text, offset) {
+                    // Drop the temporary byte before mapping back to original lines.
+                    let original = |at| byte(at - usize::from(at > offset));
+                    return Ok(Parsed {
+                        nodes: project(&tree, original, Some(offset)),
+                        cache: None,
+                        recovered: true,
+                    });
+                }
                 // Repeat strict LR to keep validated checkpoints for a later edit.
                 PARSER.parse_incremental_recovering(&input.text, fragment.as_slice())
             } else {
@@ -198,7 +209,7 @@ pub(super) fn parse(
     }
     .map_err(|error| error.map_offset(byte))?;
     Ok(Parsed {
-        nodes: project(&tree, byte),
+        nodes: project(&tree, byte, None),
         cache: tree.has_incremental_state().then(|| {
             let mut reuse = if recovered {
                 ReuseStats::default()
@@ -212,7 +223,40 @@ pub(super) fn parse(
     })
 }
 
-fn project(tree: &SyntaxTree, byte: impl Fn(usize) -> usize) -> Vec<Node> {
+// Try one strict parse at the unexpected brace. Accept the repair only when
+// the inserted `>` closes a struct's parameters immediately before its body.
+fn repair_struct_type_parameters(text: &str, at: usize) -> Option<SyntaxTree> {
+    if text.as_bytes().get(at) != Some(&b'{') {
+        return None;
+    }
+    let mut repaired = text.to_owned();
+    repaired.insert(at, '>');
+    let tree = finish_strict(&repaired, PARSER.parse(&repaired)).ok()?;
+    let mut parent = tree.root();
+    loop {
+        let child = parent.children().find(|node| node.range().contains(&at))?;
+        if parent.name() == "StructItem" && child.name() == "TypeParamList" {
+            let close = child.children().next_back()?;
+            if close.term() == tokens::TYPE_CLOSE && close.range() == (at..at + 1) {
+                let has_body = parent.children().any(|node| {
+                    node.name() == "FieldDeclarationList" && node.range().start == at + 1
+                });
+                return has_body.then_some(tree);
+            }
+        }
+        parent = child;
+    }
+}
+
+pub(super) fn published_nodes(tree: &SyntaxTree) -> Vec<Node> {
+    project(tree, std::convert::identity, None)
+}
+
+fn project(
+    tree: &SyntaxTree,
+    byte: impl Fn(usize) -> usize,
+    missing_type_close: Option<usize>,
+) -> Vec<Node> {
     let mut stack = vec![(tree.root(), None::<usize>)];
     let mut nodes: Vec<Node> = Vec::new();
     while let Some((syntax, parent)) = stack.pop() {
@@ -221,13 +265,19 @@ fn project(tree: &SyntaxTree, byte: impl Fn(usize) -> usize) -> Vec<Node> {
         if let Some(parent) = parent {
             nodes[parent].children.push(id);
         }
+        let (term, kind) =
+            if syntax.term() == tokens::TYPE_CLOSE && missing_type_close == Some(range.start) {
+                (0, RustNodeKind::Error)
+            } else {
+                (syntax.term(), RustNodeKind::from_name(syntax.name()))
+            };
         nodes.push(Node {
-            kind: RustNodeKind::from_name(syntax.name()),
-            term: Some(syntax.term()),
+            kind,
+            term: Some(term),
             range: byte(range.start)..byte(range.end),
             parent,
             children: Vec::new(),
-            statement: tables::STATEMENTS.contains(&syntax.term()),
+            statement: tables::STATEMENTS.contains(&term),
         });
         stack.extend(syntax.children().rev().map(|child| (child, Some(id))));
     }
@@ -239,7 +289,7 @@ mod tests {
     #[test]
     fn glr_parses_an_unparenthesized_if_condition() {
         let source = "fn f() { if left && right { 1 } else { 0 } }";
-        let parsed = super::parse(source, None, false).unwrap();
+        let parsed = super::parse(source, None, false, true).unwrap();
         assert!(!parsed.recovered);
         assert!(parsed.cache.is_none());
         let nodes = parsed.nodes;

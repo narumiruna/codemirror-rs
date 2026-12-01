@@ -6,20 +6,42 @@ use crate::{
             BracketMates, bracket_match_provider, bracket_pairs, directional_bracket_near,
             named_delimiter,
         },
-        lezer::{CLOSED_BY, NodeType, OPENED_BY, match_lr_marked},
+        lezer::{CLOSED_BY, LrPublication, LrSyntaxNode, NodeType, OPENED_BY, match_lr_marked},
         line_projection::splits_crlf,
         markdown::markdown_snapshot,
+        wast::WastPublication,
+        yaml::frontmatter_language::YamlFrontmatterDocument,
     },
-    language_data::{NativeSyntax, SupportedDocument, attached_language_snapshot},
+    language_data::{NativeSyntax, attached_language_snapshot},
 };
 
 pub(crate) fn tracked_bracket_provider() -> Extension {
     bracket_match_provider(|state, context, head| {
-        let Some(document) = attached_language_snapshot(state) else {
-            return BracketMatchDecision::Defer;
-        };
         let config = context.config();
-        let found = match document.syntax() {
+        let document = attached_language_snapshot(state);
+        let (syntax, output) = if let Some(document) = &document {
+            (document.syntax(), None)
+        } else {
+            if let Some((wast, lines)) = WastPublication::syntax_lines(state) {
+                if !wast.output.covers(head, state.text().len()) {
+                    return BracketMatchDecision::Defer;
+                }
+                return BracketMatchDecision::Handled(wast.bracket_near(
+                    state.text(),
+                    lines,
+                    head,
+                    config,
+                ));
+            }
+            let Some((syntax, output)) = LrPublication::editor_syntax(state) else {
+                return BracketMatchDecision::Defer;
+            };
+            if !output.covers(head, state.text().len()) {
+                return BracketMatchDecision::Defer;
+            }
+            (syntax, Some(output))
+        };
+        let found = match syntax {
             NativeSyntax::Cpp(doc) => doc.bracket_near_with_config(head, config),
             NativeSyntax::Go(doc) => doc.bracket_near_with_config(head, config),
             NativeSyntax::Java(doc) => doc.bracket_near_with_config(head, config),
@@ -27,9 +49,18 @@ pub(crate) fn tracked_bracket_provider() -> Extension {
             NativeSyntax::LezerGrammar(doc) => doc.bracket_near_with_config(head, config),
             NativeSyntax::Rust(doc) => doc.bracket_near_with_config(head, config),
             NativeSyntax::Wast(doc) => doc.bracket_near_with_config(head, config),
+            NativeSyntax::Xml(doc) => doc.bracket_near_with_config(head, config),
+            NativeSyntax::Yaml(doc) if doc.service_root().is_some() => {
+                doc.bracket_near_with_config(head, config)
+            }
             _ => return BracketMatchDecision::Defer,
         };
-        BracketMatchDecision::Handled(found)
+        BracketMatchDecision::Handled(found.filter(|hit| {
+            output.is_none_or(|output| {
+                let covers = |end| output.covers(end, state.text().len());
+                covers(hit.start.end) && hit.end.as_ref().is_none_or(|end| covers(end.end))
+            })
+        }))
     })
 }
 
@@ -43,15 +74,36 @@ pub(crate) fn markdown_bracket_provider() -> Extension {
         else {
             return BracketMatchDecision::Defer;
         };
-        BracketMatchDecision::Handled(markdown_near(state, &markdown, context, head))
+        BracketMatchDecision::Handled(mounted_bracket_near(state, context, head, |at, side| {
+            markdown.markdown_lr_bracket_node(at, side)
+        }))
     })
 }
 
-fn markdown_near(
+pub(in crate::language) fn yaml_frontmatter_bracket_provider() -> Extension {
+    bracket_match_provider(|state, context, head| {
+        if attached_language_snapshot(state).is_some() {
+            return BracketMatchDecision::Defer;
+        }
+        let Some(snapshot) = YamlFrontmatterDocument::state_snapshot(state) else {
+            return BracketMatchDecision::Defer;
+        };
+        let Some(document) = snapshot.as_ref().as_ref() else {
+            return BracketMatchDecision::Defer;
+        };
+        let node_at = |at, side| document.bracket_node(at, side);
+        if node_at(head, Assoc::Before).is_none() && node_at(head, Assoc::After).is_none() {
+            return BracketMatchDecision::Defer;
+        }
+        BracketMatchDecision::Handled(mounted_bracket_near(state, context, head, node_at))
+    })
+}
+
+fn mounted_bracket_near<'a>(
     state: &EditorState,
-    markdown: &SupportedDocument,
     context: &BracketMatchContext<'_>,
     head: usize,
+    node_at: impl Fn(usize, Assoc) -> Option<LrSyntaxNode<'a>>,
 ) -> Option<BracketMatch> {
     let source = state.text().as_str();
     let config = context.config();
@@ -62,7 +114,7 @@ fn markdown_near(
         } else {
             Assoc::Before
         };
-        let node = markdown.markdown_lr_bracket_node(pos, side);
+        let node = node_at(pos, side);
         if let Some(node) = node
             && let Some(hit) = match_lr_marked(state.text(), node, pos, dir, pairs)
         {
@@ -73,7 +125,7 @@ fn markdown_near(
                 if splits_crlf(source, at) {
                     return false;
                 }
-                match (node, markdown.markdown_lr_bracket_node(at, Assoc::After)) {
+                match (node, node_at(at, Assoc::After)) {
                     (Some(start), Some(next)) => start.same_mounted_bracket_type(next),
                     (None, None) => true,
                     _ => false,

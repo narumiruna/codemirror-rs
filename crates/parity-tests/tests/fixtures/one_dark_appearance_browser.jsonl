@@ -1,0 +1,17 @@
+{"name":"bare","changes":[],"dark":false,"stockPanel":null,"background":null,"keyword":"115533ff","punctuation":"336655ff"}
+{"name":"dark-appearance-without-paint","changes":[["appearance","darkFlag"]],"dark":true,"stockPanel":null,"background":null,"keyword":"115533ff","punctuation":"336655ff"}
+{"name":"one-dark-syntax-only","changes":[["appearance","empty"],["syntax","syntax"]],"dark":false,"stockPanel":null,"background":null,"keyword":"c678ddff","punctuation":null}
+{"name":"inactive-dark-syntax-uses-fallback","changes":[["syntax","empty"],["dark","darkSyntax"]],"dark":false,"stockPanel":null,"background":null,"keyword":"115533ff","punctuation":"336655ff"}
+{"name":"light-host-keeps-fallback","changes":[["host","lightHost"]],"dark":false,"stockPanel":null,"background":"142536ff","keyword":"115533ff","punctuation":"336655ff"}
+{"name":"dark-host-activates-dark-syntax","changes":[["host","darkHost"]],"dark":true,"stockPanel":null,"background":"142536ff","keyword":"80a0ffff","punctuation":null}
+{"name":"light-syntax-inactive","changes":[["light","lightSyntax"]],"dark":true,"stockPanel":null,"background":"142536ff","keyword":"80a0ffff","punctuation":null}
+{"name":"stock-and-host-dark","changes":[["stock","stock"]],"dark":true,"stockPanel":"21252bff","background":"142536ff","keyword":"80a0ffff","punctuation":null}
+{"name":"remove-dark-host","changes":[["host","empty"]],"dark":true,"stockPanel":"21252bff","background":"282c34ff","keyword":"80a0ffff","punctuation":null}
+{"name":"restore-dark-host","changes":[["host","darkHost"]],"dark":true,"stockPanel":"21252bff","background":"142536ff","keyword":"80a0ffff","punctuation":null}
+{"name":"remove-stock-view","changes":[["stock","empty"]],"dark":true,"stockPanel":null,"background":"142536ff","keyword":"80a0ffff","punctuation":null}
+{"name":"direct-dark-with-light-host","changes":[["appearance","darkFlag"],["host","lightHost"]],"dark":true,"stockPanel":null,"background":"142536ff","keyword":"80a0ffff","punctuation":null}
+{"name":"remove-last-dark-source","changes":[["appearance","empty"]],"dark":false,"stockPanel":null,"background":"142536ff","keyword":"363e70ff","punctuation":null}
+{"name":"one-dark-syntax-and-direct-dark","changes":[["appearance","darkFlag"],["syntax","syntax"]],"dark":true,"stockPanel":null,"background":"142536ff","keyword":"c678ddff","punctuation":null}
+{"name":"one-dark-syntax-and-light","changes":[["appearance","empty"]],"dark":false,"stockPanel":null,"background":"142536ff","keyword":"c678ddff","punctuation":null}
+{"name":"light-syntax-without-one-dark","changes":[["syntax","empty"]],"dark":false,"stockPanel":null,"background":"142536ff","keyword":"363e70ff","punctuation":null}
+{"name":"fallback-restored","changes":[["light","empty"]],"dark":false,"stockPanel":null,"background":"142536ff","keyword":"115533ff","punctuation":"336655ff"}

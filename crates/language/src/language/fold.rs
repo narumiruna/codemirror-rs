@@ -10,7 +10,7 @@ use std::{
 
 use codemirror_state::{
     Assoc, ChangeDesc, ConfigurationError, EditorState, Extension, JsonField, MapMode, RangeSet,
-    RangeValue, StateEffectType, StateField, StateUpdate, Text,
+    RangeSetUpdate, RangeValue, StateEffectType, StateField, StateUpdate, Text,
 };
 use serde_json::{Value, json};
 
@@ -101,6 +101,13 @@ impl FoldState {
         } else {
             Vec::new()
         };
+        // Preserve the decoration layers: folds with the same start are not
+        // necessarily visited in endpoint order when a command unfolds one.
+        let mut ranges = (*self.ranges).clone();
+        for deleted in &deletions {
+            ranges = clear_touched(ranges, deleted);
+        }
+        let mut ranges = ranges.map_desc(changes).expect("valid stored fold offsets");
         let mut existing: Vec<_> = self
             .entries
             .iter()
@@ -131,9 +138,26 @@ impl FoldState {
                 }
             } else {
                 existing.retain(|entry| &entry.range != range);
+                ranges = ranges
+                    .update(RangeSetUpdate {
+                        filter: Some(&mut |fold| fold.from != range.start || fold.to != range.end),
+                        filter_range: Some(range.start..=range.end),
+                        ..RangeSetUpdate::default()
+                    })
+                    .expect("filter only");
             }
         }
         if !pending.is_empty() {
+            ranges = ranges
+                .update(RangeSetUpdate {
+                    add: pending
+                        .iter()
+                        .map(|range| Fold.range(range.start, range.end))
+                        .collect(),
+                    sort: true,
+                    ..RangeSetUpdate::default()
+                })
+                .expect("valid pending folds");
             let state = update.state();
             let prepare = placeholder::prepare(state)?;
             existing.extend(pending.into_iter().map(|range| FoldEntry {
@@ -143,20 +167,13 @@ impl FoldState {
         }
         if let Some(head) = selection_head {
             existing.retain(|entry| !touches(&entry.range, &(head..head)));
+            ranges = clear_touched(ranges, &(head..head));
         }
-        Ok(Self::from_entries(existing))
+        Ok(Self::with_ranges(existing, ranges))
     }
 
-    fn from_entries(mut entries: Vec<FoldEntry>) -> Self {
+    fn with_ranges(mut entries: Vec<FoldEntry>, ranges: RangeSet<Fold>) -> Self {
         entries.sort_by_key(|entry| (entry.range.start, entry.range.end));
-        let ranges = RangeSet::of(
-            entries
-                .iter()
-                .map(|entry| Fold.range(entry.range.start, entry.range.end))
-                .collect(),
-            false,
-        )
-        .expect("ordered fold ranges");
         Self {
             ranges: Arc::new(ranges),
             entries: entries.into(),
@@ -180,7 +197,15 @@ impl FoldState {
                 valid_range(text, &range).then_some(range).ok_or(invalid)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self::from_entries(
+        let set = RangeSet::of(
+            ranges
+                .iter()
+                .map(|range| Fold.range(range.start, range.end))
+                .collect(),
+            true,
+        )
+        .expect("valid restored folds");
+        Ok(Self::with_ranges(
             ranges
                 .into_iter()
                 .map(|range| FoldEntry {
@@ -188,8 +213,27 @@ impl FoldState {
                     prepared: None,
                 })
                 .collect(),
+            set,
         ))
     }
+}
+
+fn clear_touched(ranges: RangeSet<Fold>, query: &Range<usize>) -> RangeSet<Fold> {
+    let mut touched = false;
+    ranges.between(query.start, query.end, |fold| {
+        touched = touches(&(fold.from..fold.to), query);
+        !touched
+    });
+    if !touched {
+        return ranges;
+    }
+    ranges
+        .update(RangeSetUpdate {
+            filter: Some(&mut |fold| !touches(&(fold.from..fold.to), query)),
+            filter_range: Some(query.start..=query.end),
+            ..RangeSetUpdate::default()
+        })
+        .expect("filter only")
 }
 
 fn touches(range: &Range<usize>, query: &Range<usize>) -> bool {

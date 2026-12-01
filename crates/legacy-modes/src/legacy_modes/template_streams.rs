@@ -1,7 +1,8 @@
 //! CoffeeScript, LiveScript, PEG.js, and Pug streams from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! Token offsets and columns use the native stream's UTF-8 boundaries and scalar columns.
+//! Token offsets use UTF-8 byte boundaries. CoffeeScript uses UTF-16 columns
+//! for delimiter alignment, as in the stock mode.
 
 use super::{LegacyMode, web_modes};
 use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};

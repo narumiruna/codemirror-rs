@@ -6,24 +6,28 @@
 //! ID before passing its result here. These helpers do not run a server or open
 //! a URI. Server text and markup are data, not trusted display content.
 
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    fmt,
-    ops::Range as ByteRange,
-};
+use std::{collections::BTreeMap, fmt, ops::Range as ByteRange, sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Assoc, ChangeDesc, MapMode, RangeTouch, Text};
+use crate::{
+    Assoc, ChangeDesc, MapMode, RangeTouch, Text,
+    view::tooltips::{HoverOptions, HoverTooltip, Tooltip, hover_tooltip},
+};
 
 use super::{DocumentWorkspace, LspError, PositionIndex, Range, WorkspaceMapping};
 
 mod completion;
+mod jump;
 
 pub use completion::{
-    CompletionEditMode, CompletionEditPlan, CompletionItem, CompletionList, CompletionTrigger,
-    InsertTextFormat, completion_request,
+    CompletionEditMode, CompletionEditPlan, CompletionItem, CompletionList, CompletionSnippetPlan,
+    CompletionTrigger, InsertTextFormat, completion_request, completion_valid_for,
+};
+pub use jump::{
+    NavigationJump, jump_to_declaration, jump_to_definition, jump_to_implementation,
+    jump_to_type_definition,
 };
 
 /// The feature could not use the request snapshot or response data.
@@ -126,6 +130,8 @@ pub(super) struct RequestDocument {
     cursor: usize,
     version: i32,
     text: Text,
+    completion_word: Option<ByteRange<usize>>,
+    completion_validity: Option<completion::ValidityPredicate>,
     pub(super) mapping: WorkspaceMapping,
     pub(super) targets: BTreeMap<String, (i32, Text)>,
 }
@@ -190,6 +196,8 @@ pub(super) fn position_request<T>(
         cursor,
         version: file.version(),
         text: file.synced().clone(),
+        completion_word: None,
+        completion_validity: None,
         mapping: workspace.workspace_mapping(),
         targets: BTreeMap::new(),
     };
@@ -249,8 +257,34 @@ pub struct Hover {
     pub contents: Vec<Documentation>,
 }
 
-/// Prepare a hover request for a synchronized document. A reply is stale if
-/// the source document has changed or closed.
+impl Hover {
+    /// Project this accepted reply as an above-text hover section. Use it with
+    /// the same document snapshot used to resolve the reply. The host renders
+    /// `contents`; the section carries no markup or rendering callback.
+    pub fn tooltip(&self) -> Tooltip {
+        let mut tooltip = Tooltip::new(self.range.start);
+        tooltip.end = Some(self.range.end);
+        tooltip.above = true;
+        tooltip
+    }
+}
+
+/// Register an LSP hover source. A zero duration uses the default dwell time.
+/// It closes an accepted hover on any document change, not a selection-only
+/// update. The host runs the hover session, flushes sync, sends [`hover_request`],
+/// and submits the section from the accepted result back to that session.
+pub fn hover_tooltips(hover_time: Duration) -> HoverTooltip {
+    hover_tooltip(HoverOptions {
+        hide_on: Some(Arc::new(|update, _| !update.changes().is_empty())),
+        hover_time,
+        ..HoverOptions::default()
+    })
+}
+
+/// Prepare a hover request for a synchronized document. A missing or null
+/// hover range anchors the tooltip at the requested position. A non-null reply
+/// is stale after any accepted source edit, even if later edits restore the
+/// same text before sync. Closing the source or disconnecting also invalidates it.
 pub fn hover_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -271,16 +305,16 @@ fn decode_hover(
     workspace: &DocumentWorkspace,
     result: &Value,
 ) -> Result<Hover, FeatureError> {
-    // The pinned hover tooltip is hidden when the source document changes.
-    if !doc.changes(workspace)?.is_empty()
+    if !doc.mapping.belongs_to(workspace)
+        || !doc.mapping.is_unedited(&doc.uri)
         || workspace.file(&doc.uri).map(|file| file.version()) != Some(doc.version)
     {
         return Err(doc.stale(workspace));
     }
-    let range = result.get("range").map_or_else(
-        || Ok(doc.cursor..doc.cursor),
-        |range| byte_range(&PositionIndex::new(&doc.text), range.try_into()?),
-    )?;
+    let range = match result.get("range") {
+        None | Some(Value::Null) => doc.cursor..doc.cursor,
+        Some(range) => byte_range(&PositionIndex::new(&doc.text), range.try_into()?)?,
+    };
     let contents = result
         .get("contents")
         .ok_or(LspError::InvalidFormat("Hover.contents"))?;
@@ -314,13 +348,7 @@ pub fn definition_request(
     uri: &str,
     byte_offset: usize,
 ) -> Result<FeatureRequest<Vec<DefinitionTarget>>, FeatureError> {
-    navigation_request(
-        workspace,
-        uri,
-        byte_offset,
-        "textDocument/definition",
-        "definitionProvider",
-    )
+    navigation_request(workspace, uri, byte_offset, NavigationKind::Definition)
 }
 
 /// Like [`definition_request`], for `textDocument/declaration`.
@@ -329,13 +357,7 @@ pub fn declaration_request(
     uri: &str,
     byte_offset: usize,
 ) -> Result<FeatureRequest<Vec<DefinitionTarget>>, FeatureError> {
-    navigation_request(
-        workspace,
-        uri,
-        byte_offset,
-        "textDocument/declaration",
-        "declarationProvider",
-    )
+    navigation_request(workspace, uri, byte_offset, NavigationKind::Declaration)
 }
 
 /// Like [`definition_request`], for `textDocument/typeDefinition`.
@@ -344,13 +366,7 @@ pub fn type_definition_request(
     uri: &str,
     byte_offset: usize,
 ) -> Result<FeatureRequest<Vec<DefinitionTarget>>, FeatureError> {
-    navigation_request(
-        workspace,
-        uri,
-        byte_offset,
-        "textDocument/typeDefinition",
-        "typeDefinitionProvider",
-    )
+    navigation_request(workspace, uri, byte_offset, NavigationKind::TypeDefinition)
 }
 
 /// Like [`definition_request`], for `textDocument/implementation`.
@@ -359,22 +375,35 @@ pub fn implementation_request(
     uri: &str,
     byte_offset: usize,
 ) -> Result<FeatureRequest<Vec<DefinitionTarget>>, FeatureError> {
-    navigation_request(
-        workspace,
-        uri,
-        byte_offset,
-        "textDocument/implementation",
-        "implementationProvider",
-    )
+    navigation_request(workspace, uri, byte_offset, NavigationKind::Implementation)
+}
+
+#[derive(Clone, Copy)]
+enum NavigationKind {
+    Definition,
+    Declaration,
+    TypeDefinition,
+    Implementation,
+}
+
+impl NavigationKind {
+    fn protocol(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Definition => ("textDocument/definition", "definitionProvider"),
+            Self::Declaration => ("textDocument/declaration", "declarationProvider"),
+            Self::TypeDefinition => ("textDocument/typeDefinition", "typeDefinitionProvider"),
+            Self::Implementation => ("textDocument/implementation", "implementationProvider"),
+        }
+    }
 }
 
 fn navigation_request(
     workspace: &DocumentWorkspace,
     uri: &str,
     byte_offset: usize,
-    method: &'static str,
-    capability: &'static str,
+    kind: NavigationKind,
 ) -> Result<FeatureRequest<Vec<DefinitionTarget>>, FeatureError> {
+    let (method, capability) = kind.protocol();
     let mut request = position_request(
         workspace,
         uri,
@@ -391,22 +420,40 @@ fn navigation_request(
     Ok(request)
 }
 
+fn check_navigation_source(
+    doc: &RequestDocument,
+    workspace: &DocumentWorkspace,
+) -> Result<(), FeatureError> {
+    let changes = doc.changes(workspace)?;
+    if changes.touches_range(word_at(&doc.text, doc.cursor)) != RangeTouch::None {
+        return Err(doc.stale(workspace));
+    }
+    Ok(())
+}
+
 fn decode_navigation(
     doc: &RequestDocument,
     workspace: &DocumentWorkspace,
     result: &Value,
 ) -> Result<Vec<DefinitionTarget>, FeatureError> {
-    let changes = doc.changes(workspace)?;
-    if changes.touches_range(word_at(&doc.text, doc.cursor)) != RangeTouch::None {
-        return Err(doc.stale(workspace));
-    }
+    decode_navigation_targets(doc, workspace, result, true)
+}
+
+fn decode_navigation_targets(
+    doc: &RequestDocument,
+    workspace: &DocumentWorkspace,
+    result: &Value,
+    map_all: bool,
+) -> Result<Vec<DefinitionTarget>, FeatureError> {
+    check_navigation_source(doc, workspace)?;
     let items = result
         .as_array()
         .map_or(std::slice::from_ref(result), Vec::as_slice);
     let mut indices = BTreeMap::new();
     items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(item_index, item)| {
             let uri = string_field(item, "uri", "Location.uri")?;
             let range: Range = item
                 .get("range")
@@ -414,18 +461,22 @@ fn decode_navigation(
                 .try_into()?;
             check_order(range)?;
             let byte_range = if let Some((version, text)) = doc.targets.get(uri) {
-                let (index, changes) = match indices.entry(uri) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let changes = doc
-                            .mapping
-                            .get_mapping(uri)
-                            .ok_or_else(|| stale(workspace, uri, *version))?;
-                        entry.insert((PositionIndex::new(text), changes))
-                    }
-                };
-                let bytes = byte_range(index, range)?;
-                Some(mapped_range(changes, bytes).ok_or_else(|| stale(workspace, uri, *version))?)
+                let map = map_all || item_index == 0;
+                let (index, changes) = indices.entry(uri).or_insert_with(|| {
+                    let changes = map.then(|| doc.mapping.get_mapping(uri)).flatten();
+                    (PositionIndex::new(text), changes)
+                });
+                if map {
+                    let stale_target = || stale(workspace, uri, *version);
+                    let changes = changes.as_ref().ok_or_else(stale_target)?;
+                    let bytes = byte_range(index, range)?;
+                    Some(mapped_range(changes, bytes).ok_or_else(stale_target)?)
+                } else {
+                    // A jump only uses the first location. Validate the other
+                    // ranges against the request snapshots, not the live drafts.
+                    byte_range(index, range)?;
+                    None
+                }
             } else {
                 None
             };

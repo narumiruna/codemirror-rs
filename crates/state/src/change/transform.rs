@@ -25,7 +25,7 @@ impl ChangeDesc {
     /// Create a description from old-document ranges and replacement byte lengths.
     pub fn new(length: usize, mut changes: Vec<(Range<usize>, usize)>) -> Result<Self, EditError> {
         changes.sort_by_key(|(range, _)| (range.start, range.end));
-        let sections = from_ranges(length, changes.iter().map(|(range, size)| (range, *size)))?;
+        let sections = from_ranges(length, changes)?;
         Self::from_sections(length, sections)
     }
 
@@ -77,8 +77,27 @@ impl ChangeDesc {
     }
 
     /// Return the corresponding old and new ranges for individual changes.
+    /// Use [`Self::changed_range_groups`] to group adjacent changes.
     pub fn changed_ranges(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
         self.ranges(true)
+    }
+
+    /// Return the old and new byte ranges for each group of adjacent changes.
+    /// An unchanged section separates groups. A group can have an empty old
+    /// or new range. This does not change the sections used to map positions.
+    /// This is the grouped mode of CodeMirror's `iterChangedRanges`.
+    pub fn changed_range_groups(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        let mut changes = self.changed_ranges().peekable();
+        std::iter::from_fn(move || {
+            let (mut old, mut new) = changes.next()?;
+            while let Some((next_old, next_new)) = changes.next_if(|(next_old, next_new)| {
+                old.end == next_old.start && new.end == next_new.start
+            }) {
+                old.end = next_old.end;
+                new.end = next_new.end;
+            }
+            Some((old, new))
+        })
     }
 
     fn ranges(&self, changed: bool) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
@@ -173,11 +192,21 @@ impl ChangeDesc {
 
     /// Rebase these changes onto a concurrent change description from the same document.
     pub fn map(&self, over: &Self, before: bool) -> Result<Self, EditError> {
+        if over.is_empty() {
+            return if self.length == over.length {
+                Ok(self.clone())
+            } else {
+                Err(EditError::MismatchedLength)
+            };
+        }
+        self.map_as_set(over, before)
+    }
+
+    /// Rebase with the section geometry of [`ChangeSet::map_desc`], without
+    /// copying replacement text. Even an empty `over` can join adjacent deletions.
+    pub(crate) fn map_as_set(&self, over: &Self, before: bool) -> Result<Self, EditError> {
         if self.length != over.length {
             return Err(EditError::MismatchedLength);
-        }
-        if over.is_empty() {
-            return Ok(self.clone());
         }
         Self::from_sections(
             over.new_length,
@@ -194,14 +223,12 @@ impl ChangeSet {
         let mut total = Vec::new();
         let mut group = Vec::new();
         let mut end = 0;
-        let mut bound = false;
         for spec in specs {
             let Change { range, insert } = match spec {
                 ResolvedSpec::Edit(change) => change,
                 ResolvedSpec::Set(set) => {
                     flush_specs(length, &mut total, &mut group, end)?;
                     append_specs(&mut total, set.sections(length, str::to_owned)?)?;
-                    bound |= set.scope.is_some();
                     end = 0;
                     continue;
                 }
@@ -221,11 +248,22 @@ impl ChangeSet {
             end = range.end;
         }
         flush_specs(length, &mut total, &mut group, end)?;
-        Self::from_sections(total, bound)
+        if total.is_empty() {
+            push(&mut total, length, None, false)?;
+        }
+        Self::from_sections(total, true)
     }
 
     pub fn desc(&self, length: usize) -> Result<ChangeDesc, EditError> {
         ChangeDesc::from_sections(length, self.sections(length, str::len)?)
+    }
+
+    /// Bind this set to its original byte length and return its description.
+    /// Preserve the existing section boundaries. Reject a different length on
+    /// an already bound set. This does not validate UTF-8 boundaries in the text.
+    pub fn into_scoped(self, length: usize) -> Result<(Self, ChangeDesc), EditError> {
+        let desc = self.desc(length)?;
+        Ok((self.bind_length(length), desc))
     }
 
     /// Combine these changes with changes measured in their resulting document.
@@ -299,6 +337,16 @@ impl ChangeSet {
                 .collect(),
             true,
         )
+    }
+
+    pub(super) fn from_filtered_edits(
+        changes: Vec<Change>,
+        length: usize,
+    ) -> Result<Self, EditError> {
+        let edits = changes
+            .into_iter()
+            .map(|Change { range, insert }| (range, insert));
+        Self::from_sections(from_ranges(length, edits)?, true)
     }
 
     fn from_sections(sections: Vec<Section<String>>, bound: bool) -> Result<Self, EditError> {
@@ -448,9 +496,9 @@ fn output_length<T: Payload>(sections: &[Section<T>]) -> Result<usize, EditError
     })
 }
 
-fn from_ranges<'a, T: Payload>(
+fn from_ranges<T: Payload>(
     length: usize,
-    ranges: impl IntoIterator<Item = (&'a Range<usize>, T)>,
+    ranges: impl IntoIterator<Item = (Range<usize>, T)>,
 ) -> Result<Vec<Section<T>>, EditError> {
     let mut result = Vec::new();
     let mut end = 0;

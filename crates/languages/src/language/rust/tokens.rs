@@ -6,7 +6,7 @@ use super::super::lezer::{
 
 const CLOSURE_PARAM: u16 = 1;
 const TYPE_OPEN: u16 = 2;
-const TYPE_CLOSE: u16 = 3;
+pub(super) const TYPE_CLOSE: u16 = 3;
 const RAW_STRING: u16 = 4;
 const FLOAT: u16 = 5;
 const AND_AND: u16 = 301;

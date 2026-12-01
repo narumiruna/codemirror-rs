@@ -38,6 +38,7 @@ try {
     const bin = join(root, 'bin');
     mkdirSync(bin);
     symlinkSync('/usr/bin/tar', join(bin, 'tar'));
+    symlinkSync('/usr/bin/gzip', join(bin, 'gzip'));
     process.env.PATH = bin; // No downloader. Missing archives fail the run.
     const {load, installed, pins} = pinnedModules(resolve(process.argv[2]), root);
     const {rust, rustLanguage: stock} = await load('@codemirror/lang-rust');

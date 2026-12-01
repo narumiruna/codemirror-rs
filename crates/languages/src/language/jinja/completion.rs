@@ -22,7 +22,7 @@ pub struct JinjaCompletionConfig<'a> {
     pub properties: Option<&'a JinjaPropertyCompletion<'a>>,
 }
 
-struct Catalog {
+pub(crate) struct Catalog {
     tags: Arc<[CompletionItem]>,
     expressions: Arc<[CompletionItem]>,
 }
@@ -85,26 +85,39 @@ pub fn jinja_completion_source(
     position: usize,
     explicit: bool,
 ) -> Option<SourceResult> {
-    complete(doc, position, explicit, &BUILTINS, None)
+    complete(doc, position, explicit, &BUILTINS, &|_| Vec::new())
 }
 
 /// Build a template source with additional options. Preserve duplicates and order.
 pub fn jinja_completion_source_with(
     config: JinjaCompletionConfig<'_>,
 ) -> impl Fn(&JinjaDocument, usize, bool) -> Option<SourceResult> + '_ {
-    let catalog = Catalog {
-        tags: prepend(config.tags, &BUILTINS.tags),
-        expressions: prepend(config.variables, &BUILTINS.expressions),
-    };
-    move |doc, position, explicit| complete(doc, position, explicit, &catalog, config.properties)
+    let catalog = Catalog::with_extras(config.tags, config.variables);
+    move |doc, at, explicit| {
+        let complete_property = |path: &[&str]| {
+            config
+                .properties
+                .map_or_else(Vec::new, |run| run(path, doc, at, explicit))
+        };
+        complete(doc, at, explicit, &catalog, &complete_property)
+    }
 }
 
-fn complete(
+impl Catalog {
+    pub(crate) fn with_extras(tags: &[CompletionItem], variables: &[CompletionItem]) -> Self {
+        Self {
+            tags: prepend(tags, &BUILTINS.tags),
+            expressions: prepend(variables, &BUILTINS.expressions),
+        }
+    }
+}
+
+pub(crate) fn complete(
     doc: &JinjaDocument,
     position: usize,
     explicit: bool,
     catalog: &Catalog,
-    properties: Option<&JinjaPropertyCompletion<'_>>,
+    properties: &dyn Fn(&[&str]) -> Vec<CompletionItem>,
 ) -> Option<SourceResult> {
     let text = doc.text();
     let prefix = text.as_str().get(..position)?;
@@ -119,9 +132,8 @@ fn complete(
     } else if explicit && (before == "{%" || at_unparsed_tag_start(node, prefix)) {
         (position, Arc::clone(&catalog.tags))
     } else if let Some((target, from)) = member(node, before, position) {
-        let properties = properties?;
         let path = property_path(text, target)?;
-        (from, properties(&path, doc, position, explicit).into())
+        (from, properties(&path).into())
     } else {
         let from = match node.name() {
             "VariableName" => node.range().start,

@@ -4,12 +4,13 @@ use std::{
 };
 
 use crate::{
-    Assoc, EditError, EditorState, RangeTouch, StateUpdate,
-    line_projection::configured_editor_lines,
-    view::tooltips::{HoverOptions, HoverTooltip, Tooltip, hover_tooltip},
+    Assoc, EditError, EditorState, LINE_SEPARATOR, RangeTouch, StateUpdate, Transaction,
+    view::tooltips::{
+        HoverOptions, HoverSession, HoverSide, HoverTarget, HoverTooltip, Tooltip, hover_tooltip,
+    },
 };
 
-use super::{Diagnostic, LINT_STATE, LintState, providers, published_diagnostics};
+use super::{Diagnostic, LintState, lint_line_at, lint_lines, providers, published_diagnostics};
 
 /// Return whether to hide a lint tooltip for an accepted update. The range
 /// uses old-document bytes. Return `None` to defer to the default policy.
@@ -18,7 +19,9 @@ pub type LintTooltipHide =
 
 static LINT_HOVER: LazyLock<HoverTooltip> = LazyLock::new(|| {
     hover_tooltip(HoverOptions {
-        hide_on: Some(Arc::new(should_hide)),
+        hide_on: Some(Arc::new(|update, tooltip| {
+            should_hide(update, tooltip.pos..tooltip.end.unwrap_or(tooltip.pos))
+        })),
         ..Default::default()
     })
 });
@@ -30,8 +33,52 @@ pub fn lint_hover_tooltip() -> &'static HoverTooltip {
     &LINT_HOVER
 }
 
-fn should_hide(update: &StateUpdate<'_>, tooltip: &Tooltip) -> bool {
-    let range = tooltip.pos..tooltip.end.unwrap_or(tooltip.pos);
+/// Plan the locked hover that follows successful next or previous diagnostic navigation.
+/// Apply the selection transaction first. Pass its proposed diagnostic range and
+/// the resulting state. The hover closes on a document change or when the main
+/// selection head leaves that range. The host still renders the hover.
+pub fn plan_lint_navigation_hover(
+    state: &EditorState,
+    session: &mut HoverSession,
+    destination: Range<usize>,
+) -> Result<Option<Transaction>, EditError> {
+    if LINT_HOVER.active(state).is_none()
+        || !state.text().is_char_boundary(destination.start)
+        || !state.text().is_char_boundary(destination.end)
+    {
+        return Ok(None);
+    }
+    let Some(result) = lint_tooltip_at(state, destination.start, Assoc::After)? else {
+        return Ok(None);
+    };
+    let target = HoverTarget {
+        pos: destination.start,
+        side: HoverSide::After,
+    };
+    let Some(request) = session
+        .activate_hover(
+            state,
+            target,
+            Some(&LINT_HOVER),
+            Some(Arc::new(move |update| {
+                !update.changes().is_empty()
+                    || !(destination.start..=destination.end)
+                        .contains(&update.state().selection().main().head())
+            })),
+        )
+        .pop()
+    else {
+        return Ok(None);
+    };
+    let mut tooltip = Tooltip::new(result.range.start);
+    tooltip.above = true;
+    tooltip.end = Some(result.range.end);
+    Ok(session
+        .complete(state, request, vec![tooltip])
+        .map(|effect| Transaction::default().with_effects([effect])))
+}
+
+pub(super) fn should_hide(update: &StateUpdate<'_>, range: Range<usize>) -> bool {
     let configs = update
         .state()
         .facet(&providers::LINTERS)
@@ -50,24 +97,23 @@ fn should_hide(update: &StateUpdate<'_>, tooltip: &Tooltip) -> bool {
     if let Some(hide) = decision {
         return hide;
     }
-    let previous = update.start().field(&LINT_STATE).expect("valid lint state");
     if update
         .transaction()
         .effects()
         .iter()
-        .any(|effect| published_diagnostics(effect, update, previous.as_deref()).is_some())
+        .any(|effect| published_diagnostics(effect, update).is_some())
     {
         return true;
     }
-    let projection = configured_editor_lines(update.start()).expect("valid editor line projection");
-    let lines = projection
-        .as_ref()
-        .as_ref()
-        .unwrap_or(update.start().text());
-    lines.line_at(range.start).is_none_or(|line| {
+    let start = update.start();
+    let separator = start
+        .facet(&LINE_SEPARATOR)
+        .expect("valid line separator facet");
+    let lines = lint_lines(start).expect("valid lint line projection");
+    lint_line_at(&lines, separator.as_deref(), range.start).is_none_or(|line| {
         update
             .changes()
-            .touches_range(line.range.start..line.range.end.max(range.end))
+            .touches_range(line.start..line.end.max(range.end))
             != RangeTouch::None
     })
 }

@@ -28,7 +28,7 @@ pub(super) fn parse(source: &str, options: HtmlOptions) -> Vec<Node> {
     }
     while !parser.elements.is_empty() {
         let element = parser.elements.last().unwrap();
-        parser.finish(parser.pos, !element.open_complete);
+        parser.finish(parser.pos, element.report_unclosed);
     }
     parser.nodes
 }
@@ -36,7 +36,7 @@ pub(super) fn parse(source: &str, options: HtmlOptions) -> Vec<Node> {
 struct ElementContext {
     id: usize,
     name: String,
-    open_complete: bool,
+    report_unclosed: bool,
 }
 
 struct Parser<'a> {
@@ -169,11 +169,13 @@ impl<'a> Parser<'a> {
         let element = self.start(self.parent(), Element);
         let tag = self.start(element, OpenTag);
         self.consume(tag, StartTag, 1);
-        self.tag_name(tag);
+        self.tag_name(tag, lexer::name_len(self.rest()));
+        let raw = lexer::raw_kind(&name);
         let void = lexer::is_void(&name);
         let allow_self_close =
             self.options.self_closing_tags || self.foreign != 0 || lexer::is_foreign(&name);
-        let (self_closed, complete) = loop {
+        let mut has_missing_value = false;
+        let (self_closed, report_unclosed) = loop {
             self.pos += lexer::space_len(self.rest());
             if self.rest().starts_with("/>") {
                 self.consume(
@@ -185,23 +187,47 @@ impl<'a> Parser<'a> {
                     },
                     2,
                 );
-                break (allow_self_close || void, true);
+                break (allow_self_close || void, false);
             }
             if self.rest().starts_with('>') {
                 self.consume(tag, EndTag, 1);
-                break (void, true);
+                break (void, false);
             }
             let len = lexer::attribute_name_len(self.rest());
             if len != 0 {
-                self.attribute(tag, len);
+                if self.attribute(tag, len) {
+                    self.leaf(tag, Error, self.pos..self.pos);
+                    break (void, false);
+                }
+                let attr = *self.nodes[tag].children.last().unwrap();
+                let last = *self.nodes[attr].children.last().unwrap();
+                has_missing_value |= self.nodes[last].kind == Error;
+            } else if raw.is_some() {
+                // Recover the missing `>` at the next token (or EOF), after
+                // tag whitespace. The raw tokenizer starts at that position.
+                self.leaf(tag, Error, self.pos..self.pos);
+                break (false, false);
             } else if let Some(ch) = self.rest().chars().next().filter(|&ch| ch != '<') {
-                self.consume(tag, Error, ch.len_utf8());
+                if has_missing_value {
+                    // Keep the existing recovery for a malformed attribute value.
+                    self.consume(tag, Error, ch.len_utf8());
+                    continue;
+                }
+                let last = *self.nodes[tag].children.last().unwrap();
+                if self.nodes[last].kind == Attribute && self.nodes[last].children.len() == 1 {
+                    // With an inserted end, a boolean attribute includes trailing space.
+                    self.nodes[last].range.end = self.pos;
+                }
+                // Insert a missing tag end. The unexpected token and any
+                // following attribute-like text belong to the content.
+                self.leaf(tag, Error, self.pos..self.pos);
+                break (void, false);
             } else {
                 let end = self.nodes[*self.nodes[tag].children.last().unwrap()]
                     .range
                     .end;
                 self.leaf(tag, Error, end..end);
-                break (void, false);
+                break (void, true);
             }
         };
         self.nodes[tag].range.end = self.nodes[*self.nodes[tag].children.last().unwrap()]
@@ -212,15 +238,14 @@ impl<'a> Parser<'a> {
             self.nodes[element].range.end = self.nodes[tag].range.end;
             return;
         }
-        let raw = lexer::raw_kind(&name);
         self.foreign += usize::from(lexer::is_foreign(&name));
         *self.active.entry(name.clone()).or_default() += 1;
         self.elements.push(ElementContext {
             id: element,
             name,
-            open_complete: complete,
+            report_unclosed,
         });
-        if let Some(raw) = raw.filter(|_| complete) {
+        if let Some(raw) = raw {
             let name = match raw {
                 ScriptText => "script",
                 StyleText => "style",
@@ -234,8 +259,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn tag_name(&mut self, parent: usize) {
-        let len = lexer::name_len(self.rest());
+    fn tag_name(&mut self, parent: usize, len: usize) {
         if len == 0 {
             self.leaf(parent, Error, self.pos..self.pos);
         } else {
@@ -243,16 +267,34 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn attribute(&mut self, parent: usize, len: usize) {
+    // Return true when attribute recovery leaves the rest of the tag as content.
+    fn attribute(&mut self, parent: usize, len: usize) -> bool {
         let attr = self.start(parent, Attribute);
+        let mut incomplete_tag = false;
         self.consume(attr, AttributeName, len);
         let space = lexer::space_len(self.rest());
         if self.rest()[space..].starts_with('=') {
             self.pos += space;
             self.consume(attr, Is, 1);
             self.pos += lexer::space_len(self.rest());
+            if let Some(space) = space_before_recovered_final_value(self.rest()) {
+                self.consume(attr, Error, 1);
+                self.pos += space;
+            }
             match self.rest().chars().next() {
                 Some(quote @ ('\'' | '"')) => self.quoted(attr, quote),
+                Some('<') => self.leaf(attr, Error, self.pos..self.pos),
+                Some('=')
+                    if {
+                        let after = &self.rest()[1..];
+                        after[lexer::space_len(after)..].starts_with('>')
+                    } =>
+                {
+                    // A second `=` with no value before `>` belongs to text,
+                    // after zero-width errors for the value and tag end.
+                    self.leaf(attr, Error, self.pos..self.pos);
+                    incomplete_tag = true;
+                }
                 _ => {
                     let len = lexer::unquoted_len(self.rest());
                     let kind = if len == 0 {
@@ -267,6 +309,7 @@ impl<'a> Parser<'a> {
         self.nodes[attr].range.end = self.nodes[*self.nodes[attr].children.last().unwrap()]
             .range
             .end;
+        incomplete_tag
     }
 
     fn quoted(&mut self, parent: usize, quote: char) {
@@ -296,7 +339,29 @@ impl<'a> Parser<'a> {
         {
             self.finish(self.pos, false);
         }
+        let after_start = &self.rest()[2..];
+        let name_len = lexer::name_len(after_start);
+        let after_name = &after_start[name_len..];
+        let space = lexer::space_len(after_name);
+        let suffix = &after_name[space..];
+        let end_len = if suffix.starts_with("/>") {
+            2
+        } else {
+            usize::from(suffix.starts_with('>'))
+        };
         if self.options.match_closing_tags && self.active.contains_key(name) {
+            if name_len != 0
+                && end_len == 0
+                && self
+                    .elements
+                    .last()
+                    .is_some_and(|parent| parent.name != name)
+            {
+                // The token cannot close an ancestor through this child.
+                // Discard only '<' and scan the suffix as ordinary content.
+                self.consume(self.parent(), Error, 1);
+                return;
+            }
             while self
                 .elements
                 .last()
@@ -319,21 +384,32 @@ impl<'a> Parser<'a> {
         };
         let tag = self.start(self.parent(), kind);
         self.consume(tag, StartCloseTag, 2);
-        self.tag_name(tag);
-        self.pos += lexer::space_len(self.rest());
-        let len = if self.rest().starts_with("/>") {
-            2
-        } else {
-            usize::from(self.rest().starts_with('>'))
-        };
-        if len == 0 {
+        self.tag_name(tag, name_len);
+        self.pos += space;
+        if end_len == 0 {
             self.leaf(tag, Error, self.pos..self.pos);
         } else {
-            self.consume(tag, EndTag, len);
+            self.consume(tag, EndTag, end_len);
         }
         self.nodes[tag].range.end = self.pos;
         if matched {
             self.finish(self.pos, false);
         }
     }
+}
+
+// Mark the stray token as an error without detaching the value. Only do
+// this when a complete value goes directly before the tag delimiter.
+fn space_before_recovered_final_value(source: &str) -> Option<usize> {
+    let stray = source.chars().next().filter(|ch| matches!(ch, '<' | '='))?;
+    let rest = &source[1..];
+    let space = lexer::space_len(rest);
+    let value = &rest[space..];
+    let len = match value.chars().next() {
+        Some(quote @ ('\'' | '"')) if stray == '=' => value[1..].find(quote)? + 2,
+        _ => lexer::unquoted_len(value),
+    };
+    let suffix = &value[len..];
+    let end = &suffix[lexer::space_len(suffix)..];
+    (len != 0 && (end.starts_with('>') || end.starts_with("/>"))).then_some(space)
 }

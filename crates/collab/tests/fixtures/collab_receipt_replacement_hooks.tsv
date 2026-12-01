@@ -1,0 +1,2 @@
+empty	receipt:bound:epoch,filter:bound:epoch,extend:bound:epoch	bound:epoch	bound:epoch	[[1,"é"],4]	7	bound:epoch:false:[3,[0,"界"],2]	[[1,"é"],5]	é🦊界x!	11	10	0
+echo	receipt:bound:epoch,filter:bound:zero,extend:bound:zero	bound:zero	bound:zero	[5]	7	bound:epoch:false:[3,[0,"界"],2]	[6]	é🦊界x!	11	10	0

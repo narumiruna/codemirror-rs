@@ -479,7 +479,7 @@ impl State {
                 self.scopes.push(Scope {
                     offset: self.indent.saturating_add(hanging),
                     closing,
-                    align: (!comment_or_end(next)).then(|| stream.column().saturating_add(1)),
+                    align: (!comment_or_end(next)).then(|| stream.column_utf16().saturating_add(1)),
                 });
             } else if matches!(current, "]" | ")" | "}") {
                 if self.top().closing == current.chars().next() {

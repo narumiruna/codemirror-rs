@@ -403,7 +403,7 @@ impl JavascriptDocument {
         indent::indentation(self, position, settings, options, outer)
     }
 
-    fn path(
+    pub(super) fn path(
         &self,
         position: usize,
         side: Option<Assoc>,

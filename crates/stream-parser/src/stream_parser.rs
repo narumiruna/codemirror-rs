@@ -1,7 +1,7 @@
 //! Line streams and stateful tokenization, based on `@codemirror/streamparser` 6.0.0.
 //!
-//! Positions and lengths are UTF-8 bytes. Character operations and columns use
-//! Unicode scalar values, not UTF-16 code units or grapheme clusters.
+//! Positions and lengths are UTF-8 bytes. Character operations and default
+//! columns use Unicode scalar values, not UTF-16 code units or grapheme clusters.
 
 use std::{borrow::Cow, cell::Cell, fmt, iter::FusedIterator, num::NonZeroUsize, ops::Range};
 
@@ -30,7 +30,8 @@ pub struct StringStream<'line> {
     tab_size: NonZeroUsize,
     indent_unit: usize,
     indentation_override: Option<usize>,
-    column_cache: Cell<(usize, usize)>,
+    // Token start, column, and whether the column uses UTF-16.
+    column_cache: Cell<(usize, usize, bool)>,
 }
 
 impl<'line> StringStream<'line> {
@@ -42,7 +43,7 @@ impl<'line> StringStream<'line> {
             tab_size,
             indent_unit,
             indentation_override: None,
-            column_cache: Cell::new((0, 0)),
+            column_cache: Cell::new((0, 0, false)),
         }
     }
 
@@ -147,21 +148,32 @@ impl<'line> StringStream<'line> {
     /// The zero-based column at the token start, not at the cursor.
     /// Each scalar counts as one column. Tabs move to the next tab stop.
     pub fn column(&self) -> usize {
-        let (pos, column) = self.column_cache.get();
-        let (pos, column) = if pos <= self.start {
+        self.column_with::<false>()
+    }
+
+    /// The zero-based UTF-16 column at the token start. Tabs move to the next
+    /// tab stop. Cursor positions and token ranges remain UTF-8 byte offsets.
+    pub fn column_utf16(&self) -> usize {
+        self.column_with::<true>()
+    }
+
+    fn column_with<const UTF16: bool>(&self) -> usize {
+        let (pos, column, utf16) = self.column_cache.get();
+        let (pos, column) = if pos <= self.start && utf16 == UTF16 {
             (pos, column)
         } else {
             (0, 0)
         };
-        let column = count_columns(self.line[pos..self.start].chars(), self.tab_size, column);
-        self.column_cache.set((self.start, column));
+        let column =
+            count_columns::<UTF16>(self.line[pos..self.start].chars(), self.tab_size, column);
+        self.column_cache.set((self.start, column, UTF16));
         column
     }
 
     /// The column after the leading whitespace, unless an override was set.
     pub fn indentation(&self) -> usize {
         self.indentation_override.unwrap_or_else(|| {
-            count_columns(
+            count_columns::<false>(
                 self.line.chars().take_while(|&ch| is_stream_space(ch)),
                 self.tab_size,
                 0,
@@ -239,10 +251,16 @@ fn is_stream_space(ch: char) -> bool {
     (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{FEFF}'
 }
 
-fn count_columns(chars: impl Iterator<Item = char>, tab_size: NonZeroUsize, start: usize) -> usize {
+fn count_columns<const UTF16: bool>(
+    chars: impl Iterator<Item = char>,
+    tab_size: NonZeroUsize,
+    start: usize,
+) -> usize {
     chars.fold(start, |column, ch| {
         let width = if ch == '\t' {
             tab_size.get() - column % tab_size
+        } else if UTF16 {
+            ch.len_utf16()
         } else {
             1
         };

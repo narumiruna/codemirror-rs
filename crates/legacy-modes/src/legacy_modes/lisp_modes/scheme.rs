@@ -206,7 +206,8 @@ impl State {
             if stream.eol() || stream.peek() == Some(';') {
                 1
             } else {
-                stream.current().chars().count()
+                // Scheme adds the raw UTF-16 length of its lookahead, not the display width.
+                stream.current().encode_utf16().count()
             }
         };
         stream.set_pos(after_open).unwrap();

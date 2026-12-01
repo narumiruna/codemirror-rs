@@ -10,7 +10,10 @@ use super::{LspError, PositionIndex, Range};
 mod request;
 mod workspace;
 
-pub use request::{EditRequest, FormattingOptions, formatting_request, rename_request};
+pub use request::{
+    EditRequest, FormattingOptions, RenamePrompt, RenamePromptAction, formatting_request,
+    rename_request, rename_symbol,
+};
 pub use workspace::{DocumentChanges, DocumentSnapshot, WorkspaceEdit, workspace_edit};
 
 /// Replace one LSP range with text. Keep the inserted line endings as sent.

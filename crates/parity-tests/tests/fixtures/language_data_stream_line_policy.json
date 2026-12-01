@@ -1,0 +1,1 @@
+[{"separator":null,"initial":"+猫\r-🦀\n+end","edit":[10,"字"],"before":[[0,4,"inserted"],[5,10,"deleted"],[11,15,"inserted"]],"after":[[0,4,"inserted"],[5,13,"deleted"],[14,18,"inserted"]]},{"separator":"\n","initial":"+猫\r-🦀\n+end","edit":[10,"字"],"before":[[0,10,"inserted"],[11,15,"inserted"]],"after":[[0,13,"inserted"],[14,18,"inserted"]]}]

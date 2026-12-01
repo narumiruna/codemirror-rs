@@ -1,0 +1,5 @@
+publish	4:6:mark:1	6:13:mark:2	6:6:point:3
+move cursor	4:6:mark:1	6:13:mark:2	6:6:point:3
+remove overlap edge	4:11:mark:2	4:4:point:3
+insert at point	6:13:mark:2	4:4:point:3
+republish	4:4:point:4	4:13:mark:5

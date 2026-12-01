@@ -2,8 +2,14 @@
 // See docs/licenses/codemirror-lang-rust.txt.
 use std::sync::LazyLock;
 
+use crate::Text;
+
 use super::{
-    super::{HighlightSpan, HighlightTag, TagModifier},
+    super::{
+        HighlightSpan, HighlightTag, TagModifier,
+        lezer::{NodePropSource, style_tags},
+        line_projection::splits_crlf,
+    },
     Node,
     RustNodeKind::*,
 };
@@ -60,6 +66,73 @@ styles! {
     Operator => ("operator"),
     Separator => ("separator"),
     Meta => ("meta"),
+}
+
+pub(super) fn stock_style_tags() -> NodePropSource {
+    use Style::*;
+    style_tags(
+        [
+            (
+                "const macro_rules struct union enum type fn impl trait let static",
+                DefinitionKeyword,
+            ),
+            ("mod use crate", ModuleKeyword),
+            ("pub unsafe async mut extern default move", Modifier),
+            (
+                "for if else loop while match continue break return await",
+                ControlKeyword,
+            ),
+            ("as in ref", OperatorKeyword),
+            ("where _ crate super dyn", Keyword),
+            ("self", SelfName),
+            ("String", String),
+            ("Char", Char),
+            ("RawString", RawString),
+            ("Boolean", Boolean),
+            ("Identifier", Variable),
+            ("CallExpression/Identifier", CalledVariable),
+            ("BoundIdentifier", BoundVariable),
+            ("FunctionItem/BoundIdentifier", BoundFunction),
+            ("LoopLabel", Label),
+            ("FieldIdentifier", Property),
+            (
+                "CallExpression/FieldExpression/FieldIdentifier",
+                CalledProperty,
+            ),
+            ("Lifetime", Lifetime),
+            ("ScopeIdentifier", Namespace),
+            ("TypeIdentifier", Type),
+            (
+                "MacroInvocation/Identifier MacroInvocation/ScopedIdentifier/Identifier",
+                Macro,
+            ),
+            (
+                "MacroInvocation/TypeIdentifier MacroInvocation/ScopedIdentifier/TypeIdentifier",
+                Macro,
+            ),
+            (r#""!""#, Macro),
+            ("UpdateOp", Update),
+            ("LineComment Shebang", LineComment),
+            ("BlockComment", BlockComment),
+            ("Integer", Integer),
+            ("Float", Float),
+            ("ArithOp", Arith),
+            ("LogicOp", Logic),
+            ("BitOp", Bit),
+            ("CompareOp", Compare),
+            ("=", Define),
+            (".. ... => ->", Punctuation),
+            ("( )", Paren),
+            ("[ ]", SquareBracket),
+            ("{ }", Brace),
+            (". DerefOp", Deref),
+            ("&", Operator),
+            (", ; ::", Separator),
+            ("Attribute/...", Meta),
+        ]
+        .map(|(selector, style)| (selector, vec![TAGS[style as usize].clone()])),
+    )
+    .expect("valid pinned Rust style selectors")
 }
 
 static META_TAGS: LazyLock<Box<[[HighlightTag; 2]]>> = LazyLock::new(|| {
@@ -146,6 +219,24 @@ fn tags(style: Option<Style>, meta: bool) -> &'static [HighlightTag] {
         (None, true) => std::slice::from_ref(&TAGS[Style::Meta as usize]),
         (None, false) => &[],
     }
+}
+
+pub(super) fn ordered_tree(nodes: &[Node], text: &Text) -> bool {
+    nodes.iter().all(|node| {
+        node.term.is_some()
+            && text.slice(node.range.clone()).is_some()
+            && !splits_crlf(text.as_str(), node.range.start)
+            && !splits_crlf(text.as_str(), node.range.end)
+            && {
+                let mut end = node.range.start;
+                node.children.iter().all(|&index| {
+                    let range = &nodes[index].range;
+                    let ordered = end <= range.start && range.end <= node.range.end;
+                    end = range.end;
+                    ordered
+                })
+            }
+    })
 }
 
 pub(super) fn collect(nodes: &[Node], recovered: bool) -> Vec<HighlightSpan<'static>> {

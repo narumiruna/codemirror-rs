@@ -1,11 +1,74 @@
+use std::sync::{Arc, LazyLock};
+
 use crate::Assoc;
 
 use super::{
-    super::{IndentContext, IndentOptions, StreamSettings},
+    super::{
+        IndentContext, IndentOptions, StreamSettings,
+        lezer::{LrIndentStrategy, indent::indent_units},
+    },
     GoDocument, GoNode,
     GoNodeKind::*,
     tables, trim_js_space,
 };
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Comment,
+    If,
+    Label,
+    Switch,
+    Block,
+    Statement,
+}
+
+fn rule(term: u16, name: &str) -> Option<Rule> {
+    Some(match name {
+        "BlockComment" => Rule::Comment,
+        "IfStatement" => Rule::If,
+        "LabeledStatement" => Rule::Label,
+        "SwitchBlock" | "SelectBlock" => Rule::Switch,
+        "Block" => Rule::Block,
+        _ if tables::STATEMENTS.contains(&term) => Rule::Statement,
+        _ => return None,
+    })
+}
+
+fn units(rule: Rule, after: &str) -> usize {
+    let trimmed = trim_js_space(after);
+    usize::from(!match rule {
+        Rule::If => trimmed.starts_with('{') || starts_word(trimmed, "else"),
+        Rule::Label => true,
+        Rule::Switch => {
+            trimmed.starts_with('}')
+                || starts_word(trimmed, "case")
+                || starts_word(trimmed, "default")
+        }
+        Rule::Statement => after.starts_with('{'),
+        Rule::Comment | Rule::Block => unreachable!("these rules do not use units"),
+    })
+}
+
+pub(super) fn stock_strategy(term: u16, name: &str) -> Option<&'static LrIndentStrategy> {
+    static COMMENT: LazyLock<LrIndentStrategy> = LazyLock::new(|| Arc::new(|_| None));
+    static IF: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| units(Rule::If, after)));
+    static LABEL: LazyLock<LrIndentStrategy> = LazyLock::new(|| indent_units(|_| 0));
+    static SWITCH: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| units(Rule::Switch, after)));
+    static BLOCK: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| Arc::new(|cx| cx.indent_closing('}')));
+    static STATEMENT: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| units(Rule::Statement, after)));
+    Some(match rule(term, name)? {
+        Rule::Comment => &COMMENT,
+        Rule::If => &IF,
+        Rule::Label => &LABEL,
+        Rule::Switch => &SWITCH,
+        Rule::Block => &BLOCK,
+        Rule::Statement => &STATEMENT,
+    })
+}
 
 pub(super) fn indentation(
     doc: &GoDocument,
@@ -18,18 +81,11 @@ pub(super) fn indentation(
     let trimmed = trim_js_space(after);
     let inner = enter_unfinished(doc.path(position, None).last()?, position);
     for node in std::iter::successors(Some(inner), |node| node.parent()) {
-        let flat = match node.kind() {
-            BlockComment => return None,
-            IfStatement => trimmed.starts_with('{') || starts_word(trimmed, "else"),
-            LabeledStatement => true,
-            SwitchBlock | SelectBlock => {
-                trimmed.starts_with('}')
-                    || starts_word(trimmed, "case")
-                    || starts_word(trimmed, "default")
-            }
-            Block => return delimited(doc, node, &cx, trimmed.starts_with('}')),
-            _ if tables::STATEMENTS.contains(&node.data().term) => after.starts_with('{'),
-            _ => {
+        let steps = match rule(node.term(), node.kind().name()) {
+            Some(Rule::Comment) => return None,
+            Some(Rule::Block) => return delimited(doc, node, &cx, trimmed.starts_with('}')),
+            Some(rule) => units(rule, after),
+            None => {
                 let Some(open) = node.children().next() else {
                     continue;
                 };
@@ -47,7 +103,7 @@ pub(super) fn indentation(
             }
         };
         return base_indent(doc, node, &cx)
-            .map(|base| base.saturating_add(if flat { 0 } else { cx.unit() }));
+            .map(|base| base.saturating_add(steps.saturating_mul(cx.unit())));
     }
     Some(0)
 }
@@ -107,7 +163,10 @@ fn delimited(
 
 fn aligned(node: GoNode<'_>, cx: &IndentContext<'_>) -> Option<(usize, usize)> {
     let mut interior = node.children();
-    let open = interior.next()?.range();
+    // Lezer's childAfter skips a zero-width missing opener at the node start.
+    let open = interior
+        .find(|child| child.data().range.end > node.data().range.start)?
+        .range();
     let line = cx.text().line_at(open.start)?;
     let line_end = cx
         .simulated_break()

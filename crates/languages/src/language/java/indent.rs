@@ -1,8 +1,13 @@
 // Indent rules from @codemirror/lang-java 6.0.2 and the Lezer delimiter properties.
+use std::sync::{Arc, LazyLock};
+
 use crate::Assoc;
 
 use super::{
-    super::{IndentContext, IndentOptions, StreamSettings},
+    super::{
+        IndentContext, IndentOptions, StreamSettings,
+        lezer::{LrIndentStrategy, indent::indent_units},
+    },
     JavaDocument, JavaNode, tables, trim_js_space,
 };
 
@@ -17,16 +22,69 @@ pub(super) enum IndentRule {
 }
 
 pub(super) fn rule(node: JavaNode<'_>) -> Option<IndentRule> {
-    Some(match node.name() {
+    named_rule(node.term(), node.name())
+}
+
+fn named_rule(term: u16, name: &str) -> Option<IndentRule> {
+    Some(match name {
         "BlockComment" => IndentRule::Comment,
         "LabeledStatement" => IndentRule::Label,
         "IfStatement" => IndentRule::If,
         "TryStatement" => IndentRule::Try,
         "SwitchBlock" => IndentRule::Switch,
         "Block" => IndentRule::Block,
-        _ if tables::STATEMENTS.contains(&node.term()) => IndentRule::Statement,
+        _ if tables::STATEMENTS.contains(&term) => IndentRule::Statement,
         _ => return None,
     })
+}
+
+pub(super) fn stock_strategy(term: u16, name: &str) -> Option<&'static LrIndentStrategy> {
+    static COMMENT: LazyLock<LrIndentStrategy> = LazyLock::new(|| Arc::new(|_| None));
+    static LABEL: LazyLock<LrIndentStrategy> = LazyLock::new(|| indent_units(|_| 0));
+    static IF: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| rules_units(IndentRule::If, after)));
+    static TRY: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| rules_units(IndentRule::Try, after)));
+    static SWITCH: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| rules_units(IndentRule::Switch, after)));
+    static BLOCK: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| Arc::new(|cx| cx.indent_closing('}')));
+    static STATEMENT: LazyLock<LrIndentStrategy> =
+        LazyLock::new(|| indent_units(|after| rules_units(IndentRule::Statement, after)));
+    Some(match named_rule(term, name)? {
+        IndentRule::Comment => &COMMENT,
+        IndentRule::Label => &LABEL,
+        IndentRule::If => &IF,
+        IndentRule::Try => &TRY,
+        IndentRule::Switch => &SWITCH,
+        IndentRule::Block => &BLOCK,
+        IndentRule::Statement => &STATEMENT,
+    })
+}
+
+fn rules_units(rule: IndentRule, after: &str) -> usize {
+    let trimmed = trim_js_space(after);
+    match rule {
+        IndentRule::Label => 0,
+        IndentRule::If => usize::from(!(trimmed.starts_with('{') || starts_word(trimmed, "else"))),
+        // The pinned word boundary also applies to the opening brace.
+        IndentRule::Try => usize::from(
+            !(starts_word(trimmed, "catch")
+                || starts_word(trimmed, "finally")
+                || trimmed.strip_prefix('{').is_some_and(is_word_start)),
+        ),
+        IndentRule::Switch => {
+            if trimmed.starts_with('}') {
+                0
+            } else if starts_word(trimmed, "case") || starts_word(trimmed, "default") {
+                1
+            } else {
+                2
+            }
+        }
+        IndentRule::Statement => usize::from(!after.starts_with('{')),
+        IndentRule::Comment | IndentRule::Block => unreachable!("these rules do not use units"),
+    }
 }
 
 pub(super) fn indentation(
@@ -42,29 +100,10 @@ pub(super) fn indentation(
     for node in std::iter::successors(Some(inner), |node| node.parent()) {
         let units = match rule(node) {
             Some(IndentRule::Comment) => return None,
-            Some(IndentRule::Label) => 0,
-            Some(IndentRule::If) => {
-                usize::from(!(trimmed.starts_with('{') || starts_word(trimmed, "else")))
-            }
-            // The word boundary in /({|catch|finally)\b/ also applies to `{`.
-            Some(IndentRule::Try) => usize::from(
-                !(starts_word(trimmed, "catch")
-                    || starts_word(trimmed, "finally")
-                    || trimmed.strip_prefix('{').is_some_and(is_word_start)),
-            ),
-            Some(IndentRule::Switch) => {
-                if trimmed.starts_with('}') {
-                    0
-                } else if starts_word(trimmed, "case") || starts_word(trimmed, "default") {
-                    1
-                } else {
-                    2
-                }
-            }
             Some(IndentRule::Block) => {
                 return delimited(doc, node, &context, trimmed.starts_with('}'));
             }
-            Some(IndentRule::Statement) => usize::from(!after.starts_with('{')),
+            Some(rule) => rules_units(rule, after),
             None => {
                 let mut children = node.children();
                 let Some(closer) = children.next().and_then(JavaNode::closed_by) else {

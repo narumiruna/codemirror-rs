@@ -1,0 +1,59 @@
+{
+  "pins": [
+    {
+      "name": "@codemirror/language",
+      "version": "6.13.1",
+      "integrity": "sha512-zfvU2r3TyylQLMj/te+5CnQ0rSqZi8B1oTCBbQkagcLW4Xc6imab6qN+pEJhsuNOLaJqiRyBXp9UhWA1DhVvDw=="
+    },
+    {
+      "name": "@codemirror/language-data",
+      "version": "6.5.2",
+      "integrity": "sha512-CPkWBKrNS8stYbEU5kwBwTf3JB1kghlbh4FSAwzGW2TEscdeHHH4FGysREW86Mqnj3Qn09s0/6Ea/TutmoTobg=="
+    },
+    {
+      "name": "@codemirror/lang-json",
+      "version": "6.0.2",
+      "integrity": "sha512-x2OtO+AvwEHrEwR0FyyPtfDUiloG3rnVTSZV1W8UteaLL8/MajQd8DpvUb2YVzC+/T18aSDv0H9mu+xw0EStoQ=="
+    }
+  ],
+  "steps": [
+    {
+      "step": "before",
+      "calls": 0,
+      "support": "initial"
+    },
+    {
+      "step": "pending",
+      "calls": 1,
+      "support": "initial",
+      "joined": true
+    },
+    {
+      "step": "failed",
+      "calls": 1,
+      "support": "initial",
+      "failed": true
+    },
+    {
+      "step": "retry",
+      "calls": 2,
+      "support": "initial",
+      "newAttempt": true,
+      "joined": true
+    },
+    {
+      "step": "old waiter",
+      "calls": 2,
+      "support": "initial",
+      "failed": true,
+      "retryKept": true
+    },
+    {
+      "step": "loaded",
+      "calls": 2,
+      "support": "replacement",
+      "sharedResult": true,
+      "cached": true
+    }
+  ]
+}

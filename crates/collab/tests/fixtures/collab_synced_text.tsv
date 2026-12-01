@@ -1,0 +1,6 @@
+initial	7	é🦊a	7	é🦊a	[]
+first edit	7	é🦊a	7	é🦊!	[[3,[1,"!"]]]
+second edit	7	é🦊a	7	é🦊λ!	[[3,[1,"!"]],[3,[0,"λ"],1]]
+peer receipt	8	ab🦊a	7	ab🦊λ!	[[4,[1,"!"]],[4,[0,"λ"],1]]
+partial echo	9	ab🦊!	7	ab🦊λ!	[[4,[0,"λ"],1]]
+full echo	10	ab🦊λ!	9	ab🦊λ!	[]

@@ -3,8 +3,11 @@
 //!
 //! Angular regions use the published grammar and mount JavaScript expressions
 //! and statements. The outer HTML parser supplies existing HTML services.
-//! Malformed regions use local repair or bounded LR recovery for a missing
-//! binding name closer.
+//! Malformed regions use local repair or bounded LR recovery. A missing binding
+//! name closer or directive name can preserve a quoted value's mount. An
+//! empty quoted expression or statement can retain a zero-width mount. A
+//! missing value after `=` keeps a complete Angular attribute name and has no
+//! script mount.
 
 use std::ops::Range;
 

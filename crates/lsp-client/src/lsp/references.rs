@@ -11,13 +11,13 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{ChangeDesc, EditorState};
+use crate::{Assoc, ChangeDesc, EditorState, MapMode};
 
 use super::{
     DocumentWorkspace, LspError, Position, PositionIndex, Range,
     features::{
-        FeatureError, FeatureRequest, RequestDocument, byte_range, check_order, mapped_range,
-        position_request, stale, string_field,
+        FeatureError, FeatureRequest, RequestDocument, byte_range, check_order, position_request,
+        stale, string_field,
     },
 };
 
@@ -52,8 +52,9 @@ pub struct ReferenceLocation {
 /// Display data for an open document. Use the strings as plain text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReferencePreview {
-    /// UTF-8 byte range in the draft at resolution time. Do not reuse after an
-    /// edit without mapping the response again against the latest draft.
+    /// UTF-8 byte range in the draft at resolution time. If the mapped end
+    /// precedes the start, this is empty at the mapped start. Do not reuse it
+    /// after an edit without mapping the response against the latest draft.
     pub byte_range: ByteRange<usize>,
     /// URI suffix after the directory prefix common to the previewed files.
     pub file_name: String,
@@ -73,11 +74,14 @@ pub struct ReferencePreview {
 /// As upstream, the request always includes the declaration.
 ///
 /// A `null` result resolves to `None`. An empty array resolves to an empty
-/// list. Keep order and duplicates. Locations unknown at request time have no
-/// preview and do not affect file headers. A reply with no previews does not
-/// supply any new panel content. Reject a non-null reply from a different
-/// workspace, after the source closes, or when a known range is invalid, its
-/// document closed, or local edits touch the range.
+/// list. Keep order and duplicates. Locations unknown at request time or
+/// closed when the reply arrives have no preview and do not affect file
+/// headers. A reply with no previews does not supply any new panel content.
+/// Reject malformed locations, replies from a different workspace, replies
+/// after the source closes, and ranges that cannot be mapped to open targets
+/// (for example, if a target was reopened).
+/// Map preview starts after insertions and ends before insertions. Edits
+/// inside a reference appear in its preview.
 pub fn references_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -109,10 +113,18 @@ fn decode_references(
     let items = result
         .as_array()
         .ok_or(LspError::InvalidFormat("Location[]"))?;
+    let open_targets: BTreeMap<_, _> = workspace
+        .files()
+        .iter()
+        .filter_map(|file| {
+            let (version, synced) = doc.targets.get(file.uri())?;
+            Some((file.uri(), (*version, synced, file.draft())))
+        })
+        .collect();
     let prefix = common_directory(items.iter().filter_map(|item| {
         item.get("uri")
             .and_then(Value::as_str)
-            .filter(|uri| doc.targets.contains_key(*uri))
+            .filter(|uri| open_targets.contains_key(uri))
     }));
     let mut indices = BTreeMap::new();
     let mut previous_file = None;
@@ -125,20 +137,17 @@ fn decode_references(
                 .ok_or(LspError::InvalidFormat("Location.range"))?
                 .try_into()?;
             check_order(range)?;
-            let preview = if let Some((version, text)) = doc.targets.get(uri) {
+            let preview = if let Some(&(version, synced, draft)) = open_targets.get(uri) {
                 let target = match indices.entry(uri) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
+                        // A reopened URI is open, but no longer has its original mapping.
                         let changes = doc
                             .mapping
                             .get_mapping(uri)
-                            .ok_or_else(|| stale(workspace, uri, *version))?;
-                        let draft = workspace
-                            .file(uri)
-                            .ok_or_else(|| stale(workspace, uri, *version))?
-                            .draft();
+                            .ok_or_else(|| stale(workspace, uri, version))?;
                         entry.insert(Target {
-                            synced: PositionIndex::new(text),
+                            synced: PositionIndex::new(synced),
                             draft: PositionIndex::new(draft),
                             draft_text: draft.as_str(),
                             changes,
@@ -146,10 +155,17 @@ fn decode_references(
                     }
                 };
                 let bytes = byte_range(&target.synced, range)?;
-                let bytes = mapped_range(&target.changes, bytes)
-                    .ok_or_else(|| stale(workspace, uri, *version))?;
+                let rejected = || stale(workspace, uri, version);
+                let start = target
+                    .changes
+                    .map_pos(bytes.start, Assoc::After, MapMode::Simple)
+                    .ok_or_else(rejected)?;
+                let end = target
+                    .changes
+                    .map_pos(bytes.end, Assoc::Before, MapMode::Simple)
+                    .ok_or_else(rejected)?;
                 let starts_file_group = previous_file.replace(uri) != Some(uri);
-                Some(target.preview(bytes, &uri[prefix..], starts_file_group)?)
+                Some(target.preview(start, end, &uri[prefix..], starts_file_group)?)
             } else {
                 None
             };
@@ -189,33 +205,40 @@ struct Target<'a> {
 impl Target<'_> {
     fn preview(
         &self,
-        bytes: ByteRange<usize>,
+        start: usize,
+        end: usize,
         file_name: &str,
         starts_file_group: bool,
     ) -> Result<ReferencePreview, LspError> {
-        let position = self.draft.position(bytes.start)?;
+        let position = self.draft.position(start)?;
         let line_start = self.draft.offset(Position {
             character: 0,
             ..position
         })?;
-        let line_end = self.draft_text[bytes.start..]
+        let line_end = self.draft_text[start..]
             .find(['\r', '\n'])
-            .map_or(self.draft_text.len(), |i| bytes.start + i);
-        let leading = &self.draft_text[line_start..bytes.start];
-        let matched_end = bytes.end.min(line_end);
-        let matched = &self.draft_text[bytes.start..matched_end];
-        let trailing = &self.draft_text[matched_end..line_end];
+            .map_or(self.draft_text.len(), |i| start + i);
+        let leading = &self.draft_text[line_start..start];
+        let matched_end = end.clamp(start, line_end);
+        let matched = &self.draft_text[start..matched_end];
+        // A zero-width range can straddle an insertion after mapping. Keep
+        // the independent endpoints for context, but do not highlight a
+        // reversed range. Limit context to the first line of the preview.
+        let after_start = end.clamp(line_start, line_end);
+        let trailing = &self.draft_text[after_start..line_end];
 
         // Use the upstream UTF-16 preview window. If a limit is inside a
         // surrogate pair, omit the partial character to keep valid UTF-8.
-        let column = position.character as usize;
-        let before_units = column.min(50);
+        let before_units = (position.character as usize).min(50);
         let before_size = utf16_window(leading.chars().rev(), before_units);
-        let after_units =
-            (100 - before_units).saturating_sub(column + matched.encode_utf16().count());
-        let after_size = utf16_window(trailing.chars(), after_units);
+        let after_limit = 100 - before_units;
+        let after_column = self.draft_text[line_start..after_start]
+            .encode_utf16()
+            .take(after_limit)
+            .count();
+        let after_size = utf16_window(trailing.chars(), after_limit - after_column);
         Ok(ReferencePreview {
-            byte_range: bytes,
+            byte_range: start..end.max(start),
             file_name: file_name.into(),
             starts_file_group,
             line_number: position.line + 1,

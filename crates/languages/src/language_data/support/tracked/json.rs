@@ -56,17 +56,20 @@ impl JsonLanguage {
         LrLanguage::active_name(state, LrGrammar::Json)
     }
 
-    /// Track synchronous editor syntax and metadata. Strict parse failure
-    /// rejects the state change. No lint source, optional input, or bindings
-    /// are installed.
+    /// Track synchronous editor syntax and metadata. A nonempty explicit
+    /// separator keeps lone CR as line content. Strict parse failure rejects
+    /// the state change. No lint source, optional input, or bindings are installed.
     pub fn extension(&self) -> Extension {
         self.0.extension()
     }
 
-    /// Install the opt-in viewport parser for a native editor view. Strict
-    /// configurations have no recovery job and return `None`.
+    /// Install the opt-in viewport parser for a native editor view. An explicit
+    /// separator keeps lone CR as content. Indentation, folding, bracket
+    /// matching, and quote decisions can use published coverage, not a staged
+    /// parse. A strict job stops on a live syntax error without
+    /// rejecting a document edit.
     pub fn viewport_extension(&self) -> Option<Extension> {
-        self.0.viewport_extension()
+        Some(self.0.viewport_extension())
     }
 
     /// The stock metadata identity shared by all JSON configurations.
@@ -95,11 +98,21 @@ impl JsonLanguage {
         text: Text,
         settings: StreamSettings,
     ) -> Result<SupportedDocument, ParseError> {
-        self.0.parse_for_editor(text, settings)
+        self.parse_for_editor_with_lines(text, settings, true)
     }
 
-    /// Start a cold, bounded recovery job with this handle's node rows.
-    /// Returns `None` for a strict configuration.
+    pub(crate) fn parse_for_editor_with_lines(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<SupportedDocument, ParseError> {
+        self.0
+            .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+    }
+
+    /// Start a cold, bounded parse with this handle's node rows and strict policy.
+    /// Staged prefixes can contain errors from closing incomplete nodes.
     pub fn parse_job(&self, text: Text) -> Option<JsonParseJob> {
         self.0.json_parse_job(text)
     }

@@ -3,6 +3,7 @@ use std::{
     fmt,
     marker::PhantomData,
     sync::{Arc, LazyLock},
+    time::UNIX_EPOCH,
 };
 
 use crate::{ChangeDesc, ConfigurationError, StateContext, Transaction, TransactionValidation};
@@ -12,6 +13,7 @@ static TIME: LazyLock<AnnotationType<u64>> = LazyLock::new(AnnotationType::new);
 static ADD_TO_HISTORY: LazyLock<AnnotationType<bool>> = LazyLock::new(AnnotationType::new);
 static REMOTE: LazyLock<AnnotationType<bool>> = LazyLock::new(AnnotationType::new);
 static FOCUS_CHANGE: LazyLock<AnnotationType<bool>> = LazyLock::new(AnnotationType::new);
+static PRESERVE_REPLACEMENTS: LazyLock<AnnotationType<()>> = LazyLock::new(AnnotationType::new);
 
 impl Transaction {
     /// Whether this transaction carries the host focus marker.
@@ -28,21 +30,31 @@ impl Transaction {
         &USER_EVENT
     }
 
+    /// Add a user event as in a transaction spec. An empty name adds no annotation.
+    /// Use [`Self::user_event_annotation`] to attach an explicit empty value.
     pub fn with_user_event(self, event: impl Into<String>) -> Self {
-        self.with_annotation(USER_EVENT.of(event.into()))
+        let event = event.into();
+        if event.is_empty() {
+            self
+        } else {
+            self.with_annotation(USER_EVENT.of(event))
+        }
     }
 
+    /// Return the first user-event annotation, including an explicit empty value.
     pub fn user_event(&self) -> Option<&str> {
         self.annotation(&USER_EVENT).map(String::as_str)
     }
 
     /// Match a user event or one of its dot-separated subtypes.
+    /// A missing or empty annotation never matches.
     pub fn is_user_event(&self, event: &str) -> bool {
         self.user_event().is_some_and(|actual| {
-            actual == event
-                || actual
-                    .strip_prefix(event)
-                    .is_some_and(|rest| rest.starts_with('.'))
+            !actual.is_empty()
+                && (actual == event
+                    || actual
+                        .strip_prefix(event)
+                        .is_some_and(|rest| rest.starts_with('.')))
         })
     }
 
@@ -59,6 +71,25 @@ impl Transaction {
 
     pub fn time(&self) -> Option<u64> {
         self.annotation(&TIME).copied()
+    }
+
+    #[doc(hidden)]
+    pub fn with_default_time(self) -> Self {
+        if self.time().is_some() {
+            return self;
+        }
+        let millis = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis();
+        self.with_time(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+
+    /// Keep accepted replacements even when the original and replacement bytes match.
+    /// Fields and history see the accepted edit ranges. Filters still run normally.
+    pub fn with_preserved_replacements(self) -> Self {
+        self.with_annotation(PRESERVE_REPLACEMENTS.of(()))
+    }
+
+    pub(crate) fn preserves_replacements(&self) -> bool {
+        self.preserve_spec_replacements || self.annotation(&PRESERVE_REPLACEMENTS).is_some()
     }
 
     /// The shared annotation key for inclusion in undo history.

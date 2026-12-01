@@ -6,14 +6,14 @@ use std::{
 };
 
 use crate::{
-    ConfigurationError, EditError, EditorState, Extension, Facet, MapMode, RangeSet,
-    RangeSetBuilder, RangeValue, StateField, StateUpdate,
-    line_projection::configured_editor_lines,
+    Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, LINE_SEPARATOR, MapMode,
+    RangeSet, RangeSetBuilder, RangeValue, StateEffectType, StateField, StateUpdate, Transaction,
     view::gutters::{GutterConfig, GutterMarker, GutterWidget, gutter_with_widget_marker},
 };
 
 use super::{
-    Diagnostic, DiagnosticFilter, LINT_STATE, PublicationScope, Severity, published_diagnostics,
+    Diagnostic, DiagnosticFilter, PublicationScope, Severity, lint_line_at, lint_lines,
+    published_diagnostics, tooltip::should_hide,
 };
 
 #[derive(Clone, Default)]
@@ -136,18 +136,17 @@ fn update_markers(
     let state = update.state();
     let config = state.facet(&CONFIG)?;
     let filter = &config.as_ref().as_ref().map_err(|err| *err)?.marker_filter;
-    let lint = update.start().field(&LINT_STATE)?;
     let mut diagnostics = None;
     for published in update
         .transaction()
         .effects()
         .iter()
-        .filter_map(|effect| published_diagnostics(effect, update, lint.as_deref()))
+        .filter_map(|effect| published_diagnostics(effect, update))
     {
         let diagnostics_for_gutter = match (published.scope, filter) {
             (PublicationScope::Discard, _) => Vec::new(),
-            (_, Some(filter)) => filter(published.diagnostics.to_vec(), state),
-            (_, None) => published.diagnostics.to_vec(),
+            (_, Some(filter)) => filter(published.diagnostics.to_values(), state),
+            (_, None) => published.diagnostics.to_values(),
         };
         diagnostics = Some((diagnostics_for_gutter, published.scope));
     }
@@ -158,13 +157,14 @@ fn update_markers(
             Arc::new(previous.map(update.transaction().changes()))
         });
     };
-    let projected = configured_editor_lines(state)?;
-    let text = projected.as_ref().as_ref().unwrap_or(state.text());
+    let text = lint_lines(state)?;
+    let separator = state.facet(&LINE_SEPARATOR)?;
     let mut lines: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for diagnostic in diagnostics {
         if scope.accepts(&diagnostic.range) && text.is_valid_range(diagnostic.range.clone()) {
-            let line = text.line_at(diagnostic.range.start).expect("valid start");
-            lines.entry(line.range.start).or_default().push(diagnostic);
+            let line = lint_line_at(&text, separator.as_deref(), diagnostic.range.start)
+                .expect("valid start");
+            lines.entry(line.start).or_default().push(diagnostic);
         }
     }
     let mut markers = RangeSetBuilder::new();
@@ -203,10 +203,17 @@ static SLOT: LazyLock<Extension> = LazyLock::new(|| {
     )
 });
 
-/// Install a single lint gutter slot and its diagnostic markers. This does
-/// not install lint state or a provider. A host draws the markers and tooltips.
+/// Install a single lint gutter slot, its diagnostic markers, and its tooltip
+/// state. Each diagnostic belongs to the line that contains its start, using
+/// lint's configured line breaks. This does not install body lint state or a
+/// provider. The host draws markers and opens and closes tooltips.
 pub fn lint_gutter(config: LintGutterConfig) -> Extension {
-    Extension::group([GUTTER.extension(), CONFIG.of(config), SLOT.clone()])
+    Extension::group([
+        GUTTER.extension(),
+        CONFIG.of(config),
+        SLOT.clone(),
+        GUTTER_TOOLTIP.extension(),
+    ])
 }
 
 /// Read gutter markers, or return `None` if the gutter is disabled.
@@ -242,12 +249,100 @@ pub fn lint_gutter_widget_marker(
     Ok((!diagnostics.is_empty()).then(|| LintGutterMarker(diagnostics.into())))
 }
 
-/// A native gutter tooltip for one line or block marker. The host owns pointer dwell,
-/// cancellation, rendering and placement.
+/// A native gutter tooltip plan for one line or block marker. The host owns
+/// pointer dwell, cancellation, rendering, and placement.
 #[derive(Clone, Debug)]
 pub struct LintGutterTooltip {
     pub delay: Duration,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// A displayed gutter tooltip. The anchor uses current UTF-8 byte offsets.
+/// The plan contains the filtered content captured before opening the tooltip.
+#[derive(Clone, Debug)]
+pub struct ActiveLintGutterTooltip {
+    pub position: usize,
+    pub plan: Arc<LintGutterTooltip>,
+}
+
+type GutterTooltip = Option<ActiveLintGutterTooltip>;
+static SET_GUTTER_TOOLTIP: LazyLock<StateEffectType<GutterTooltip>> =
+    LazyLock::new(StateEffectType::new);
+static GUTTER_TOOLTIP: LazyLock<StateField<GutterTooltip>> = LazyLock::new(|| {
+    StateField::<GutterTooltip>::new(
+        |_| Ok(None),
+        |previous, update| {
+            let mut tooltip = previous.clone();
+            // Unlike body hover, gutter hover consults the hide policy only on edits.
+            if !update.changes().is_empty() {
+                tooltip = tooltip.and_then(|mut tip| {
+                    let pos = tip.position;
+                    if should_hide(update, pos..pos) {
+                        return None;
+                    }
+                    tip.position = update
+                        .changes()
+                        .map_pos(pos, Assoc::Before, MapMode::Simple)?;
+                    Some(tip)
+                });
+            }
+            for effect in update.transaction().effects() {
+                if let Some(next) = effect.get(&SET_GUTTER_TOOLTIP) {
+                    tooltip = next
+                        .as_ref()
+                        .filter(|tip| update.state().text().is_char_boundary(tip.position))
+                        .cloned();
+                }
+            }
+            Ok(tooltip)
+        },
+    )
+});
+
+/// Read the open gutter tooltip. Non-document updates, including diagnostic
+/// publications, keep the open list and its anchor. A document edit checks
+/// [`super::LintConfig::hide_on`] with the old anchor as a point range.
+/// The default hides the tooltip if the edit touches the anchor line or the
+/// transaction also publishes diagnostics. Otherwise the anchor maps before
+/// insertions, and the open list stays unchanged.
+pub fn active_lint_gutter_tooltip(state: &EditorState) -> Option<ActiveLintGutterTooltip> {
+    state
+        .context()
+        .field(&GUTTER_TOOLTIP)
+        .expect("valid gutter tooltip field")?
+        .as_ref()
+        .clone()
+}
+
+/// Open a gutter tooltip after the host's dwell timer fires. Supply a plan
+/// from [`lint_gutter_tooltip_at`] or [`lint_gutter_tooltip`] and the current
+/// anchor position of the hit line or block. Dispatch against this snapshot.
+/// Return `None` when the gutter is disabled or the plan has no diagnostics.
+/// Return [`EditError::InvalidRange`] for an invalid UTF-8 anchor.
+pub fn open_lint_gutter_tooltip(
+    state: &EditorState,
+    position: usize,
+    plan: LintGutterTooltip,
+) -> Result<Option<Transaction>, EditError> {
+    if !state.text().is_char_boundary(position) {
+        return Err(EditError::InvalidRange);
+    }
+    if state.context().field(&GUTTER_TOOLTIP)?.is_none() || plan.diagnostics.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Transaction::default().with_effects([
+        SET_GUTTER_TOOLTIP.of(Some(ActiveLintGutterTooltip {
+            position,
+            plan: Arc::new(plan),
+        })),
+    ])))
+}
+
+/// Close an open gutter tooltip without changing the document or selection.
+/// The host decides when the pointer has left both the marker and tooltip.
+pub fn close_lint_gutter_tooltip(state: &EditorState) -> Option<Transaction> {
+    active_lint_gutter_tooltip(state)?;
+    Some(Transaction::default().with_effects([SET_GUTTER_TOOLTIP.of(None)]))
 }
 
 /// Apply the gutter tooltip filter to the marker at `line_start`. Return

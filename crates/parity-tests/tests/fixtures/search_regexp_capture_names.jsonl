@@ -1,0 +1,19 @@
+{"kind":"pin","name":"@codemirror/search","version":"6.7.3","integrity":"sha512-pD3bONMUhzkg4+cTpk3mkh3UAveJbZ5fhqPlRhYsP7mgBPEGhyy+8aUvy7Nggsc8MlZMkS1SKGzC7iFGh4YkUw=="}
+{"kind":"pin","name":"@codemirror/state","version":"6.7.6","integrity":"sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w=="}
+{"id":"dollar name with an unbounded body","doc":"🦀ab cc","pattern":"(?<$term>[a-z]+)","replace":"<$1>","kind":"search","matches":[[4,6,"ab","ab"],[7,9,"cc","cc"]],"after":"🦀<ab> <cc>"}
+{"id":"fixed escapes keep opening-order capture numbers","doc":"🦀ab cb a","pattern":"(?<\\u0061>a)?(?<b\\u0031>b)","replace":"<$1:$2:$&:$<a>>","kind":"search","matches":[[4,6,"ab","a","b"],[8,9,"b",null,"b"]],"after":"🦀<a:b:ab:$<a>> c<undefined:b:b:$<a>> a"}
+{"id":"braced and paired escape spellings in names","doc":"🦀éα αé","pattern":"(?<\\u{10400}>é)(?<\\uD801\\uDC01>α)","replace":"<$2$1>","kind":"search","matches":[[4,8,"éα","é","α"]],"after":"🦀<αé> αé"}
+{"id":"joiners are valid after the first character","doc":"🦀βa a","pattern":"(?<β‌‍>β)?(a)","replace":"[$1/$2]","kind":"search","matches":[[4,7,"βa","β","a"],[8,9,"a",null,"a"]],"after":"🦀[β/a] [undefined/a]"}
+{"id":"bounded named backreference resolves the decoded name","doc":"🦀aa ab bb","pattern":"(?<\\u0024>[ab])\\k<$>","replace":"[$1]","kind":"search","matches":[[4,6,"aa","a"],[10,12,"bb","b"]],"after":"🦀[a] ab [b]"}
+{"id":"an escaped closing angle ends the name","doc":"🦀>x xx>","pattern":"(?<a\\u003E>x)|(?<b>x)\\k<b\\u003E>","replace":"[$1/$2]","kind":"search","matches":[[4,6,">x",">x",null],[7,10,"xx>",null,"x"]],"after":"🦀[>x/undefined] [undefined/x]"}
+{"id":"ordinary names and a literal header are unaffected","doc":"🦀(?<az","pattern":"\\(\\?<(?<word>[a-z]+)","replace":"[$1]","kind":"search","matches":[[4,9,"(?<az","az"]],"after":"🦀[az]"}
+{"kind":"invalid","pattern":"(?<a>x)(?<a>y)"}
+{"kind":"invalid","pattern":"(?<a>x)(?<\\u0061>y)"}
+{"kind":"invalid","pattern":"(?<a-b>x)"}
+{"kind":"invalid","pattern":"(?<1a>x)"}
+{"kind":"invalid","pattern":"(?<‌a>x)"}
+{"kind":"invalid","pattern":"(?<\\u{+61}>x)"}
+{"kind":"invalid","pattern":"(?<\\u003E>x)"}
+{"kind":"invalid","pattern":"(?<\\uD801>x)"}
+{"kind":"invalid","pattern":"(?<a>x)\\k<\\u003E>"}
+{"kind":"invalid","pattern":"(?<a\\u002D>x)"}

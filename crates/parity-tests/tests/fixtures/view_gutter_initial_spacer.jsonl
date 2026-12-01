@@ -1,0 +1,12 @@
+{"step":"initial","calls":["plain:a","widget:a"],"slots":["plain:a","widget:a"]}
+{"step":"read again","calls":[],"slots":["plain:a","widget:a"]}
+{"step":"edit","calls":[],"slots":["plain:a","widget:a"]}
+{"step":"retain and add","calls":["new:ab"],"slots":["new:ab","plain:a","widget:a"]}
+{"step":"remove","calls":[],"slots":["widget:a"]}
+{"step":"reinstall","calls":["plain:ab"],"slots":["plain:ab","widget:a"]}
+{"step":"remove all","calls":[],"slots":[]}
+{"step":"reinstall all","calls":["plain:ab","widget:ab"],"slots":["plain:ab","widget:ab"]}
+{"step":"replace state","calls":["plain:a","widget:a"],"slots":["plain:a","widget:a"]}
+{"step":"second view","calls":["plain:a","widget:a"],"slots":["plain:a","widget:a"]}
+{"step":"first view edit","calls":[],"slots":["plain:a","widget:a"]}
+{"step":"second view unchanged","calls":[],"slots":["plain:a","widget:a"]}

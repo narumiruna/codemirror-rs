@@ -4,13 +4,15 @@ use std::{
 };
 
 use crate::{
-    Assoc, EditorState, Extension,
+    Assoc, EditorState, Extension, Text,
     language::{
-        LanguageData,
+        LanguageData, StreamSettings,
         cpp::NAME,
         lezer::{NodePropSource, NodeType, ParseError, SyntaxTree},
     },
-    language_data::{LrDataFacet, NativeLanguage, NativeLanguageSupport, support::LrGrammar},
+    language_data::{
+        LrDataFacet, NativeLanguage, NativeLanguageSupport, SupportedDocument, support::LrGrammar,
+    },
 };
 
 use super::lr::LrLanguage;
@@ -37,8 +39,11 @@ impl CppLanguage {
     /// Create a distinct parser identity with updated typed node rows.
     /// The root's language data property controls metadata lookup and presence.
     /// Whole-document fold queries, bracket matching, and isolation marks
-    /// read these rows. State-free folding, indentation, and highlighting
-    /// keep their stock rules.
+    /// read these rows. Whole-document state-aware indentation reads configured
+    /// strategies and closing delimiter roles on verified grammar rows.
+    /// Highlighting uses configured style rules on ordered
+    /// grammar rows and keeps the stock rules on local fallback or overlapping
+    /// trees. State-free folding and indentation keep their stock rules.
     pub fn with_node_props(&self, sources: &[NodePropSource]) -> Self {
         Self(self.0.with_node_props(sources))
     }
@@ -58,10 +63,23 @@ impl CppLanguage {
     }
 
     /// Track synchronous syntax and metadata without input handlers or keys.
-    /// Parse with the default editor line projection. Strict mode checks the
-    /// final text without recovery or checkpoint reuse.
+    /// Parse the effective editor lines. A nonempty explicit separator keeps
+    /// lone CR as content. Strict mode checks the final text without recovery.
     pub fn extension(&self) -> Extension {
         self.0.extension()
+    }
+
+    /// Start a bounded editor-line parse job with the configured rows and policy.
+    pub fn parse_job(&self, text: Text) -> crate::language::cpp::CppParseJob {
+        self.0.cpp_parse_job(text)
+    }
+
+    /// Install opt-in viewport parsing instead of synchronous syntax.
+    /// Use the same editor line policy as synchronous attachment. A strict
+    /// live error stops the job without rejecting editor edits. Edits in
+    /// unread text can retain live work, but not completed trees.
+    pub fn viewport_extension(&self) -> Extension {
+        self.0.viewport_extension()
     }
 
     /// The stock metadata facet shared by all C and C++ configurations.
@@ -89,6 +107,24 @@ impl CppLanguage {
     /// Neither mode checks compiler rules.
     pub fn parse(&self, source: &str) -> Result<SyntaxTree, ParseError> {
         self.0.parse(source)
+    }
+
+    pub(crate) fn parse_for_editor(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+    ) -> Result<SupportedDocument, ParseError> {
+        self.0.parse_for_editor(text, settings)
+    }
+
+    pub(crate) fn parse_for_editor_with_lines(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<SupportedDocument, ParseError> {
+        self.0
+            .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
     }
 }
 

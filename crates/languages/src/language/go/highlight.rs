@@ -1,54 +1,101 @@
 use std::sync::LazyLock;
 
 use super::{
-    super::{HighlightSpan, HighlightTag, TagModifier},
+    super::{
+        HighlightSpan, HighlightTag, TagModifier,
+        lezer::{NodePropSource, style_tags},
+    },
     GoNode,
     GoNodeKind::*,
 };
 
-// Keep the tag identities from @lezer/go's styleTags rules, not a theme's
-// CSS classes. Context paths (such as FunctionDecl/DefName) are direct.
-fn tags(node: GoNode<'_>) -> Option<&'static [HighlightTag]> {
+static TAGS: LazyLock<[HighlightTag; 33]> = LazyLock::new(|| {
     use TagModifier::{Definition, Function};
-    static TAGS: LazyLock<[HighlightTag; 33]> = LazyLock::new(|| {
+    [
+        HighlightTag::new("definitionKeyword"),
+        HighlightTag::new("moduleKeyword"),
+        HighlightTag::new("controlKeyword"),
+        HighlightTag::new("keyword"),
+        HighlightTag::new("bool"),
+        HighlightTag::new("string"),
+        HighlightTag::new("character"),
+        HighlightTag::new("number"),
+        HighlightTag::new("null"),
+        HighlightTag::new("variableName"),
+        HighlightTag::new("variableName").with_modifier(Definition),
+        HighlightTag::new("typeName"),
+        HighlightTag::new("labelName"),
+        HighlightTag::new("propertyName"),
+        HighlightTag::new("variableName")
+            .with_modifier(Definition)
+            .with_modifier(Function),
+        HighlightTag::new("typeName").with_modifier(Definition),
+        HighlightTag::new("variableName").with_modifier(Function),
+        HighlightTag::new("lineComment"),
+        HighlightTag::new("blockComment"),
+        HighlightTag::new("logicOperator"),
+        HighlightTag::new("arithmeticOperator"),
+        HighlightTag::new("bitwiseOperator"),
+        HighlightTag::new("derefOperator"),
+        HighlightTag::new("updateOperator"),
+        HighlightTag::new("compareOperator"),
+        HighlightTag::new("definitionOperator"),
+        HighlightTag::new("operator"),
+        HighlightTag::new("modifier"),
+        HighlightTag::new("separator"),
+        HighlightTag::new("punctuation"),
+        HighlightTag::new("paren"),
+        HighlightTag::new("squareBracket"),
+        HighlightTag::new("brace"),
+    ]
+});
+
+pub(super) fn stock_style_tags() -> NodePropSource {
+    style_tags(
         [
-            HighlightTag::new("definitionKeyword"),
-            HighlightTag::new("moduleKeyword"),
-            HighlightTag::new("controlKeyword"),
-            HighlightTag::new("keyword"),
-            HighlightTag::new("bool"),
-            HighlightTag::new("string"),
-            HighlightTag::new("character"),
-            HighlightTag::new("number"),
-            HighlightTag::new("null"),
-            HighlightTag::new("variableName"),
-            HighlightTag::new("variableName").with_modifier(Definition),
-            HighlightTag::new("typeName"),
-            HighlightTag::new("labelName"),
-            HighlightTag::new("propertyName"),
-            HighlightTag::new("variableName")
-                .with_modifier(Definition)
-                .with_modifier(Function),
-            HighlightTag::new("typeName").with_modifier(Definition),
-            HighlightTag::new("variableName").with_modifier(Function),
-            HighlightTag::new("lineComment"),
-            HighlightTag::new("blockComment"),
-            HighlightTag::new("logicOperator"),
-            HighlightTag::new("arithmeticOperator"),
-            HighlightTag::new("bitwiseOperator"),
-            HighlightTag::new("derefOperator"),
-            HighlightTag::new("updateOperator"),
-            HighlightTag::new("compareOperator"),
-            HighlightTag::new("definitionOperator"),
-            HighlightTag::new("operator"),
-            HighlightTag::new("modifier"),
-            HighlightTag::new("separator"),
-            HighlightTag::new("punctuation"),
-            HighlightTag::new("paren"),
-            HighlightTag::new("squareBracket"),
-            HighlightTag::new("brace"),
+            ("func interface struct chan map const type var", 0),
+            ("import package", 1),
+            (
+                "switch for go select return break continue goto fallthrough case if else defer",
+                2,
+            ),
+            ("range", 3),
+            ("Bool", 4),
+            ("String", 5),
+            ("Rune", 6),
+            ("Number", 7),
+            ("Nil", 8),
+            ("VariableName", 9),
+            ("DefName", 10),
+            ("TypeName", 11),
+            ("LabelName", 12),
+            ("FieldName", 13),
+            ("FunctionDecl/DefName", 14),
+            ("TypeSpec/DefName", 15),
+            ("CallExpr/VariableName", 16),
+            ("LineComment", 17),
+            ("BlockComment", 18),
+            ("LogicOp", 19),
+            ("ArithOp", 20),
+            ("BitOp", 21),
+            ("DerefOp .", 22),
+            ("UpdateOp IncDecOp", 23),
+            ("CompareOp", 24),
+            ("= :=", 25),
+            ("<-", 26),
+            (r#"~ "*""#, 27),
+            ("; ,", 28),
+            ("... :", 29),
+            ("( )", 30),
+            ("[ ]", 31),
+            ("{ }", 32),
         ]
-    });
+        .map(|(selector, index)| (selector, vec![TAGS[index].clone()])),
+    )
+    .expect("valid pinned Go style selectors")
+}
+
+fn tags(node: GoNode<'_>) -> Option<&'static [HighlightTag]> {
     let parent = node.parent().map(GoNode::kind);
     let index = match node.kind() {
         Func | Interface | Struct | Chan | Map | Const | Type | Var => 0,

@@ -3,13 +3,14 @@
 use std::ops::Range;
 
 use codemirror_rs::{
-    Text,
+    Change, ChangeSet, Text,
     language::{
         IndentOptions, StreamSettings, TagModifier,
         html::{HtmlEmbeddedDocument, HtmlEmbeddedLanguage, HtmlNodeKind},
         vue::{VueDocument, VueExpressionKind},
     },
 };
+use serde_json::{Value, json};
 
 fn highlights(doc: &VueDocument, range: Range<usize>) -> Vec<(&str, String)> {
     doc.highlights(range)
@@ -267,4 +268,139 @@ fn preserves_html_mount_boundaries_and_recovers_incomplete_vue_fragments() {
             );
         }
     }
+}
+
+#[test]
+fn recovers_directive_attributes_like_pinned_vue() {
+    for line in include_str!("fixtures/vue_recovery.jsonl").lines().skip(1) {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let doc = VueDocument::parse(Text::new(case["source"].as_str().unwrap()));
+        check_recovery(&doc, &case);
+        if let Some(edit) = case.get("edit") {
+            let original = VueDocument::parse(Text::new(edit["before"].as_str().unwrap()));
+            let from = edit["from"].as_u64().unwrap().try_into().unwrap();
+            let to = edit["to"].as_u64().unwrap().try_into().unwrap();
+            let insert = edit["insert"].as_str().unwrap();
+            assert!(
+                original
+                    .expressions()
+                    .iter()
+                    .any(|expr| expr.range() == (from + 1..to - 1))
+            );
+            let changes = ChangeSet::single(Change::new(from..to, insert)).unwrap();
+            check_recovery(&original.reparse(&changes).unwrap(), &case);
+        }
+    }
+}
+
+#[test]
+fn extra_equals_edit_preserves_vue_text_and_interpolation() {
+    let cases: Vec<Value> = include_str!("fixtures/vue_recovery.jsonl")
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let find = |name: &str| cases.iter().find(|row| row["name"] == name).unwrap();
+    for (before, broken, removed) in [
+        (
+            "missing value before the tag end",
+            "extra equals before tag end",
+            " ",
+        ),
+        (
+            "final quoted directive value",
+            "extra equals before a quoted directive value",
+            "",
+        ),
+    ] {
+        let before = find(before);
+        let source = before["source"].as_str().unwrap();
+        let doc = VueDocument::parse(Text::new(source));
+        let at = source.find('=').unwrap() + 1;
+        let inserted = ChangeSet::single(Change::new(at..at + removed.len(), "=")).unwrap();
+        let changed = doc.reparse(&inserted).unwrap();
+        check_recovery(&changed, find(broken));
+        let restored = ChangeSet::single(Change::new(at..at + 1, removed)).unwrap();
+        check_recovery(&changed.reparse(&restored).unwrap(), before);
+        check_recovery(&doc, before);
+    }
+}
+
+fn check_recovery(doc: &VueDocument, case: &Value) {
+    let name = case["name"].as_str().unwrap();
+    let source = case["source"].as_str().unwrap();
+    assert_eq!(doc.text().as_str(), source);
+    let expressions: Vec<_> = doc
+        .expressions()
+        .iter()
+        .map(|expr| {
+            let range = expr.range();
+            assert_eq!(
+                source.get(range.clone()),
+                Some(expr.document().text().as_str())
+            );
+            assert_eq!(expr.document().root().kind().name(), "SingleExpression");
+            json!([range.start, range.end, format!("{:?}", expr.kind())])
+        })
+        .collect();
+    assert_eq!(json!(expressions), case["expressions"], "{name}");
+
+    if let Some(host) = case.get("host") {
+        let nodes: Vec<_> = doc
+            .host()
+            .nodes()
+            .map(|node| {
+                let span = node.range();
+                json!([node.kind().name(), span.start, span.end])
+            })
+            .collect();
+        assert_eq!(&json!(nodes), host, "{name}: host");
+    }
+    let full = recovery_highlights(doc, 0..source.len());
+    assert_eq!(json!(full), case["highlights"], "{name}");
+    for expr in doc.expressions() {
+        let range = expr.range();
+        let clipped: Vec<_> = full
+            .iter()
+            .filter_map(|(start, end, tag)| {
+                let start = range.start.max(*start);
+                let end = range.end.min(*end);
+                (start < end).then(|| (start, end, tag.clone()))
+            })
+            .collect();
+        assert_eq!(recovery_highlights(doc, range), clipped, "{name}");
+    }
+    if let Some((start, _)) = source.char_indices().find(|(_, ch)| !ch.is_ascii()) {
+        assert!(doc.highlights(start + 1..start + 2).is_none(), "{name}");
+    }
+}
+
+fn recovery_highlights(doc: &VueDocument, range: Range<usize>) -> Vec<(usize, usize, String)> {
+    let mut runs: Vec<(usize, usize, String)> = Vec::new();
+    for span in doc.highlights(range.clone()).unwrap() {
+        assert!(range.start <= span.range.start && span.range.end <= range.end);
+        assert!(!span.range.is_empty() && doc.text().slice(span.range.clone()).is_some());
+        let tags = span
+            .tags
+            .iter()
+            .map(|tag| {
+                let mut name = tag.name().to_owned();
+                for modifier in tag.modifiers() {
+                    name.push('.');
+                    name.push_str(&format!("{modifier:?}").to_ascii_lowercase());
+                }
+                name
+            })
+            .collect::<Vec<_>>()
+            .join("+");
+        if let Some((_, end, previous)) = runs.last_mut() {
+            assert!(*end <= span.range.start);
+            if *end == span.range.start && *previous == tags {
+                *end = span.range.end;
+                continue;
+            }
+        }
+        runs.push((span.range.start, span.range.end, tags));
+    }
+    runs
 }

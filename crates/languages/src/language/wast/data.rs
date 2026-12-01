@@ -131,8 +131,7 @@ impl WastNodeData for WastNodeType {
     }
 }
 
-/// Indexed nodes for callbacks that need parent navigation on a viewport tree.
-/// Build only when a positional rule needs the published tree.
+/// Indexed nodes for indentation and data callbacks on a published tree.
 pub(crate) struct WastDataNodes {
     nodes: Vec<Node>,
     node_types: WastNodeTypes,
@@ -150,14 +149,17 @@ impl WastDataNodes {
         }
     }
 
-    pub(crate) fn resolve_at(&self, position: usize, side: Assoc) -> WastNode<'_> {
+    pub(super) fn root(&self) -> WastNode<'_> {
         WastNode {
             nodes: &self.nodes,
             node_types: &self.node_types,
             id: 0,
             coordinates: super::Coordinates::Linear(0),
         }
-        .resolve_at(position, Some(side))
+    }
+
+    pub(crate) fn resolve_at(&self, position: usize, side: Assoc) -> WastNode<'_> {
+        self.root().resolve_at(position, Some(side))
     }
 }
 

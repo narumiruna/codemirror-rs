@@ -1,0 +1,11 @@
+paint=pointer-partial value=#1177cc
+paint=pointer-stale value=#777777
+paint=pointer-stale-source value=#f5f5f5
+event=f4 text=é a anchor=4 head=4 undo=0 pointer status=inactive popup=- at=- options=[]
+event=space text=é a anchor=4 head=4 undo=0 pointer status=pending popup=- at=- options=[]
+event=ready text=é a anchor=4 head=4 undo=0 pointer status=pending popup=live at=3 options=[alpha*,alpine]
+event=f10 text=é a anchor=4 head=4 undo=0 pointer status=active popup=live at=3 options=[alpha*,alpine,atom]
+event=type text=é al anchor=5 head=5 undo=1 inserted=l pointer status=pending popup=stale at=3 options=[alpha*,alpine,atom]
+event=click text=é al anchor=5 head=5 undo=1 pointer status=pending popup=stale at=3 options=[alpha*,alpine,atom]
+event=click text=é alpine anchor=9 head=9 undo=2 pointer status=inactive popup=- at=- options=[]
+event=z text=é al anchor=5 head=5 undo=1 pointer status=inactive popup=- at=- options=[]

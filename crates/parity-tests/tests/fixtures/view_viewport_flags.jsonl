@@ -1,0 +1,8 @@
+{"step":"initial","doc":"😀ab------------------------middle~~~~~~~~~~~~~~~~~~~~~~~~","interval":[0,60],"visible":[[0,36]],"flags":null}
+{"step":"grow hidden tail","doc":"😀ab------------------------middle~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,63],"visible":[[0,36]],"flags":[false,false]}
+{"step":"insert at visible start","doc":"🧭😀ab------------------------middle~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,67],"visible":[[0,40]],"flags":[true,false]}
+{"step":"insert at visible end","doc":"🧭😀ab------------------------middle!~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,68],"visible":[[0,41]],"flags":[true,false]}
+{"step":"split visible range","doc":"🧭😀ab------------------------middle!~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,68],"visible":[[0,10],[34,41]],"flags":[true,true]}
+{"step":"move one visible edge","doc":"🧭😀ab------------------------middle!~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,68],"visible":[[0,9],[34,41]],"flags":[true,true]}
+{"step":"join by deleting gap","doc":"🧭😀amiddle!~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,43],"visible":[[0,16]],"flags":[true,true]}
+{"step":"selection only","doc":"🧭😀amiddle!~~~~界~~~~~~~~~~~~~~~~~~~~","interval":[0,43],"visible":[[0,16]],"flags":[false,false]}

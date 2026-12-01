@@ -1,0 +1,8 @@
+{"name":"next cuts a surrogate pair","source":"ffi𐐀","query":"ﬃ𐐀","direction":"next","at":1,"handled":false,"selection":[1,1]}
+{"name":"previous cuts a surrogate pair","source":"𐐀ffi","query":"𐐀ﬃ","direction":"previous","at":6,"handled":false,"selection":[6,6]}
+{"name":"next cuts before compatibility normalization","source":"ffi𝐀","query":"ﬃA","direction":"next","at":2,"handled":false,"selection":[2,2]}
+{"name":"previous cuts before compatibility normalization","source":"𝐀ffi","query":"Aﬃ","direction":"previous","at":5,"handled":false,"selection":[5,5]}
+{"name":"next counts CRLF as one unit","source":"ffi\r\n𐐀","query":"ﬃ\\n𐐀","direction":"next","at":1,"handled":false,"selection":[1,1]}
+{"name":"previous counts CRLF as one unit","source":"𐐀\r\nffi","query":"𐐀\\nﬃ","direction":"previous","at":8,"handled":false,"selection":[8,8]}
+{"name":"next wrap includes a complete pair","source":"ffi\r\n𐐀","query":"ﬃ\\n𐐀","direction":"next","at":2,"handled":true,"selection":[0,9]}
+{"name":"previous wrap includes a complete pair","source":"𐐀\r\nffi","query":"𐐀\\nﬃ","direction":"previous","at":7,"handled":true,"selection":[0,9]}

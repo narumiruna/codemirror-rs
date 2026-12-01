@@ -16,19 +16,16 @@ use crate::{
     language_data::NativeSyntax,
 };
 
-use super::{
-    LrSyntaxNode, NodeProp,
-    service_node::{Coordinates, Syntax},
-};
+use super::{LrSyntaxNode, NodeProp, service_node::Syntax};
 
 /// Select the part of a marked delimiter to probe and highlight. Returning
 /// `None` skips it as a marked start and omits its highlight as a mate.
 pub type LrBracketHandle =
     Arc<dyn for<'a> Fn(LrSyntaxNode<'a>) -> Option<LrSyntaxNode<'a>> + Send + Sync>;
 
-/// A handle selector for a C/C++, JSON, Lezer grammar, or Rust row. If there is no
+/// A handle selector for a C/C++, Go, Java, JSON, Lezer grammar, Rust, XML, or YAML row. If there is no
 /// selector, the entire delimiter is the handle. A selected node must be
-/// nonempty and come from the same tree. C/C++ handles use original document
+/// nonempty and come from the same tree. C/C++ and XML handles use original document
 /// offsets. WAST has a separate property.
 pub static BRACKET_MATCHING_HANDLE: LazyLock<NodeProp<Option<LrBracketHandle>>> =
     LazyLock::new(NodeProp::new);
@@ -74,6 +71,21 @@ pub(in crate::language) fn match_lr_marked(
 impl MarkdownMount {
     pub(crate) fn lr_bracket_node(&self, local: usize, side: Assoc) -> Option<LrSyntaxNode<'_>> {
         let node = match self.syntax() {
+            NativeSyntax::Cpp(doc)
+                if matches!(self.code_parser(), Some(MarkdownCodeParser::Cpp(_))) =>
+            {
+                LrSyntaxNode::cpp(doc.path(local, Some(side)).last()?)
+            }
+            NativeSyntax::Go(doc)
+                if matches!(self.code_parser(), Some(MarkdownCodeParser::Go(_))) =>
+            {
+                doc.bracket_node(local, side)?
+            }
+            NativeSyntax::Java(doc)
+                if matches!(self.code_parser(), Some(MarkdownCodeParser::Java(_))) =>
+            {
+                doc.bracket_node(local, side)?
+            }
             NativeSyntax::Json(doc) => LrSyntaxNode::json(doc.node_at(local, Some(side))?),
             NativeSyntax::LezerGrammar(doc) => {
                 LrSyntaxNode::lezer(doc.resolve_at(local, Some(side)))
@@ -83,6 +95,16 @@ impl MarkdownMount {
             {
                 LrSyntaxNode::rust(doc.bracket_node(local, side)?)
             }
+            NativeSyntax::Xml(doc)
+                if matches!(self.code_parser(), Some(MarkdownCodeParser::Xml(_))) =>
+            {
+                LrSyntaxNode::xml(doc.bracket_node(local, side)?)
+            }
+            NativeSyntax::Yaml(doc)
+                if matches!(self.code_parser(), Some(MarkdownCodeParser::Yaml(_))) =>
+            {
+                doc.bracket_node(local, side)?
+            }
             _ => return None,
         };
         Some(node.in_mount(self.source_map()))
@@ -91,8 +113,16 @@ impl MarkdownMount {
 
 impl LrSyntaxNode<'_> {
     pub(in crate::language) fn same_mounted_bracket_type(self, other: Self) -> bool {
-        // Do not pair plain Rust delimiters across independent fences.
-        (!matches!(self.syntax, Syntax::Rust(_)) || self.same_tree(other))
+        // Do not pair these plain delimiters across independent fences.
+        (!matches!(
+            self.syntax,
+            Syntax::Cpp(_)
+                | Syntax::Go(_)
+                | Syntax::Java(..)
+                | Syntax::Rust(_)
+                | Syntax::Xml(_)
+                | Syntax::Yaml(_)
+        ) || self.same_tree(other))
             && self.same_syntax_type(other)
     }
 }
@@ -119,10 +149,7 @@ fn handle(text: &Text, token: LrSyntaxNode<'_>) -> Option<Range<usize>> {
         Some(Some(select)) => select(token)?,
         _ => token,
     };
-    if !node.same_tree(token)
-        || (matches!(token.syntax, Syntax::Cpp(_))
-            && !matches!(node.coordinates, Coordinates::Linear(0)))
-    {
+    if !node.same_tree(token) || !node.coordinates.same_projection(token.coordinates) {
         return None;
     }
     let range = node.range();
@@ -135,7 +162,7 @@ fn handle(text: &Text, token: LrSyntaxNode<'_>) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::service_node::Coordinates, *};
     use crate::{
         EditorState,
         language::{

@@ -8,8 +8,9 @@
 //! Use [`search_panel_factory`] to attach a custom lifecycle to the registered
 //! search panel. The host supplies panel and dialog content, focus, input,
 //! scrolling, and announcements. Regexes use a subset of ECMAScript. Literal
-//! cursors use fixed NFKD normalization with optional lowercasing. Word tests
-//! use native grapheme segmentation and optionally use configured language word characters.
+//! cursors use NFKD normalization and support a custom transform with
+//! [`SearchCursor::in_range_with_normalizer`]. Word tests use the pinned
+//! cluster boundaries and can use configured language word characters.
 
 // MIT License
 //
@@ -46,7 +47,10 @@ mod selection;
 
 use std::{fmt, iter::FusedIterator, ops::Range, sync::Arc};
 
-use crate::{Change, ChangeSet, EditError, EditorState, Text};
+use crate::{
+    Change, ChangeSet, EditError, EditorState, LINE_SEPARATOR, Text,
+    line_projection::{NormalizedInput, splits_crlf, uses_default_editor_lines},
+};
 
 pub use actions::{SearchAction, SearchActionResult, search_keymap};
 pub use codemirror_state::word_characters;
@@ -100,6 +104,7 @@ pub struct CursorOptions {
 }
 
 /// A match in the original text, with captures numbered from zero.
+/// The text and captures retain the original line endings.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchMatch<'a> {
     pub range: Range<usize>,
@@ -154,7 +159,91 @@ enum Pattern {
     RegExp(RegExpPattern),
 }
 
+#[derive(Clone, Copy)]
+enum SearchLines {
+    Raw,
+    Explicit,
+    ExplicitLf,
+    Default,
+}
+
+impl SearchLines {
+    fn for_scan(text: &Text, range: &Range<usize>, state: Option<&EditorState>) -> Self {
+        let Some(state) = state else { return Self::Raw };
+        if splits_crlf(text.as_str(), range.start) || splits_crlf(text.as_str(), range.end) {
+            return Self::Raw;
+        }
+        let context = state.context();
+        if uses_default_editor_lines(&context).expect("valid line projection") {
+            Self::Default
+        } else {
+            match context
+                .facet(&LINE_SEPARATOR)
+                .expect("valid line separator facet")
+                .as_deref()
+            {
+                Some("\n") => Self::ExplicitLf,
+                Some(value) if !value.is_empty() => Self::Explicit,
+                _ => Self::Raw,
+            }
+        }
+    }
+
+    fn breaks_lone_cr(self) -> bool {
+        matches!(self, Self::Default)
+    }
+
+    fn normalizes_crlf(self) -> bool {
+        !matches!(self, Self::Raw)
+    }
+
+    fn projects_pair(self, source: &str, cr: usize) -> bool {
+        match self {
+            Self::Raw => false,
+            Self::ExplicitLf => precedes_lf_guard(source, cr),
+            Self::Explicit | Self::Default => true,
+        }
+    }
+
+    fn project(self, source: &str, range: Range<usize>) -> NormalizedInput<'_> {
+        let start = range.start;
+        NormalizedInput::with_crlf_filter(&source[range], self.breaks_lone_cr(), |cr| {
+            self.projects_pair(source, start + cr)
+        })
+    }
+}
+
+// The Text representation protects a CR that belongs to a parsed LF line
+// by inserting one CR before its separator. Raw CR-CRLF is ambiguous.
+fn precedes_lf_guard(source: &str, cr: usize) -> bool {
+    cr.checked_sub(1).and_then(|at| source.as_bytes().get(at)) == Some(&b'\r')
+}
+
+impl Pattern {
+    fn capture_lines(
+        &self,
+        text: &Text,
+        range: &Range<usize>,
+        state: Option<&EditorState>,
+    ) -> SearchLines {
+        if matches!(self, Self::RegExp(pattern) if pattern.is_multiline()) {
+            SearchLines::for_scan(text, range, state)
+        } else {
+            SearchLines::Raw
+        }
+    }
+}
+
 /// Search an editor snapshot using its selection, extensions, and text.
+/// With the default editor line projection installed, literal queries and
+/// multiline regexes see one LF per LF, CRLF, or lone CR in the document.
+/// With an explicit separator other than LF, literal queries and multiline
+/// regexes see one LF per native break and preserve lone CR as content. The
+/// query string is not converted. Linewise regexes omit each line terminator.
+/// With explicit LF, multiline regexes and literals retain a physical CR
+/// before LF, but omit the extra CR in the native CR-CRLF guard form.
+/// Matches and captures use original bytes. Text-only cursors and scans with
+/// an endpoint inside CRLF keep native handling.
 pub struct StateSearch<'a> {
     query: &'a SearchQuery,
     state: &'a EditorState,
@@ -187,6 +276,8 @@ impl<'a> StateSearch<'a> {
     }
 
     /// Build replacements and count precise matches before combining adjacent edits.
+    /// Projected multiline matches expand captures with logical LF breaks.
+    /// Parse each expanded insertion with the editor state's line separator.
     pub fn replacements(&self, template: &str) -> Result<(ChangeSet, usize), EditError> {
         self.query
             .replace_all_with(self.state.text(), template, Some(self.state))
@@ -298,7 +389,8 @@ impl SearchQuery {
     }
 
     /// Find the first match after the selection, then wrap to the start.
-    /// Literal search does not return the same match as the selection.
+    /// Literal search omits a scalar split by the wrap limit in UTF-16 units.
+    /// It does not return the same match as the selection.
     pub fn find_next<'a>(
         &self,
         text: &'a Text,
@@ -321,8 +413,15 @@ impl SearchQuery {
         if found.is_none() {
             let end = match pattern {
                 Pattern::Literal(pattern) => {
+                    let lines = SearchLines::for_scan(text, &selection, state);
                     selection.start
-                        + bytes_for_units(text.as_str()[selection.start..].chars(), pattern.units)
+                        + literal_window_bytes(
+                            text.as_str(),
+                            selection.start..text.len(),
+                            pattern.units,
+                            lines,
+                            false,
+                        )
                 }
                 Pattern::RegExp(_) => selection.start,
             };
@@ -332,7 +431,14 @@ impl SearchQuery {
     }
 
     /// Find the last match before the selection, then wrap to the end.
-    /// Literal search does not return the same match as the selection.
+    /// Literal search omits scalars split by the wrap limit or a reverse
+    /// chunk boundary in UTF-16 units. It does not return the same match as
+    /// the selection. Linewise regex search starts after a scalar split by a
+    /// reverse chunk boundary but can still inspect preceding text on the line.
+    /// Multiline patterns that fit the bounded matcher see the low surrogate
+    /// at the start of the window, but scan from the next scalar boundary.
+    /// Matches with captures that split a scalar are skipped. Other multiline
+    /// patterns keep the complete scalar.
     pub fn find_previous<'a>(
         &self,
         text: &'a Text,
@@ -353,10 +459,14 @@ impl SearchQuery {
         if found.is_none() {
             let start = match pattern {
                 Pattern::Literal(pattern) => {
+                    let lines = SearchLines::for_scan(text, &selection, state);
                     selection.end
-                        - bytes_for_units(
-                            text.as_str()[..selection.end].chars().rev(),
+                        - literal_window_bytes(
+                            text.as_str(),
+                            0..selection.end,
                             pattern.units,
+                            lines,
+                            true,
                         )
                 }
                 Pattern::RegExp(_) => selection.end,
@@ -371,7 +481,31 @@ impl SearchQuery {
     /// The longest valid capture prefix wins. An unmatched group expands to
     /// `undefined`, as in CodeMirror 6.7.3. Other dollar forms remain literal.
     pub fn replacement(&self, result: &SearchMatch<'_>, template: &str) -> String {
-        self.expand_template(result, &unquote(template, self.options.literal))
+        self.expand_template(
+            result,
+            &unquote(template, self.options.literal),
+            SearchLines::Raw,
+            result.text,
+        )
+    }
+
+    fn replacement_in_state(
+        &self,
+        state: &EditorState,
+        from: usize,
+        result: &SearchMatch<'_>,
+    ) -> String {
+        let text = state.text();
+        // Both the initial scan and its wrapped fallback have a bound at `from`.
+        let lines = self.pattern.as_ref().map_or(SearchLines::Raw, |pattern| {
+            pattern.capture_lines(text, &(from..text.len()), Some(state))
+        });
+        self.expand_template(
+            result,
+            &unquote(self.replacement_text(), self.options.literal),
+            lines,
+            text.as_str(),
+        )
     }
 
     /// Build non-overlapping replacements against the original text.
@@ -392,22 +526,38 @@ impl SearchQuery {
             return Ok((ChangeSet::default(), 0));
         };
         let template = unquote(template, self.options.literal);
-        let changes: Vec<_> = self
-            .cursor_in(text, 0..text.len(), pattern, state)
-            .filter(|result| result.precise)
-            .map(|result| {
-                let replacement = self.expand_template(&result, &template);
-                Change::new(result.range, replacement)
-            })
-            .collect();
+        let range = 0..text.len();
+        let lines = pattern.capture_lines(text, &range, state);
         // Adjacent deletions can merge, and empty insertions can disappear.
-        let count = changes.len();
-        Ok((ChangeSet::new(changes)?, count))
+        let mut count = 0;
+        let replacements = self
+            .cursor_in(text, range, pattern, state)
+            .filter(|result| result.precise)
+            .inspect(|_| count += 1)
+            .map(|result| {
+                let replacement = self.expand_template(&result, &template, lines, text.as_str());
+                (result.range, replacement)
+            });
+        let changes = match state {
+            Some(state) => state.changes(replacements),
+            None => ChangeSet::new(
+                replacements
+                    .map(|(range, insert)| Change::new(range, insert))
+                    .collect(),
+            ),
+        }?;
+        Ok((changes, count))
     }
 
-    fn expand_template(&self, result: &SearchMatch<'_>, template: &str) -> String {
+    fn expand_template(
+        &self,
+        result: &SearchMatch<'_>,
+        template: &str,
+        lines: SearchLines,
+        source: &str,
+    ) -> String {
         if self.options.regexp {
-            expand_replacement(template, result)
+            expand_replacement(template, result, lines, source)
         } else {
             template.to_owned()
         }
@@ -426,18 +576,21 @@ impl SearchQuery {
     ) -> SearchMatches<'a> {
         let filter =
             MatchFilter::for_query(self.options.whole_word, self.test.as_ref(), text, state);
+        let lines = SearchLines::for_scan(text, &range, state);
         match pattern {
             Pattern::Literal(pattern) => SearchMatches::Literal(SearchCursor::with_filter(
                 text,
                 range,
                 pattern.clone(),
                 filter,
+                lines,
             )),
-            Pattern::RegExp(pattern) => SearchMatches::RegExp(RegExpCursor::with_pattern(
+            Pattern::RegExp(regexp) => SearchMatches::RegExp(RegExpCursor::with_pattern(
                 text,
                 range,
-                pattern.clone(),
+                regexp.clone(),
                 filter,
+                lines,
             )),
         }
     }
@@ -451,17 +604,22 @@ impl SearchQuery {
     ) -> Option<SearchMatch<'a>> {
         const CHUNK: usize = 10_000;
         let source = text.as_str();
+        let lines = SearchLines::for_scan(text, &range, state);
         // Carry the extra unit from a split surrogate pair to avoid shifting
         // the next window's cut.
         let retreat = |(from, extra), units: usize| {
-            let (bytes, extra) = take_units(source[range.start..from].chars().rev(), units - extra);
+            let (bytes, extra) = take_units(source, range.start..from, units - extra, lines, true);
             (from - bytes, extra)
         };
         match pattern {
             Pattern::Literal(literal) => {
                 let mut end = (range.end, 0);
                 loop {
-                    let (start, _) = retreat(end, CHUNK.saturating_add(literal.units));
+                    let (start, extra) = retreat(end, CHUNK.saturating_add(literal.units));
+                    // A window that starts inside a surrogate pair cannot
+                    // match the whole scalar. At the end, retreat already
+                    // rounds a split pair out of the window.
+                    let start = if extra == 0 { start } else { start + 4 };
                     let SearchMatches::Literal(mut cursor) =
                         self.cursor_in(text, start..end.0, pattern, state)
                     else {
@@ -474,23 +632,32 @@ impl SearchQuery {
                     end = retreat(end, CHUNK);
                 }
             }
-            Pattern::RegExp(_) => {
+            Pattern::RegExp(regexp) => {
                 let mut cut = (range.end, 0);
                 loop {
                     cut = retreat(cut, CHUNK);
                     let (start, extra) = cut;
-                    let found = self
-                        .cursor_in(text, start..range.end, pattern, state)
-                        .last();
+                    // The linewise cursor skips a low surrogate at its start.
+                    // Keep the original cut for both the guard and the next window.
+                    let skip_split = extra != 0 && !regexp.is_multiline();
+                    let scan_start = if skip_split { start + 4 } else { start };
+                    let mut cursor = self.cursor_in(text, scan_start..range.end, pattern, state);
+                    let clipped = if extra != 0
+                        && !skip_split
+                        && let SearchMatches::RegExp(cursor) = &mut cursor
+                    {
+                        cursor.start_at_low_surrogate(self.search(), !self.options.case_sensitive)
+                    } else {
+                        skip_split
+                    };
+                    let found = cursor.last();
                     // Rescan a wider window if a match may be clipped at its start.
-                    if start == range.start
+                    if (start == range.start && !clipped)
                         || found.as_ref().is_some_and(|matched| {
-                            let threshold = 10 + extra;
-                            source[start..matched.range.start]
-                                .encode_utf16()
-                                .take(threshold + 1)
-                                .count()
-                                > threshold
+                            let prefix = start..matched.range.start;
+                            let (bytes, overhang) =
+                                take_units(source, prefix.clone(), 10 + extra, lines, false);
+                            bytes < prefix.len() || overhang != 0
                         })
                     {
                         return found;
@@ -515,19 +682,55 @@ fn check_range(text: &Text, range: &Range<usize>) -> Result<(), SearchError> {
         .ok_or(SearchError::InvalidRange)
 }
 
-// Window lengths use UTF-16 units. Include the entire scalar when a cut
-// would split it in the native buffer.
-fn bytes_for_units(chars: impl Iterator<Item = char>, units: usize) -> usize {
-    take_units(chars, units).0
+fn literal_window_bytes(
+    source: &str,
+    range: Range<usize>,
+    units: usize,
+    lines: SearchLines,
+    reverse: bool,
+) -> usize {
+    let (bytes, extra) = take_units(source, range, units, lines, reverse);
+    // A UTF-16 search window can contain only half of a surrogate pair. Do not
+    // include the full four-byte scalar when the literal cursor cannot see it.
+    if extra == 0 { bytes } else { bytes - 4 }
 }
 
-fn take_units(chars: impl Iterator<Item = char>, mut units: usize) -> (usize, usize) {
+// Window lengths use UTF-16 units. Include the entire scalar when a cut
+// would split it in the native buffer. Keep the absolute offset to distinguish
+// an LF guard at the edge of a window from physical CRLF.
+fn take_units(
+    source: &str,
+    range: Range<usize>,
+    mut units: usize,
+    lines: SearchLines,
+    reverse: bool,
+) -> (usize, usize) {
+    let start = range.start;
+    let mut chars = source[range].char_indices();
     let mut bytes = 0;
-    for ch in chars {
-        if units == 0 {
-            break;
-        }
+    while units > 0 {
+        let next = if reverse {
+            chars.next_back()
+        } else {
+            chars.next()
+        };
+        let Some((at, ch)) = next else { break };
         bytes += ch.len_utf8();
+        if reverse {
+            if ch == '\n'
+                && chars.as_str().ends_with('\r')
+                && lines.projects_pair(source, start + at - 1)
+            {
+                chars.next_back();
+                bytes += 1;
+            }
+        } else if ch == '\r'
+            && chars.as_str().starts_with('\n')
+            && lines.projects_pair(source, start + at)
+        {
+            chars.next();
+            bytes += 1;
+        }
         let size = ch.len_utf16();
         if size > units {
             return (bytes, size - units);
@@ -564,7 +767,12 @@ fn unquote(text: &str, literal: bool) -> std::borrow::Cow<'_, str> {
     result.into()
 }
 
-fn expand_replacement(template: &str, result: &SearchMatch<'_>) -> String {
+fn expand_replacement(
+    template: &str,
+    result: &SearchMatch<'_>,
+    lines: SearchLines,
+    source: &str,
+) -> String {
     let mut output = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(at) = rest.find('$') {
@@ -574,10 +782,15 @@ fn expand_replacement(template: &str, result: &SearchMatch<'_>) -> String {
             output.push('$');
             rest = tail;
         } else if let Some(tail) = rest.strip_prefix('&') {
-            output.push_str(result.text);
+            append_capture(&mut output, result.text, lines, source);
             rest = tail;
         } else if let Some((length, capture)) = capture_prefix(rest, result.captures.len()) {
-            output.push_str(result.captures[capture].unwrap_or("undefined"));
+            append_capture(
+                &mut output,
+                result.captures[capture].unwrap_or("undefined"),
+                lines,
+                source,
+            );
             rest = &rest[length..];
         } else {
             output.push('$');
@@ -585,6 +798,21 @@ fn expand_replacement(template: &str, result: &SearchMatch<'_>) -> String {
     }
     output.push_str(rest);
     output
+}
+
+fn append_capture(output: &mut String, capture: &str, lines: SearchLines, source: &str) {
+    // Use the capture's original position to check for a guard immediately
+    // after a content CR that was not included in the capture.
+    if lines.normalizes_crlf()
+        && capture.contains('\r')
+        && let Some(from) = capture.as_ptr().addr().checked_sub(source.as_ptr().addr())
+        && let Some(to) = from.checked_add(capture.len())
+        && source.get(from..to) == Some(capture)
+    {
+        output.push_str(&lines.project(source, from..to).text);
+    } else {
+        output.push_str(capture);
+    }
 }
 
 fn capture_prefix(rest: &str, count: usize) -> Option<(usize, usize)> {

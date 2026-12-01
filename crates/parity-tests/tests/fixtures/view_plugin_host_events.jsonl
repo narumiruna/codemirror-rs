@@ -1,0 +1,17 @@
+{"action":["configure",["obs","a","handle","b","high"]],"result":null,"logs":[["a","create","first"],["b","create","kept"]]}
+{"action":["event",0,false],"result":[true,true],"logs":[["high","observe",false],["static","observe",false],["a","observe","first",1,0,false],["b","observe","kept",1,0,false],["a","handle","first",1,0,0],["static","handle",0],["b","handle","kept",1,0,0],["default","handle",0]]}
+{"action":["event",2,false],"result":[true,true],"logs":[["high","observe",false],["static","observe",false],["a","observe","first",2,0,false],["b","observe","kept",2,0,false],["a","handle","first",2,0,2],["error","a callback"],["static","handle",2],["b","handle","kept",2,0,2],["default","handle",2]]}
+{"action":["event",1,true],"result":[false,true],"logs":[["high","observe",true],["static","observe",true],["a","observe","first",3,0,true],["b","observe","kept",3,0,true]]}
+{"action":["event",4,false],"result":[true,true],"logs":[["high","observe",false],["static","observe",false],["a","observe","first",4,0,false],["b","observe","kept",4,0,false],["a","handle","first",4,0,4]]}
+{"action":["configure",["b","handle","a","obs","high"]],"result":null,"logs":[]}
+{"action":["event",3,false],"result":[false,true],"logs":[["high","observe",false],["b","observe","kept",5,1,false],["a","observe","first",5,1,false],["static","observe",false],["b","handle","kept",5,1,3]]}
+{"action":["configure",["b","handle","obs"]],"result":null,"logs":[["a","destroy",5]]}
+{"action":["event",4,false],"result":[true,true],"logs":[["b","observe","kept",6,2,false],["static","observe",false],["b","handle","kept",6,2,4],["static","handle",4],["default","handle",4]]}
+{"action":["configure",["b","otherA","obs"]],"result":null,"logs":[["a","create","second"]]}
+{"action":["event",0,false],"result":[true,true],"logs":[["b","observe","kept",7,3,false],["a","observe","second",1,0,false],["static","observe",false],["b","handle","kept",7,3,0],["a","handle","second",1,0,0],["default","handle",0]]}
+{"action":["configure",["b","a","obs"]],"result":null,"logs":[["a","destroy",1],["a","create","first"]]}
+{"action":["event",0,false],"result":[true,true],"logs":[["b","observe","kept",8,4,false],["a","observe","first",1,0,false],["static","observe",false],["b","handle","kept",8,4,0],["a","handle","first",1,0,0],["default","handle",0]]}
+{"action":["configure",["handle","obs"]],"result":null,"logs":[["b","destroy",8],["a","destroy",1]]}
+{"action":["event",0,false],"result":[true,true],"logs":[["static","observe",false],["static","handle",0],["default","handle",0]]}
+{"action":["configure",["obs"]],"result":null,"logs":[]}
+{"action":["event",0,false],"result":[true,true],"logs":[["static","observe",false],["default","handle",0]]}

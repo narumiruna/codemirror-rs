@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::{Assoc, autocomplete::brackets::CloseBracketSyntax};
+use crate::{Assoc, Text, autocomplete::brackets::CloseBracketSyntax};
 
 use super::{
     super::{
@@ -13,7 +13,7 @@ use super::{
         },
         line_projection::splits_crlf,
     },
-    BRACKET_MATCHING_HANDLE, WastDocument, WastNode, WastNodeKind,
+    BRACKET_MATCHING_HANDLE, CLOSED_BY, WastDocument, WastNode, WastNodeKind,
 };
 
 impl WastDocument {
@@ -38,9 +38,7 @@ impl WastDocument {
         head: usize,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        directional_bracket_near(self.text.as_str(), head, config.after_cursor, |pos, dir| {
-            self.match_bracket(pos, dir, config)
-        })
+        self.bracket_syntax().near(head, config)
     }
 
     /// Match from a UTF-8 position using the specified direction. A forward
@@ -53,13 +51,107 @@ impl WastDocument {
         direction: BracketDirection,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
+        self.bracket_syntax().directional(pos, direction, config)
+    }
+
+    fn bracket_syntax(&self) -> BracketSyntax<'_> {
+        BracketSyntax {
+            text: self.text(),
+            lines: self.syntax_lines(),
+            root: self.root(),
+        }
+    }
+
+    /// The candidate indentation gap between adjacent configured delimiters.
+    /// The newline command checks the gap's whitespace and line bounds.
+    pub fn bracket_gap_for_indent(&self, position: usize) -> Option<Range<usize>> {
+        indentation_gap(self.root(), self.text(), position, |_| true)
+    }
+
+    /// Adapt this tree to quote input at the given byte offset in a host document.
+    pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
+        QuoteSyntax {
+            text: self.text(),
+            root: self.root(),
+            origin,
+            through: self.text.len(),
+        }
+    }
+
+    pub(super) fn resolve_at(&self, at: usize, side: Option<Assoc>) -> WastNode<'_> {
+        self.root().resolve_at(at, side)
+    }
+
+    fn match_stock_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {
+        let (pos, side) = if index.is_multiple_of(2) {
+            (at, Assoc::After)
+        } else {
+            (at + 1, Assoc::Before)
+        };
+        let node = self.resolve_at(pos, Some(side));
+        if delimiter_index(node.kind()) == Some(index) {
+            let siblings = node
+                .parent()?
+                .children()
+                .filter_map(|sibling| Some((sibling.range(), delimiter_index(sibling.kind())?)));
+            return Some(match_editor_siblings(node.range(), index, siblings));
+        }
+        match_editor_text(self.syntax_lines(), at..at + 1, index, |other| {
+            self.resolve_at(other, Some(Assoc::After)).kind() == node.kind()
+        })
+    }
+}
+
+pub(super) fn indentation_gap(
+    root: WastNode<'_>,
+    text: &Text,
+    at: usize,
+    covers: impl Fn(usize) -> bool,
+) -> Option<Range<usize>> {
+    if !covers(at) || !text.is_char_boundary(at) || splits_crlf(text.as_str(), at) {
+        return None;
+    }
+    let node = root.resolve_at(at, None);
+    let before = node
+        .children()
+        .rev()
+        .find(|child| child.range().start < at)?;
+    let after = node.children().find(|child| child.range().end > at)?;
+    let gap = before.range().end..after.range().start;
+    let closers = before.prop(&CLOSED_BY)?;
+    (gap.start <= at
+        && at <= gap.end
+        && covers(after.range().end)
+        && closers.iter().any(|name| name == after.node_type().name()))
+    .then_some(gap)
+}
+
+pub(super) struct BracketSyntax<'a> {
+    pub(super) text: &'a Text,
+    pub(super) lines: &'a Text,
+    pub(super) root: WastNode<'a>,
+}
+
+impl BracketSyntax<'_> {
+    pub(super) fn near(&self, head: usize, config: BracketConfig<'_>) -> Option<BracketMatch> {
+        directional_bracket_near(self.text.as_str(), head, config.after_cursor, |at, dir| {
+            self.directional(at, dir, config)
+        })
+    }
+
+    fn directional(
+        &self,
+        pos: usize,
+        direction: BracketDirection,
+        config: BracketConfig<'_>,
+    ) -> Option<BracketMatch> {
         let source = self.text.as_str();
         if !self.text.is_char_boundary(pos) || splits_crlf(source, pos) {
             return None;
         }
         let forward = direction == Forward;
         let side = if forward { Assoc::After } else { Assoc::Before };
-        let node = self.resolve_at(pos, Some(side));
+        let node = self.root.resolve_at(pos, Some(side));
         let pairs = bracket_pairs(config);
         for token in std::iter::successors(Some(node), |node| node.parent()) {
             let Some(mates) = matching_names(token, direction, pairs) else {
@@ -81,10 +173,10 @@ impl WastDocument {
         }
         // The plain scan can see both bytes of CRLF. Neither byte alone is
         // a valid delimiter range, even if listed in the text options.
-        match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
+        match_configured_editor_text(self.lines, pos, direction, config, |at| {
             !splits_crlf(source, at)
                 && !splits_crlf(source, at + 1)
-                && self.resolve_at(at, Some(Assoc::After)).kind() == node.kind()
+                && self.root.resolve_at(at, Some(Assoc::After)).kind() == node.kind()
         })
         .filter(|hit| !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end))
     }
@@ -96,7 +188,7 @@ impl WastDocument {
         };
         let range = handle.range();
         let source = self.text.as_str();
-        (std::ptr::eq(handle.nodes, token.nodes)
+        (std::ptr::eq(handle.nodes, self.root.nodes)
             && !range.is_empty()
             && self.text.is_valid_range(range.clone())
             && !splits_crlf(source, range.start)
@@ -127,10 +219,10 @@ impl WastDocument {
         // Start at the equivalent of Lezer's childAfter/childBefore. The
         // boundary belongs to the marked token, not its highlight handle.
         let mut siblings = if forward {
-            let first = children.partition_point(|&id| self.nodes[id].range.end <= range.end);
+            let first = children.partition_point(|&id| self.root.nodes[id].range.end <= range.end);
             children[first..].iter()
         } else {
-            let end = children.partition_point(|&id| self.nodes[id].range.start < range.start);
+            let end = children.partition_point(|&id| self.root.nodes[id].range.start < range.start);
             children[..end].iter()
         };
         let mut depth = 0;
@@ -161,58 +253,6 @@ impl WastDocument {
         }
         hit
     }
-
-    /// The candidate indentation gap between adjacent parentheses of one app.
-    /// The newline command checks the gap's whitespace and line bounds.
-    pub fn bracket_gap_for_indent(&self, position: usize) -> Option<Range<usize>> {
-        if !self.text.is_char_boundary(position) {
-            return None;
-        }
-        let node = self.resolve_at(position, None);
-        if node.kind() != WastNodeKind::App {
-            return None;
-        }
-        let open = node
-            .children()
-            .rev()
-            .find(|child| child.range().start < position)?;
-        let close = node
-            .children()
-            .find(|child| child.range().start >= position)?;
-        let start = open.range().end;
-        (open.kind() == WastNodeKind::OpenParen
-            && close.kind() == WastNodeKind::CloseParen
-            && start <= position)
-            .then(|| start..close.range().start)
-    }
-
-    /// Adapt this tree to quote input at the given byte offset in a host document.
-    pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
-        QuoteSyntax { doc: self, origin }
-    }
-
-    pub(super) fn resolve_at(&self, at: usize, side: Option<Assoc>) -> WastNode<'_> {
-        self.root().resolve_at(at, side)
-    }
-
-    fn match_stock_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {
-        let (pos, side) = if index.is_multiple_of(2) {
-            (at, Assoc::After)
-        } else {
-            (at + 1, Assoc::Before)
-        };
-        let node = self.resolve_at(pos, Some(side));
-        if delimiter_index(node.kind()) == Some(index) {
-            let siblings = node
-                .parent()?
-                .children()
-                .filter_map(|sibling| Some((sibling.range(), delimiter_index(sibling.kind())?)));
-            return Some(match_editor_siblings(node.range(), index, siblings));
-        }
-        match_editor_text(self.syntax_lines(), at..at + 1, index, |other| {
-            self.resolve_at(other, Some(Assoc::After)).kind() == node.kind()
-        })
-    }
 }
 
 fn delimiter_index(kind: WastNodeKind) -> Option<usize> {
@@ -231,30 +271,37 @@ fn matching_names<'a>(
     node_delimiter(node.node_type(), direction, pairs)
 }
 
-struct QuoteSyntax<'a> {
-    doc: &'a WastDocument,
-    origin: usize,
+pub(super) struct QuoteSyntax<'a> {
+    pub(super) text: &'a Text,
+    pub(super) root: WastNode<'a>,
+    pub(super) origin: usize,
+    pub(super) through: usize,
 }
 
 impl CloseBracketSyntax for QuoteSyntax<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        self.doc
-            .text
-            .is_char_boundary(at)
-            .then(|| self.doc.resolve_at(at, side).id)
+        if at > self.through
+            || !self.text.is_char_boundary(at)
+            || splits_crlf(self.text.as_str(), at)
+        {
+            return None;
+        }
+        let node = self.root.resolve_at(at, side);
+        (node.range().end <= self.through).then_some(node.id)
     }
 
     fn range(&self, node: usize) -> Range<usize> {
-        let range = &self.doc.nodes[node].range;
-        self.origin + range.start..self.origin + range.end
+        let range = &self.root.nodes[node].range;
+        self.origin + range.start..self.origin + range.end.min(self.through)
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].parent
+        self.root.nodes[node].parent
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].children.first().copied()
+        let child = *self.root.nodes[node].children.first()?;
+        (self.root.nodes[child].range.end <= self.through).then_some(child)
     }
 }

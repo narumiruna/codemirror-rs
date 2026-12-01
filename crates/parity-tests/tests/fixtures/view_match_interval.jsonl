@@ -1,0 +1,6 @@
+{"step":"seed with context across hidden edge","doc":"😀xxxxxxxxxxxxxxxxxxxxxx@cat tail @dog","viewport":[0,40],"visible":[[28,40]],"viewportMoved":null,"matches":[[26,30],[36,40]]}
+{"step":"shrink interval only","doc":"😀xxxxxxxxxxxxxxxxxxxxxx@cat tail @dog","viewport":[28,40],"visible":[[28,40]],"viewportMoved":false,"matches":[[26,30],[36,40]]}
+{"step":"expand interval only","doc":"😀xxxxxxxxxxxxxxxxxxxxxx@cat tail @dog","viewport":[0,40],"visible":[[28,40]],"viewportMoved":false,"matches":[[26,30],[36,40]]}
+{"step":"move visible edge","doc":"😀xxxxxxxxxxxxxxxxxxxxxx@cat tail @dog","viewport":[31,40],"visible":[[31,40]],"viewportMoved":true,"matches":[[36,40]]}
+{"step":"restore visible edge in a narrow interval","doc":"😀xxxxxxxxxxxxxxxxxxxxxx@cat tail @dog","viewport":[28,40],"visible":[[28,40]],"viewportMoved":true,"matches":[[36,40]]}
+{"step":"expand interval without rescanning context","doc":"😀xxxxxxxxxxxxxxxxxxxxxx@cat tail @dog","viewport":[0,40],"visible":[[28,40]],"viewportMoved":false,"matches":[[36,40]]}

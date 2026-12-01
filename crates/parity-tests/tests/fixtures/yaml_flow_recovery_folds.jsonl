@@ -1,0 +1,9 @@
+{"mode":"standalone","source":"[\r  😀,\r\n  }\r\n","lines":[[0,1,[1,16]],[2,9,null],[11,14,null],[16,16,null]]}
+{"mode":"standalone","source":"[\r  😀,\r\n  \r\n","edit":[13,14,""],"lines":[[0,1,[1,15]],[2,9,null],[11,13,null],[15,15,null]]}
+{"mode":"standalone","source":"[\r  😀,\r\n  ]\r\n","edit":[13,13,"]"],"lines":[[0,1,[1,13]],[2,9,null],[11,14,null],[16,16,null]]}
+{"mode":"standalone","source":"[\r  😀,\r\n  @\r\n","edit":[13,14,"@"],"lines":[[0,1,[1,16]],[2,9,null],[11,14,null],[16,16,null]]}
+{"mode":"frontmatter","source":"---\r\ntitle: 舟😀\r---\r\n{\r  名: 😀,\r\n  ]\r\n","lines":[[0,3,null],[5,19,null],[20,23,null],[25,26,[26,46]],[27,39,null],[41,44,null],[46,46,null]]}
+{"mode":"frontmatter","source":"---\r\ntitle: 舟😀\r---\r\n{\r  名: 😀,\r\n  }\r\n","edit":[43,44,"}"],"lines":[[0,3,null],[5,19,null],[20,23,null],[25,26,[26,43]],[27,39,null],[41,44,null],[46,46,null]]}
+{"mode":"frontmatter","source":"---\r\ntitle: 舟😀\r---\r\n{\r  名: 😀,\r\n  @\r\n","edit":[43,44,"@"],"lines":[[0,3,null],[5,19,null],[20,23,null],[25,26,[26,46]],[27,39,null],[41,44,null],[46,46,null]]}
+{"mode":"standalone","source":"[@\r\n","lines":[[0,2,null],[4,4,null]]}
+{"mode":"standalone","source":"[\r  😀,\r\n  @\r  ]\r\n","lines":[[0,1,[1,17]],[2,9,null],[11,14,null],[15,18,null],[20,20,null]]}

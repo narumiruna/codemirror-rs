@@ -4,6 +4,8 @@
 
 use std::ops::Range;
 
+use crate::language::lezer::ParseError;
+
 use super::{
     CssNodeKind,
     CssNodeKind::*,
@@ -12,9 +14,14 @@ use super::{
     lr, tokens,
 };
 
+#[cfg(test)]
+mod tests;
+
 const MAX_DEPTH: usize = 128;
 const MAX_ATTRIBUTE_HEADER_BYTES: usize = 4096;
+const MAX_OPERAND_FRAGMENT_BYTES: usize = 4096;
 const DECLARATION_PROPERTY_NAME: u16 = 99;
+const DECLARATION_PREFIX: &str = "--p:";
 
 pub(super) fn parse(source: &str) -> Vec<Node> {
     with_root(source, lr::Mode::Sheet)
@@ -22,6 +29,47 @@ pub(super) fn parse(source: &str) -> Vec<Node> {
 
 pub(super) fn parse_inline(source: &str) -> Vec<Node> {
     with_root(source, lr::Mode::Styles)
+}
+
+// Keep grammar recovery for one otherwise valid string split by a projected
+// line break. Leave other malformed inputs on the existing recovery path.
+pub(super) fn projected_string(
+    original: &str,
+    projected: &str,
+    mode: lr::Mode,
+    error: ParseError,
+) -> Option<Vec<Node>> {
+    const MAX_BYTES: usize = 64 * 1024;
+    let ParseError::UnexpectedToken { offset, .. } = error else {
+        return None;
+    };
+    let quote = *original.as_bytes().get(offset)?;
+    if original.len() > MAX_BYTES || !matches!(quote, b'\'' | b'"') {
+        return None;
+    }
+    let nodes = lr::recover(projected, mode).ok()?;
+    let mut errors = nodes.iter().filter(|node| node.kind == Error);
+    let opener = errors.next()?;
+    let closer = errors.next()?;
+    let parent = opener.parent?;
+    let end = closer.range.start;
+    if errors.next().is_some()
+        || opener.range != (offset..offset + 1)
+        || closer.range != (end..end + 1)
+        || closer.parent != Some(parent)
+        || nodes[parent].kind != Declaration
+        || original.as_bytes().get(end) != Some(&quote)
+        || !original
+            .as_bytes()
+            .get(offset + 1..end)?
+            .iter()
+            .zip(projected.as_bytes().get(offset + 1..end)?)
+            .any(|(&raw, &line)| raw == b'\r' && line == b'\n')
+        || !lr::accepts_strict(original, mode)
+    {
+        return None;
+    }
+    Some(nodes)
 }
 
 fn with_root(source: &str, mode: lr::Mode) -> Vec<Node> {
@@ -245,7 +293,7 @@ impl Recovery<'_> {
                     self.keyframe_header(parent, i..stop);
                     parent
                 } else {
-                    self.header(parent, i..stop, end, has_end, open)
+                    self.header(parent, i..stop, end, has_end, open.then_some(boundary))
                 };
                 if open {
                     let kind = if self.nodes[rule].kind == KeyframesStatement {
@@ -391,7 +439,7 @@ impl Recovery<'_> {
         indices: Range<usize>,
         end: usize,
         semicolon: bool,
-        has_block: bool,
+        block_start: Option<usize>,
     ) -> usize {
         let start = self.position(indices.start);
         let stop = indices.end;
@@ -404,29 +452,46 @@ impl Recovery<'_> {
         if !semicolon {
             fragment.push_str("{}");
         }
-        let parsed = lr::parse(&fragment).ok().or_else(|| {
-            // Recover only the header of a real stylesheet rule. The local
-            // block parser still handles the body, including malformed items.
-            let header_len = end - start;
-            if !has_block
-                || self.nodes[0].kind != StyleSheet
+        let parsed = lr::parse(&fragment).ok().map(|nodes| (nodes, end));
+        let parsed = parsed.or_else(|| {
+            // Retry only the header. The local block parser still handles the body.
+            let block_start = block_start?;
+            if self.nodes[0].kind != StyleSheet
                 || self.tokens[indices.start].kind == Kind::AtKeyword
-                || header_len > MAX_ATTRIBUTE_HEADER_BYTES
+                || end - start > MAX_ATTRIBUTE_HEADER_BYTES
             {
                 return None;
             }
-            let (left, right) = self.empty_attribute_pair(indices.clone())?;
-            let open = self.position(left) - start;
-            let close = self.position(right) - start;
+            let (left, right) = self.attribute_recovery_pair(indices.clone())?;
+            // Put the missing closer at the real block boundary, including
+            // skipped whitespace in the retry so that its byte offset is exact.
+            let fragment_end = if right.is_some() { end } else { block_start };
+            let header_len = fragment_end - start;
+            if header_len > MAX_ATTRIBUTE_HEADER_BYTES {
+                return None;
+            }
+            if fragment_end != end {
+                fragment.truncate(end - start);
+                fragment.push_str(&self.source[end..fragment_end]);
+                fragment.push_str("{}");
+            }
             let nodes = lr::recover(&fragment, lr::Mode::Sheet).ok()?;
-            missing_attribute_name(&nodes, open, close, header_len).then_some(nodes)
+            let error = single_header_error(&nodes, header_len)?;
+            let open = self.position(left) - start;
+            let verified = match right {
+                Some(right) => {
+                    missing_attribute_name(&nodes, error, open, self.position(right) - start)
+                }
+                None => missing_attribute_close(&nodes, error, open, header_len),
+            };
+            verified.then_some((nodes, fragment_end))
         });
-        if let Some(nodes) = parsed
+        if let Some((nodes, fragment_end)) = parsed
             && let [id] = nodes[0].children.as_slice()
             && (semicolon
                 || nodes[*id].children.last().is_some_and(|&id| {
                     matches!(nodes[id].kind, Block | KeyframeList)
-                        && nodes[id].range.start == end - start
+                        && nodes[id].range.start == fragment_end - start
                 }))
         {
             let node = &nodes[*id];
@@ -463,24 +528,28 @@ impl Recovery<'_> {
         node
     }
 
-    fn empty_attribute_pair(&self, indices: Range<usize>) -> Option<(usize, usize)> {
+    // Find one top-level attribute that has no name or no closing bracket.
+    fn attribute_recovery_pair(&self, indices: Range<usize>) -> Option<(usize, Option<usize>)> {
         let mut pair = None;
         let mut i = indices.start;
         while i < indices.end {
             match self.tokens[i].kind {
                 Kind::Symbol(delim @ (b'[' | b'(')) => {
-                    let close = self.tokens[i].close.filter(|&end| end < indices.end)?;
-                    // Skip the interiors of other matched groups. Brackets in
-                    // a value or a pseudo-class argument are not candidates.
-                    if delim == b'['
-                        && self.tokens[i + 1..close]
-                            .iter()
-                            .all(|token| token.kind == Kind::Comment)
-                        && pair.replace((i, close)).is_some()
-                    {
+                    let close = self.tokens[i].close.filter(|&end| end < indices.end);
+                    if let Some(close) = close {
+                        // Do not search inside a matched group.
+                        if delim == b'['
+                            && self.tokens[i + 1..close]
+                                .iter()
+                                .all(|token| token.kind == Kind::Comment)
+                            && pair.replace((i, Some(close))).is_some()
+                        {
+                            return None;
+                        }
+                        i = close;
+                    } else if delim == b'(' || pair.replace((i, None)).is_some() {
                         return None;
                     }
-                    i = close;
                 }
                 Kind::Symbol(b')' | b']') => return None,
                 _ => {}
@@ -534,7 +603,6 @@ impl Recovery<'_> {
         // The property/selector GLR fork happens before the colon. Parse the
         // value in the Styles entry with an unambiguous custom-property prefix,
         // discard that synthetic prefix, and use the real property and colon.
-        const PREFIX: &str = "--p:";
         let after_colon = self.tokens[colon].range.end;
         let text_end = self.tokens[end - 1].range.end;
         let fragment_end = if semicolon {
@@ -542,13 +610,18 @@ impl Recovery<'_> {
         } else {
             text_end
         };
-        let fragment = format!("{PREFIX}{}", &self.source[after_colon..fragment_end]);
+        let fragment = format!(
+            "{DECLARATION_PREFIX}{}",
+            &self.source[after_colon..fragment_end]
+        );
         let property = if self.text(start).starts_with("--") {
             VariableName
         } else {
             PropertyName
         };
-        let parsed = lr::parse_styles(&fragment).ok();
+        let parsed = lr::parse_styles(&fragment)
+            .ok()
+            .or_else(|| self.recover_operand(&fragment, colon + 1..end, after_colon));
         let parsed = parsed.as_deref().and_then(|nodes| {
             let id = *nodes[0].children.first()?;
             let decl = &nodes[id];
@@ -560,7 +633,7 @@ impl Recovery<'_> {
             .then_some((nodes, decl))
         });
         let to = parsed.map_or(text_end, |(_, decl)| {
-            after_colon + (decl.range.end - PREFIX.len())
+            after_colon + (decl.range.end - DECLARATION_PREFIX.len())
         });
         let declaration = self.push(Some(parent), Declaration, self.position(start)..to);
         let property_node = self.token(declaration, property, start);
@@ -577,11 +650,11 @@ impl Recovery<'_> {
                 &decl.children[2..],
                 declaration,
                 after_colon,
-                PREFIX.len(),
+                DECLARATION_PREFIX.len(),
             );
             for &id in &nodes[0].children[1..] {
                 if nodes[id].kind == Comment {
-                    self.copy(nodes, &[id], parent, after_colon, PREFIX.len());
+                    self.copy(nodes, &[id], parent, after_colon, DECLARATION_PREFIX.len());
                 }
             }
         } else {
@@ -591,6 +664,59 @@ impl Recovery<'_> {
             self.values(declaration, colon + 1..end, boundary, 0);
             self.nodes[declaration].range.end = self.last_child_end(declaration);
         }
+    }
+
+    // Recover a single missing right operand before a real `)` or `,`.
+    // Retry only this declaration and require the grammar to keep the delimiter.
+    fn recover_operand(
+        &self,
+        fragment: &str,
+        indices: Range<usize>,
+        after_colon: usize,
+    ) -> Option<Vec<Node>> {
+        if fragment.len() > MAX_OPERAND_FRAGMENT_BYTES {
+            return None;
+        }
+        let significant = self.tokens[indices]
+            .iter()
+            .filter(|token| token.kind != Kind::Comment);
+        let mut gaps = significant
+            .clone()
+            .zip(significant.skip(1))
+            .filter_map(|(op, next)| {
+                (matches!(op.kind, Kind::Symbol(b'+' | b'-' | b'*' | b'/'))
+                    && matches!(next.kind, Kind::Symbol(b')' | b',')))
+                .then_some(next.range.start)
+            });
+        let at = DECLARATION_PREFIX.len() + (gaps.next()? - after_colon);
+        if gaps.next().is_some() {
+            return None;
+        }
+        let nodes = lr::recover(fragment, lr::Mode::Styles).ok()?;
+        let mut errors = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.kind == Error);
+        let (error_id, error) = errors.next()?;
+        let binary_id = error.parent?;
+        let binary = &nodes[binary_id];
+        if errors.next().is_some()
+            || error.range != (at..at)
+            || binary.kind != BinaryExpression
+            || binary.range.end != at
+            || binary.children.last() != Some(&error_id)
+        {
+            return None;
+        }
+        let list = &nodes[binary.parent?];
+        (matches!(list.kind, ArgList | ParenthesizedValue)
+            && list.children.windows(2).any(|pair| {
+                let next = &nodes[pair[1]];
+                pair[0] == binary_id
+                    && matches!(next.kind, CloseParen | Comma)
+                    && next.range == (at..at + 1)
+            }))
+        .then_some(nodes)
     }
 
     fn copy(&mut self, nodes: &[Node], children: &[usize], parent: usize, to: usize, from: usize) {
@@ -700,16 +826,9 @@ impl Recovery<'_> {
             );
             return;
         }
-        // A semicolon can end a declaration even if masking leaves no value.
-        // Keep closer-only values without a semicolon on the local path.
-        let recover_closer = self.nodes[parent].kind == Declaration
-            && (self
-                .tokens
-                .get(indices.end)
-                .is_some_and(|token| token.kind == Kind::Symbol(b';'))
-                || self.tokens[indices.clone()]
-                    .iter()
-                    .any(|token| !matches!(token.kind, Kind::Comment | Kind::Symbol(b')' | b']'))));
+        // Let the strict masking check decide if the declaration can end
+        // without a value, including at the block close or end of the input.
+        let recover_closer = self.nodes[parent].kind == Declaration;
         while i < indices.end {
             let token = &self.tokens[i];
             let kind = match token.kind {
@@ -864,16 +983,14 @@ impl Recovery<'_> {
     }
 }
 
-fn missing_attribute_name(nodes: &[Node], open: usize, close: usize, header_len: usize) -> bool {
+fn single_header_error(nodes: &[Node], header_len: usize) -> Option<usize> {
     let [rule] = nodes[0].children.as_slice() else {
-        return false;
+        return None;
     };
     let rule = &nodes[*rule];
-    let Some(block) = rule.children.last().map(|&id| &nodes[id]) else {
-        return false;
-    };
+    let block = &nodes[*rule.children.last()?];
     let [left, right] = block.children.as_slice() else {
-        return false;
+        return None;
     };
     if rule.kind != RuleSet
         || rule.range != (0..header_len + 2)
@@ -884,37 +1001,57 @@ fn missing_attribute_name(nodes: &[Node], open: usize, close: usize, header_len:
         || nodes[*right].kind != CloseBrace
         || nodes[*right].range != (header_len + 1..header_len + 2)
     {
-        return false;
+        return None;
     }
 
     let mut errors = nodes
         .iter()
         .enumerate()
         .filter(|(_, node)| node.kind == Error);
-    let Some((id, error)) = errors.next() else {
-        return false;
-    };
+    let (id, error) = errors.next()?;
+    (errors.next().is_none() && error.range.is_empty() && error.children.is_empty()).then_some(id)
+}
+
+fn missing_attribute_name(nodes: &[Node], id: usize, open: usize, close: usize) -> bool {
+    let error = &nodes[id];
     let Some(name) = error.parent.map(|id| &nodes[id]) else {
         return false;
     };
     let Some(attr) = name.parent.map(|id| &nodes[id]) else {
         return false;
     };
-    errors.next().is_none()
-        && error.range == (close..close)
-        && error.children.is_empty()
+    error.range.start == close
         && name.kind == AttributeName
         && name.range == (close..close)
         && name.children == [id]
-        && attr.kind == AttributeSelector
+        && is_attribute(nodes, attr, open)
         && attr.range.end == close + 1
+        && attr.children.last().is_some_and(|&id| {
+            nodes[id].kind == CloseBracket && nodes[id].range == (close..close + 1)
+        })
+}
+
+fn missing_attribute_close(nodes: &[Node], id: usize, open: usize, close: usize) -> bool {
+    let error = &nodes[id];
+    let Some(attr) = error.parent.map(|id| &nodes[id]) else {
+        return false;
+    };
+    error.range.start == close
+        && is_attribute(nodes, attr, open)
+        && attr.range.end == close
+        && attr.children.last() == Some(&id)
+        && attr.children.iter().any(|&id| {
+            matches!(nodes[id].kind, AttributeName | NamespacedAttribute)
+                && !nodes[id].range.is_empty()
+        })
+}
+
+fn is_attribute(nodes: &[Node], attr: &Node, open: usize) -> bool {
+    attr.kind == AttributeSelector
         && attr
             .children
             .iter()
             .any(|&id| nodes[id].kind == OpenBracket && nodes[id].range == (open..open + 1))
-        && attr.children.last().is_some_and(|&id| {
-            nodes[id].kind == CloseBracket && nodes[id].range == (close..close + 1)
-        })
 }
 
 fn at_rule(text: &str) -> (CssNodeKind, Option<CssNodeKind>) {

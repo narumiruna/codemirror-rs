@@ -5,7 +5,7 @@ use codemirror_state::line_projection::splits_crlf;
 use super::{
     BracketDirection,
     BracketDirection::{Backward, Forward},
-    BracketMatch,
+    BracketMatch, editor_pair_position, supplementary_pair,
 };
 
 /// Probe logical positions around the caret in the order used by CodeMirror.
@@ -47,8 +47,9 @@ pub fn directional_bracket_near(
         })
 }
 
-/// A configured one-character node name can participate in a marked scan.
-/// `Some(None)` is a delimiter with no mate, from an odd-length pair list.
+/// A node name of one UTF-16 unit can participate in a configured marked scan.
+/// Native pairs of complete supplementary scalars also work.
+/// `Some(None)` means its mate is missing or is a surrogate half.
 pub fn named_delimiter<'a>(
     name: &str,
     direction: BracketDirection,
@@ -59,16 +60,21 @@ pub fn named_delimiter<'a>(
     if chars.next().is_some() {
         return None;
     }
-    let index = pairs.chars().position(|ch| ch == name)?;
-    if index.is_multiple_of(2) != (direction == Forward) {
+    let forward = direction == Forward;
+    if let Some((index, mate)) = supplementary_pair(pairs, name) {
+        return (index.is_multiple_of(2) == forward).then_some(Some(mate));
+    }
+    let (at, index) = editor_pair_position(pairs, name)?;
+    if index.is_multiple_of(2) != forward {
         return None;
     }
-    Some(
-        pairs
-            .char_indices()
-            .nth(index ^ 1)
-            .map(|(at, ch)| &pairs[at..at + ch.len_utf8()]),
-    )
+    let mate = if forward {
+        let next = at + name.len_utf8();
+        pairs[next..].chars().next().map(|ch| (next, ch))
+    } else {
+        pairs[..at].char_indices().next_back()
+    };
+    Some(mate.and_then(|(at, ch)| (ch.len_utf16() == 1).then(|| &pairs[at..at + ch.len_utf8()])))
 }
 
 /// Names of the delimiters that can match a marked start.

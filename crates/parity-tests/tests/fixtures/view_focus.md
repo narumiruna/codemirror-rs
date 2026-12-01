@@ -15,8 +15,9 @@ The driver records provider calls, transaction batches, accepted effects, view p
 - `focusChangeTransaction` calls each provider in facet precedence order with the same state. It skips `null` and keeps typed effects with false values. An effect-bearing transaction has an internal focus annotation. It has no explicit selection, scroll request, user event, or history override.
 - `updateForFocusChange` samples focus after a DOM timer. It ignores a transient focus-and-blur pair and a repeated sample. It dispatches a focus transaction when providers return effects. Otherwise it calls `update([])`. That update calls the providers again before it publishes a focus flag. The native host supplies one settled sample and does not repeat providers for an empty update.
 - In an ordinary browser update, the view resolves the whole batch before it reads the new configuration and runs providers. A dispatch of multiple specs composes and maps their effects before that read. A dispatch of a transaction array retains the effects of each transaction in its own coordinates. With a focus transaction, observers see the ordinary update without a focus flag, then the separate focus update. Without a focus transaction, the ordinary update carries the focus flag. If an observer or a synchronous caller changes the state before the queued focus dispatch, the browser drops the stale transaction.
-  - The native host reports focus separately after any preceding edits. There is no ambient DOM focus sample, transaction batch, or focus microtask in this API. The builder reads the state supplied by the caller. Dispatch a proposal against that state, not against a later state or merged into the preceding edit.
+  - The native host reports focus separately after any preceding edits. The builder reads the state supplied by the caller, not ambient DOM focus. It does not schedule a microtask. Dispatch a proposal against its start state, not against a later state or merged into the preceding edit.
 - The browser reports focus when a filter removes an effect but keeps the internal annotation. The native `set_focus` operation knows the reason for the update even if a filter replaces the complete proposal. It publishes focus only after the transaction succeeds and reports the accepted effects. An effect-only transaction makes an undo entry only if history obtains an inverse effect. A replay does not publish a focus edge.
+- For a native transaction update, `focus_changed` is also true if any accepted step carries the focus annotation. This does not change the stored `focused` value. An annotation that a filter removes does not set the flag.
 
 ## Regenerate the fixture
 
@@ -28,4 +29,24 @@ upstream=/private/tmp/gpui-upstream-exports.UVI6VVWZ
 fixture=crates/parity-tests/tests/fixtures/view_focus
 cp "$fixture.mjs" "$upstream/view-focus-oracle.mjs"
 (cd "$upstream" && node native-support-browser.mjs view-focus-oracle.mjs) > "$root/$fixture.jsonl"
+```
+
+## Replay `view_focus_metadata` offline
+
+This fixture records an initial focus dispatch, an unmarked update, a marked update, a batch with a marked second step, and a proposal with the mark removed by a filter. Focus remains on the editor after the initial dispatch. The fixture reads the browser's internal annotation from a transaction produced by a real focus effect. It does not test keyboard focus navigation or native event delivery.
+
+From the repository root, use the local archives and headless Chromium 159.0.8154.6, with no Wayland override:
+
+```sh
+fixtures=crates/parity-tests/tests/fixtures
+archives=/tmp/codemirror-rs-goal-checks/offline-pins/archives
+chrome="$HOME/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell"
+scratch=$(mktemp -d "$HOME/.cache/view-focus-metadata-replay.XXXXXX")
+mkdir "$scratch/bin" "$scratch/tmp"
+ln -s /bin/false "$scratch/bin/curl"
+export PATH="$scratch/bin:$PATH" TMPDIR="$scratch/tmp" npm_config_offline=true
+node "$fixtures/verify_pinned_modules.mjs" "$archives"
+node "$fixtures/capture_browser_fixture.mjs" "$archives" "$chrome" \
+  @codemirror/view "$fixtures/view_focus_metadata.mjs" > "$scratch/replay.jsonl"
+cmp "$scratch/replay.jsonl" "$fixtures/view_focus_metadata.jsonl"
 ```

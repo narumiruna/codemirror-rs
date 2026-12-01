@@ -128,7 +128,7 @@ impl State {
             self.contexts.push(Context {
                 kind,
                 indentation: self.indentation,
-                column: stream.column(),
+                column: stream.column_utf16(),
                 aligned: None,
                 braceless: false,
                 args: kind == Kind::Delimiter(')') && self.after_ident,

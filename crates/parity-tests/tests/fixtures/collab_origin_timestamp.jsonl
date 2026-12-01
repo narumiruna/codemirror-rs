@@ -1,0 +1,4 @@
+{"name":"automatic effect","sender":{"text":"é🦊x","cursor":4,"version":7,"marks":[],"pending":[[[4],"auto",[["automatic",3,"auto"]]]]},"peer":{"text":"é🦊x","cursor":4,"version":7,"marks":[],"pending":[]}}
+{"name":"explicit edit","sender":{"text":"é🦊x!","cursor":5,"version":7,"marks":[],"pending":[[[4],"auto",[["automatic",3,"auto"]]],[[4,[0,"!"]],19,[["explicit",5,19]]]]},"peer":{"text":"é🦊x","cursor":4,"version":7,"marks":[],"pending":[]}}
+{"name":"peer edit","sender":{"text":"βé🦊x!","cursor":6,"version":8,"marks":[],"pending":[[[5],"auto",[["automatic",4,"auto"]]],[[5,[0,"!"]],19,[["explicit",6,19]]]]},"peer":{"text":"βé🦊x","cursor":5,"version":8,"marks":[],"pending":[]}}
+{"name":"publish and acknowledge","sender":{"text":"βé🦊x!","cursor":6,"version":10,"marks":[],"pending":[]},"peer":{"text":"βé🦊x!","cursor":5,"version":10,"marks":[["automatic",4,"auto"],["explicit",6,19]],"pending":[]}}

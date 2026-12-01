@@ -1,14 +1,21 @@
-use super::{DiffChange, merge_adjacent, shift_left, shift_right};
+use super::{DiffChange, Input, merge_adjacent, shift_left, shift_right};
 
-pub(super) fn make_presentable(changes: &mut Vec<DiffChange>, a: &[char], b: &[char]) {
+pub(super) fn make_presentable(
+    changes: &mut Vec<DiffChange>,
+    input_a: &Input<'_>,
+    b: &[char],
+    logical_crlf: bool,
+) {
+    let a = input_a.chars.as_slice();
     let mut prev = 0;
     for i in 0..changes.len() {
         let next = changes.get(i + 1).map_or(a.len(), |ch| ch.a.start);
         let ch = &mut changes[i];
         let (len_a, len_b) = (ch.a.len(), ch.b.len());
+        let (raw_start, raw_end) = (ch.a.start, ch.a.end);
         if (len_a != 0 && len_b != 0)
-            || !within_units(&a[ch.a.clone()], 3)
-            || !within_units(&b[ch.b.clone()], 3)
+            || !short_edit(&a[ch.a.clone()], logical_crlf)
+            || !short_edit(&b[ch.b.clone()], logical_crlf)
         {
             let mut before = word_before(a, ch.a.start, prev);
             let mut after = word_after(a, ch.a.end, next);
@@ -37,15 +44,29 @@ pub(super) fn make_presentable(changes: &mut Vec<DiffChange>, a: &[char], b: &[c
             } else if len_a == 0 || len_b == 0 {
                 let (text, range) = if len_a == 0 { (b, &ch.b) } else { (a, &ch.a) };
                 let changed = &text[range.clone()];
-                if let Some(first) = changed.iter().position(|&c| c == '\n') {
+                if let Some(first_lf) = changed.iter().position(|&c| c == '\n') {
+                    // A CRLF is one document break. Do not shift a pure edit
+                    // by its CR when the edit already starts at the break.
+                    let first = first_lf
+                        - usize::from(
+                            logical_crlf && first_lf > 0 && changed[first_lf - 1] == '\r',
+                        );
                     let last = changed.iter().rposition(|&c| c == '\n').unwrap();
                     let tail = changed.len() - last - 1;
+                    // Word alignment can move the edit, but it does not
+                    // increase the context available for line alignment.
                     if first <= next - ch.a.end
                         && changed[..first] == text[range.end..range.end + first]
+                        && (ch.a.end >= raw_end
+                            || input_a.logical_size(ch.a.end..ch.a.end + first)
+                                <= input_a.logical_size(raw_end..next))
                     {
                         shift_right(ch, first);
                     } else if tail <= ch.a.start - prev
                         && changed[last + 1..] == text[range.start - tail..range.start]
+                        && (ch.a.start <= raw_start
+                            || input_a.logical_size(ch.a.start - tail..ch.a.start)
+                                <= input_a.logical_size(prev..raw_start))
                     {
                         shift_left(ch, tail);
                     }
@@ -57,6 +78,18 @@ pub(super) fn make_presentable(changes: &mut Vec<DiffChange>, a: &[char], b: &[c
     merge_adjacent(changes, |previous, next| {
         short_gap(a, previous.a.end, next.a.start) && short_gap(b, previous.b.end, next.b.start)
     });
+}
+
+fn short_edit(text: &[char], logical_crlf: bool) -> bool {
+    if !logical_crlf {
+        return within_units(text, 3);
+    }
+    // At most six scalars can fit in three logical UTF-16 units.
+    text.len() <= 6 && {
+        let units = text.iter().map(|ch| ch.len_utf16()).sum::<usize>();
+        let crlfs = text.windows(2).filter(|pair| *pair == ['\r', '\n']).count();
+        units - crlfs <= 3
+    }
 }
 
 fn short_gap(text: &[char], from: usize, to: usize) -> bool {

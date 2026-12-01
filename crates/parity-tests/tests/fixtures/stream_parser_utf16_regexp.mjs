@@ -1,6 +1,8 @@
 // Verify the tarball against docs/codemirror-upstream.json before extracting it.
-// Run with Node 26.10.0 (V8 14.6.202.34-node.34).
+// The original rows replay with Node 26.10.0 and Node 26.11.1.
+// The Unicode property rows were captured with Node 26.11.1 (V8 14.6.202.34-node.37).
 // Pass the verified package/dist/index.js as the argument.
+import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
 const { StringStream } = await import(pathToFileURL(process.argv[2]).href);
@@ -141,6 +143,52 @@ for (const flags of ['dv', 'div']) {
   ]) add(source, '', flags, []);
   add(R`[^[b]--\q{a|}]`, 'a', flags);
   add(R`[\[^\q{ab}]`, 'ab', flags);
+}
+
+// Verify the projection used by the Rust adapter on every code point,
+// including unpaired surrogates. Positive classes keep their strings.
+const stringProperties = ['Basic_Emoji', 'RGI_Emoji', 'Emoji_Keycap_Sequence',
+  'RGI_Emoji_Modifier_Sequence', 'RGI_Emoji_Flag_Sequence', 'RGI_Emoji_Tag_Sequence', 'RGI_Emoji_ZWJ_Sequence'];
+const [basic, rgi, ...sequences] = stringProperties.map(property => new RegExp(R`^\p{${property}}$`, 'v'));
+const emojiSingleton = /^[\p{Emoji_Presentation}--\p{Regional_Indicator}]$/v;
+let singletonCount = 0;
+for (let scalar = 0; scalar <= 0x10ffff; scalar++) {
+  const point = String.fromCodePoint(scalar);
+  const included = emojiSingleton.test(point);
+  assert.equal(included, basic.test(point));
+  assert.equal(included, rgi.test(point));
+  for (const property of sequences) assert.equal(property.test(point), false);
+  singletonCount += Number(included);
+}
+assert.equal(singletonCount, 1193);
+
+// The result of these set operations contains only code points, even when
+// an operand is an ECMAScript string property directly inside a negated set.
+for (const flags of ['dv', 'div']) {
+  for (const property of stringProperties) {
+    for (const text of ['😀', '😀a', 'é', '\uD800']) {
+      add(R`^([^\p{${property}}&&[\p{ASCII}😀]])$`, text, flags);
+    }
+    for (const text of ['a', 'A', '😀', 'ä']) {
+      add(R`^([^\p{${property}}&&[[a-z]😀]])$`, text, flags);
+    }
+  }
+  for (const [source, text] of [
+    [R`^([^\p{ASCII}--\p{RGI_Emoji}])$`, 'a'],
+    [R`^([^\p{ASCII}--\p{RGI_Emoji}])$`, '😀'],
+    [R`^([^[A😀]--\p{Basic_Emoji}])$`, '😀'],
+    [R`^([^[A😀]--\p{Basic_Emoji}])$`, 'a'],
+    [R`^([^\p{Basic_Emoji}&&[^]])$`, '🇦'],
+    [R`^([^\p{Basic_Emoji}&&[^]])$`, '🏻'],
+    [R`^([^\p{Basic_Emoji}&&[^]])$`, '🦰'],
+    [R`^([[^\p{RGI_Emoji}&&[😀]]&&[\uD800A]])$`, '\uD800'],
+    [R`^(a)[^\p{Basic_Emoji}&&[😀]]{2}\1$`, 'axya'],
+    [R`[^a\p{Basic_Emoji}]`, ''],
+    [R`[^\p{RGI_Emoji}&&\p{Basic_Emoji}]`, ''],
+    [R`[^\p{ASCII}--\P{Basic_Emoji}]`, ''],
+    [R`[^\p{Basic_Emoji}&&[]`, ''],
+    [R`[^\q{\[\]}\p{Basic_Emoji}]`, ''],
+  ]) add(source, text, flags);
 }
 
 for (const [source, text] of [

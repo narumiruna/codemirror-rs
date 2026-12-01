@@ -1,15 +1,17 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::sync::{Arc, LazyLock};
+
+use crate::language::line_projection::NormalizedInput;
 
 use super::{
     super::lezer::{
-        CLOSED_BY, GROUP, GrammarSpec, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, NodeTypes,
-        OPENED_BY, ParseError, Parser, ReuseStats, SerializedTables, Specializer, SyntaxTree,
-        TreeFragment,
+        CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
+        LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats,
+        SerializedTables, Specializer, SyntaxTree, TreeFragment, stock_fold,
     },
-    GoNodeKind, Node, tables, tokens,
+    GoNodeKind, Node, has_inside_fold, highlight, indent, tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -45,14 +47,23 @@ pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
 pub(crate) fn stock_node_types() -> &'static NodeTypes {
     static TYPES: LazyLock<NodeTypes> = LazyLock::new(|| {
         let top = tables::TOP_RULE[1];
+        let comment: LrFoldCallback = Arc::new(|node, _| node.go_fold_range());
         NodeTypes::new(
             tables::NODE_NAMES,
             tables::REPEAT_NODE_COUNT,
             top,
             tables::SKIPPED,
-            |term, _, props| {
+            |term, name, props| {
                 if term == top {
                     props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()));
+                }
+                if let Some(strategy) = indent::stock_strategy(term, name) {
+                    props.insert(&INDENT, Some(strategy.clone()));
+                }
+                if has_inside_fold(name) {
+                    props.insert(&FOLD, Some(stock_fold()));
+                } else if name == "BlockComment" {
+                    props.insert(&FOLD, Some(comment.clone()));
                 }
                 let group = if tables::EXPRESSIONS.contains(&term) {
                     Some("Expr")
@@ -78,6 +89,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 }
             },
         )
+        .extend(&[highlight::stock_style_tags()])
     });
     &TYPES
 }
@@ -92,12 +104,15 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
     }
 }
 
-pub(super) fn parse_editor_strict(source: &str) -> Result<Vec<Node>, ParseError> {
-    let input = Input::new(source);
+pub(super) fn parse_editor_strict(
+    source: &str,
+    lone_cr_breaks: bool,
+) -> Result<Vec<Node>, ParseError> {
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
     let tree = PARSER
         .parse_editor_strict(&input.text)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
-    Ok(nodes(&tree, input.text.len(), &input))
+    Ok(nodes(&tree, input.text.len(), source.len(), &input))
 }
 
 #[derive(Debug)]
@@ -106,13 +121,32 @@ pub(super) struct Cache {
     pub(super) reuse: ReuseStats,
 }
 
-pub(super) fn parse(
-    source: &str,
-    prefix: Option<(&Cache, usize)>,
-) -> (Vec<Node>, bool, Option<Cache>) {
-    let input = Input::new(source);
-    let fragment = prefix.map(|(cache, end)| {
-        let end = input.prefix_end(source, end);
+pub(super) struct Parsed {
+    pub(super) nodes: Vec<Node>,
+    pub(super) recovered: bool,
+    pub(super) verified: bool,
+    pub(super) cache: Option<Cache>,
+}
+
+impl Parsed {
+    fn fallback(nodes: Vec<Node>) -> Self {
+        Self {
+            nodes,
+            recovered: true,
+            verified: false,
+            cache: None,
+        }
+    }
+}
+
+pub(super) fn parse(source: &str, prefix: Option<(&Cache, usize)>, lone_cr_breaks: bool) -> Parsed {
+    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let fragment = prefix.map(|(cache, mut end)| {
+        // Stop before a CR that the edit could join to or split from an LF.
+        if end > 0 && source.as_bytes()[end - 1] == b'\r' {
+            end -= 1;
+        }
+        let end = input.normalized_byte(end);
         TreeFragment {
             tree: &cache.tree,
             old_range: 0..end,
@@ -122,16 +156,16 @@ pub(super) fn parse(
     let text = &input.text;
     let strict = PARSER.parse_incremental(text, fragment.clone());
     let (failure, ambiguous) = match strict {
-        Ok(tree) => return published(tree, &input, false),
+        Ok(tree) => return published(tree, &input, source.len(), false),
         Err(ParseError::Ambiguous { .. }) => match PARSER.parse_glr(text) {
-            Ok(tree) => return published(tree, &input, false),
+            Ok(tree) => return published(tree, &input, source.len(), false),
             Err(error) => (error, true),
         },
         Err(error) => (error, false),
     };
 
     // Do not retry a strict parse that hit its work or progress limit.
-    if let ParseError::UnexpectedToken { offset, .. } = failure {
+    if let ParseError::UnexpectedToken { offset, term, .. } = failure {
         let recovered = if ambiguous {
             PARSER.parse_recovering(text)
         } else {
@@ -139,7 +173,21 @@ pub(super) fn parse(
             PARSER.parse_incremental_recovering(text, fragment.as_slice())
         };
         if let Ok(tree) = recovered {
-            return published(tree, &input, true);
+            return published(tree, &input, source.len(), true);
+        }
+        if let Some(tree) = recover_selector_field(text, offset, term) {
+            return Parsed {
+                nodes: project_nodes(
+                    &tree,
+                    text.len() + 1,
+                    source.len(),
+                    |at| input.original_byte(at - usize::from(at > offset)),
+                    Some(offset),
+                ),
+                recovered: true,
+                verified: true,
+                cache: None,
+            };
         }
 
         // Bounded recovery did not finish. Keep the previous Go fallback:
@@ -151,7 +199,7 @@ pub(super) fn parse(
         if offset >= last_end
             && let Some(tree) = close_prefix(text, end_suffix)
         {
-            return (nodes(&tree, text.len(), &input), true, None);
+            return Parsed::fallback(nodes(&tree, text.len(), source.len(), &input));
         }
         if let Some(at) = text.as_bytes()[..offset.min(text.len().saturating_sub(1))]
             .iter()
@@ -160,7 +208,7 @@ pub(super) fn parse(
         {
             let (_, suffix) = recovery_delimiters(&text[..at]);
             if let Some(tree) = close_prefix(&text[..at], &suffix) {
-                return (nodes(&tree, at, &input), true, None);
+                return Parsed::fallback(nodes(&tree, at, source.len(), &input));
             }
         }
     }
@@ -171,60 +219,75 @@ pub(super) fn parse(
         children: Vec::new(),
     }];
     error_node(&mut root, 0, 0..source.len());
-    (root, true, None)
+    Parsed::fallback(root)
+}
+
+// Try one strict parse with a placeholder only at a real argument boundary.
+// Keep the result only when the placeholder is the sole missing selector field.
+fn recover_selector_field(text: &str, at: usize, term: Option<u16>) -> Option<SyntaxTree> {
+    use GoNodeKind::*;
+    const MAX_REPAIR_BYTES: usize = 64 * 1024;
+    const CLOSE_PAREN: u16 = 13;
+    const COMMA: u16 = 30;
+    let boundary = match (term, text.as_bytes().get(at)) {
+        (Some(CLOSE_PAREN), Some(b')')) => CLOSE_PAREN,
+        (Some(COMMA), Some(b',')) => COMMA,
+        _ => return None,
+    };
+    if text.len() > MAX_REPAIR_BYTES
+        || !text
+            .get(..at)?
+            .trim_end_matches([' ', '\t', '\n'])
+            .ends_with('.')
+    {
+        return None;
+    }
+    let mut repaired = text.to_owned();
+    repaired.insert(at, 'x');
+    let tree = parse_tree(&repaired).ok()?;
+    let field = at..at + 1;
+    let mut parent = tree.root();
+    let mut grandparent = None;
+    loop {
+        let child = parent
+            .children()
+            .find(|node| node.range().start <= at && at < node.range().end)?;
+        if GoNodeKind::from_term(child.term()) == FieldName && child.range() == field {
+            break;
+        }
+        grandparent = Some(parent);
+        parent = child;
+    }
+    let args = grandparent?;
+    (GoNodeKind::from_term(parent.term()) == SelectorExpr
+        && parent
+            .children()
+            .map(|child| GoNodeKind::from_term(child.term()))
+            .eq([VariableName, Dot, FieldName])
+        && GoNodeKind::from_term(args.term()) == Arguments
+        && args
+            .children()
+            .any(|child| child.term() == boundary && child.range().start == field.end))
+    .then_some(tree)
 }
 
 fn published(
     tree: SyntaxTree,
-    input: &Input<'_>,
+    input: &NormalizedInput<'_>,
+    original_len: usize,
     recovered: bool,
-) -> (Vec<Node>, bool, Option<Cache>) {
-    let nodes = nodes(&tree, input.text.len(), input);
+) -> Parsed {
+    let nodes = nodes(&tree, input.text.len(), original_len, input);
     let mut reuse = tree.reuse_stats();
     reuse.resumed_at = input.original_byte(reuse.resumed_at);
     let cache = tree
         .has_incremental_state()
         .then_some(Cache { tree, reuse });
-    (nodes, recovered, cache)
-}
-
-struct Input<'a> {
-    text: Cow<'a, str>,
-    original_len: usize,
-    // Starts of CRLF pairs in the original and normalized text.
-    breaks: Vec<(usize, usize)>,
-}
-
-impl<'a> Input<'a> {
-    fn new(source: &'a str) -> Self {
-        let breaks = source
-            .match_indices("\r\n")
-            .enumerate()
-            .map(|(removed, (at, _))| (at, at - removed))
-            .collect();
-        // CodeMirror parses with LF. Keep the original text in the document.
-        let text = if source.contains('\r') {
-            Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
-        } else {
-            Cow::Borrowed(source)
-        };
-        Self {
-            text,
-            original_len: source.len(),
-            breaks,
-        }
-    }
-
-    fn original_byte(&self, at: usize) -> usize {
-        at + self.breaks.partition_point(|&(_, lf)| lf < at)
-    }
-
-    fn prefix_end(&self, source: &str, mut end: usize) -> usize {
-        // Stop before a CR that the edit could join to or split from an LF.
-        if end > 0 && source.as_bytes()[end - 1] == b'\r' {
-            end -= 1;
-        }
-        end - self.breaks.partition_point(|&(cr, _)| cr < end)
+    Parsed {
+        nodes,
+        recovered,
+        verified: true,
+        cache,
     }
 }
 
@@ -256,7 +319,33 @@ fn close_prefix(source: &str, suffix: &str) -> Option<SyntaxTree> {
     parse_tree(&prefix).ok()
 }
 
-fn nodes(tree: &SyntaxTree, cutoff: usize, input: &Input<'_>) -> Vec<Node> {
+fn nodes(
+    tree: &SyntaxTree,
+    cutoff: usize,
+    original_len: usize,
+    input: &NormalizedInput<'_>,
+) -> Vec<Node> {
+    project_nodes(
+        tree,
+        cutoff,
+        original_len,
+        |at| input.original_byte(at),
+        None,
+    )
+}
+
+pub(super) fn published_nodes(tree: &SyntaxTree) -> Vec<Node> {
+    let end = tree.root().range().end;
+    project_nodes(tree, end, end, |at| at, None)
+}
+
+fn project_nodes(
+    tree: &SyntaxTree,
+    cutoff: usize,
+    source_end: usize,
+    original: impl Fn(usize) -> usize,
+    selector_field: Option<usize>,
+) -> Vec<Node> {
     let mut stack = vec![(tree.root(), None::<usize>)];
     let mut nodes: Vec<Node> = Vec::new();
     while let Some((syntax, parent)) = stack.pop() {
@@ -265,9 +354,13 @@ fn nodes(tree: &SyntaxTree, cutoff: usize, input: &Input<'_>) -> Vec<Node> {
         if let Some(parent) = parent {
             nodes[parent].children.push(id);
         }
-        let missing = range.start >= cutoff && range.end > cutoff;
-        let start = input.original_byte(range.start.min(cutoff));
-        let node_end = input.original_byte(range.end.min(cutoff));
+        let missing = (range.start >= cutoff && range.end > cutoff)
+            || selector_field.is_some_and(|field| {
+                range == (field..field + 1)
+                    && GoNodeKind::from_term(syntax.term()) == GoNodeKind::FieldName
+            });
+        let start = original(range.start.min(cutoff));
+        let node_end = original(range.end.min(cutoff));
         nodes.push(Node {
             term: if missing { 0 } else { syntax.term() },
             range: start..node_end,
@@ -284,11 +377,10 @@ fn nodes(tree: &SyntaxTree, cutoff: usize, input: &Input<'_>) -> Vec<Node> {
             stack.extend(syntax.children().rev().map(|child| (child, Some(id))));
         }
     }
-    let parsed_end = input.original_byte(cutoff);
-    let end = input.original_len;
-    nodes[0].range = 0..end;
-    if parsed_end < end {
-        error_node(&mut nodes, 0, parsed_end..end);
+    let parsed_end = original(cutoff);
+    nodes[0].range = 0..source_end;
+    if parsed_end < source_end {
+        error_node(&mut nodes, 0, parsed_end..source_end);
     }
     nodes
 }

@@ -1,16 +1,20 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::sync::{Arc, LazyLock};
+
+use crate::language::line_projection::NormalizedInput;
 
 use super::{
     super::lezer::{
-        GrammarSpec, LANGUAGE_DATA, LanguageFacet, NodeType, NodeTypes, ParseError, Parser,
-        ReuseStats, SerializedTables, SyntaxNode, SyntaxTree, TreeFragment,
+        CLOSED_BY, FOLD, GrammarSpec, INDENT, ISOLATE, LANGUAGE_DATA, LanguageFacet,
+        LrFoldCallback, LrIndentStrategy, LrSyntaxNode, NodeType, NodeTypes, OPENED_BY, ParseError,
+        Parser, ReuseStats, SerializedTables, SyntaxNode, SyntaxTree, TreeFragment, stock_fold,
     },
     YamlNode as Node,
     YamlNodeKind::*,
+    bidi::isolate_direction,
     parser, tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -42,22 +46,55 @@ pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
 pub(crate) fn stock_node_types() -> &'static NodeTypes {
     static TYPES: LazyLock<NodeTypes> = LazyLock::new(|| {
         let top = tables::TOP_RULE[1];
+        let flow_fold = stock_fold();
+        let block_fold: LrFoldCallback =
+            Arc::new(|node: LrSyntaxNode<'_>, state| node.yaml_block_fold(state));
+        let root_indent: LrIndentStrategy = Arc::new(super::service_node::indent_stream);
+        let [map_indent, seq_indent] = ["}", "]"].map(|close| {
+            let closer = [close.into()];
+            let rule: LrIndentStrategy = Arc::new(move |cx| cx.indent_delimited(&closer));
+            rule
+        });
         NodeTypes::new(
             tables::NODE_NAMES,
             tables::REPEAT_NODE_COUNT,
             top,
             &[0],
-            |term, _, props| {
-                if term == top {
-                    props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()));
+            |term, name, props| {
+                if let Some(direction) = isolate_direction(name) {
+                    props.insert(&ISOLATE, Some(direction));
+                }
+                match name {
+                    "FlowMapping" => props.insert(&INDENT, Some(map_indent.clone())),
+                    "FlowSequence" => props.insert(&INDENT, Some(seq_indent.clone())),
+                    "Stream" => props.insert(&INDENT, Some(root_indent.clone())),
+                    _ => (),
+                }
+                match name {
+                    "FlowMapping" | "FlowSequence" => props.insert(&FOLD, Some(flow_fold.clone())),
+                    "Item" | "Pair" | "BlockLiteral" => {
+                        props.insert(&FOLD, Some(block_fold.clone()))
+                    }
+                    _ => (),
+                }
+                match term {
+                    18 => props.insert(&OPENED_BY, vec!["[".into()]),
+                    19 => props.insert(&CLOSED_BY, vec!["]".into()]),
+                    32 => props.insert(&OPENED_BY, vec!["{".into()]),
+                    33 => props.insert(&CLOSED_BY, vec!["}".into()]),
+                    _ if term == top => {
+                        props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()))
+                    }
+                    _ => (),
                 }
             },
         )
+        .extend(&[super::highlight::stock_style_tags()])
     });
     &TYPES
 }
 
-pub(crate) fn stock_root_type() -> &'static NodeType {
+pub(super) fn stock_root_type() -> &'static NodeType {
     stock_node_types()
         .get(tables::TOP_RULE[1])
         .expect("YAML top term")
@@ -79,16 +116,20 @@ pub(super) struct Parsed {
     pub(super) recovered: bool,
 }
 
-pub(super) fn parse(source: &str, prefix: Option<(&Cache, Option<usize>)>) -> Parsed {
-    parse_pinned(source, prefix, false).unwrap_or_else(|_| Parsed {
+pub(super) fn parse(
+    source: &str,
+    prefix: Option<(&Cache, Option<usize>)>,
+    lone_cr_breaks: bool,
+) -> Parsed {
+    parse_pinned(source, prefix, false, lone_cr_breaks).unwrap_or_else(|_| Parsed {
         root: parser::parse(source),
         strict: None,
         recovered: true,
     })
 }
 
-pub(super) fn parse_strict(source: &str) -> Result<Parsed, ParseError> {
-    parse_pinned(source, None, true)
+pub(super) fn parse_strict(source: &str, lone_cr_breaks: bool) -> Result<Parsed, ParseError> {
+    parse_pinned(source, None, true, lone_cr_breaks)
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
@@ -96,8 +137,12 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
     let (mut tree, _) = finish_tree(source, PARSER.parse(source), strict)?;
     // Match the pinned unbuffered tree. The packed tree can wrap starts
     // that precede the buffer base. Keep the original byte ranges instead.
-    tree.move_preceding_children(raw_comment_mapping);
+    move_leading_comments(&mut tree);
     Ok(tree)
+}
+
+pub(in crate::language) fn move_leading_comments(tree: &mut SyntaxTree) {
+    tree.move_preceding_children(raw_comment_mapping);
 }
 
 fn raw_comment_mapping<'a>(
@@ -126,7 +171,7 @@ fn raw_comment_mapping<'a>(
     }
 }
 
-fn check_size(source: &str) -> Result<(), ParseError> {
+pub(super) fn check_size(source: &str) -> Result<(), ParseError> {
     if source.len() > MAX_PARSE_BYTES {
         return Err(ParseError::LimitExceeded { offset: 0 });
     }
@@ -137,12 +182,17 @@ fn parse_pinned(
     original: &str,
     prefix: Option<(&Cache, Option<usize>)>,
     strict: bool,
+    lone_cr_breaks: bool,
 ) -> Result<Parsed, ParseError> {
     check_size(original)?;
-    let input = Input::new(original);
+    let input = NormalizedInput::with_lone_cr_breaks(original, lone_cr_breaks);
     let source = &input.text;
     let fragment = prefix.map(|(cache, first_edit)| {
-        let end = first_edit.map_or(source.len(), |at| input.prefix_end(at));
+        let end = first_edit.map_or(source.len(), |at| {
+            // A boundary after CR may join or split a CRLF pair.
+            let at = at - usize::from(at > 0 && original.as_bytes()[at - 1] == b'\r');
+            input.normalized_byte(at)
+        });
         TreeFragment {
             tree: &cache.tree,
             old_range: 0..end,
@@ -156,7 +206,13 @@ fn parse_pinned(
     };
     let (tree, recovered) = finish_tree(source, lr, strict)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
-    let root = convert(tree.root(), &input, 0)?;
+    let root = convert(
+        tree.root(),
+        &|at| input.original_byte(at),
+        input.text.as_ref(),
+        false,
+        0,
+    )?;
     let cache = tree.has_incremental_state().then(|| {
         let mut reuse = tree.reuse_stats();
         reuse.resumed_at = input.original_byte(reuse.resumed_at);
@@ -186,50 +242,25 @@ fn finish_tree(
     }
 }
 
-// CodeMirror's editor normalizes line breaks before passing input to Lezer.
-// Only CRLF pairs change offsets; a bare CR maps to a one-byte LF.
-struct Input<'a> {
-    original: &'a str,
-    text: Cow<'a, str>,
-    breaks: Vec<(usize, usize)>,
+pub(super) fn project_published(tree: &SyntaxTree, original: &str) -> Result<Parsed, ParseError> {
+    let root = convert(tree.root(), &std::convert::identity, original, true, 0)?;
+    Ok(Parsed {
+        root,
+        strict: None,
+        recovered: false,
+    })
 }
 
-impl<'a> Input<'a> {
-    fn new(original: &'a str) -> Self {
-        let text = if original.contains('\r') {
-            Cow::Owned(original.replace("\r\n", "\n").replace('\r', "\n"))
-        } else {
-            Cow::Borrowed(original)
-        };
-        let breaks = original
-            .match_indices("\r\n")
-            .enumerate()
-            .map(|(i, (at, _))| (at, at - i))
-            .collect();
-        Self {
-            original,
-            text,
-            breaks,
-        }
-    }
-
-    fn original_byte(&self, at: usize) -> usize {
-        at + self.breaks.partition_point(|&(_, lf)| lf < at)
-    }
-
-    fn prefix_end(&self, mut end: usize) -> usize {
-        // An edit boundary after CR can join or split a CRLF pair.
-        if end > 0 && self.original.as_bytes()[end - 1] == b'\r' {
-            end -= 1;
-        }
-        end - self.breaks.partition_point(|&(cr, _)| cr < end)
-    }
-}
-
-fn convert(node: SyntaxNode<'_>, input: &Input<'_>, depth: usize) -> Result<Node, ParseError> {
+fn convert(
+    node: SyntaxNode<'_>,
+    original_byte: &impl Fn(usize) -> usize,
+    source: &str,
+    collapse_crlf: bool,
+    depth: usize,
+) -> Result<Node, ParseError> {
     if depth == MAX_TREE_DEPTH {
         return Err(ParseError::LimitExceeded {
-            offset: input.original_byte(node.range().start),
+            offset: original_byte(node.range().start),
         });
     }
     let kind = match node.name() {
@@ -270,11 +301,11 @@ fn convert(node: SyntaxNode<'_>, input: &Input<'_>, depth: usize) -> Result<Node
         "DirectiveContent" => DirectiveContent,
         _ => unreachable!("named node from the pinned YAML grammar"),
     };
-    let normalized = node.range();
-    let range = input.original_byte(normalized.start)..input.original_byte(normalized.end);
+    let parsed_range = node.range();
+    let range = original_byte(parsed_range.start)..original_byte(parsed_range.end);
     let mut children: Vec<Node> = Vec::new();
     for child in node.children() {
-        let mut child = convert(child, input, depth + 1)?;
+        let mut child = convert(child, original_byte, source, collapse_crlf, depth + 1)?;
         if let Some(comment) = children.last().filter(|node| node.kind == Comment)
             && let Some(mapping) = leading_mapping(&mut child, comment)
         {
@@ -285,18 +316,30 @@ fn convert(node: SyntaxNode<'_>, input: &Input<'_>, depth: usize) -> Result<Node
         }
         children.push(child);
     }
-    let mut node = Node::new(kind, range, children);
+    let mut converted = Node::new(kind, range, children);
+    converted.term = Some(node.term());
     if kind != Stream
-        && node.child_order == super::ChildOrder::Overlapping
-        && input.text[normalized]
-            .encode_utf16()
-            .take(LEZER_BUFFER_UNITS + 1)
-            .count()
-            <= LEZER_BUFFER_UNITS
+        && converted.child_order == super::ChildOrder::Overlapping
+        && fits_lezer_buffer(&source[parsed_range], collapse_crlf)
     {
-        node.child_order = super::ChildOrder::BufferedOverlap;
+        converted.child_order = super::ChildOrder::BufferedOverlap;
     }
-    Ok(node)
+    Ok(converted)
+}
+
+fn fits_lezer_buffer(source: &str, collapse_crlf: bool) -> bool {
+    let mut units = source.encode_utf16().peekable();
+    let mut count = 0;
+    while let Some(unit) = units.next() {
+        if collapse_crlf && unit == u16::from(b'\r') && units.peek() == Some(&u16::from(b'\n')) {
+            continue;
+        }
+        count += 1;
+        if count > LEZER_BUFFER_UNITS {
+            return false;
+        }
+    }
+    true
 }
 
 fn leading_mapping<'a>(mut node: &'a mut Node, comment: &Node) -> Option<&'a mut Node> {

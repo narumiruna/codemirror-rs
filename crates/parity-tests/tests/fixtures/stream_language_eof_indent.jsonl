@@ -1,0 +1,6 @@
+{"name":"long final line","prefix":"","atom":"a","count":12000,"suffix":"","cold":{"column":10002,"reads":0},"edit":{"at":12000,"append":"z"},"edited":{"column":10002,"reads":0}}
+{"name":"long UTF-16 final line after CRLF","prefix":"header\r\n","atom":"🦀","count":5500,"suffix":"","cold":{"column":5008,"reads":0},"edit":{"at":22008,"append":"\nend"},"edited":{"column":5011,"reads":0}}
+{"name":"one token crosses the line limit","prefix":"","atom":"a","count":9999,"suffix":"#comment","cold":{"column":10000,"reads":0}}
+{"name":"short final line","prefix":"header\n\n","atom":"x","count":3,"suffix":"","cold":{"column":109,"reads":0},"edit":{"at":11,"append":"z"},"edited":{"column":110,"reads":0}}
+{"name":"trailing empty line","prefix":"","atom":"x","count":3,"suffix":"\n","cold":{"column":3,"reads":0}}
+{"name":"empty document","prefix":"","atom":"","count":0,"suffix":"","cold":{"column":0,"reads":0},"edit":{"at":0,"append":"z"},"edited":{"column":1,"reads":0}}

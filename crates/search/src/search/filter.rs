@@ -1,7 +1,5 @@
 use std::{fmt, ops::Range, sync::Arc};
 
-use unicode_segmentation::UnicodeSegmentation;
-
 use crate::{Assoc, CharCategorizer, CharCategory, EditorState, Text, find_cluster_break};
 
 use super::SearchMatch;
@@ -78,11 +76,12 @@ impl MatchFilter {
         source: &str,
         range: Range<usize>,
         fragment: Range<usize>,
+        lone_cr_breaks: bool,
     ) -> bool {
         let cat = self.word_category.as_ref().expect("whole-word cursor");
         if fragment.start < range.start && range.end < fragment.end {
             let local = range.start - fragment.start..range.end - fragment.start;
-            return literal_word_boundaries(cat, &source[fragment], local, [None; 2]);
+            return word_boundaries(cat, &source[fragment], local, [None; 2]);
         }
 
         // At either fragment edge, the pin replaces the entire buffer with
@@ -95,13 +94,9 @@ impl MatchFilter {
         let (after, right_unit) = context_bytes(source[to..].chars(), Assoc::After);
         let start = from - before;
         let end = to + after;
-        if left_unit.is_none() && right_unit.is_none() && !source[start..end].contains("\r\n") {
-            return literal_word_boundaries(
-                cat,
-                &source[start..end],
-                before..to - start,
-                [None; 2],
-            );
+        let raw_break = if lone_cr_breaks { "\r" } else { "\r\n" };
+        if left_unit.is_none() && right_unit.is_none() && !source[start..end].contains(raw_break) {
+            return word_boundaries(cat, &source[start..end], before..to - start, [None; 2]);
         }
 
         let mut buffer = String::with_capacity(end - start + 2);
@@ -111,12 +106,16 @@ impl MatchFilter {
             buffer.push('\0');
         }
         let mut append = |segment: &str| {
-            for (i, part) in segment.split("\r\n").enumerate() {
-                if i != 0 {
+            let mut start = 0;
+            for (at, _) in segment.match_indices('\r') {
+                let pair = segment.as_bytes().get(at + 1) == Some(&b'\n');
+                if pair || lone_cr_breaks {
+                    buffer.push_str(&segment[start..at]);
                     buffer.push('\n');
+                    start = at + 1 + usize::from(pair);
                 }
-                buffer.push_str(part);
             }
+            buffer.push_str(&segment[start..]);
             buffer.len()
         };
         let local = append(&source[start..from])..append(&source[from..to]);
@@ -124,18 +123,20 @@ impl MatchFilter {
         if right_unit.is_some() {
             buffer.push('\0');
         }
-        literal_word_boundaries(cat, &buffer, local, [left_unit, right_unit])
+        word_boundaries(cat, &buffer, local, [left_unit, right_unit])
     }
 
-    pub(super) fn matches_word(&self, source: &str, range: Range<usize>) -> bool {
-        self.word_category.as_ref().is_none_or(|cat| {
-            let word = |cluster: &str| cat.category(cluster) == CharCategory::Word;
-            [range.start, range.end].into_iter().all(|at| {
-                let before = source[..at].graphemes(true).next_back();
-                let after = source[at..].graphemes(true).next();
-                !before.is_some_and(word) || !after.is_some_and(word)
-            })
-        })
+    pub(super) fn matches_regexp_word(
+        &self,
+        input: &str,
+        range: Range<usize>,
+        split_units: [Option<u16>; 2],
+    ) -> bool {
+        // The regex word test reads the full match input, not the document
+        // context that the literal test can use at a fragment edge.
+        self.word_category
+            .as_ref()
+            .is_none_or(|cat| word_boundaries(cat, input, range, split_units))
     }
 
     pub(super) fn accepts(&self, found: &SearchMatch<'_>) -> bool {
@@ -168,7 +169,7 @@ fn context_bytes(chars: impl Iterator<Item = char>, side: Assoc) -> (usize, Opti
     (bytes, None)
 }
 
-fn literal_word_boundaries(
+fn word_boundaries(
     cat: &CharCategorizer,
     buffer: &str,
     range: Range<usize>,

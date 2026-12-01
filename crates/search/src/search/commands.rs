@@ -1,17 +1,19 @@
 //! Native Find and Replace transactions from `@codemirror/search` 6.7.3.
 
 use std::{
+    borrow::Cow,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use crate::{
-    Change, ChangeSet, EditorSelection, EditorState, Extension, Facet, SelectionRange, StateEffect,
-    Transaction,
+    ChangeSet, EditorSelection, EditorState, Extension, Facet, LINE_SEPARATOR, SelectionRange,
+    StateEffect, Transaction,
+    line_projection::command_line_projection,
     view::{ANNOUNCE, SCROLL_INTO_VIEW, ScrollTarget},
 };
 
-use super::query_state::stored_query;
+use super::{SearchLines, literal_window_bytes, precedes_lf_guard, query_state::stored_query};
 
 type MatchScroll = Arc<dyn Fn(SelectionRange, &EditorState) -> StateEffect + Send + Sync>;
 
@@ -92,11 +94,8 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
     if !next.precise || next.range == selection {
         if next.precise {
             effects.push(replacement_announcement(state, at));
-            changes = ChangeSet::single(Change::new(
-                next.range.clone(),
-                query.replacement(&next, query.replacement_text()),
-            ))
-            .ok()?;
+            let replacement = query.replacement_in_state(state, at, &next);
+            changes = state.changes([(next.range.clone(), replacement)]).ok()?;
         }
         let found = bound.find_next(next.range).ok()?;
         let Some(following) = found else {
@@ -143,8 +142,10 @@ pub fn replace_all(state: &EditorState) -> Option<Transaction> {
 /// Announce a replacement on the line containing `at` in the start state.
 /// `at` must be a valid byte position in the document.
 pub fn replacement_announcement(state: &EditorState, at: usize) -> StateEffect {
-    let line = state
-        .text()
+    let projected = command_line_projection(state);
+    let line = projected
+        .as_ref()
+        .unwrap_or_else(|| state.text())
         .line_at(at)
         .expect("replacement is in the document");
     ANNOUNCE.of(state.phrase("replaced match on line $", &[&line.number.to_string()]) + ".")
@@ -158,19 +159,55 @@ pub fn replacements_announcement(state: &EditorState, count: usize) -> StateEffe
 const MARGIN: usize = 30;
 
 /// Announce a match in the start state, including its bounded line context.
-/// `range` must use valid byte positions in the document.
+/// With explicit LF, keep a physical CR before LF as content. In the native
+/// CR-CRLF guard form, emit only the content CR. Raw text with the same bytes
+/// is indistinguishable from that guard form. `range` must use valid bytes.
 pub fn match_announcement(state: &EditorState, range: &Range<usize>) -> StateEffect {
-    let text = state.text();
+    let explicit_lf = state
+        .context()
+        .facet(&LINE_SEPARATOR)
+        .expect("valid line separator facet")
+        .as_deref()
+        == Some("\n");
+    let projected = command_line_projection(state);
+    let text = projected.as_ref().unwrap_or_else(|| state.text());
     let source = text.as_str();
     let first = text.line_at(range.start).expect("match is in the document");
     let last = text.line_at(range.end).expect("match is in the document");
-    let before = &source[first.range.start..range.start];
-    // A native CRLF can be addressed between the bytes. A line's content
-    // stops before that pair, so the right-hand context can be empty here.
-    let after = source.get(range.end..last.range.end).unwrap_or_default();
-    let start = range.start - margin_bytes(before.chars().rev());
-    let end = range.end + margin_bytes(after.chars());
-    let mut excerpt = &source[start..end];
+    // With explicit LF, CR can be content. Parsed editor strings protect a
+    // content CR with CRLF; in that form native bounds already include it.
+    let boundary = last.range.end;
+    let line_end = boundary
+        + usize::from(
+            explicit_lf
+                && source[boundary..].starts_with("\r\n")
+                && !precedes_lf_guard(source, boundary),
+        );
+    // Keep complete native scalars when upstream's cut splits a pair.
+    let lines = if explicit_lf {
+        SearchLines::ExplicitLf
+    } else {
+        SearchLines::Raw
+    };
+    let start = range.start
+        - literal_window_bytes(source, first.range.start..range.start, MARGIN, lines, true);
+    let end = range.end
+        + literal_window_bytes(
+            source,
+            range.end..line_end.max(range.end),
+            MARGIN,
+            lines,
+            false,
+        );
+    let rendered = if explicit_lf {
+        SearchLines::ExplicitLf.project(source, start..end).text
+    } else {
+        Cow::Owned(
+            text.slice_with_line_separator(start..end, &state.line_break())
+                .expect("valid excerpt"),
+        )
+    };
+    let mut excerpt = rendered.as_ref();
     if start != first.range.start {
         let mut units = 0;
         if let Some((pos, _)) = excerpt.char_indices().find(|&(pos, ch)| {
@@ -181,7 +218,7 @@ pub fn match_announcement(state: &EditorState, range: &Range<usize>) -> StateEff
             excerpt = &excerpt[pos..];
         }
     }
-    if end < last.range.end {
+    if end < line_end {
         let mut units = 0;
         if let Some((pos, _)) = excerpt.char_indices().rev().find(|&(pos, ch)| {
             units += ch.len_utf16();
@@ -196,21 +233,6 @@ pub fn match_announcement(state: &EditorState, range: &Range<usize>) -> StateEff
         state.phrase("on line", &[]),
         first.number
     ))
-}
-
-fn margin_bytes(chars: impl Iterator<Item = char>) -> usize {
-    let mut units = MARGIN;
-    // Keep complete native scalars when upstream's cut splits a pair.
-    chars
-        .take_while(|ch| {
-            let Some(left) = units.checked_sub(ch.len_utf16()) else {
-                return false;
-            };
-            units = left;
-            true
-        })
-        .map(char::len_utf8)
-        .sum()
 }
 
 fn is_break(ch: char) -> bool {

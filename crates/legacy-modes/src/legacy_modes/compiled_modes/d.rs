@@ -223,7 +223,7 @@ impl State {
         self.contexts.push(Context {
             kind,
             align: None,
-            column: stream.column(),
+            column: stream.column_utf16(),
             indented: if parent.kind == Kind::Statement {
                 parent.indented
             } else {

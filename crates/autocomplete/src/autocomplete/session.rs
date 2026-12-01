@@ -14,6 +14,7 @@ use std::{
 
 use crate::{
     AnnotationType, Assoc, ChangeDesc, EditError, EditorState, MapMode, RangeTouch, Transaction,
+    line_projection::EditorOffsets,
 };
 
 use super::{
@@ -23,11 +24,13 @@ use super::{
 
 mod callbacks;
 mod context;
+mod language_sources;
 mod result;
 mod source;
 use callbacks::{ACTIVATION, ActivateOnCompletion, COMPARISON, CompareCompletions};
 pub use callbacks::{activate_on_completion, compare_completion_ties};
 pub use context::{CompletionNode, QueryToken, if_in, if_not_in};
+pub use language_sources::{LanguageCompletionSources, StateCompletionSource};
 pub use result::{CompletionItem, SourceResult};
 pub use source::{ListSource, QueryMatch, complete_any_word};
 
@@ -97,9 +100,15 @@ impl CompletionQuery {
 #[derive(Clone, Copy, Debug)]
 pub struct CompletionConfig {
     pub activate_on_typing: bool,
+    /// Delay for typing and refreshes of published results, even when explicit.
+    /// An explicit start overrides this delay until a query batch starts from
+    /// the shared timer. A late result that cannot be reused retries immediately.
     pub typing_delay: Duration,
     pub update_sync_time: Duration,
     pub interaction_delay: Duration,
+    /// Select the first option by default. When the list is rebuilt, keep a
+    /// selection from a non-default row only if the new list contains the
+    /// same item from the shared [`SourceResult::options`] allocation.
     pub select_on_open: bool,
     pub match_mode: MatchMode,
 }
@@ -127,7 +136,8 @@ pub enum CompletionStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompletionStep {
     Option,
-    /// The number of options visible in the host's list.
+    /// The number of options visible in the host's list. Pass zero when the
+    /// host has no rendered list to measure. In that case, move by one option.
     Page(usize),
 }
 
@@ -157,9 +167,11 @@ pub struct SessionOption<'a> {
 #[derive(Clone)]
 struct Patch {
     before: usize,
+    backward_head: usize,
     state: EditorState,
     changes: ChangeDesc,
     kind: Interaction,
+    touches_pending_cursor: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -177,8 +189,10 @@ impl Interaction {
 }
 
 struct Active {
-    result: SourceResult,
+    result: Arc<SourceResult>,
     range: Range<usize>,
+    // The byte coordinate for the editor cutoff may be inside a supplementary
+    // scalar. Map and compare it as a position, but never use it to slice text.
     limit: usize,
     explicit: bool,
     serial: u64,
@@ -188,11 +202,13 @@ struct Active {
 impl Active {
     fn new(query: &CompletionQuery, result: SourceResult) -> Result<Self, EditError> {
         let range = result_range(&result, query.state())?;
-        let limit = query
-            .position
-            .min(range.start.saturating_add(usize::from(!query.explicit)));
+        let mut limit = query.position.min(range.start);
+        if !query.explicit && limit < query.position {
+            let prefix = &query.state().text().as_str()[limit..query.position];
+            limit += EditorOffsets::new(prefix).source(1);
+        }
         Ok(Self {
-            result,
+            result: Arc::new(result),
             range,
             limit,
             explicit: query.explicit,
@@ -240,7 +256,7 @@ impl Active {
             || patch.kind.simple()
                 && (head > end
                     || patch.kind == Interaction::Backward
-                        && (patch.before == self.range.start || head < self.limit))
+                        && (patch.before == self.range.start || patch.backward_head < self.limit))
         {
             return retry();
         }
@@ -267,7 +283,7 @@ impl Active {
         if !Arc::ptr_eq(&self.result.options, &result.options) {
             self.revision = self.revision.wrapping_add(1);
         }
-        self.result = result;
+        self.result = Arc::new(result);
     }
 }
 
@@ -280,23 +296,42 @@ fn result_range(result: &SourceResult, state: &EditorState) -> Result<Range<usiz
     Ok(range)
 }
 
+enum QueryUpdate {
+    Edit(Patch),
+    ExplicitStart,
+    Close,
+}
+
 struct Running {
     query: CompletionQuery,
     started: Duration,
-    patches: Vec<Patch>,
+    updates: Vec<QueryUpdate>,
     finished: Option<Option<Active>>,
+    // Some(explicit) while completion is pending; None after dismissal.
+    requested: Option<bool>,
+}
+
+impl Running {
+    fn past_update_limit(&self, now: Duration) -> bool {
+        self.updates.len() >= MAX_UPDATES && now.saturating_sub(self.started) > MIN_ABORT_TIME
+    }
 }
 
 enum Phase {
     Idle,
     Pending(bool),
+    Retry { explicit: bool, due: Duration },
     Running(Box<Running>),
     Active(Active),
 }
 
 impl Phase {
     fn pending(&self) -> bool {
-        matches!(self, Self::Pending(_) | Self::Running(_))
+        match self {
+            Self::Pending(_) | Self::Retry { .. } => true,
+            Self::Running(running) => running.requested.is_some(),
+            Self::Idle | Self::Active(_) => false,
+        }
     }
 
     fn cancel(&self) {
@@ -311,6 +346,38 @@ struct Source {
     phase: Phase,
 }
 
+struct DisplayedOption {
+    id: CompletionOptionId,
+    items: Arc<[CompletionItem]>,
+    match_ranges: Vec<Range<usize>>,
+    score: i64,
+}
+
+struct Popup {
+    anchor: usize,
+    shown_at: Duration,
+    disabled: bool,
+    options: Vec<DisplayedOption>,
+    selected: Option<CompletionOptionId>,
+}
+
+/// Read-only render data, including retained rows during a pending refresh.
+/// The anchor is a UTF-8 byte position in the current snapshot.
+pub struct CompletionPopup<'a> {
+    pub anchor: usize,
+    pub disabled: bool,
+    pub rows: Vec<CompletionRow<'a>>,
+}
+
+/// A displayed option, which can outlive its source's active result.
+pub struct CompletionRow<'a> {
+    pub id: CompletionOptionId,
+    pub item: &'a CompletionItem,
+    pub selected: bool,
+    /// Byte ranges in the displayed label.
+    pub match_ranges: &'a [Range<usize>],
+}
+
 /// Coordinates with caller-owned timers and async providers. All durations must
 /// come from the same monotonic clock. A host must forward accepted editor
 /// updates before asking the session to produce new completion transactions.
@@ -321,11 +388,11 @@ pub struct CompletionSession {
     state: EditorState,
     sources: Vec<Source>,
     next_serial: u64,
+    // The shared timer's delay, separate from each provider's explicit flag.
+    explicit_start_queued: bool,
     query_due: Option<Duration>,
     publish_due: Option<Duration>,
-    shown_at: Option<Duration>,
-    selected: Option<CompletionOptionId>,
-    manually_selected: bool,
+    popup: Option<Popup>,
 }
 
 impl CompletionSession {
@@ -341,11 +408,10 @@ impl CompletionSession {
             state: state.clone(),
             sources: Vec::new(),
             next_serial: 0,
+            explicit_start_queued: false,
             query_due: None,
             publish_due: None,
-            shown_at: None,
-            selected: None,
-            manually_selected: false,
+            popup: None,
         };
         session.set_sources(sources, Duration::ZERO);
         session
@@ -373,17 +439,27 @@ impl CompletionSession {
     }
 
     /// Replace the language's available sources. Retain entries with unchanged IDs.
+    /// Passing the same ordered IDs (after removing duplicates) leaves timers unchanged.
     pub fn set_sources(&mut self, sources: impl IntoIterator<Item = SourceId>, now: Duration) {
+        let mut seen = HashSet::new();
+        let sources: Vec<_> = sources.into_iter().filter(|id| seen.insert(*id)).collect();
+        if self
+            .sources
+            .iter()
+            .map(|source| source.id)
+            .eq(sources.iter().copied())
+        {
+            return;
+        }
         let active = self.status() != CompletionStatus::Inactive;
+        let previous_results = self.active_sources().collect::<Vec<_>>();
         let mut old: HashMap<_, _> = self
             .sources
             .drain(..)
             .map(|source| (source.id, source.phase))
             .collect();
-        let mut seen = HashSet::new();
         self.sources = sources
             .into_iter()
-            .filter(|id| seen.insert(*id))
             .map(|id| Source {
                 id,
                 phase: old.remove(&id).unwrap_or(if active {
@@ -397,7 +473,18 @@ impl CompletionSession {
             remaining.cancel();
         }
         self.schedule(now);
-        self.refresh_visibility(now);
+        self.update_popup(now, !self.active_sources().eq(previous_results));
+    }
+
+    fn active_sources(&self) -> impl Iterator<Item = SourceId> + '_ {
+        self.sources.iter().filter_map(|source| match source.phase {
+            Phase::Active(_) => Some(source.id),
+            _ => None,
+        })
+    }
+
+    fn is_pending(&self) -> bool {
+        self.sources.iter().any(|item| item.phase.pending())
     }
 
     pub fn state(&self) -> &EditorState {
@@ -405,18 +492,19 @@ impl CompletionSession {
     }
 
     pub fn status(&self) -> CompletionStatus {
-        if self.sources.iter().any(|item| item.phase.pending()) {
+        if self.is_pending() {
             CompletionStatus::Pending
-        } else if self.shown_at.is_some() {
+        } else if self.popup.is_some() {
             CompletionStatus::Active
         } else {
             CompletionStatus::Inactive
         }
     }
 
-    /// Start afresh, including when the user explicitly requests completion.
+    /// Start afresh. An explicit start uses a 50 ms delay for the first query batch.
     pub fn start(&mut self, explicit: bool, now: Duration) {
         self.close();
+        self.explicit_start_queued = explicit;
         for source in &mut self.sources {
             source.phase = Phase::Pending(explicit);
         }
@@ -424,38 +512,74 @@ impl CompletionSession {
     }
 
     /// Request explicit completion if the session has a registered source.
+    /// Unlike `start`, this lets an in-flight query finish unless it has
+    /// exceeded the update limit. The superseded result is not shown. When
+    /// processed, a reply with a result queues an explicit query without the
+    /// typing delay. A reply without a result waits for a later update.
     pub fn start_completion(&mut self, now: Duration) -> bool {
         if self.sources.is_empty() {
             return false;
         }
-        self.start(true, now);
+        self.explicit_start_queued = true;
+        for source in &mut self.sources {
+            if let Phase::Running(running) = &mut source.phase
+                && !running.past_update_limit(now)
+            {
+                running.updates.push(QueryUpdate::ExplicitStart);
+                running.requested = Some(true);
+            } else {
+                source.phase.cancel();
+                source.phase = Phase::Pending(true);
+            }
+        }
+        self.schedule(now);
+        self.update_popup(now, true);
         true
     }
 
-    /// Close a visible list or cancel pending requests. Return whether handled.
+    /// Dismiss completion and unschedule new requests. A running query keeps
+    /// its provider busy until it replies or a later update cancels it. Its
+    /// result cannot reopen the list. If the explicit start timer had not fired,
+    /// the next scheduled batch still uses its 50 ms delay. Return whether the
+    /// command was handled.
     pub fn close_completion(&mut self) -> bool {
         if self.status() == CompletionStatus::Inactive {
             return false;
         }
-        self.close();
+        for source in &mut self.sources {
+            if let Phase::Running(running) = &mut source.phase {
+                running.updates.push(QueryUpdate::Close);
+                running.requested = None;
+            } else {
+                source.phase = Phase::Idle;
+            }
+        }
+        self.query_due = None;
+        self.popup = None;
         true
     }
 
+    /// Dismiss completion, reset its timers, and immediately cancel all running requests.
     pub fn close(&mut self) {
         for source in &mut self.sources {
             source.phase.cancel();
             source.phase = Phase::Idle;
         }
+        self.explicit_start_queued = false;
         self.query_due = None;
         self.publish_due = None;
-        self.shown_at = None;
-        self.selected = None;
-        self.manually_selected = false;
+        self.popup = None;
     }
 
     /// Replay a committed edit. `changes` describes the actual accepted edit,
     /// not an unfiltered proposal. A selection set by typing or deleting is not
-    /// treated as a separate caret motion.
+    /// treated as a separate caret motion. Typing and backward-delete events
+    /// can update completion without changing the text or setting a selection.
+    /// A backward delete compares the new caret with the old result's cutoff
+    /// in editor coordinates (UTF-16), even when another caret edits the prefix.
+    /// Other document edits cancel running queries. With no explicit selection,
+    /// a pending provider can still retry if the edit does not touch the new
+    /// selection start in editor coordinates.
     pub fn update(
         &mut self,
         state: &EditorState,
@@ -544,10 +668,6 @@ impl CompletionSession {
                 .or(configured.as_deref())
                 .is_some_and(|activate| activate(item));
         }
-        if !reactivate && changes.is_empty() && !selection_set {
-            self.state = state.clone();
-            return Ok(false);
-        }
         let kind = if reactivate {
             Interaction::Reset
         } else if matches_event("input.type") {
@@ -560,59 +680,131 @@ impl CompletionSession {
             Interaction::Other
         };
         let activate = reactivate || kind == Interaction::Typing && self.config.activate_on_typing;
+        if !reactivate && changes.is_empty() && !selection_set {
+            // Only forward an event-only update to running providers and timers
+            // if it changes completion state or revalidates an active result.
+            let affects_completion = self.sources.iter().any(|source| match &source.phase {
+                Phase::Idle => activate,
+                Phase::Running(running) => activate && running.requested.is_none(),
+                Phase::Active(_) => kind.simple(),
+                Phase::Pending(_) | Phase::Retry { .. } => false,
+            });
+            if !affects_completion {
+                self.state = state.clone();
+                return Ok(false);
+            }
+        }
+        let pending_edit = kind == Interaction::Other && self.is_pending();
+        let backward = kind == Interaction::Backward
+            && self
+                .sources
+                .iter()
+                .any(|source| matches!(source.phase, Phase::Active(_) | Phase::Running(_)));
+        let head = cursor(state);
+        let head_at_old_offset = if (pending_edit || backward) && !changes.is_empty() {
+            // Compare coordinates across snapshots without mapping through the edit.
+            let position = EditorOffsets::new(&state.text().as_str()[..head]).editor(head);
+            EditorOffsets::new(self.state.text().as_str()).source(position)
+        } else {
+            head
+        };
+        let touches_pending_cursor = pending_edit
+            && changes.touches_range(head_at_old_offset..head_at_old_offset) != RangeTouch::None;
         let patch = Patch {
             before: cursor(&self.state),
+            backward_head: head_at_old_offset,
             state: state.clone(),
             changes: changes.clone(),
             kind,
+            touches_pending_cursor,
         };
+        if let Some(popup) = &mut self.popup {
+            popup.anchor = changes
+                .map_pos(popup.anchor, Assoc::Before, MapMode::Simple)
+                .expect("the popup anchor is in the old snapshot");
+        }
+        let mut rebuild = selection_set;
         for source in &mut self.sources {
             let old = std::mem::replace(&mut source.phase, Phase::Idle);
             source.phase = match old {
-                Phase::Active(active) => active.update(&patch, activate),
+                Phase::Active(active) => {
+                    let result = Arc::clone(&active.result);
+                    let phase = active.update(&patch, activate);
+                    rebuild |= match &phase {
+                        Phase::Active(next) => {
+                            !Arc::ptr_eq(&result, &next.result)
+                                || changes.touches_range(next.range.clone()) != RangeTouch::None
+                        }
+                        _ => true,
+                    };
+                    phase
+                }
                 Phase::Running(mut running) => {
+                    if activate && running.requested.is_none() {
+                        running.requested = Some(false);
+                    }
                     let reset = kind == Interaction::Reset
                         || !changes.is_empty()
                             && (!kind.simple() || running.query.wants_abort_on_change())
-                        || running.patches.len() >= MAX_UPDATES
-                            && now.saturating_sub(running.started) > MIN_ABORT_TIME;
+                        || running.past_update_limit(now);
                     if reset {
                         running.query.cancel();
-                        pending_after_reset(running.query.explicit, &patch, activate)
+                        pending_after_reset(
+                            running.requested.map_or(Phase::Idle, Phase::Pending),
+                            &patch,
+                            activate,
+                        )
                     } else {
-                        running.patches.push(patch.clone());
+                        running.updates.push(QueryUpdate::Edit(patch.clone()));
                         Phase::Running(running)
                     }
                 }
-                Phase::Pending(explicit) => pending_after_reset(explicit, &patch, activate),
+                pending @ (Phase::Pending(_) | Phase::Retry { .. }) => {
+                    pending_after_reset(pending, &patch, activate)
+                }
                 Phase::Idle if activate => Phase::Pending(false),
                 Phase::Idle => Phase::Idle,
             };
         }
         self.state = state.clone();
         self.schedule(now);
-        self.refresh_visibility(now);
+        self.update_popup(now, rebuild);
         Ok(reactivate)
     }
 
     /// The next timer deadline, if pending requests or results need attention.
     pub fn deadline(&self) -> Option<Duration> {
-        self.query_due.into_iter().chain(self.publish_due).min()
+        self.query_due
+            .into_iter()
+            .chain(self.publish_due)
+            .chain(self.sources.iter().filter_map(|source| match source.phase {
+                Phase::Retry { due, .. } => Some(due),
+                _ => None,
+            }))
+            .min()
     }
 
-    /// Publish any ready results and start the requests whose delay elapsed.
+    /// Publish any ready results and start queries whose deadlines have elapsed.
+    /// If intervening edits or commands invalidate a late result, retry with
+    /// the pending request's explicit flag without waiting for the typing delay.
+    /// A late empty reply can leave the source pending without a new timer.
+    /// An editor update or publication can restart the shared query delay,
+    /// including a publication that refreshes a disabled popup.
     pub fn take_queries(&mut self, now: Duration) -> Vec<CompletionQuery> {
         if self.publish_due.is_some_and(|due| now >= due) {
             self.publish(now);
         }
-        if self.query_due.is_none_or(|due| now < due) {
-            return Vec::new();
+        let debounce_elapsed = self.query_due.is_some_and(|due| now >= due);
+        if debounce_elapsed {
+            self.explicit_start_queued = false;
+            self.query_due = None;
         }
-        self.query_due = None;
         let mut ready = Vec::new();
         for source in &mut self.sources {
-            let Phase::Pending(explicit) = source.phase else {
-                continue;
+            let explicit = match source.phase {
+                Phase::Pending(explicit) if debounce_elapsed => explicit,
+                Phase::Retry { explicit, due } if now >= due => explicit,
+                _ => continue,
             };
             let query = CompletionQuery {
                 source: source.id,
@@ -626,16 +818,24 @@ impl CompletionSession {
             source.phase = Phase::Running(Box::new(Running {
                 query: query.clone(),
                 started: now,
-                patches: Vec::new(),
+                updates: Vec::new(),
                 finished: None,
+                requested: Some(explicit),
             }));
             ready.push(query);
+        }
+        // After a debounced refresh starts, give it one sync interval to
+        // finish before showing results from any providers that survived.
+        if debounce_elapsed && !ready.is_empty() && self.popup_disabled() {
+            self.publish_due
+                .get_or_insert(now.saturating_add(self.config.update_sync_time));
         }
         ready
     }
 
     /// Resolve a source. Return `false` for a request that is obsolete, foreign,
-    /// or already finished. Pass `None` for no candidates.
+    /// or already finished. A query still running after `close_completion`
+    /// can complete, but its result is discarded. Pass `None` for no candidates.
     pub fn finish_query(
         &mut self,
         query: &CompletionQuery,
@@ -685,6 +885,7 @@ impl CompletionSession {
 
     fn publish(&mut self, now: Duration) {
         self.publish_due = None;
+        let mut published = false;
         for source in &mut self.sources {
             let Phase::Running(running) = &mut source.phase else {
                 continue;
@@ -694,82 +895,148 @@ impl CompletionSession {
             };
             let mut phase = result.map_or(Phase::Idle, Phase::Active);
             let returned = matches!(phase, Phase::Active(_));
-            for patch in &running.patches {
+            for update in &running.updates {
+                let patch = match update {
+                    QueryUpdate::Edit(patch) => patch,
+                    QueryUpdate::ExplicitStart => {
+                        phase = Phase::Pending(true);
+                        continue;
+                    }
+                    QueryUpdate::Close => {
+                        phase = Phase::Idle;
+                        continue;
+                    }
+                };
                 let activate = patch.kind == Interaction::Typing && self.config.activate_on_typing;
                 phase = match phase {
                     Phase::Active(result) => result.update(patch, activate),
-                    Phase::Pending(explicit) => pending_after_reset(explicit, patch, activate),
+                    Phase::Pending(_) => pending_after_reset(phase, patch, activate),
                     _ if activate => Phase::Pending(false),
                     _ => Phase::Idle,
                 };
             }
-            source.phase = if returned && matches!(phase, Phase::Idle) {
-                Phase::Pending(running.query.explicit)
-            } else {
-                phase
+            source.phase = match running.requested {
+                Some(explicit) if returned && !matches!(phase, Phase::Active(_)) => {
+                    // Retry this provider without changing the other providers' timer.
+                    Phase::Retry { explicit, due: now }
+                }
+                Some(explicit) if matches!(phase, Phase::Pending(_)) => {
+                    // An empty reply cannot clear an activation restored by typing or a command.
+                    Phase::Pending(explicit)
+                }
+                Some(_) => {
+                    published = true;
+                    phase
+                }
+                None => Phase::Idle,
             };
         }
+        if published || self.popup_disabled() {
+            self.rebuild_popup(now, self.is_pending());
+            // Upstream publishes through a state update, which re-arms the
+            // shared debounce. Immediate retries use separate deadlines.
+            if self
+                .sources
+                .iter()
+                .any(|source| matches!(source.phase, Phase::Pending(_)))
+            {
+                self.schedule(now);
+            }
+        }
+    }
+
+    fn schedule(&mut self, now: Duration) {
         if self
             .sources
             .iter()
             .any(|item| matches!(item.phase, Phase::Pending(_)))
         {
-            self.query_due = Some(now);
-        }
-        self.refresh_visibility(now);
-    }
-
-    fn schedule(&mut self, now: Duration) {
-        let due = if self
-            .sources
-            .iter()
-            .any(|item| matches!(item.phase, Phase::Pending(true)))
-        {
-            Some(EXPLICIT_DELAY)
-        } else if self
-            .sources
-            .iter()
-            .any(|item| matches!(item.phase, Phase::Pending(false)))
-        {
-            Some(self.config.typing_delay)
+            let delay = if self.explicit_start_queued {
+                EXPLICIT_DELAY
+            } else {
+                self.config.typing_delay
+            };
+            self.query_due = Some(now.saturating_add(delay));
         } else {
-            None
-        };
-        self.query_due = due.map(|delay| now.saturating_add(delay));
-        if !self.sources.iter().any(
-            |source| matches!(&source.phase, Phase::Running(running) if running.finished.is_some()),
-        ) {
+            // Cancel the timer without consuming its explicit-start delay.
+            self.query_due = None;
+        }
+        let disabled = self.popup_disabled();
+        if !self.sources.iter().any(|source| {
+            matches!(&source.phase, Phase::Running(running) if disabled || running.finished.is_some())
+        }) {
             self.publish_due = None;
         }
     }
 
-    fn refresh_visibility(&mut self, now: Duration) {
-        let first_and_kept = self.options().ok().and_then(|options| {
-            let first = options.first()?.id;
-            let kept = self.selected.filter(|id| {
-                self.manually_selected && options.iter().any(|option| option.id == *id)
-            });
-            Some((first, kept))
-        });
-        if let Some((first, kept)) = first_and_kept {
-            self.shown_at.get_or_insert(now);
-            self.manually_selected = kept.is_some();
-            self.selected = kept.or(self.config.select_on_open.then_some(first));
-        } else {
-            self.selected = None;
-            self.manually_selected = false;
-            // A pending refresh makes the old options unavailable but keeps
-            // the list's original time for the interaction delay.
-            if !self.sources.iter().any(|item| item.phase.pending()) {
-                self.shown_at = None;
-                for source in &mut self.sources {
-                    source.phase = Phase::Idle;
+    fn popup_disabled(&self) -> bool {
+        self.popup.as_ref().is_some_and(|popup| popup.disabled)
+    }
+
+    fn update_popup(&mut self, now: Duration, rebuild: bool) {
+        let pending = self.is_pending();
+        if rebuild {
+            if pending && let Some(popup) = &mut self.popup {
+                popup.disabled = true;
+            } else {
+                self.rebuild_popup(now, pending);
+            }
+        } else if !pending && self.popup_disabled() {
+            self.clear_popup();
+        }
+    }
+
+    fn rebuild_popup(&mut self, now: Duration, pending: bool) {
+        let options = self.rank_options().unwrap_or_default();
+        if let Some(first) = options.first() {
+            let kept = self.popup.as_ref().and_then(|popup| {
+                let selected = popup.selected?;
+                if self.config.select_on_open && selected == popup.options[0].id {
+                    return None;
                 }
+                let previous = popup.options.iter().find(|row| row.id == selected)?;
+                // A fresh reply gets new row IDs even if it reuses the items.
+                options
+                    .iter()
+                    .find(|row| {
+                        row.id.index == previous.id.index
+                            && Arc::ptr_eq(&row.items, &previous.items)
+                    })
+                    .map(|row| row.id)
+            });
+            let anchor = self
+                .sources
+                .iter()
+                .filter_map(|source| match &source.phase {
+                    Phase::Active(active) => Some(active.range.start),
+                    _ => None,
+                })
+                .min()
+                .expect("ranked options have an active source");
+            self.popup = Some(Popup {
+                anchor,
+                shown_at: self.popup.as_ref().map_or(now, |popup| popup.shown_at),
+                disabled: false,
+                selected: kept.or(self.config.select_on_open.then_some(first.id)),
+                options,
+            });
+        } else if let Some(popup) = self.popup.as_mut().filter(|_| pending) {
+            popup.disabled = true;
+        } else if !pending {
+            self.clear_popup();
+        }
+    }
+
+    fn clear_popup(&mut self) {
+        self.popup = None;
+        for source in &mut self.sources {
+            if matches!(source.phase, Phase::Active(_)) {
+                source.phase = Phase::Idle;
             }
         }
     }
 
-    pub fn options(&self) -> Result<Vec<SessionOption<'_>>, EditError> {
+    fn rank_options(&self) -> Result<Vec<DisplayedOption>, EditError> {
         let configured = COMPARISON.read(&self.state)?;
         let compare = self
             .compare_completions
@@ -807,11 +1074,7 @@ impl CompletionSession {
                     };
                     owners.insert(
                         std::ptr::from_ref(completion),
-                        (
-                            id,
-                            &active.result.options[index],
-                            &active.result.match_ranges,
-                        ),
+                        (id, &active.result.options[index], &active.result),
                     );
                 }
                 CompletionResult {
@@ -822,7 +1085,7 @@ impl CompletionSession {
             })
             .collect();
         let ranked = rank(
-            self.state.text(),
+            |range| self.state.slice_doc(range),
             &results,
             self.config.match_mode,
             |a, b| {
@@ -836,19 +1099,20 @@ impl CompletionSession {
                 }
             },
             |completion, matched| {
-                let (_, item, hook) = owners[&std::ptr::from_ref(completion)];
-                hook.as_ref()
+                let (_, item, result) = owners[&std::ptr::from_ref(completion)];
+                result
+                    .match_ranges
+                    .as_ref()
                     .map_or_else(Vec::new, |hook| hook(item, matched))
             },
         )?;
         Ok(ranked
             .into_iter()
             .map(|row| {
-                let (id, item, _) = owners[&std::ptr::from_ref(row.completion)];
-                SessionOption {
+                let (id, _, result) = owners[&std::ptr::from_ref(row.completion)];
+                DisplayedOption {
                     id,
-                    item,
-                    range: row.range,
+                    items: Arc::clone(&result.options),
                     match_ranges: row.match_ranges,
                     score: row.score,
                 }
@@ -856,45 +1120,102 @@ impl CompletionSession {
             .collect())
     }
 
+    fn enabled_popup(&self) -> Option<&Popup> {
+        self.popup.as_ref().filter(|popup| !popup.disabled)
+    }
+
+    fn active_result(&self, id: SourceId) -> Option<&Active> {
+        self.sources.iter().find_map(|source| match &source.phase {
+            Phase::Active(active) if source.id == id => Some(active),
+            _ => None,
+        })
+    }
+
+    fn resolve_option<'a>(&'a self, option: &'a DisplayedOption) -> Option<SessionOption<'a>> {
+        let active = self.active_result(option.id.source)?;
+        Some(SessionOption {
+            id: option.id,
+            item: &option.items[option.id.index],
+            range: active.range.clone(),
+            match_ranges: option.match_ranges.clone(),
+            score: option.score,
+        })
+    }
+
+    /// Read the popup for paint and hit testing. Unlike [`Self::options`],
+    /// this returns visible stale rows while a refresh disables keyboard input.
+    /// A stale row may no longer have a writable replacement range. Check the
+    /// result from [`Self::accept_pointer`] before applying a pointer pick.
+    pub fn popup(&self) -> Option<CompletionPopup<'_>> {
+        let popup = self.popup.as_ref()?;
+        Some(CompletionPopup {
+            anchor: popup.anchor,
+            disabled: popup.disabled,
+            rows: popup
+                .options
+                .iter()
+                .map(|row| CompletionRow {
+                    id: row.id,
+                    item: &row.items[row.id.index],
+                    selected: popup.selected == Some(row.id),
+                    match_ranges: &row.match_ranges,
+                })
+                .collect(),
+        })
+    }
+
+    /// Read the ranked options. Matching uses [`EditorState::slice_doc`], so
+    /// the query text uses the state's line separator. A popup disabled by a
+    /// pending refresh has no available options until it is rebuilt.
+    pub fn options(&self) -> Result<Vec<SessionOption<'_>>, EditError> {
+        Ok(self
+            .enabled_popup()
+            .into_iter()
+            .flat_map(|popup| &popup.options)
+            .filter_map(|option| self.resolve_option(option))
+            .collect())
+    }
+
+    /// Read the selected ID only when the popup is enabled.
     pub fn selected(&self) -> Option<CompletionOptionId> {
-        self.selected
+        self.enabled_popup()?.selected
     }
 
     /// Read the selected option, even in a read-only editor.
     pub fn selected_completion(&self) -> Result<Option<SessionOption<'_>>, EditError> {
-        let Some(id) = self.selected else {
-            return Ok(None);
-        };
-        Ok(self.options()?.into_iter().find(|option| option.id == id))
+        Ok(self.selected().and_then(|id| self.displayed_option(id)))
     }
 
     /// Read the selected index in the current ranked list.
     pub fn selected_completion_index(&self) -> Result<Option<usize>, EditError> {
-        let Some(id) = self.selected else {
-            return Ok(None);
-        };
-        Ok(self.options()?.iter().position(|option| option.id == id))
+        Ok(self.enabled_popup().and_then(|popup| {
+            popup
+                .options
+                .iter()
+                .position(|option| Some(option.id) == popup.selected)
+        }))
     }
 
-    /// Select an index without waiting for the keyboard interaction delay.
-    /// Pass `None` to clear the selection. Return false if there is no change
+    /// Select an index in the displayed list without waiting for the keyboard
+    /// interaction delay. A disabled list keeps the selection but does not
+    /// expose it. Pass `None` to clear it. Return false if there is no change
     /// or the index is out of range.
     pub fn set_selected_completion(&mut self, index: Option<usize>) -> Result<bool, EditError> {
+        let Some(popup) = &mut self.popup else {
+            return Ok(false);
+        };
         let next = if let Some(index) = index {
-            let options = self.options()?;
-            let Some(option) = options.get(index) else {
+            let Some(option) = popup.options.get(index) else {
                 return Ok(false);
             };
             Some(option.id)
         } else {
             None
         };
-        if self.selected == next {
+        if popup.selected == next {
             return Ok(false);
         }
-        self.selected = next;
-        self.manually_selected =
-            index.is_some_and(|index| index != 0 || !self.config.select_on_open);
+        popup.selected = next;
         Ok(true)
     }
 
@@ -909,14 +1230,12 @@ impl CompletionSession {
         if !self.can_interact(now) {
             return Ok(false);
         }
-        let list = self.options()?;
-        if list.is_empty() {
-            return Ok(false);
-        }
+        let popup = self.popup.as_mut().expect("interactive popup");
+        let list = &popup.options;
         let last = list.len() - 1;
         let current = list
             .iter()
-            .position(|option| Some(option.id) == self.selected);
+            .position(|option| Some(option.id) == popup.selected);
         let next = match (current, forward, step) {
             (None, true, _) => 0,
             (None, false, _) => last,
@@ -928,21 +1247,27 @@ impl CompletionSession {
                 }
             }
             (Some(at), false, CompletionStep::Option) => at.checked_sub(1).unwrap_or(last),
-            (Some(at), true, CompletionStep::Page(visible)) => at
-                .saturating_add(visible.saturating_sub(1).max(2))
-                .min(last),
-            (Some(at), false, CompletionStep::Page(visible)) => {
-                at.saturating_sub(visible.saturating_sub(1).max(2))
+            (Some(at), forward, CompletionStep::Page(visible)) => {
+                let amount = if visible == 0 {
+                    1
+                } else {
+                    (visible - 1).max(2)
+                };
+                if forward {
+                    at.saturating_add(amount).min(last)
+                } else {
+                    at.saturating_sub(amount)
+                }
             }
         };
-        self.selected = Some(list[next].id);
-        self.manually_selected = next != 0 || !self.config.select_on_open;
+        popup.selected = Some(list[next].id);
         Ok(true)
     }
 
     fn can_interact(&self, now: Duration) -> bool {
-        self.shown_at
-            .is_some_and(|at| now.saturating_sub(at) >= self.config.interaction_delay)
+        self.enabled_popup().is_some_and(|popup| {
+            now.saturating_sub(popup.shown_at) >= self.config.interaction_delay
+        })
     }
 
     /// Build a text completion edit if the option remains available after the
@@ -971,28 +1296,39 @@ impl CompletionSession {
         self.accept_pointer_with(id, apply)
     }
 
-    /// Accept an option the user clicks in the visible list. Pointer picks
-    /// skip the keyboard interaction delay, but still require an active,
-    /// current option and a writable state.
+    /// Build a stock text completion for a pointer pick. The row and its
+    /// source must still be eligible. Pointer picks skip the keyboard delay.
+    pub fn accept_pointer(&self, id: CompletionOptionId) -> Result<Option<Transaction>, EditError> {
+        self.accept_pointer_with(id, insert_picked_completion)
+    }
+
+    /// Accept an option the user clicks in the displayed list. Pointer picks
+    /// skip the keyboard interaction delay. If a refresh disables the list,
+    /// pass the ID from the retained row. The pick uses that row's item and
+    /// its source's current replacement range. The source must still have a
+    /// result, and the editor must be writable.
     pub fn accept_pointer_with<T>(
         &self,
         id: CompletionOptionId,
         apply: impl FnOnce(&EditorState, SessionOption<'_>) -> Result<T, EditError>,
     ) -> Result<Option<T>, EditError> {
-        self.find_option(id)?
+        if self.state.read_only() {
+            return Ok(None);
+        }
+        self.displayed_option(id)
             .map(|option| apply(&self.state, option))
             .transpose()
     }
 
     pub fn accept_selected(&self, now: Duration) -> Result<Option<Transaction>, EditError> {
-        match self.selected {
+        match self.selected() {
             Some(id) => self.accept(id, now),
             None => Ok(None),
         }
     }
 
-    /// Accept before the host inserts a typed commit character. An item's
-    /// character list replaces, rather than extends, the source's list.
+    /// Accept before the host inserts a typed commit character. The popup
+    /// must be enabled. An item's character list replaces the source's list.
     pub fn commit(
         &self,
         id: CompletionOptionId,
@@ -1008,20 +1344,15 @@ impl CompletionSession {
         character: char,
         apply: impl FnOnce(&EditorState, SessionOption<'_>) -> Result<T, EditError>,
     ) -> Result<Option<T>, EditError> {
-        if character.len_utf16() != 1 {
+        if character.len_utf16() != 1 || self.state.read_only() || self.enabled_popup().is_none() {
             return Ok(None);
         }
-        let Some(option) = self.find_option(id)? else {
+        let Some(option) = self.displayed_option(id) else {
             return Ok(None);
         };
         let active = self
-            .sources
-            .iter()
-            .find_map(|source| match &source.phase {
-                Phase::Active(active) if option.id.source == source.id => Some(active),
-                _ => None,
-            })
-            .expect("ranked option has an active source");
+            .active_result(id.source)
+            .expect("resolved option has an active source");
         if !option
             .item
             .commit_characters
@@ -1034,11 +1365,14 @@ impl CompletionSession {
         apply(&self.state, option).map(Some)
     }
 
-    fn find_option(&self, id: CompletionOptionId) -> Result<Option<SessionOption<'_>>, EditError> {
-        if self.state.read_only() {
-            return Ok(None);
-        }
-        Ok(self.options()?.into_iter().find(|item| item.id == id))
+    fn displayed_option(&self, id: CompletionOptionId) -> Option<SessionOption<'_>> {
+        let row = self
+            .popup
+            .as_ref()?
+            .options
+            .iter()
+            .find(|row| row.id == id)?;
+        self.resolve_option(row)
     }
 }
 
@@ -1055,23 +1389,20 @@ fn insert_picked_completion(
     insert_completion_text(
         state,
         option.range,
-        option.item.insert.as_deref().unwrap_or(&option.item.label),
+        option.item.as_completion().insertion_text(),
     )
     .map(|transaction| transaction.with_annotation(picked_completion().of(option.item.clone())))
 }
 
-fn pending_after_reset(explicit: bool, patch: &Patch, activate: bool) -> Phase {
-    if patch.kind == Interaction::Reset
-        || patch.kind == Interaction::Other
-            && patch.changes.touches_range(patch.before..patch.before) != RangeTouch::None
-    {
+fn pending_after_reset(pending: Phase, patch: &Patch, activate: bool) -> Phase {
+    if patch.kind == Interaction::Reset || patch.touches_pending_cursor {
         if activate {
             Phase::Pending(false)
         } else {
             Phase::Idle
         }
     } else {
-        Phase::Pending(explicit)
+        pending
     }
 }
 

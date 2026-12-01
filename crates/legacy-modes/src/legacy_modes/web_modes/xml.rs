@@ -208,7 +208,7 @@ impl Scanner {
                 // The upstream text scanner continues *after* the second '<'.
                 match self.text(stream) {
                     Token::OpenTag => {
-                        self.tag_start = Some(stream.column());
+                        self.tag_start = Some(stream.column_utf16());
                         self.parse = Parse::OpenName;
                     }
                     Token::CloseTag => self.parse = Parse::CloseName,
@@ -217,7 +217,7 @@ impl Scanner {
                 Token::Other(Some("invalid"))
             }
             Some(quote @ ('\'' | '"')) => {
-                self.scan = Scan::Attribute(quote, stream.column());
+                self.scan = Scan::Attribute(quote, stream.column_utf16());
                 self.attribute(stream, quote)
             }
             _ => {
@@ -287,7 +287,7 @@ impl Scanner {
             self.parse = match self.parse {
                 Parse::Base => match token {
                     Token::OpenTag => {
-                        self.tag_start = Some(stream.column());
+                        self.tag_start = Some(stream.column_utf16());
                         Parse::OpenName
                     }
                     Token::CloseTag => Parse::CloseName,
@@ -414,7 +414,7 @@ impl Scanner {
         }
         if let (Some(start), Some(tag)) = (self.tag_start, &self.tag_name) {
             let offset = if config.multiline_tag_indent_past_tag {
-                tag.chars().count() + 2
+                tag.encode_utf16().count() + 2
             } else {
                 unit.saturating_mul(config.multiline_tag_indent_factor.max(1))
             };

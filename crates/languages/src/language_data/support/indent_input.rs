@@ -1,19 +1,157 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
-    Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, Extension, Text,
-    Transaction, TransactionCoordinates,
+    Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
+    Text, Transaction, TransactionCoordinates,
     commands::Indentation,
     language::{
         IndentOptions, MarkdownCodeIndent, StreamSettings, get_indentation, has_indent_services,
-        json, lezer_grammar,
-        line_projection::{editor_lines, keeps_separate_breaks, splits_crlf},
+        json,
+        lezer::LrPublication,
+        lezer_grammar,
+        line_projection::{
+            editor_lines, keeps_separate_breaks, logical_editor_line_view, splits_crlf,
+        },
         markdown::{MarkdownCodeParser, markdown_snapshot},
     },
     transaction_filter,
 };
 
-use super::{NativeLanguageSupport, NativeSyntax, SupportedDocument, attached_language_snapshot};
+use super::{
+    NativeLanguage, NativeLanguageSupport, NativeSyntax, SupportedDocument, active_lr_viewport,
+    attached_language_snapshot, json_language, lezer_language, xml_language,
+};
+
+pub(super) const VIEWPORT_INPUT_MAX_BYTES: usize = 64 * 1024;
+pub(super) const VIEWPORT_INPUT_MAX_ROUNDS: usize = 4_096;
+
+fn uses_default_lines(state: &EditorState) -> Result<bool, EditError> {
+    Ok(state
+        .context()
+        .facet(&LINE_SEPARATOR)?
+        .as_deref()
+        .is_none_or(str::is_empty))
+}
+
+/// Reindent typed or completed input in the active JSON viewport parser.
+/// Use the starting state's language data and a temporary bounded parse of
+/// the candidate. Do not publish that parse or rerun filters. Keep the input
+/// unchanged if the document exceeds 64 KiB or a syntax error or the 4,096-round
+/// quota stops the parse.
+pub fn reindent_json_viewport_input(
+    state: &EditorState,
+    transaction: Transaction,
+) -> Result<Transaction, EditError> {
+    reindent_viewport_input(state, transaction, Some(NativeLanguage::Json))
+}
+
+/// Reindent JSON or Lezer grammar viewport input with the same bounded
+/// provisional parse as [`reindent_json_viewport_input`].
+#[doc(hidden)]
+pub fn reindent_lr_viewport_input(
+    state: &EditorState,
+    transaction: Transaction,
+) -> Result<Transaction, EditError> {
+    reindent_viewport_input(state, transaction, None)
+}
+
+fn reindent_viewport_input(
+    state: &EditorState,
+    transaction: Transaction,
+    expected: Option<NativeLanguage>,
+) -> Result<Transaction, EditError> {
+    if !is_input(&transaction) {
+        return Ok(transaction);
+    }
+    let Some(start) = active_lr_viewport(&state.context()) else {
+        return Ok(transaction);
+    };
+    let language = start.language();
+    if expected.is_some_and(|expected| expected != language)
+        || !matches!(
+            language,
+            NativeLanguage::Json | NativeLanguage::LezerGrammar
+        )
+    {
+        return Ok(transaction);
+    }
+    let rules = state.language_data_at::<fn(&str) -> bool>(
+        "indentOnInput",
+        state.selection().main().head(),
+        Assoc::Before,
+    );
+    let length = state.text().len();
+    if rules.is_empty()
+        || length > VIEWPORT_INPUT_MAX_BYTES
+        || transaction.changes().desc(length)?.new_length() > VIEWPORT_INPUT_MAX_BYTES
+    {
+        return Ok(transaction);
+    }
+    let mut text = state.text().clone();
+    transaction.changes().apply_to(&mut text)?;
+    let selection = transaction
+        .selection()
+        .cloned()
+        .unwrap_or_else(|| state.selection().map(transaction.changes()));
+    selection.check(|at| text.is_char_boundary(at))?;
+    let projection = uses_default_lines(state)?
+        .then(|| editor_lines(text.as_str()))
+        .flatten();
+    if !triggers_indentation(
+        projection.as_ref().unwrap_or(&text),
+        selection.main().head(),
+        rules,
+    )? {
+        return Ok(transaction);
+    }
+    let mut next = state.clone();
+    if next.apply_resolved(transaction.clone()).is_err() {
+        return Ok(transaction);
+    }
+    let Some(config) =
+        active_lr_viewport(&next.context()).filter(|config| config.language() == language)
+    else {
+        return Ok(transaction);
+    };
+    let next_projection = logical_editor_line_view(&next.context())?;
+    let lines = next_projection.as_ref().unwrap_or(next.text());
+    let upto = lines
+        .line_at(
+            next.selection()
+                .ranges()
+                .last()
+                .expect("nonempty selection")
+                .head(),
+        )
+        .ok_or(EditError::InvalidSelection)?
+        .range
+        .end;
+    let Ok(step) = config
+        .viewport_job(next.text().clone())
+        .advance(upto, VIEWPORT_INPUT_MAX_ROUNDS)
+    else {
+        return Ok(transaction);
+    };
+    let Some(output) = step.output else {
+        return Ok(transaction);
+    };
+    next.seed_publication(LrPublication::new(Arc::new(output)));
+    let lines = next_projection.as_ref().unwrap_or(next.text());
+    let changes = indentation_changes(
+        lines,
+        next.selection(),
+        Indentation::for_state(&next),
+        |start| get_indentation(&next, start, IndentOptions::default(), None),
+    )?;
+    if changes.is_empty() || !keeps_separate_breaks(next.text().as_str(), &changes) {
+        return Ok(transaction);
+    }
+    transaction.merge(
+        Transaction::new(changes),
+        length,
+        TransactionCoordinates::Sequential,
+    )
+}
 
 impl NativeLanguageSupport {
     /// Reindent typed or completed input in this native language. The filter
@@ -41,7 +179,29 @@ impl NativeLanguageSupport {
             tab_size: indentation.tab_size,
             indent_unit: indentation.width(),
         };
-        let Ok(before) = self.parse_with_code_languages(old_text.clone(), settings, &[]) else {
+        let before = match self.language() {
+            language @ (NativeLanguage::Css | NativeLanguage::Less | NativeLanguage::Sass(_)) => {
+                Some(SupportedDocument::parse_stylesheet_for_editor(
+                    language,
+                    old_text.clone(),
+                    settings,
+                    uses_default_lines(state)?,
+                ))
+            }
+            NativeLanguage::Json => json_language()
+                .parse_for_editor_with_lines(old_text.clone(), settings, uses_default_lines(state)?)
+                .ok(),
+            NativeLanguage::LezerGrammar => lezer_language()
+                .parse_for_editor_with_lines(old_text.clone(), settings, uses_default_lines(state)?)
+                .ok(),
+            NativeLanguage::Xml => xml_language()
+                .parse_for_editor_with_lines(old_text.clone(), settings, uses_default_lines(state)?)
+                .ok(),
+            _ => self
+                .parse_with_code_languages(old_text.clone(), settings, &[])
+                .ok(),
+        };
+        let Some(before) = before else {
             return Ok(transaction);
         };
         before.reindent_input(state, transaction, indentation)
@@ -90,13 +250,21 @@ impl SupportedDocument {
         let mut text = old_text.clone();
         transaction.changes().apply_to(&mut text)?;
         selection.check(|position| text.is_char_boundary(position))?;
-        // These syntax services treat lone CR as a line break. Use the same
-        // line bounds for typed input without changing edit bytes.
-        let editor_text = self
-            .language
-            .uses_projected_lines()
-            .then(|| editor_lines(text.as_str()))
-            .flatten();
+        // Use the syntax snapshot's line policy without changing edit bytes.
+        let project = match &self.syntax {
+            NativeSyntax::Cpp(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Css(doc) => doc.uses_lone_cr_breaks().unwrap_or(false),
+            NativeSyntax::Go(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Java(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Json(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Less(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::LezerGrammar(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Rust(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Sass(doc) => doc.uses_lone_cr_breaks(),
+            NativeSyntax::Xml(doc) => doc.uses_lone_cr_breaks(),
+            _ => self.language.uses_projected_lines(),
+        };
+        let editor_text = project.then(|| editor_lines(text.as_str())).flatten();
         let lines = editor_text.as_ref().unwrap_or(&text);
         if !triggers_indentation(lines, selection.main().head(), rules)? {
             return Ok(transaction);
@@ -130,7 +298,19 @@ impl SupportedDocument {
                 indent_unit: indentation.width(),
             };
             let parse_current = self.strict_parser.is_some()
-                || matches!(self.syntax, NativeSyntax::Wast(_))
+                || matches!(
+                    self.syntax,
+                    NativeSyntax::Cpp(_)
+                        | NativeSyntax::Go(_)
+                        | NativeSyntax::Rust(_)
+                        | NativeSyntax::Xml(_)
+                        | NativeSyntax::Wast(_)
+                        | NativeSyntax::Json(_)
+                        | NativeSyntax::LezerGrammar(_)
+                        | NativeSyntax::Less(_)
+                        | NativeSyntax::Sass(_)
+                        | NativeSyntax::Css(_)
+                )
                 || (attached_lr && matches!(self.syntax, NativeSyntax::Java(_)));
             let parsed = if parse_current {
                 let Ok(parsed) = self.reparse(transaction.changes()) else {
@@ -171,7 +351,8 @@ impl SupportedDocument {
     }
 
     /// Reindent input in a verified contiguous Markdown code body. The callback
-    /// sees the provisional parent state and host byte positions. Return `None`
+    /// sees the provisional parent state and host byte positions. A nonempty
+    /// explicit separator keeps lone CR as line content. Return `None`
     /// if this snapshot, parser, and body do not identify the same mount.
     /// The host must still validate and dispatch the returned transaction.
     pub fn reindent_mounted_input(
@@ -217,7 +398,9 @@ impl SupportedDocument {
             ..input.changes().map_pos(body.end, Assoc::After);
         let mut text = old_text.clone();
         input.changes().apply_to(&mut text)?;
-        let projection = editor_lines(text.as_str());
+        let projection = uses_default_lines(state)?
+            .then(|| editor_lines(text.as_str()))
+            .flatten();
         let lines = projection.as_ref().unwrap_or(&text);
         if !mapped.contains(&head) && head != mapped.end
             || !triggers_indentation(lines, head, rules)?

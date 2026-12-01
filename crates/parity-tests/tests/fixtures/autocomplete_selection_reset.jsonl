@@ -1,0 +1,2 @@
+{"selectOnOpen":true,"opened":["active",["aa","ab"],0,"aa"],"selected":["active",["aa","ab"],1,"ab"],"narrowed":["active",["ab"],0,"ab"],"restored":["active",["aa","ab"],0,"aa"],"calls":[["前 a",5,true]]}
+{"selectOnOpen":false,"opened":["active",["aa","ab"],null,null],"selected":["active",["aa","ab"],1,"ab"],"narrowed":["active",["ab"],0,"ab"],"restored":["active",["aa","ab"],1,"ab"],"calls":[["前 a",5,true]]}

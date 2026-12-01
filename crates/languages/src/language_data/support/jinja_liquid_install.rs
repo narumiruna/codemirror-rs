@@ -2,18 +2,20 @@ use std::sync::{Arc, LazyLock};
 
 use crate::{
     EditorState, Extension,
+    autocomplete::session::{CompletionItem, SourceResult},
     language::{
         LanguageData,
-        jinja::{jinja_completion_source, plan_percent_brace_input},
+        html::HtmlBase,
+        jinja::{completion as jinja, plan_percent_brace_input},
         line_projection::splits_crlf,
-        liquid::liquid_completion_source,
+        liquid::completion as liquid,
     },
     view::input::headless_input_handler,
 };
 
 use super::{
     CloseBracketData, LrDataFacet, NativeLanguage, NativeSyntax, ScriptCompletionSource,
-    attached_language_snapshot, html_install, metadata,
+    attached_language_snapshot, html_install, metadata, tracked::html_base_attachment,
 };
 
 fn facet(language: NativeLanguage) -> &'static LrDataFacet {
@@ -33,8 +35,10 @@ pub(super) fn data(state: &EditorState, language: NativeLanguage) -> Vec<Arc<Lan
 }
 
 pub(super) fn extension(language: NativeLanguage) -> Extension {
-    static JINJA: LazyLock<Extension> = LazyLock::new(|| install(NativeLanguage::Jinja));
-    static LIQUID: LazyLock<Extension> = LazyLock::new(|| install(NativeLanguage::Liquid));
+    static JINJA: LazyLock<Extension> =
+        LazyLock::new(|| install(TemplateSource::jinja(&[], &[], None)));
+    static LIQUID: LazyLock<Extension> =
+        LazyLock::new(|| install(TemplateSource::liquid(&[], &[], &[], None)));
     match language {
         NativeLanguage::Jinja => JINJA.clone(),
         NativeLanguage::Liquid => LIQUID.clone(),
@@ -42,7 +46,158 @@ pub(super) fn extension(language: NativeLanguage) -> Extension {
     }
 }
 
-fn install(language: NativeLanguage) -> Extension {
+/// Install the stock Jinja parser and positional metadata without completion
+/// sources, HTML tag input, or the percent-brace input handler.
+pub fn jinja_language_extension() -> Extension {
+    static BARE: LazyLock<Extension> =
+        LazyLock::new(|| NativeLanguage::Jinja.support().tracked_syntax_extension());
+    BARE.clone()
+}
+
+/// Install the stock Liquid parser and positional metadata without completion
+/// sources, HTML tag input, or the percent-brace input handler.
+pub fn liquid_language_extension() -> Extension {
+    static BARE: LazyLock<Extension> =
+        LazyLock::new(|| NativeLanguage::Liquid.support().tracked_syntax_extension());
+    BARE.clone()
+}
+
+/// Install Jinja with the given base HTML dialect, routes and tag-input policy.
+pub fn jinja_with_html_base(base: HtmlBase) -> Extension {
+    jinja_configured(JinjaSupportConfig {
+        base,
+        ..Default::default()
+    })
+}
+
+/// Install Liquid with the given base HTML dialect, routes and tag-input policy.
+pub fn liquid_with_html_base(base: HtmlBase) -> Extension {
+    liquid_configured(LiquidSupportConfig {
+        base,
+        ..Default::default()
+    })
+}
+
+/// Return options for a template object path. The callback sees the query's
+/// immutable editor state, UTF-8 position and explicit-activation flag.
+pub type TemplatePropertySource =
+    Arc<dyn Fn(&[&str], &EditorState, usize, bool) -> Vec<CompletionItem> + Send + Sync>;
+
+/// Jinja support with an HTML base and additional completion options.
+#[derive(Clone, Default)]
+pub struct JinjaSupportConfig<'a> {
+    pub base: HtmlBase,
+    pub tags: &'a [CompletionItem],
+    pub variables: &'a [CompletionItem],
+    pub properties: Option<TemplatePropertySource>,
+}
+
+/// Liquid support with an HTML base and additional completion options.
+#[derive(Clone, Default)]
+pub struct LiquidSupportConfig<'a> {
+    pub base: HtmlBase,
+    pub tags: &'a [CompletionItem],
+    pub variables: &'a [CompletionItem],
+    pub filters: &'a [CompletionItem],
+    pub properties: Option<TemplatePropertySource>,
+}
+
+/// Install configured Jinja support. Copy the extra options before the stock
+/// ones in each category, including duplicate labels.
+pub fn jinja_configured(config: JinjaSupportConfig<'_>) -> Extension {
+    with_base(
+        TemplateSource::jinja(config.tags, config.variables, config.properties),
+        config.base,
+    )
+}
+
+/// Install configured Liquid support. Copy the extra options before the
+/// stock ones. The built-in `forloop` and `tablerowloop` properties still win.
+pub fn liquid_configured(config: LiquidSupportConfig<'_>) -> Extension {
+    with_base(
+        TemplateSource::liquid(
+            config.tags,
+            config.variables,
+            config.filters,
+            config.properties,
+        ),
+        config.base,
+    )
+}
+
+enum TemplateSource {
+    Jinja(jinja::Catalog, Option<TemplatePropertySource>),
+    Liquid(liquid::Catalog, Option<TemplatePropertySource>),
+}
+
+impl TemplateSource {
+    fn jinja(
+        tags: &[CompletionItem],
+        variables: &[CompletionItem],
+        properties: Option<TemplatePropertySource>,
+    ) -> Self {
+        Self::Jinja(jinja::Catalog::with_extras(tags, variables), properties)
+    }
+
+    fn liquid(
+        tags: &[CompletionItem],
+        variables: &[CompletionItem],
+        filters: &[CompletionItem],
+        properties: Option<TemplatePropertySource>,
+    ) -> Self {
+        Self::Liquid(
+            liquid::Catalog::with_extras(tags, variables, filters),
+            properties,
+        )
+    }
+
+    fn language(&self) -> NativeLanguage {
+        match self {
+            Self::Jinja(..) => NativeLanguage::Jinja,
+            Self::Liquid(..) => NativeLanguage::Liquid,
+        }
+    }
+
+    fn complete(
+        &self,
+        syntax: &NativeSyntax,
+        state: &EditorState,
+        at: usize,
+        explicit: bool,
+    ) -> Option<SourceResult> {
+        let lookup = |callback: &Option<TemplatePropertySource>, path: &[&str]| {
+            callback
+                .as_ref()
+                .map_or_else(Vec::new, |complete| complete(path, state, at, explicit))
+        };
+        match (self, syntax) {
+            (Self::Jinja(catalog, callback), NativeSyntax::Jinja(doc)) => {
+                jinja::complete(doc, at, explicit, catalog, &|path| lookup(callback, path))
+            }
+            (Self::Liquid(catalog, callback), NativeSyntax::Liquid(doc)) => {
+                liquid::complete(doc, at, explicit, catalog, &|path| lookup(callback, path))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn with_base(source: TemplateSource, base: HtmlBase) -> Extension {
+    let html_support = html_install::support_for_base(&base);
+    let parser = html_base_attachment(source.language(), base);
+    install_with(source, parser, html_support)
+}
+
+fn install(source: TemplateSource) -> Extension {
+    let parser = match source {
+        TemplateSource::Jinja(..) => jinja_language_extension(),
+        TemplateSource::Liquid(..) => liquid_language_extension(),
+    };
+    install_with(source, parser, html_install::support())
+}
+
+fn install_with(source: TemplateSource, parser: Extension, html_support: Extension) -> Extension {
+    let language = source.language();
     let source: ScriptCompletionSource = Arc::new(move |state, at, explicit| {
         let active = attached_language_snapshot(state)?;
         let text = active.text();
@@ -51,21 +206,13 @@ fn install(language: NativeLanguage) -> Extension {
         }
         // The facet selects the source. The callable resolves left-biased
         // template syntax even when the facet was selected from the right.
-        let result = match (language, active.syntax()) {
-            (NativeLanguage::Jinja, NativeSyntax::Jinja(doc)) => {
-                jinja_completion_source(doc, at, explicit)
-            }
-            (NativeLanguage::Liquid, NativeSyntax::Liquid(doc)) => {
-                liquid_completion_source(doc, at, explicit)
-            }
-            _ => None,
-        }?;
+        let result = source.complete(active.syntax(), state, at, explicit)?;
         text.is_valid_range(result.from..result.to.unwrap_or(at))
             .then_some(result)
     });
     Extension::group([
-        language.support().tracked_syntax_extension(),
-        html_install::support(),
+        parser,
+        html_support,
         facet(language).of(LanguageData::default().with("autocomplete", source)),
         html_install::data_input(LanguageData::default().with(
             "closeBrackets",

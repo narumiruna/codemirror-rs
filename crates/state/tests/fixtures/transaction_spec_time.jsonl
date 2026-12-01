@@ -1,0 +1,8 @@
+{"name":"@codemirror/state","version":"6.7.6","integrity":"sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==","commit":"651084c8a322b3a19b2bb3e00eee7d4a61d641af"}
+{"mode":"automatic","time":["auto",0],"text":"舟X\nx","hooks":[["change",["auto",0]],["filter",["auto",0]],["extend",["auto",0]]]}
+{"mode":"first explicit zero","time":0,"text":"舟X\nx","hooks":[["change",0],["filter",0],["extend",0]]}
+{"mode":"late explicit time","time":65,"text":"舟X\nx","hooks":[["change",65],["filter",65],["extend",65]]}
+{"mode":"empty specs","time":["auto",0],"text":"舟\nx","hooks":[["change",["auto",0]],["filter",["auto",0]],["extend",["auto",0]]]}
+{"mode":"no filter","time":["auto",0],"text":"舟X\nx","hooks":[["extend",["auto",0]]]}
+{"mode":"replacement","time":37,"text":"舟R\nx","hooks":[["change",11],["filter",11],["extend",37],["extend",37]]}
+{"mode":"veto","time":["auto",0],"text":"舟\nx","hooks":[["change",11],["filter",11],["extend",["auto",0]],["extend",["auto",0]]]}

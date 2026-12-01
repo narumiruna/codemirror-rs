@@ -1,0 +1,30 @@
+close	closed	true	前 f@5:1	0	-	-
+close	close_again	false	前 f@5:1	0	-	-
+close	after_wait	-	前 f@5:1	0	-	-
+close	old_reply	-	前 f@5:1	0	-	-
+restart	closed	true	前 f@5:1	0	-	-
+restart	close_again	false	前 f@5:1	0	-	-
+restart	start_again	true	前 f@5:1	0	pending	-
+restart	after_wait	-	前 f@5:1	0	pending	-
+restart	old_reply	-	前 f@5:1,前 f@5:1	0	pending	-
+restart	new_reply	-	前 f@5:1,前 f@5:1	0	active	follow
+restart_empty	closed	true	前 f@5:1	0	-	-
+restart_empty	close_again	false	前 f@5:1	0	-	-
+restart_empty	start_again	true	前 f@5:1	0	pending	-
+restart_empty	after_wait	-	前 f@5:1	0	pending	-
+restart_empty	old_reply	-	前 f@5:1	0	pending	-
+restart_empty	after_empty	-	前 f@5:1	0	pending	-
+type	closed	true	前 f@5:1	0	-	-
+type	close_again	false	前 f@5:1	0	-	-
+type	typed	-	前 f@5:1	0	pending	-
+type	after_wait	-	前 f@5:1	0	pending	-
+type	old_reply	-	前 f@5:1,前 fo@6:0	0	pending	-
+type	new_reply	-	前 f@5:1,前 fo@6:0	0	active	follow
+move	closed	true	前 f@5:1	0	-	-
+move	close_again	false	前 f@5:1	0	-	-
+move	moved	-	前 f@5:1	1	-	-
+move	after_wait	-	前 f@5:1	1	-	-
+move	old_reply	-	前 f@5:1	1	-	-
+before_timer	closed	true	-	0	-	-
+before_timer	close_again	false	-	0	-	-
+before_timer	after_wait	-	-	0	-	-

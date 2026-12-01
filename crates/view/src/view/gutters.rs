@@ -14,7 +14,7 @@ use std::{
 };
 
 use super::{
-    CoveredMargins, ScrollRect,
+    CoveredMargins, EditorView, ScrollRect, ViewPlugin, ViewPluginType, ViewUpdate,
     bidi::Direction,
     decorations::{BlockPlacement, Decoration},
 };
@@ -155,8 +155,11 @@ pub struct GutterConfig {
     /// Inspect the local markers followed by the shared line markers. A
     /// returned marker goes before all of them.
     pub line_marker: Option<GutterLineMarker>,
-    /// An optional marker for the host to size the gutter. Compute it from
-    /// the current state; it is not a row and has no lifecycle callbacks.
+    /// An optional sample marker, not a row or a measured width. An
+    /// [`EditorView`] samples it when the gutter is installed and keeps it
+    /// until the gutter is removed or the state is replaced. A stateless
+    /// projection computes it from the current state instead. Use
+    /// [`gutter_with_spacer_update`] to also update the sample.
     pub spacer: Option<GutterSpacer>,
 }
 
@@ -165,26 +168,39 @@ pub type LineNumberFormatter = Arc<dyn Fn(usize, &EditorState) -> String + Send 
 #[derive(Clone, Default)]
 pub struct LineNumberConfig {
     /// Format a one-based line number or the spacer's sample number.
-    /// If omitted, use decimal text.
+    /// If omitted, use decimal text. With a custom formatter, an [`EditorView`]
+    /// samples the spacer when the gutter opens and on each accepted view
+    /// update. Rows are formatted on projection.
     pub format_number: Option<LineNumberFormatter>,
+}
+
+type SpacerUpdate = dyn Fn(&GutterMarker, &ViewUpdate<'_>) -> GutterMarker + Send + Sync;
+
+struct CustomSpacer {
+    initial: GutterSpacer,
+    update: Option<Arc<SpacerUpdate>>,
 }
 
 #[derive(Clone)]
 enum Gutter {
-    Custom(Arc<GutterConfig>, Option<GutterWidgetMarker>),
+    Custom {
+        config: Arc<GutterConfig>,
+        widget_marker: Option<GutterWidgetMarker>,
+        spacer: Option<Arc<CustomSpacer>>,
+    },
     Numbers(Option<LineNumberFormatter>),
 }
 
 impl Gutter {
     fn side(&self) -> GutterSide {
         match self {
-            Self::Custom(config, _) => config.side,
+            Self::Custom { config, .. } => config.side,
             Self::Numbers(_) => GutterSide::Before,
         }
     }
 
     fn matches_config(&self, config: &Arc<GutterConfig>) -> bool {
-        matches!(self, Self::Custom(installed, _) if Arc::ptr_eq(installed, config))
+        matches!(self, Self::Custom { config: installed, .. } if Arc::ptr_eq(installed, config))
     }
 }
 
@@ -274,7 +290,31 @@ pub fn gutter(config: GutterConfig) -> Extension {
 // Keep the config identity so the preset can supply a host syntax fallback
 // without changing any other slot that uses the same CSS class.
 pub fn gutter_with_identity(config: Arc<GutterConfig>) -> Extension {
-    ACTIVE_GUTTERS.of(Gutter::Custom(config, None))
+    custom_gutter(config, None, None)
+}
+
+fn custom_gutter(
+    config: Arc<GutterConfig>,
+    widget_marker: Option<GutterWidgetMarker>,
+    spacer_update: Option<Arc<SpacerUpdate>>,
+) -> Extension {
+    // Separate gutter slots can share a config but must not share their samples.
+    let spacer = config.spacer.clone().map(|initial| {
+        Arc::new(CustomSpacer {
+            initial,
+            update: spacer_update,
+        })
+    });
+    let plugin = spacer.is_some().then(|| SPACER_PLUGIN.clone());
+    let slot = ACTIVE_GUTTERS.of(Gutter::Custom {
+        config,
+        widget_marker,
+        spacer,
+    });
+    match plugin {
+        Some(plugin) => Extension::group([slot, plugin]),
+        None => slot,
+    }
 }
 
 pub fn gutter_installed(
@@ -285,9 +325,95 @@ pub fn gutter_installed(
     Ok(gutters.iter().any(|gutter| gutter.matches_config(config)))
 }
 
+/// Add a custom gutter that can update its spacer sample in an [`EditorView`].
+/// If `config.spacer` is absent, the update callback does not run.
+///
+/// Initialize new slots and update retained slots in extension precedence
+/// order, including across sides. Keep the same extension to retain its sample
+/// across reconfiguration. Removal or state replacement discards the sample.
+/// Each native view update passes the last sample to a retained slot.
+/// Read it with [`EditorView::gutter_slots`].
+pub fn gutter_with_spacer_update(
+    config: GutterConfig,
+    update: impl Fn(&GutterMarker, &ViewUpdate<'_>) -> GutterMarker + Send + Sync + 'static,
+) -> Extension {
+    custom_gutter(Arc::new(config), None, Some(Arc::new(update)))
+}
+
+static SPACER_PLUGIN_TYPE: LazyLock<ViewPluginType<(), ViewSpacers>> = LazyLock::new(|| {
+    ViewPluginType::define(|state, _| {
+        let mut spacers = ViewSpacers::default();
+        spacers.sync(state, None);
+        Ok(spacers)
+    })
+});
+static SPACER_PLUGIN: LazyLock<Extension> = LazyLock::new(|| SPACER_PLUGIN_TYPE.of(()));
+
+#[derive(Default)]
+struct ViewSpacers {
+    custom: Vec<(Arc<CustomSpacer>, GutterMarker)>,
+    numbers: Option<GutterMarker>,
+}
+
+impl ViewSpacers {
+    fn sample(&self, gutter: &Gutter) -> Option<&GutterMarker> {
+        match gutter {
+            Gutter::Custom {
+                spacer: Some(spacer),
+                ..
+            } => self
+                .custom
+                .iter()
+                .find_map(|(installed, sample)| Arc::ptr_eq(installed, spacer).then_some(sample)),
+            Gutter::Custom { spacer: None, .. } => None,
+            Gutter::Numbers(_) => self.numbers.as_ref(),
+        }
+    }
+
+    fn sync(&mut self, state: &EditorState, update: Option<&ViewUpdate<'_>>) {
+        let context = state.context();
+        let gutters = context.facet(&ACTIVE_GUTTERS).expect("typed gutter facet");
+        let mut next = Self::default();
+        for gutter in gutters.iter() {
+            match gutter {
+                Gutter::Custom {
+                    spacer: Some(spacer),
+                    ..
+                } => {
+                    let sample = match (self.sample(gutter), update, &spacer.update) {
+                        (Some(previous), Some(update), Some(callback)) => {
+                            callback(previous, update)
+                        }
+                        (Some(previous), _, _) => previous.clone(),
+                        (None, _, _) => (spacer.initial)(state),
+                    };
+                    next.custom.push((spacer.clone(), sample));
+                }
+                Gutter::Numbers(Some(format)) => {
+                    let projected = configured_editor_lines(&context).expect("valid editor lines");
+                    let lines = projected.as_ref().as_ref().unwrap_or(context.text());
+                    next.numbers = Some(number_marker(
+                        state,
+                        Some(format),
+                        spacer_number(lines.line_count()),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        *self = next;
+    }
+}
+
+impl ViewPlugin for ViewSpacers {
+    fn update(&mut self, update: &ViewUpdate<'_>) {
+        self.sync(update.state, Some(update));
+    }
+}
+
 /// Add a custom gutter with an optional local marker for each visible widget.
 pub fn gutter_with_widget_marker(config: GutterConfig, marker: GutterWidgetMarker) -> Extension {
-    ACTIVE_GUTTERS.of(Gutter::Custom(Arc::new(config), Some(marker)))
+    custom_gutter(Arc::new(config), Some(marker), None)
 }
 
 /// Add the before-side line number gutter. Multiple calls share one slot.
@@ -301,7 +427,15 @@ pub fn preset_line_numbers() -> Extension {
 }
 
 fn line_number_extension(config: LineNumberConfig) -> Extension {
-    Extension::group([LINE_NUMBER_CONFIG.of(config), LINE_NUMBER_GUTTER.clone()])
+    let spacer_plugin = config
+        .format_number
+        .is_some()
+        .then(|| SPACER_PLUGIN.clone());
+    Extension::group(
+        [LINE_NUMBER_CONFIG.of(config), LINE_NUMBER_GUTTER.clone()]
+            .into_iter()
+            .chain(spacer_plugin),
+    )
 }
 
 /// Project the explicit native number column using the host's LF/CRLF lines.
@@ -330,9 +464,11 @@ pub fn standalone_line_numbers(
     let lines: Vec<_> = lines.map(|number| text.line(number).unwrap()).collect();
     let shared_sets = context.facet(&GUTTER_LINE_CLASS)?;
     let shared = markers_by_start(&shared_sets, &lines);
-    Ok(Some(project(
-        state, &lines, line_count, &shared, numbers, None,
-    )))
+    let mut projection = GutterProjection::new(state, &lines, line_count, numbers, None, None);
+    for line in &lines {
+        projection.push_line(state, line, line_markers(&shared, line));
+    }
+    Ok(Some(projection.slot))
 }
 
 static ACTIVE_LINE_ENABLED: LazyLock<Facet<(), bool>> =
@@ -390,18 +526,49 @@ pub struct GutterRow {
 
 /// Project gutters for a one-based inclusive range of logical lines. Before
 /// slots precede after slots. Each side keeps extension precedence order.
-/// Callbacks receive the original state, even when line bounds are projected.
-/// A range marker contributes only where its start equals a line start.
+/// Collect marker sets and spacers in extension precedence order before
+/// visiting any rows. For each line, run row callbacks in extension precedence
+/// order across both sides. Callbacks receive the original state, even when
+/// line bounds are projected. A range marker contributes only where its start
+/// equals a line start.
 /// Marker ties follow the range set cursor, including its layer heap order
 /// across sets. Marker classes are not deduplicated.
 ///
 /// An empty interval returns slots and spacer inputs but no rows. Return
 /// [`EditError::InvalidRange`] if a nonempty interval is outside the document.
+/// This stateless function always computes fresh spacer samples.
 pub fn gutter_slots(
     state: &EditorState,
     lines: RangeInclusive<usize>,
 ) -> Result<Vec<GutterSlot>, EditError> {
-    project_slots(state, lines, None)
+    project_slots(state, lines, None, None)
+}
+
+impl<M: Clone> EditorView<M> {
+    /// Project logical rows like [`gutter_slots`], but read the sampled values
+    /// for custom gutters and for a line number spacer with a custom formatter.
+    /// A projection does not resample them. Rows and the default line number
+    /// spacer are still computed on each projection.
+    /// The host remains responsible for sizing and rendering.
+    pub fn gutter_slots(&self, lines: RangeInclusive<usize>) -> Result<Vec<GutterSlot>, EditError> {
+        project_slots(self.state(), lines, None, self.plugin(&SPACER_PLUGIN_TYPE))
+    }
+
+    /// Override one slot's row callback without changing the view's retained
+    /// spacer samples. The override applies to this projection only.
+    pub fn gutter_slots_with_line_marker(
+        &self,
+        lines: RangeInclusive<usize>,
+        config: &Arc<GutterConfig>,
+        marker: &ProjectLineMarker<'_>,
+    ) -> Result<Vec<GutterSlot>, EditError> {
+        project_slots(
+            self.state(),
+            lines,
+            Some((config, marker)),
+            self.plugin(&SPACER_PLUGIN_TYPE),
+        )
+    }
 }
 
 type ProjectLineMarker<'a> =
@@ -414,13 +581,14 @@ pub fn gutter_slots_with_line_marker(
     config: &Arc<GutterConfig>,
     marker: &ProjectLineMarker<'_>,
 ) -> Result<Vec<GutterSlot>, EditError> {
-    project_slots(state, lines, Some((config, marker)))
+    project_slots(state, lines, Some((config, marker)), None)
 }
 
 fn project_slots(
     state: &EditorState,
     lines: RangeInclusive<usize>,
     line_marker: Option<(&Arc<GutterConfig>, &ProjectLineMarker<'_>)>,
+    spacers: Option<&ViewSpacers>,
 ) -> Result<Vec<GutterSlot>, EditError> {
     let context = state.context();
     let projected = configured_editor_lines(&context)?;
@@ -436,13 +604,25 @@ fn project_slots(
     let lines: Vec<_> = lines.map(|number| text.line(number).unwrap()).collect();
     let shared_sets = context.facet(&GUTTER_LINE_CLASS)?;
     let shared = markers_by_start(&shared_sets, &lines);
+    let mut projections: Vec<_> = gutters
+        .iter()
+        .map(|gutter| {
+            let marker = line_marker
+                .filter(|(config, _)| gutter.matches_config(config))
+                .map(|(_, marker)| marker);
+            let sample = spacers.and_then(|spacers| spacers.sample(gutter));
+            GutterProjection::new(state, &lines, line_count, gutter, marker, sample)
+        })
+        .collect();
+    for line in &lines {
+        let shared = line_markers(&shared, line);
+        for projection in &mut projections {
+            projection.push_line(state, line, shared);
+        }
+    }
     let mut before = Vec::new();
     let mut after = Vec::new();
-    for gutter in gutters.iter() {
-        let marker = line_marker
-            .filter(|(config, _)| gutter.matches_config(config))
-            .map(|(_, marker)| marker);
-        let mut slot = project(state, &lines, line_count, &shared, gutter, marker);
+    for GutterProjection { mut slot, .. } in projections {
         let slots = match slot.side {
             GutterSide::Before => &mut before,
             GutterSide::After => &mut after,
@@ -502,9 +682,9 @@ pub fn gutter_widget_rows(
     for (widget_index, widget) in widgets.iter().enumerate() {
         for &(side, gutter_index, gutter) in &slots {
             let marker = match gutter {
-                Gutter::Custom(_, marker) => {
-                    marker.as_ref().and_then(|marker| marker(state, widget))
-                }
+                Gutter::Custom { widget_marker, .. } => widget_marker
+                    .as_ref()
+                    .and_then(|marker| marker(state, widget)),
                 Gutter::Numbers(_) => numbers.iter().find_map(|marker| marker(state, widget)),
             };
             let markers: Vec<_> = marker
@@ -524,79 +704,99 @@ pub fn gutter_widget_rows(
     Ok(rows)
 }
 
-fn project(
-    state: &EditorState,
-    lines: &[Line<'_>],
-    line_count: usize,
-    shared: &BTreeMap<usize, Vec<GutterMarker>>,
-    gutter: &Gutter,
-    line_marker: Option<&ProjectLineMarker<'_>>,
-) -> GutterSlot {
-    let (class, side, render_empty, sets, spacer) = match gutter {
-        Gutter::Custom(config, _) => (
-            config.class.clone(),
-            config.side,
-            config.render_empty_elements,
-            config
-                .markers
-                .as_ref()
-                .map_or_else(Vec::new, |markers| markers(state)),
-            config.spacer.as_ref().map(|spacer| spacer(state)),
-        ),
-        Gutter::Numbers(format) => (
-            "cm-lineNumbers".into(),
-            GutterSide::Before,
-            false,
-            state
-                .context()
-                .facet(&LINE_NUMBER_MARKERS)
-                .expect("valid markers")
-                .as_ref()
-                .clone(),
-            Some(number_marker(
-                state,
-                format.as_ref(),
-                spacer_number(line_count),
-            )),
-        ),
-    };
-    let mut local = markers_by_start(&sets, lines);
-    let rows = lines
-        .iter()
-        .filter_map(|line| {
-            let from = line.range.start;
-            let mut markers = local.remove(&from).unwrap_or_default();
-            if let Some(extra) = shared.get(&from) {
-                markers.extend_from_slice(extra);
-            }
-            let marker = match gutter {
-                Gutter::Custom(config, _) => match line_marker {
+struct GutterProjection<'a> {
+    gutter: &'a Gutter,
+    line_marker: Option<&'a ProjectLineMarker<'a>>,
+    local: BTreeMap<usize, Vec<GutterMarker>>,
+    slot: GutterSlot,
+}
+
+impl<'a> GutterProjection<'a> {
+    fn new(
+        state: &EditorState,
+        lines: &[Line<'_>],
+        line_count: usize,
+        gutter: &'a Gutter,
+        line_marker: Option<&'a ProjectLineMarker<'a>>,
+        sample: Option<&GutterMarker>,
+    ) -> Self {
+        let (class, sets, spacer) = match gutter {
+            Gutter::Custom { config, spacer, .. } => (
+                config.class.clone(),
+                config
+                    .markers
+                    .as_ref()
+                    .map_or_else(Vec::new, |markers| markers(state)),
+                sample
+                    .cloned()
+                    .or_else(|| spacer.as_ref().map(|spacer| (spacer.initial)(state))),
+            ),
+            Gutter::Numbers(format) => (
+                "cm-lineNumbers".into(),
+                state
+                    .context()
+                    .facet(&LINE_NUMBER_MARKERS)
+                    .expect("valid markers")
+                    .as_ref()
+                    .clone(),
+                Some(sample.cloned().unwrap_or_else(|| {
+                    number_marker(state, format.as_ref(), spacer_number(line_count))
+                })),
+            ),
+        };
+        Self {
+            gutter,
+            line_marker,
+            local: markers_by_start(&sets, lines),
+            slot: GutterSlot {
+                side: gutter.side(),
+                index: 0,
+                class,
+                rows: Vec::new(),
+                spacer,
+            },
+        }
+    }
+
+    fn push_line(&mut self, state: &EditorState, line: &Line<'_>, shared: &[GutterMarker]) {
+        let from = line.range.start;
+        let mut markers = self.local.remove(&from).unwrap_or_default();
+        markers.extend_from_slice(shared);
+        let (marker, render_empty) = match self.gutter {
+            Gutter::Custom { config, .. } => {
+                let marker = match self.line_marker {
                     Some(marker) => marker(state, line, &markers),
                     None => config
                         .line_marker
                         .as_ref()
                         .and_then(|marker| marker(state, line, &markers)),
-                },
-                Gutter::Numbers(format) => (!markers.iter().any(|marker| marker.content.is_some()))
-                    .then(|| number_marker(state, format.as_ref(), line.number)),
-            };
-            if let Some(marker) = marker {
-                markers.insert(0, marker);
+                };
+                (marker, config.render_empty_elements)
             }
-            (render_empty || !markers.is_empty()).then_some(GutterRow {
+            Gutter::Numbers(format) => (
+                (!markers.iter().any(|marker| marker.content.is_some()))
+                    .then(|| number_marker(state, format.as_ref(), line.number)),
+                false,
+            ),
+        };
+        if let Some(marker) = marker {
+            markers.insert(0, marker);
+        }
+        if render_empty || !markers.is_empty() {
+            self.slot.rows.push(GutterRow {
                 line_number: line.number,
                 from,
                 markers,
-            })
-        })
-        .collect();
-    GutterSlot {
-        side,
-        index: 0,
-        class,
-        rows,
-        spacer,
+            });
+        }
     }
+}
+
+fn line_markers<'a>(
+    by_start: &'a BTreeMap<usize, Vec<GutterMarker>>,
+    line: &Line<'_>,
+) -> &'a [GutterMarker] {
+    by_start.get(&line.range.start).map_or(&[], Vec::as_slice)
 }
 
 fn markers_by_start(

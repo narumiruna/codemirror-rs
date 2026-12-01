@@ -7,9 +7,11 @@ use crate::autocomplete::session::{CompletionItem, SourceResult};
 
 use super::{HtmlDocument, HtmlNode, HtmlNodeKind::*, trim_js_space};
 
+mod config;
 mod schema;
 
-use schema::{GLOBAL_ATTRIBUTES, TAGS};
+use config::{Attribute, Tag};
+pub(crate) use config::{CompletionSchema, STOCK_SCHEMA};
 
 /// Add or replace definitions in the built-in completion schema.
 #[derive(Clone, Copy, Debug, Default)]
@@ -63,36 +65,44 @@ pub fn html_completion_source(
     position: usize,
     explicit: bool,
 ) -> Option<SourceResult> {
-    complete(doc, position, explicit, TAGS, GLOBAL_ATTRIBUTES)
+    complete(doc, position, explicit, &STOCK_SCHEMA)
 }
 
-/// Complete the stock schema after the installed facet has selected HTML.
-pub(crate) fn html_schema_completion_source(
-    doc: &HtmlDocument,
-    position: usize,
-    explicit: bool,
-    name_is_mapped: &dyn Fn(Range<usize>) -> bool,
-) -> Option<SourceResult> {
-    complete_schema(
-        doc,
-        position,
-        explicit,
-        TAGS,
-        GLOBAL_ATTRIBUTES,
-        name_is_mapped,
-    )
-}
-
-impl HtmlDocument {
-    /// Complete a mounted `TagName` with the stock HTML schema. `value` is
-    /// the host value node, which supplies the enclosing element ancestry.
-    pub(crate) fn mounted_tag_name_completion(
+impl CompletionSchema {
+    /// Complete after the installed facet has selected HTML.
+    pub(crate) fn complete_mapped(
         &self,
+        doc: &HtmlDocument,
+        position: usize,
+        explicit: bool,
+        name_is_mapped: &dyn Fn(Range<usize>) -> bool,
+    ) -> Option<SourceResult> {
+        complete_schema(
+            doc,
+            position,
+            explicit,
+            &self.tags,
+            &self.globals,
+            name_is_mapped,
+        )
+    }
+
+    pub(crate) fn mounted_tag_name(
+        &self,
+        doc: &HtmlDocument,
         value: HtmlNode<'_>,
         from: usize,
         to: usize,
     ) -> SourceResult {
-        tag_result(self.text().as_str(), value, true, from, to, TAGS, &|_| true)
+        tag_result(
+            doc.text().as_str(),
+            value,
+            true,
+            from,
+            to,
+            &self.tags,
+            &|_| true,
+        )
     }
 }
 
@@ -101,39 +111,15 @@ impl HtmlDocument {
 pub fn html_completion_source_with(
     config: HtmlCompletionConfig<'_>,
 ) -> impl Fn(&HtmlDocument, usize, bool) -> Option<SourceResult> {
-    let tags = merge(TAGS, config.extra_tags, |tag| tag.name);
-    let globals = merge(GLOBAL_ATTRIBUTES, config.extra_global_attributes, |attr| {
-        attr.name
-    });
-    move |doc, position, explicit| complete(doc, position, explicit, &tags, &globals)
-}
-
-fn merge<'a, T: Copy>(base: &[T], extra: &[T], name: impl Fn(&T) -> &'a str) -> Vec<T> {
-    let mut result = base.to_vec();
-    for item in extra {
-        if let Some(existing) = result.iter_mut().find(|value| name(value) == name(item)) {
-            *existing = *item;
-        } else {
-            result.push(*item);
-        }
-    }
-    // JavaScript enumerates array-index keys before the other object keys.
-    result.sort_by_key(|value| {
-        let key = name(value);
-        key.parse::<u32>()
-            .ok()
-            .filter(|&index| index != u32::MAX && index.to_string() == key)
-            .unwrap_or(u32::MAX)
-    });
-    result
+    let schema = CompletionSchema::new(config);
+    move |doc, position, explicit| complete(doc, position, explicit, &schema)
 }
 
 fn complete(
     doc: &HtmlDocument,
     pos: usize,
     explicit: bool,
-    tags: &[HtmlTagSpec<'_>],
-    globals: &[HtmlAttributeSpec<'_>],
+    schema: &CompletionSchema,
 ) -> Option<SourceResult> {
     let prefix = doc.text().as_str().get(..pos)?;
     let mount = doc
@@ -146,15 +132,15 @@ fn complete(
     }) {
         return None;
     }
-    complete_schema(doc, pos, explicit, tags, globals, &|_| true)
+    schema.complete_mapped(doc, pos, explicit, &|_| true)
 }
 
 fn complete_schema(
     doc: &HtmlDocument,
     pos: usize,
     explicit: bool,
-    tags: &[HtmlTagSpec<'_>],
-    globals: &[HtmlAttributeSpec<'_>],
+    tags: &[Tag],
+    globals: &[Attribute],
     name_is_mapped: &dyn Fn(Range<usize>) -> bool,
 ) -> Option<SourceResult> {
     let source = doc.text().as_str();
@@ -185,7 +171,7 @@ fn complete_schema(
     }
 
     let start = node.range().start;
-    let tag = |name: &str| tags.iter().find(|spec| spec.name == name);
+    let tag = |name: &str| tags.iter().find(|spec| spec.name.as_ref() == name);
     match node.kind() {
         TagName
             if node
@@ -208,16 +194,16 @@ fn complete_schema(
         )),
         OpenTag | SelfClosingTag | AttributeName => {
             let spec = element_name(source, parent_element(node, false)).and_then(tag);
-            let local = spec.map_or(&[][..], |tag| tag.attributes);
+            let local = spec.map_or(&[][..], |tag| tag.attributes.as_slice());
             let global = if spec.is_none_or(|tag| tag.global_attrs) {
                 globals
             } else {
                 &[]
             };
-            let items = merge(&[], local, |attr| attr.name)
+            let items = local
                 .iter()
                 .chain(global)
-                .map(|attr| item(attr.name, "property"))
+                .map(|attr| item(attr.name.as_ref(), "property"))
                 .collect();
             let from = if node.kind() == AttributeName {
                 start
@@ -235,7 +221,7 @@ fn complete_schema(
                 .and_then(|name| {
                     let local = element_name(source, parent_element(node, false))
                         .and_then(tag)
-                        .map_or(&[][..], |tag| tag.attributes);
+                        .map_or(&[][..], |tag| tag.attributes.as_slice());
                     attribute_values(globals, name).or_else(|| attribute_values(local, name))
                 });
             Some(value_result(source, from, pos, values))
@@ -261,11 +247,14 @@ fn complete_schema(
     }
 }
 
-fn allowed_children<'a>(tags: &[HtmlTagSpec<'a>], parent: Option<&str>) -> Vec<&'a str> {
+fn allowed_children<'a>(tags: &'a [Tag], parent: Option<&str>) -> Vec<&'a str> {
     let child_names = parent
-        .and_then(|name| tags.iter().find(|tag| tag.name == name))
-        .and_then(|tag| tag.children);
-    child_names.map_or_else(|| tags.iter().map(|tag| tag.name).collect(), <[_]>::to_vec)
+        .and_then(|name| tags.iter().find(|tag| tag.name.as_ref() == name))
+        .and_then(|tag| tag.children.as_deref());
+    child_names.map_or_else(
+        || tags.iter().map(|tag| tag.name.as_ref()).collect(),
+        |names| names.iter().map(String::as_str).collect(),
+    )
 }
 
 fn tag_result(
@@ -274,7 +263,7 @@ fn tag_result(
     skip_element: bool,
     from: usize,
     to: usize,
-    tags: &[HtmlTagSpec<'_>],
+    tags: &[Tag],
     name_is_mapped: &dyn Fn(Range<usize>) -> bool,
 ) -> SourceResult {
     let parent = parent_element(node, skip_element);
@@ -405,11 +394,15 @@ fn close_tag_result(
     )
 }
 
-fn attribute_values<'a>(attrs: &[HtmlAttributeSpec<'a>], name: &str) -> Option<&'a [&'a str]> {
-    attrs.iter().rev().find(|attr| attr.name == name)?.values
+fn attribute_values<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a [String]> {
+    attrs
+        .iter()
+        .find(|attr| attr.name.as_ref() == name)?
+        .values
+        .as_deref()
 }
 
-fn value_result(source: &str, from: usize, to: usize, values: Option<&[&str]>) -> SourceResult {
+fn value_result(source: &str, from: usize, to: usize, values: Option<&[String]>) -> SourceResult {
     let Some(values) = values else {
         let mut result = SourceResult::new(from, []);
         result.to = Some(to);
@@ -428,7 +421,7 @@ fn value_result(source: &str, from: usize, to: usize, values: Option<&[&str]>) -
     let items = values
         .iter()
         .map(|value| {
-            let mut option = item(*value, "constant");
+            let mut option = item(value.as_str(), "constant");
             option.insert = Some(format!("{start_quote}{value}{end_quote}"));
             option
         })

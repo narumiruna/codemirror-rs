@@ -388,10 +388,10 @@ fn keeps_escaped_braces_and_uses_valid_byte_ranges_for_later_fields() {
     state.update(insert).unwrap();
     assert_eq!(state.text().as_str(), "{name{x}} next");
     assert_eq!(ranges(state.selection()), from_ref(&(10..14)));
-    // This follows the documented final-stop behavior. The pinned JS build
-    // puts zero before unnumbered fields and can misplace later escaped sites.
-    assert_eq!(ranges(&session.next_field().unwrap()), from_ref(&(1..8)));
+    // Check native byte offsets independently of the pinned build's handling
+    // of escaped sites. Zero still precedes the named field.
     assert_eq!(ranges(&session.next_field().unwrap()), from_ref(&(14..14)));
+    assert_eq!(ranges(&session.next_field().unwrap()), from_ref(&(1..8)));
 }
 
 #[test]

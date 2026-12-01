@@ -1,0 +1,10 @@
+{"kind":"select","name":"expand nested WAST from a string","source":"(module\r\n  (func\r\n    (data \"אב猫\"))\r\n)","heads":[33],"steps":[[true,[[28,37,true]],0],[true,[[22,38,true]],0],[true,[[11,39,true]],0],[true,[[0,42,true]],0],[false,[[0,42,true]],0]]}
+{"kind":"select","name":"expand both carets","source":"(module\n (i32.const 42)\n (data \"ab\")\n)","heads":[21,33],"steps":[[true,[[20,22,true],[31,35,true]],1],[true,[[9,23,true],[25,36,true]],1],[true,[[0,38,false]],0],[false,[[0,38,false]],0]]}
+{"kind":"enter","name":"split a spaced app","source":"(      )","config":"stock","next":"(\n  \n)","at":4,"head":4}
+{"kind":"enter","name":"empty delimiter list prevents splitting","source":"(      )","config":"empty","next":"(   \n)","at":4,"head":5}
+{"kind":"enter","name":"adjacent raw pair still splits","source":"()","config":"empty","next":"(\n  \n)","at":1,"head":4}
+{"kind":"enter","name":"configured keyword closer","source":"(i32.const     42)","config":"keyword","next":"(i32.const\n  \n42)","at":13,"head":13}
+{"kind":"enter","name":"spaced parens inside string","source":"(data \"(    )\")","config":"stock","next":"(data \"(  \n)\")","at":10,"head":11}
+{"kind":"iso","name":"automatic bidi lines","source":"(module ;; אב\r\n  (; note\r body\r\n;)\r\n  (data \"عرب 💡\")\r\n)","custom":false,"always":false,"visible":[[11,15],[28,32],[47,53]],"ranges":[[8,15,"auto"],[46,59,"auto"]]}
+{"kind":"iso","name":"custom visible isolate classes","source":"(module ;; אב\r\n  (; note\r body\r\n;)\r\n  (data \"عرب 💡\")\r\n)","custom":true,"always":true,"visible":[[11,15],[28,32],[47,53]],"ranges":[[19,36,"ltr"],[46,59,"rtl"]]}
+{"kind":"iso","name":"disabled line comments","source":"(module ;; אב\r\n  (; note\r body\r\n;)\r\n  (data \"عرب 💡\")\r\n)","custom":true,"always":true,"visible":[[11,15]],"ranges":[]}

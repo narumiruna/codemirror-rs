@@ -11,6 +11,8 @@ use super::super::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SignatureInformation {
     pub label: String,
+    /// Tooltip documentation. An empty string omits the block, but structured
+    /// markup supplies a block even if its `value` is empty.
     pub documentation: Option<Documentation>,
     pub parameters: Vec<SignatureParameter>,
     active_parameter: Option<usize>,
@@ -90,9 +92,10 @@ impl SignatureInformation {
                 .collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
+        let docs = optional(value, "documentation").filter(|docs| docs.as_str() != Some(""));
         Ok(Self {
             label: label.into(),
-            documentation: parse_documentation(value)?,
+            documentation: parse_documentation(docs)?,
             parameters,
             active_parameter: optional_index(value, "activeParameter")?,
         })
@@ -126,7 +129,7 @@ impl SignatureParameter {
         Ok(Self {
             label,
             byte_range,
-            documentation: parse_documentation(value)?,
+            documentation: parse_documentation(optional(value, "documentation"))?,
         })
     }
 }
@@ -156,8 +159,6 @@ fn unsigned_index(value: &Value) -> Option<usize> {
     Some(n as usize)
 }
 
-fn parse_documentation(value: &Value) -> Result<Option<Documentation>, LspError> {
-    optional(value, "documentation")
-        .map(|docs| documentation(docs, false))
-        .transpose()
+fn parse_documentation(docs: Option<&Value>) -> Result<Option<Documentation>, LspError> {
+    docs.map(|docs| documentation(docs, false)).transpose()
 }

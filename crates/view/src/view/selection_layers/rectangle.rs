@@ -5,11 +5,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use unicode_segmentation::UnicodeSegmentation;
+use codemirror_state::{count_column, find_column};
 
 use crate::{
     Assoc, ChangeDesc, EditError, EditorSelection, EditorState, Extension, Facet, MapMode,
     SelectionRange, Text,
+    line_projection::logical_editor_line_view,
     view::keymap::{KeyEvent, KeyModifiers},
 };
 
@@ -74,12 +75,7 @@ impl Endpoint {
         } else if hit.position >= line.range.end {
             hit.line_end_column
         } else {
-            Some(
-                columns(line.text, tab_size)
-                    .find(|&(byte, _)| byte >= offset)
-                    .unwrap()
-                    .1,
-            )
+            count_column(line.text, tab_size, offset)
         };
         Ok(Self {
             line: line.number,
@@ -90,10 +86,9 @@ impl Endpoint {
 }
 
 /// One rectangular drag. Retain it until the host ends the gesture and update
-/// it for each accepted document change. Lines are logical, not wrapped rows.
-/// Native lines end at LF or CRLF, not a lone CR. Columns use Unicode
-/// graphemes and tab stops. CodeMirror uses different cluster rules, so some
-/// text (such as Hangul Jamo) differs.
+/// it for each accepted document change. Use logical lines, not wrapped rows.
+/// The default line separator recognizes lone CR in preserved text. Columns
+/// use the pinned text-cluster and tab-stop rules.
 #[derive(Clone, Debug)]
 pub struct RectangularSelection {
     start: Endpoint,
@@ -107,21 +102,40 @@ impl RectangularSelection {
         event: RectangleStartEvent,
         hit: RectangleHit,
     ) -> Result<Option<Self>, EditError> {
-        Self::start_with_lines(state, event, hit, state.text())
+        Self::start_using(state, event, hit, None)
     }
 
     /// Start a drag with the host's displayed line breaks. The line view must
-    /// preserve the original document's byte offsets.
+    /// preserve the original document's byte offsets. Continue with
+    /// [`Self::update_with_lines`] and [`Self::selection_with_lines`].
     pub fn start_with_lines(
         state: &EditorState,
         event: RectangleStartEvent,
         hit: RectangleHit,
         lines: &Text,
     ) -> Result<Option<Self>, EditError> {
-        let filters = state.context().facet(&RECTANGLE_FILTERS)?;
+        Self::start_using(state, event, hit, Some(lines))
+    }
+
+    fn start_using(
+        state: &EditorState,
+        event: RectangleStartEvent,
+        hit: RectangleHit,
+        lines: Option<&Text>,
+    ) -> Result<Option<Self>, EditError> {
+        let cx = state.context();
+        let filters = cx.facet(&RECTANGLE_FILTERS)?;
         if !filters.iter().any(|filter| filter(event)) {
             return Ok(None);
         }
+        let projected;
+        let lines = match lines {
+            Some(lines) => lines,
+            None => {
+                projected = logical_editor_line_view(&cx)?;
+                projected.as_ref().unwrap_or(state.text())
+            }
+        };
         Ok(Some(Self {
             start: Endpoint::from_hit(lines, state.tab_size(), hit)?,
             initial: state.selection().clone(),
@@ -139,8 +153,27 @@ impl RectangularSelection {
         if changes.is_empty() {
             return Ok(());
         }
-        let start = previous
-            .text()
+        let before = logical_editor_line_view(&previous.context())?;
+        let after = logical_editor_line_view(&state.context())?;
+        self.update_with_lines(
+            before.as_ref().unwrap_or(previous.text()),
+            after.as_ref().unwrap_or(state.text()),
+            changes,
+        )
+    }
+
+    /// Map a drag started with [`Self::start_with_lines`]. Supply the line
+    /// views before and after the accepted document change.
+    pub fn update_with_lines(
+        &mut self,
+        previous_lines: &Text,
+        lines: &Text,
+        changes: &ChangeDesc,
+    ) -> Result<(), EditError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let start = previous_lines
             .line(self.start.line)
             .ok_or(EditError::InvalidRange)?
             .range
@@ -148,10 +181,7 @@ impl RectangularSelection {
         let mapped = changes
             .map_pos(start, Assoc::Before, MapMode::Simple)
             .ok_or(EditError::InvalidRange)?;
-        let line = state
-            .text()
-            .line_at(mapped)
-            .ok_or(EditError::InvalidRange)?;
+        let line = lines.line_at(mapped).ok_or(EditError::InvalidRange)?;
         let initial = self.initial.map_desc(changes)?;
         self.start.line = line.number;
         self.start.units = self.start.units.min(line.text.encode_utf16().count());
@@ -173,11 +203,15 @@ impl RectangularSelection {
         hit: Option<RectangleHit>,
         multiple: bool,
     ) -> Result<EditorSelection, EditError> {
-        self.selection_with_lines(state, hit, multiple, state.text())
+        if hit.is_none() {
+            return Ok(self.initial.clone());
+        }
+        let lines = logical_editor_line_view(&state.context())?;
+        self.selection_with_lines(state, hit, multiple, lines.as_ref().unwrap_or(state.text()))
     }
 
-    /// Produce a selection using the same line view as at the start of the
-    /// drag. End the drag if the host replaces that view.
+    /// Produce a selection using the host's current line view. End the drag
+    /// if the host changes its line-break rules.
     pub fn selection_with_lines(
         &self,
         state: &EditorState,
@@ -197,19 +231,13 @@ impl RectangularSelection {
             let line = lines.line(number).ok_or(EditError::InvalidRange)?;
             let range = match (a.column, b.column) {
                 (Some(a_col), Some(b_col)) if a.units.max(b.units) <= MAX_OFFSET => {
-                    let mut columns = columns(line.text, tab_size);
-                    let Some((start, col)) = columns.find(|&(_, col)| col >= a_col.min(b_col))
+                    let Some(start) = find_column(line.text, a_col.min(b_col), tab_size, true)
                     else {
                         ranges.push(SelectionRange::new(line.range.end, line.range.end));
                         continue;
                     };
-                    let end = if col >= a_col.max(b_col) {
-                        start
-                    } else {
-                        columns
-                            .find(|&(_, col)| col >= a_col.max(b_col))
-                            .map_or(line.text.len(), |(end, _)| end)
-                    };
+                    let end = find_column(line.text, a_col.max(b_col), tab_size, false)
+                        .expect("non-strict lookup reaches the end of the line");
                     SelectionRange::new(line.range.start + start, line.range.start + end)
                 }
                 _ => {
@@ -235,21 +263,6 @@ impl RectangularSelection {
         }
         EditorSelection::new(ranges, 0)
     }
-}
-
-fn columns(line: &str, tab_size: NonZeroUsize) -> impl Iterator<Item = (usize, usize)> {
-    std::iter::once((0, 0)).chain(line.grapheme_indices(true).scan(
-        0usize,
-        move |col, (start, grapheme)| {
-            let width = if grapheme == "\t" {
-                tab_size.get() - *col % tab_size
-            } else {
-                1
-            };
-            *col = col.saturating_add(width);
-            Some((start + grapheme.len(), *col))
-        },
-    ))
 }
 
 fn offset_in_units(text: &Text, mut start: usize, mut units: usize) -> Option<usize> {

@@ -2,15 +2,25 @@
 //! and `@lezer/python` 1.1.20. See `docs/licenses/codemirror-lang-python.txt`.
 //!
 //! The parser uses the published tables and native contextual tokenizers.
-//! Positions are UTF-8 byte offsets in the original text. The strict parser
-//! runs on documents up to 1 MiB and tracks up to 256 nested contexts, subject
-//! to the shared LR and GLR work limits. For unexpected tokens in documents up
-//! to 64 KiB, it can retry with closing syntax or retain a complete prefix.
+//! Positions are UTF-8 byte offsets in the original text. Indentation and
+//! multiline-string folds treat LF, CRLF, and lone CR as line breaks.
+//! The strict parser runs on documents up to 1 MiB and tracks up to 256 nested
+//! contexts, subject to the shared LR and GLR work limits. For unexpected tokens
+//! in up to 64 KiB of newline-normalized input, it can retry with closing syntax
+//! or retain a complete prefix.
 //! Lexical highlights cover any unparsed text; they do not produce syntax
 //! nodes or the same contextual tags as the full parse.
 //!
 //! Deterministic LR parses can reuse checkpoints in an unchanged prefix.
-//! GLR and recovery run from scratch. Recovery does not match upstream exactly.
+//! GLR and recovery run from scratch. A missing assignment value, member name
+//! before a newline, semicolon, or end of input can retain its scope and later
+//! syntax if recovery inserts just one zero-width error. This also applies to
+//! a missing arithmetic operand or keyword value before a call's `,` or `)`,
+//! a missing parameter default before a function's `,` or `)`, and a missing
+//! colon before an indented function, class, or `for` suite (including a
+//! `for` loop's `else` suite). If a suite has no indented statement, a single
+//! insertion can preserve its empty body and the following dedented syntax.
+//! Other malformed input can still lose scope information.
 //! Completion includes syntax-scoped local names, global names, and snippets.
 
 use std::ops::Range;
@@ -121,9 +131,18 @@ impl<'a> PythonNode<'a> {
                         str::len,
                     )
                 };
-                (range.start + 1)..end
+                // A missing colon can put the Body start on a line break.
+                // Skip one editor character without splitting a CRLF pair.
+                let width = if text[range.start..].starts_with("\r\n") {
+                    2
+                } else {
+                    1
+                };
+                (range.start + width)..end
             }
-            "String" | "FormatString" => self.doc.text.line_at(range.start)?.range.end..range.end,
+            "String" | "FormatString" => {
+                self.doc.editor_lines().line_at(range.start)?.range.end..range.end
+            }
             _ => return None,
         };
         (result.start < result.end).then_some(result)
@@ -186,6 +205,11 @@ impl PythonDocument {
         &self.text
     }
 
+    // Lone CR becomes LF without changing any syntax or editor byte offsets.
+    fn editor_lines(&self) -> &Text {
+        self.editor_lines.as_ref().unwrap_or(&self.text)
+    }
+
     /// Whether strict table parsing failed or reached a limit.
     pub fn is_recovered(&self) -> bool {
         self.recovered
@@ -229,10 +253,21 @@ impl PythonDocument {
     /// Find a fold that starts on the given line and continues past its end.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
-        std::iter::successors(self.path(line_end).last(), |node| node.parent())
-            .filter_map(PythonNode::fold_range)
-            .filter(|range| (line_start..=line_end).contains(&range.start) && line_end < range.end)
-            .last()
+        let mut found = None;
+        for node in std::iter::successors(self.path(line_end).last(), |node| node.parent()) {
+            // A fold on this line takes precedence over an enclosing node
+            // that started on an earlier line, even if its fold starts here.
+            if found.is_some() && node.data().range.start < line_start {
+                break;
+            }
+            if let Some(range) = node.fold_range()
+                && (line_start..=line_end).contains(&range.start)
+                && line_end < range.end
+            {
+                found = Some(range);
+            }
+        }
+        found
     }
 
     /// Compute indentation in columns. Return `None` at an invalid byte

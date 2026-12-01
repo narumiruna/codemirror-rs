@@ -19,7 +19,8 @@ use codemirror_rs::{
     },
     language_data::{
         CloseBracketData, LANGUAGES, LanguageDescription, NativeLanguage, NativeSyntax,
-        ScriptCompletionSource, attached_language_snapshot,
+        ScriptCompletionSource, attached_language_snapshot, jinja_language_extension,
+        liquid_language_extension,
     },
     transaction_extender, transaction_filter,
     view::{EditorView, input::InputStep, update_listener},
@@ -49,6 +50,14 @@ fn template(key: &str) -> (NativeLanguage, &'static str) {
         "jinja" => (NativeLanguage::Jinja, "Jinja"),
         "liquid" => (NativeLanguage::Liquid, "Liquid"),
         _ => unreachable!("unknown template {key}"),
+    }
+}
+
+fn bare_extension(language: NativeLanguage) -> Extension {
+    match language {
+        NativeLanguage::Jinja => jinja_language_extension(),
+        NativeLanguage::Liquid => liquid_language_extension(),
+        _ => unreachable!("expected Jinja or Liquid"),
     }
 }
 
@@ -588,11 +597,14 @@ fn stock_jinja_liquid_replay_catalog_data() {
                     (state, 1)
                 }
                 "bare root" => {
-                    // No public bare tracked installer for these templates.
-                    // Check direct parser output, not the upstream bare facets.
-                    let syntax = language.parse(Text::new(source)).unwrap();
-                    assert_eq!(json!(root(&syntax)), json!([row["active"], row["root"]]));
-                    check_regions(&syntax, &row);
+                    let state = start(source, bare_extension(language), &capture);
+                    let active = attached_language_snapshot(&state).unwrap();
+                    assert_eq!(
+                        json!(root(active.syntax())),
+                        json!([row["active"], row["root"]])
+                    );
+                    check_regions(active.syntax(), &row);
+                    check_queries(&state, &row, &ids, triggers, 1);
                     continue;
                 }
                 "detached" | "reattached with bracket precedence" => {
@@ -700,7 +712,7 @@ fn input_step(step: &InputStep) -> Value {
 fn stock_jinja_liquid_replay_headless_input() {
     for row in rows().filter(|row| row["kind"] == "input") {
         let key = text(&row["key"]);
-        let (_, catalog_name) = template(key);
+        let (language, catalog_name) = template(key);
         let name = text(&row["name"]);
         let mode = text(&row["mode"]);
         let typed = text(&row["typed"]);
@@ -723,7 +735,7 @@ fn stock_jinja_liquid_replay_headless_input() {
         let range = byte(&row["reported"][0])..byte(&row["reported"][1]);
         let slot = Compartment::new();
         let installed = if row["bare"] == true {
-            Extension::default()
+            bare_extension(language)
         } else {
             bundle(catalog_name)
         };
@@ -830,11 +842,6 @@ fn stock_jinja_liquid_replay_headless_input() {
         .unwrap();
         assert_eq!(builds, byte(&row["built"]), "{label}: default builds");
         let mut expected = row["batches"].clone();
-        if row["bare"] == true {
-            // Native fallback has no installed root, not an upstream bare root.
-            assert_eq!(expected[0][0]["root"], key);
-            expected[0][0]["root"] = Value::Null;
-        }
         match name {
             "greater-than: source name may span protected gap"
             | "greater-than: upstream recovery in missing interpolation" => {

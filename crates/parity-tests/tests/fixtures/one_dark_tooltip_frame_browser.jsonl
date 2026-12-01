@@ -1,0 +1,11 @@
+{"palette":{"fill":"943dedff","edge":"8b542eff","inner":"437abcff","clear":"00000000"}}
+{"name":"light-base","applied":[],"above":{"fill":"f5f5f5ff","border":[1,"bbbbbbff"],"arrow":["bbbbbbff","f5f5f5ff"]},"below":{"fill":"f5f5f5ff","border":[1,"bbbbbbff"],"arrow":["bbbbbbff","f5f5f5ff"]}}
+{"name":"light-fill-keeps-arrow","applied":["fill"],"above":{"fill":"943dedff","border":[1,"bbbbbbff"],"arrow":["bbbbbbff","f5f5f5ff"]},"below":{"fill":"943dedff","border":[1,"bbbbbbff"],"arrow":["bbbbbbff","f5f5f5ff"]}}
+{"name":"dark-base","applied":["dark"],"above":{"fill":"333338ff","border":null,"arrow":["333338ff","00000000"]},"below":{"fill":"333338ff","border":null,"arrow":["333338ff","00000000"]}}
+{"name":"dark-edge-override","applied":["dark","edge","inner"],"above":{"fill":"333338ff","border":null,"arrow":["8b542eff","00000000"]},"below":{"fill":"333338ff","border":null,"arrow":["333338ff","437abcff"]}}
+{"name":"one-dark","applied":["theme"],"above":{"fill":"353a42ff","border":null,"arrow":["00000000","353a42ff"]},"below":{"fill":"353a42ff","border":null,"arrow":["00000000","353a42ff"]}}
+{"name":"one-dark-wins-same-roles","applied":["theme","edge:low","inner:low"],"above":{"fill":"353a42ff","border":null,"arrow":["00000000","353a42ff"]},"below":{"fill":"353a42ff","border":null,"arrow":["00000000","353a42ff"]}}
+{"name":"placed-overrides","applied":["theme","edge:high","inner:high"],"above":{"fill":"353a42ff","border":null,"arrow":["8b542eff","353a42ff"]},"below":{"fill":"353a42ff","border":null,"arrow":["00000000","437abcff"]}}
+{"name":"clear-one-edge","applied":["dark","fill:high","clear:high"],"above":{"fill":"943dedff","border":null,"arrow":["333338ff","00000000"]},"below":{"fill":"943dedff","border":null,"arrow":["00000000","00000000"]}}
+{"name":"remove-theme-retain-dark","applied":["dark","fill"],"above":{"fill":"943dedff","border":null,"arrow":["333338ff","00000000"]},"below":{"fill":"943dedff","border":null,"arrow":["333338ff","00000000"]}}
+{"name":"remove-all","applied":[],"above":{"fill":"f5f5f5ff","border":[1,"bbbbbbff"],"arrow":["bbbbbbff","f5f5f5ff"]},"below":{"fill":"f5f5f5ff","border":[1,"bbbbbbff"],"arrow":["bbbbbbff","f5f5f5ff"]}}

@@ -60,7 +60,7 @@ fn collaboration_keeps_same_text_replacement_geometry_for_local_and_remote_edits
     state.update(local_edit()).unwrap();
     snapshot(&state, "local");
     let echoed = sendable_updates(&state).unwrap();
-    assert_eq!(echoed[0].changes(), &changes);
+    assert!(echoed[0].changes().changes().eq(changes.changes()));
     state
         .update(receive_updates(&state, 0, &echoed).unwrap())
         .unwrap();

@@ -1,0 +1,8 @@
+{"id":"edit-bmp","source":"def value = outer(\r\n\t'β', inner(first,\r\nsecond\r\n),\r\nlast\r\n)\r\n","tabSize":4,"unit":2,"indents":[0,2,15,14,2,0,0]}
+{"id":"edit-supplementary","source":"def value = outer(\r\n\t'🧪', inner(first,\r\nsecond\r\n),\r\nlast\r\n)\r\n","tabSize":4,"unit":2,"indents":[0,2,16,15,2,0,0]}
+{"id":"aligned-square","source":"def values = ['🧪', [first,\nsecond\n]]","tabSize":4,"unit":2,"indents":[0,21,20]}
+{"id":"aligned-brace","source":"def values = ['🧪', { first()\n}\n]","tabSize":4,"unit":2,"indents":[0,20,13]}
+{"id":"tab-absorbs-width","source":"f('🧪',\tg(first,\nsecond\n)\n)","tabSize":8,"unit":3,"indents":[0,10,9,1]}
+{"id":"tab-crosses-stop","source":"f('🧪', \tg(first,\nsecond\n)\n)","tabSize":8,"unit":3,"indents":[0,18,17,1]}
+{"id":"unaligned-after-comment","source":"\tf('🧪', g( // note\nsecond\n)\n)","tabSize":4,"unit":2,"indents":[0,6,4,5]}
+{"id":"ascii","source":"def value = outer(\r\n\t'a', inner(first,\r\nsecond\r\n),\r\nlast\r\n)\r\n","tabSize":4,"unit":2,"indents":[0,2,15,14,2,0,0]}

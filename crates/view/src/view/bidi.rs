@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use super::MarkDecoration;
 use crate::{
     Assoc, EditError, EditorSelection, EditorState, Facet, Line, RangeSet, SelectionRange,
-    SpanIterator, Text,
+    SpanIterator, Text, line_projection::logical_editor_line_view,
 };
 
 /// The base direction of a line, or the direction of a bidi span or isolate.
@@ -103,17 +103,24 @@ const MAX_ISOLATE_DEPTH: usize = 64;
 pub static BIDI_ISOLATED_RANGES: LazyLock<Facet<MarkSet, Vec<MarkSet>>> =
     LazyLock::new(Facet::collect);
 
-/// Read configured marks for one logical line. Clip cross-line marks to the
-/// line and split crossing marks into nested isolates in layer order.
+/// Read configured marks for one logical line. A lone CR is a line break
+/// under the default editor line policy and stays in the line with a
+/// nonempty explicit separator. LF and CRLF use the native [`Text`] line rules.
+/// Clip cross-line marks to the line and split crossing marks into nested
+/// isolates in layer order. Endpoints are line-relative UTF-8 byte offsets.
+/// Use [`logical_editor_line_view`] for the matching line text when present.
 pub fn line_isolates(
     state: &EditorState,
     line_number: usize,
 ) -> Result<Vec<BidiIsolate>, EditError> {
-    let line = state
-        .text()
+    let context = state.context();
+    let projected = logical_editor_line_view(&context)?;
+    let line = projected
+        .as_ref()
+        .unwrap_or(context.text())
         .line(line_number)
         .ok_or(EditError::InvalidRange)?;
-    let sources = state.context().facet(&BIDI_ISOLATED_RANGES)?;
+    let sources = context.facet(&BIDI_ISOLATED_RANGES)?;
     let sets: Vec<_> = sources.iter().map(Arc::as_ref).collect();
     let mut visitor = Isolates {
         start: line.range.start,

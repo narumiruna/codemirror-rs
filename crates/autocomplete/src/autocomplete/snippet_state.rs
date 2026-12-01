@@ -95,13 +95,29 @@ pub fn has_previous_snippet_field(state: &EditorState) -> bool {
 }
 
 /// Select the next field. Moving to the final field also clears the snippet.
+/// The move can be undone as a selection change, not as a document edit.
 pub fn next_snippet_field(state: &EditorState) -> Option<Transaction> {
     move_field(state, SnippetSession::next_field)
 }
 
 /// Select the previous field, if there is one.
+/// The move can be undone as a selection change, not as a document edit.
 pub fn previous_snippet_field(state: &EditorState) -> Option<Transaction> {
     move_field(state, SnippetSession::previous_field)
+}
+
+/// Select all occurrences of the snippet field at a host hit-test position.
+/// Use a UTF-8 byte offset in the current document. At a shared edge, use
+/// the first matching occurrence in template order. Return `None` for an
+/// invalid offset, a miss, or a hit in the active field, so normal pointer
+/// handling can continue. Selecting the final field ends the session.
+/// A handled click requests scrolling and can be undone as a selection
+/// change, not as a document edit.
+pub fn select_snippet_field_at(state: &EditorState, position: usize) -> Option<Transaction> {
+    if !state.text().is_char_boundary(position) {
+        return None;
+    }
+    move_field(state, |session| session.select_field_at(position))
 }
 
 fn move_field(
@@ -114,8 +130,7 @@ fn move_field(
         Transaction::default()
             .with_selection(selection)
             .with_effects([start_snippet(session)])
-            .with_scroll_into_view()
-            .with_add_to_history(false),
+            .with_scroll_into_view(),
     )
 }
 

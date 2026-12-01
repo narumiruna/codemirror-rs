@@ -4,10 +4,15 @@ use crate::stream_parser::StringStream;
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
     quote: Option<char>,
+    pending: Option<(usize, Option<&'static str>)>,
 }
 
 impl State {
     pub(super) fn token(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {
+        if let Some((bytes, style)) = self.pending.take() {
+            stream.set_pos(stream.pos() + bytes).unwrap();
+            return style;
+        }
         if stream.eat_space() {
             return None;
         }
@@ -22,17 +27,24 @@ impl State {
             return Some(self.string(stream));
         }
 
-        // The upstream command pattern starts after the first character.
         let tail = &stream.line()[stream.pos()..];
-        let name = tail.trim_start_matches(js_space);
-        if let Some(end) = name.find(|ch| !word(ch))
-            && end > 0
-            && (name[end..].starts_with('(') || name[end..].starts_with(" ("))
-        {
-            let space = usize::from(name[end..].starts_with(' '));
-            stream
-                .set_pos(stream.pos() + tail.len() - name.len() + end + space)
-                .unwrap();
+        let definition = definition_length(tail);
+        if ch.len_utf16() == 2 {
+            // Upstream consumes the leading surrogate as a plain token. The
+            // trailing surrogate can then join a command or an unstyled word.
+            // Keep the whole scalar in the first token and queue any suffix.
+            let (bytes, style) = match definition {
+                Some(bytes) => (bytes, Some("def")),
+                None => (
+                    tail.find(|ch| !word(ch) && ch != '-').unwrap_or(tail.len()),
+                    None,
+                ),
+            };
+            self.pending = (bytes != 0).then_some((bytes, style));
+            return None;
+        }
+        if let Some(bytes) = definition {
+            stream.set_pos(stream.pos() + bytes).unwrap();
             return Some("def");
         }
 
@@ -70,6 +82,15 @@ impl State {
         }
         "string"
     }
+}
+
+// The upstream command pattern starts after the first code unit.
+fn definition_length(tail: &str) -> Option<usize> {
+    let name = tail.trim_start_matches(js_space);
+    let end = name.find(|ch| !word(ch))?;
+    let suffix = &name[end..];
+    (end > 0 && (suffix.starts_with('(') || suffix.starts_with(" (")))
+        .then(|| tail.len() - name.len() + end + usize::from(suffix.starts_with(' ')))
 }
 
 fn variable(stream: &mut StringStream<'_>) -> &'static str {

@@ -285,8 +285,7 @@ fn incremental_diff_accepts_utf8_crlf_and_eof_edits() {
     let desc = changes.desc(end).unwrap();
     changes.apply_to(&mut b).unwrap();
     let updated = Chunk::update(&chunks, &a, &b, Side::B, &desc, DiffConfig::default());
-    assert_eq!(updated.len(), 1);
-    assert_eq!(updated[0], chunks[0]);
+    assert_eq!(updated.as_slice(), &chunks[..1]);
     assert_chunks(&a, &b, &updated);
 }
 

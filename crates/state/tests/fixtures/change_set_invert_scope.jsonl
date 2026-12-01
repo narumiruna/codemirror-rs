@@ -1,0 +1,6 @@
+{"name":"identity on empty text","source":"","edits":[],"after":"","inverse":[],"attempts":[["z",null]]}
+{"name":"identity with Unicode","source":"a😀\r\nx","edits":[],"after":"a😀\r\nx","inverse":[6],"attempts":[["a😀\r\n",null],["b🦊\r\nyz",null],["b🦊\r\ny","b🦊\r\ny"]]}
+{"name":"insertion with a trailing gap","source":"abcd","edits":[[1,1,"😀"]],"after":"a😀bcd","inverse":[1,[2],3],"attempts":[["a🦊bc",null],["a🦊bcde",null],["a🦊bcy","abcy"]]}
+{"name":"deletion with a trailing gap","source":"a😀bcd","edits":[[1,5,""]],"after":"abcd","inverse":[1,[0,"😀"],3],"attempts":[["abc",null],["abcde",null],["abcy","a😀bcy"]]}
+{"name":"replacements with mixed endings","source":"a😀\r\nbéz","edits":[[1,5,"字\r\n"],[8,10,"🌿"]],"after":"a字\r\n\r\nb🌿z","inverse":[1,[3,"😀"],3,[2,"é"],1],"attempts":[["a字\r\n\r\nb🌿",null],["a字\r\n\r\nb🌿z!",null],["a語\r\n\r\nb🌱y","a😀\r\nbéy"]]}
+{"name":"decoded split gap","source":"abcde","wire":[2,3],"after":"abcde","inverse":[2,3],"attempts":[["abcd",null],["abcdef",null],["uvwxy","uvwxy"]]}

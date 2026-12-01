@@ -3,48 +3,109 @@ use std::ops::Range;
 use super::{Node, SqlNodeKind as Kind, dialect::LexConfig, import_tree, tokenizer};
 use crate::language::lezer::{ParseError, Parser};
 
-const MAX_SEMICOLON_RECOVERY_BYTES: usize = 16 * 1024;
+#[cfg(test)]
+mod tests;
 
-/// Accept only one deleted semicolon directly inside closed parentheses.
-/// The size cap bounds the extra parse; Lezer also limits its search work.
-pub(super) fn closed_parens_semicolon(
+const MAX_DELETION_RECOVERY_BYTES: usize = 16 * 1024;
+
+/// Accept one deleted semicolon or closing delimiter in a closed group,
+/// or one stray delimiter or unrecognized character in a qualified name.
+pub(super) fn single_deleted_token(
     parser: &Parser,
     source: &str,
     strict_error: ParseError,
 ) -> Option<Vec<Node>> {
-    let ParseError::UnexpectedToken {
-        offset,
-        term: Some(term),
-        ..
-    } = strict_error
-    else {
+    let ParseError::UnexpectedToken { offset, term, .. } = strict_error else {
         return None;
     };
-    if source.len() > MAX_SEMICOLON_RECOVERY_BYTES
-        || term != Kind::Semicolon as u16
-        || source.as_bytes().get(offset) != Some(&b';')
-    {
+    if source.len() > MAX_DELETION_RECOVERY_BYTES {
         return None;
     }
+    let ch = source.get(offset..)?.chars().next()?;
+    let deleted = match term {
+        None => None,
+        Some(term) => {
+            let kind = match ch {
+                ';' => Kind::Semicolon,
+                '(' => Kind::OpenParen,
+                ')' => Kind::CloseParen,
+                '{' => Kind::OpenBrace,
+                '}' => Kind::CloseBrace,
+                '[' => Kind::OpenBracket,
+                ']' => Kind::CloseBracket,
+                _ => return None,
+            };
+            if term != kind as u16 {
+                return None;
+            }
+            Some(kind)
+        }
+    };
     let tree = parser.parse_recovering(source).ok()?;
     let nodes = import_tree(tree.root());
-    let mut errors = nodes.iter().filter(|node| node.kind == Kind::Error);
-    let error = errors.next()?;
-    if error.range != (offset..offset + 1) || errors.next().is_some() {
+    let mut errors = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.kind == Kind::Error);
+    let (error_id, error) = errors.next()?;
+    if error.range != (offset..offset + ch.len_utf8()) || errors.next().is_some() {
         return None;
     }
-    let [semicolon] = error.children.as_slice() else {
+    let parent = &nodes[error.parent?];
+    let Some(deleted) = deleted else {
+        return (parent.kind == Kind::CompositeIdentifier
+            && error.children.is_empty()
+            && matches!(
+                qualified_neighbors(&nodes, parent, error_id),
+                Some(
+                    (Kind::Dot, Kind::Identifier | Kind::QuotedIdentifier)
+                        | (Kind::Identifier | Kind::QuotedIdentifier, Kind::Dot)
+                )
+            ))
+        .then_some(nodes);
+    };
+    let [token] = error.children.as_slice() else {
         return None;
     };
-    let semicolon = &nodes[*semicolon];
-    let group = &nodes[error.parent?];
-    let closer = &nodes[*group.children.last()?];
-    (semicolon.kind == Kind::Semicolon
-        && semicolon.range == error.range
-        && group.kind == Kind::Parens
-        && closer.kind == Kind::CloseParen
-        && source.get(closer.range.clone()) == Some(")"))
-    .then_some(nodes)
+    let token = &nodes[*token];
+    if token.kind != deleted || token.range != error.range {
+        return None;
+    };
+    if parent.kind == Kind::CompositeIdentifier {
+        // Keep the table path intact so the following alias can resolve it.
+        return match deleted {
+            Kind::OpenParen | Kind::OpenBrace | Kind::OpenBracket => matches!(
+                qualified_neighbors(&nodes, parent, error_id),
+                Some((Kind::Dot, Kind::Identifier | Kind::QuotedIdentifier))
+            )
+            .then_some(nodes),
+            Kind::CloseParen | Kind::CloseBrace | Kind::CloseBracket => Some(nodes),
+            _ => None,
+        };
+    }
+    if deleted != Kind::Semicolon && closer_index(deleted).is_none() {
+        return None;
+    }
+    let expected = match parent.kind {
+        Kind::Parens => Kind::CloseParen,
+        Kind::Braces => Kind::CloseBrace,
+        Kind::Brackets => Kind::CloseBracket,
+        _ => return None,
+    };
+    let closer = &nodes[*parent.children.last()?];
+    (closer.kind == expected && source.get(closer.range.clone()) == Some(expected.name()))
+        .then_some(nodes)
+}
+
+fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option<(Kind, Kind)> {
+    let mut parts = parent
+        .children
+        .iter()
+        .copied()
+        .filter(|&id| !nodes[id].kind.is_comment());
+    // `take_while` consumes the error itself; the next item is its right neighbor.
+    let previous = parts.by_ref().take_while(|&id| id != error_id).last()?;
+    Some((nodes[previous].kind, nodes[parts.next()?].kind))
 }
 
 /// Keep usable syntax when the strict runtime cannot finish. Missing tokens

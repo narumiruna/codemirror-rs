@@ -6,12 +6,14 @@ use crate::{
         HighlightSpan, StreamSettings,
         html::{HtmlDocument, HtmlOptions},
         lezer::ParseError,
-        wast::WastDocument,
+        wast::{WastDocument, WastLinePolicy},
     },
     language_data::{
-        JsonLanguage, LanguageDescription, LezerLanguage, NativeAsyncLanguageLoad, NativeLanguage,
-        NativeLanguageSupport, NativeSyntax, RustLanguage, SupportedDocument, SyntaxUpdateError,
-        UnavailableLanguage, WastLanguage,
+        CppLanguage, GoLanguage, JavaLanguage, JsonLanguage, LanguageDescription, LezerLanguage,
+        NativeAsyncLanguageLoad, NativeLanguage, NativeLanguageSupport, NativeSyntax, RustLanguage,
+        SupportedDocument, SyntaxUpdateError, UnavailableLanguage, WastLanguage, XmlLanguage,
+        YamlLanguage, cpp_language, go_language, java_language, json_language, lezer_language,
+        rust_language, wast_language, xml_language, yaml_language,
     },
 };
 
@@ -34,10 +36,15 @@ pub type MarkdownCodeResolver = dyn Fn(&str) -> Option<NativeLanguage> + Send + 
 #[derive(Clone, PartialEq, Eq)]
 pub enum MarkdownCodeParser {
     Native(NativeLanguage),
+    Cpp(CppLanguage),
+    Go(GoLanguage),
+    Java(JavaLanguage),
     Json(JsonLanguage),
     Lezer(LezerLanguage),
     Rust(RustLanguage),
     Wast(WastLanguage),
+    Xml(XmlLanguage),
+    Yaml(YamlLanguage),
 }
 
 impl MarkdownCodeParser {
@@ -49,10 +56,22 @@ impl MarkdownCodeParser {
         settings: StreamSettings,
     ) -> Result<SupportedDocument, SyntaxUpdateError> {
         match self {
+            Self::Native(language) if language.is_stylesheet() => Ok(
+                SupportedDocument::parse_stylesheet_for_editor(*language, text, settings, true),
+            ),
             Self::Native(language) => language
                 .support()
                 .parse_with_code_languages(text, settings, &[])
                 .map_err(SyntaxUpdateError::Tokenize),
+            Self::Cpp(language) => language
+                .parse_for_editor(text, settings)
+                .map_err(SyntaxUpdateError::StrictSyntax),
+            Self::Go(language) => language
+                .parse_for_editor(text, settings)
+                .map_err(SyntaxUpdateError::StrictSyntax),
+            Self::Java(language) => language
+                .parse_for_editor(text, settings)
+                .map_err(SyntaxUpdateError::StrictSyntax),
             Self::Json(language) => language
                 .parse_for_editor(text, settings)
                 .map_err(SyntaxUpdateError::StrictSyntax),
@@ -65,16 +84,27 @@ impl MarkdownCodeParser {
             Self::Wast(language) => language
                 .parse_for_editor(text, settings)
                 .map_err(SyntaxUpdateError::StrictSyntax),
+            Self::Xml(language) => language
+                .parse_for_editor(text, settings)
+                .map_err(SyntaxUpdateError::StrictSyntax),
+            Self::Yaml(language) => language
+                .parse_for_editor(text, settings)
+                .map_err(SyntaxUpdateError::StrictSyntax),
         }
     }
 
     pub fn language(&self) -> NativeLanguage {
         match self {
             Self::Native(language) => *language,
+            Self::Cpp(_) => NativeLanguage::Cpp,
+            Self::Go(_) => NativeLanguage::Go,
+            Self::Java(_) => NativeLanguage::Java,
             Self::Json(_) => NativeLanguage::Json,
             Self::Lezer(_) => NativeLanguage::LezerGrammar,
             Self::Rust(_) => NativeLanguage::Rust,
             Self::Wast(_) => NativeLanguage::Wast,
+            Self::Xml(_) => NativeLanguage::Xml,
+            Self::Yaml(_) => NativeLanguage::Yaml,
         }
     }
 }
@@ -170,6 +200,7 @@ impl MarkdownParserConfig {
 }
 
 /// An embedded parser result and its source map into the Markdown document.
+/// Stock and configured Java and Lezer grammar bodies use the host's editor line policy.
 #[derive(Clone)]
 pub struct MarkdownMount(Arc<MountedSyntax>);
 
@@ -211,6 +242,10 @@ impl Segment {
 pub(crate) struct MarkdownSourceMap<'a>(&'a [Segment]);
 
 impl MarkdownSourceMap<'_> {
+    pub(crate) fn same_mapping(self, other: Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+
     pub(crate) fn bounds(self) -> Range<usize> {
         self.0[0].source.start..self.0.last().unwrap().source.end
     }
@@ -222,13 +257,25 @@ impl MarkdownSourceMap<'_> {
     /// The LR parser advances to the next segment at a join, even when a
     /// token ends there. The final segment owns EOF.
     pub(crate) fn source_offset(self, local: usize) -> usize {
-        let i = self
-            .0
-            .partition_point(|segment| segment.parsed_end() <= local);
+        self.source_offset_with_side(local, Assoc::After)
+    }
+
+    pub(crate) fn source_offset_with_side(self, local: usize, side: Assoc) -> usize {
+        let i = self.0.partition_point(|segment| match side {
+            Assoc::Before => segment.parsed_end() < local,
+            Assoc::After => segment.parsed_end() <= local,
+        });
         self.0.get(i).map_or_else(
             || self.0.last().unwrap().source.end,
             |segment| segment.source.start + (local - segment.start),
         )
+    }
+
+    /// Project a line start, reading from the next segment in a gap.
+    pub(crate) fn local_at_or_after(self, at: usize) -> Option<usize> {
+        let i = self.0.partition_point(|segment| segment.source.end <= at);
+        let segment = self.0.get(i)?;
+        Some(segment.start + at.saturating_sub(segment.source.start))
     }
 
     /// A callback result may use either edge of a gap, but not its interior.
@@ -390,33 +437,120 @@ impl MarkdownDocument {
         ranges: &[Range<usize>],
         settings: StreamSettings,
     ) -> Option<Result<MarkdownMount, ParseError>> {
+        let explicit_lf_wast = self.mount_line_policy == WastLinePolicy::ExplicitLf
+            && language
+                .as_ref()
+                .is_some_and(|parser| parser.language() == NativeLanguage::Wast);
         let mut input = String::new();
         let mut segments = Vec::with_capacity(ranges.len());
-        for source in ranges.iter().filter(|range| !range.is_empty()) {
+        let raw = self.text().as_str();
+        for mut source in ranges.iter().filter(|range| !range.is_empty()).cloned() {
+            // The Markdown tree excluded the CRLF at a line end. For an LF
+            // WAST mount, only the LF is a break; the preceding CR is content.
+            if explicit_lf_wast && raw.as_bytes().get(source.end..source.end + 2) == Some(b"\r\n") {
+                source.end += 1;
+            }
             let start = input.len();
-            input.push_str(self.text().slice(source.clone())?);
-            segments.push(Segment {
-                source: source.clone(),
-                start,
-            });
+            input.push_str(raw.get(source.clone())?);
+            segments.push(Segment { source, start });
         }
         if segments.is_empty() {
             return None;
         }
         let text = Text::new(input);
+        let lone_cr_breaks = self.mount_line_policy.lone_cr_breaks();
         let syntax = match &language {
-            Some(MarkdownCodeParser::Native(language)) => {
-                language.parse_with_stream_settings(text, settings).ok()?
+            Some(MarkdownCodeParser::Native(NativeLanguage::Cpp)) => cpp_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Go)) => go_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Java)) => java_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::LezerGrammar)) => lezer_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Rust)) => rust_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Xml)) => xml_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Yaml)) => yaml_language()
+                .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Json)) if !lone_cr_breaks => {
+                json_language()
+                    .parse_for_editor_with_lines(text, settings, false)
+                    .ok()?
+                    .into_syntax()
             }
-            Some(parser) => match parser.parse(text, settings) {
-                Ok(document) => document.into_syntax(),
-                Err(SyntaxUpdateError::StrictSyntax(error)) => {
-                    return Some(Err(error.map_offset(|offset| {
-                        MarkdownSourceMap(&segments).source_offset(offset)
-                    })));
+            Some(MarkdownCodeParser::Native(NativeLanguage::Wast)) => wast_language()
+                .parse_for_editor_with_policy(text, settings, self.mount_line_policy)
+                .ok()?
+                .into_syntax(),
+            Some(MarkdownCodeParser::Native(language)) if language.is_stylesheet() => {
+                SupportedDocument::parse_stylesheet_for_editor(
+                    *language,
+                    text,
+                    settings,
+                    lone_cr_breaks,
+                )
+                .into_syntax()
+            }
+            Some(MarkdownCodeParser::Native(language)) => language
+                .parse_with_stream_line_policy(text, settings, lone_cr_breaks)
+                .ok()?,
+            Some(parser) => {
+                let parsed = match parser {
+                    MarkdownCodeParser::Cpp(cpp) => cpp
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Go(go) => go
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Java(java) => java
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Lezer(lezer) => lezer
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Rust(rust) => rust
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Xml(xml) => xml
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Yaml(yaml) => yaml
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Json(json) => json
+                        .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    MarkdownCodeParser::Wast(wast) => wast
+                        .parse_for_editor_with_policy(text, settings, self.mount_line_policy)
+                        .map_err(SyntaxUpdateError::StrictSyntax),
+                    _ => parser.parse(text, settings),
+                };
+                match parsed {
+                    Ok(document) => document.into_syntax(),
+                    Err(SyntaxUpdateError::StrictSyntax(error)) => {
+                        return Some(Err(error.map_offset(|offset| {
+                            MarkdownSourceMap(&segments).source_offset(offset)
+                        })));
+                    }
+                    Err(_) => return None,
                 }
-                Err(_) => return None,
-            },
+            }
             None => NativeSyntax::Html(HtmlDocument::parse_with_options(
                 text,
                 HtmlOptions {
@@ -449,14 +583,21 @@ impl MarkdownMount {
         self.code_parser() == Some(expected)
     }
 
-    pub(crate) fn has_configured_folds(&self) -> bool {
+    pub(crate) fn has_mounted_folds(&self) -> bool {
         self.wast().is_some()
+            || self.language().is_stylesheet()
             || matches!(
                 &self.0.code_parser,
                 Some(
-                    MarkdownCodeParser::Json(_)
+                    MarkdownCodeParser::Cpp(_)
+                        | MarkdownCodeParser::Go(_)
+                        | MarkdownCodeParser::Java(_)
+                        | MarkdownCodeParser::Json(_)
+                        | MarkdownCodeParser::Native(NativeLanguage::Json)
                         | MarkdownCodeParser::Lezer(_)
                         | MarkdownCodeParser::Rust(_)
+                        | MarkdownCodeParser::Xml(_)
+                        | MarkdownCodeParser::Yaml(_)
                 )
             )
     }

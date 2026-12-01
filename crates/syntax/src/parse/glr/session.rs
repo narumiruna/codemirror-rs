@@ -1,6 +1,18 @@
-use super::{Cow, Glr, GlrMode, ParseError, Parser, Recovery, SyntaxTree, TokenCache};
+use std::cell::Cell;
 
-pub struct RecoveringSession(Option<Glr<'static, 'static>>);
+use crate::{Tokenizer, tokenize::ReadExtent};
+
+use super::{
+    Cow, GLR_WORK_PER_BYTE, Glr, GlrMode, ParseError, Parser, Recovery, SyntaxTree, TokenCache,
+};
+
+use super::completed_prefix::CompletedPrefix;
+
+pub struct RecoveringSession {
+    live: Option<Glr<'static, 'static>>,
+    prefix: Option<Box<CompletedPrefix>>,
+    keep_prefix: bool,
+}
 
 pub struct Advance {
     pub rounds: usize,
@@ -10,25 +22,176 @@ pub struct Advance {
 
 impl RecoveringSession {
     pub fn new_wast(parser: &'static Parser, source: String) -> Self {
-        Self::new(parser, source, GlrMode::WastRecovering)
+        Self::with_read_tracking(parser, source, GlrMode::WastRecovering)
+    }
+
+    #[doc(hidden)]
+    pub fn new_wast_strict(parser: &'static Parser, source: String) -> Self {
+        Self::with_read_tracking(parser, source, GlrMode::EditorStrict)
     }
 
     pub fn new_json(parser: &'static Parser, source: String) -> Self {
-        Self::new(parser, source, GlrMode::JsonRecovering)
+        Self::with_read_tracking(parser, source, GlrMode::JsonRecovering)
     }
 
     pub fn new_lezer(parser: &'static Parser, source: String) -> Self {
         Self::new(parser, source, GlrMode::Recovering)
     }
 
+    #[doc(hidden)]
+    pub fn new_tracked_lezer(parser: &'static Parser, source: String, strict: bool) -> Self {
+        let mode = if strict {
+            GlrMode::EditorStrict
+        } else {
+            GlrMode::Recovering
+        };
+        Self::with_read_tracking(parser, source, mode)
+    }
+
+    #[doc(hidden)]
+    pub fn enable_completed_prefix(&mut self) {
+        self.keep_prefix = self
+            .live
+            .as_ref()
+            .is_some_and(|parse| parse.mode == GlrMode::Recovering);
+    }
+
     pub fn new_strict_lezer(parser: &'static Parser, source: String) -> Self {
+        Self::new_strict(parser, source)
+    }
+
+    #[doc(hidden)]
+    pub fn new_strict(parser: &'static Parser, source: String) -> Self {
         Self::new(parser, source, GlrMode::EditorStrict)
     }
 
+    #[doc(hidden)]
+    pub fn new_json_strict(parser: &'static Parser, source: String) -> Self {
+        Self::with_read_tracking(parser, source, GlrMode::EditorStrict)
+    }
+
+    fn with_read_tracking(parser: &'static Parser, source: String, mode: GlrMode) -> Self {
+        Self::new(parser, source, mode).track_reads()
+    }
+
+    fn track_reads(mut self) -> Self {
+        let parse = self.live.as_mut().expect("track reads at startup");
+        let parser = parse.parser;
+        if parser
+            .specializers
+            .iter()
+            .all(crate::Specializer::is_context_free)
+            && parser
+                .context_tracker
+                .as_ref()
+                .is_none_or(|tracker| tracker.deterministic)
+            && parser.tokenizers.iter().all(
+                |tokenizer| !matches!(tokenizer, Tokenizer::External(hook) if !hook.deterministic),
+            )
+        {
+            parse.tokens.reads = Some(Cell::new(ReadExtent::default()));
+        }
+        self
+    }
+
+    /// Replace only the unread tail of a tracked live parse. The caller
+    /// supplies the original and new unchanged prefix boundary. No scanner
+    /// may have observed the old EOF. Always compare source bytes.
+    #[doc(hidden)]
+    pub fn rebind_unread_tail(&mut self, source: String, prefix: usize) -> bool {
+        let Some(parse) = self.live.as_mut() else {
+            self.live = self
+                .prefix
+                .as_ref()
+                .and_then(|seed| seed.resume(source, prefix));
+            return self.live.is_some();
+        };
+        let Some(observed) = parse.tokens.reads.as_ref().map(Cell::get) else {
+            return false;
+        };
+        let old_input = parse.tokens.source();
+        if observed.eof
+            || observed.end > prefix
+            || prefix >= source.len()
+            || prefix >= old_input.len()
+            || !parse.cursor.at_boundary
+            || parse.cursor.byte > prefix
+            || parse.pending.iter().any(|branch| branch.stack.pos > prefix)
+            || !source.is_char_boundary(prefix)
+            || !old_input.is_char_boundary(prefix)
+            || source[..prefix] != old_input[..prefix]
+        {
+            return false;
+        }
+        let spent = parse
+            .parser
+            .work_budget(old_input, GLR_WORK_PER_BYTE)
+            .remaining()
+            - parse.work.remaining();
+        let budget = parse.parser.work_budget(&source, GLR_WORK_PER_BYTE);
+        if budget.spend(parse.cursor.byte, spent).is_err() {
+            return false;
+        }
+        parse.tokens.rebind_input(Cow::Owned(source));
+        parse.work = budget;
+        true
+    }
+
     fn new(parser: &'static Parser, source: String, mode: GlrMode) -> Self {
-        // Staged reductions must not replay context hooks, and live token
-        // specialization must stay bounded and independent of other jobs.
+        // Stage a fork without repeating any observable effects.
         assert!(parser.context_tracker.is_none());
+        Self::with_mode(parser, source, mode)
+    }
+
+    #[doc(hidden)]
+    pub fn closed() -> Self {
+        Self {
+            live: None,
+            prefix: None,
+            keep_prefix: false,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn completed_prefix(&self) -> Option<usize> {
+        if self.live.is_some() {
+            return None;
+        }
+        self.prefix.as_deref().map(CompletedPrefix::cutoff)
+    }
+
+    #[doc(hidden)]
+    pub fn new_contextual(
+        parser: &'static Parser,
+        source: String,
+        strict: bool,
+        track_reads: bool,
+    ) -> Self {
+        // A deterministic reduction hook can run on a staged fork without
+        // changing the live context or producing other observable effects.
+        assert!(
+            parser
+                .context_tracker
+                .as_ref()
+                .is_some_and(|tracker| tracker.deterministic)
+        );
+        assert!(parser.tokenizers.iter().all(|tokenizer| {
+            !matches!(tokenizer, crate::Tokenizer::External(hook) if !hook.deterministic)
+        }));
+        let mode = if strict {
+            GlrMode::EditorStrict
+        } else {
+            GlrMode::Recovering
+        };
+        let session = Self::with_mode(parser, source, mode);
+        if track_reads {
+            session.track_reads()
+        } else {
+            session
+        }
+    }
+
+    fn with_mode(parser: &'static Parser, source: String, mode: GlrMode) -> Self {
         assert!(
             parser
                 .specializers
@@ -37,19 +200,22 @@ impl RecoveringSession {
         );
         let parse = Glr::new(parser, Cow::Owned(source), mode);
         parse.tokens.prepare_input();
-        Self(Some(parse))
+        Self {
+            live: Some(parse),
+            ..Self::closed()
+        }
     }
 
     pub fn cutoff_after(&self, start: usize, units: usize) -> Option<usize> {
-        self.0.as_ref()?.tokens.cutoff_after(start, units)
+        self.live.as_ref()?.tokens.cutoff_after(start, units)
     }
 
     pub fn position(&self) -> Option<usize> {
-        Some(self.0.as_ref()?.cursor.byte)
+        Some(self.live.as_ref()?.cursor.byte)
     }
 
     pub fn advance(&mut self, stop_at: usize, rounds: usize) -> Result<Advance, ParseError> {
-        let Some(parse) = &mut self.0 else {
+        let Some(parse) = &mut self.live else {
             return Ok(Advance::pending(0));
         };
         for used in 0..=rounds {
@@ -60,6 +226,9 @@ impl RecoveringSession {
                 && (parse.cursor.at_boundary || parse.mode != GlrMode::WastRecovering)
             {
                 let (tree, output_work) = parse.stage()?;
+                if self.keep_prefix && self.prefix.is_none() {
+                    self.prefix = CompletedPrefix::capture(parse, stop_at).map(Box::new);
+                }
                 return Ok(Advance {
                     rounds: used,
                     output_work,
@@ -72,8 +241,9 @@ impl RecoveringSession {
             match parse.round() {
                 Ok(None) => {}
                 Ok(Some(roots)) => {
-                    let parse = self.0.take().expect("live frontier");
-                    let (tree, output_work) = parse.finish(roots)?;
+                    let parse = self.live.take().expect("live frontier");
+                    let (tree, output_work) =
+                        parse.finish(roots).inspect_err(|_| self.prefix = None)?;
                     return Ok(Advance {
                         rounds: used + 1,
                         output_work,
@@ -81,7 +251,8 @@ impl RecoveringSession {
                     });
                 }
                 Err(error) => {
-                    self.0 = None;
+                    self.live = None;
+                    self.prefix = None;
                     return Err(error);
                 }
             }
@@ -91,7 +262,7 @@ impl RecoveringSession {
 
     #[doc(hidden)]
     pub fn frontier(&self) -> Option<(usize, bool, usize)> {
-        self.0.as_ref().map(|parse| {
+        self.live.as_ref().map(|parse| {
             (
                 parse.cursor.byte,
                 parse.cursor.at_boundary,

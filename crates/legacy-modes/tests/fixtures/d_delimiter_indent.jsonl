@@ -1,0 +1,8 @@
+{"id":"edit-bmp","source":"void sample() {\r\n\tconsume(\"β\", inner(first,\r\nnext,\r\n),\r\n);\r\n}","tabSize":4,"unit":2,"indents":[0,2,23,22,11,0]}
+{"id":"edit-supplementary","source":"void sample() {\r\n\tconsume(\"🧪\", inner(first,\r\nnext,\r\n),\r\n);\r\n}","tabSize":4,"unit":2,"indents":[0,2,24,23,11,0]}
+{"id":"aligned-bracket","source":"consume(\"🧪😺\", [first,\nnext,\n],\n);","tabSize":4,"unit":2,"indents":[0,17,16,7]}
+{"id":"aligned-brace","source":"consume(\"🧪\", delegate { first();\nnext();\n});","tabSize":4,"unit":2,"indents":[0,24,23]}
+{"id":"same-tab-stop","source":"f(\"🧪\",\tg(first,\nnext,\n),\n);","tabSize":4,"unit":2,"indents":[0,10,9,1]}
+{"id":"next-tab-stop","source":"f(\"🧪\", \tg(first,\nnext,\n),\n);","tabSize":8,"unit":3,"indents":[0,18,17,1]}
+{"id":"unaligned-line-comment","source":"consume(\"🧪\", inner( // comment\nnext\n),\n);","tabSize":4,"unit":2,"indents":[0,2,0,7]}
+{"id":"unaligned-annotation","source":"consume(\"🧪\", inner(@safe\nnext\n),\n);","tabSize":4,"unit":2,"indents":[0,2,0,7]}

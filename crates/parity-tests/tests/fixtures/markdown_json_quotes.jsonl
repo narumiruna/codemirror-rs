@@ -1,0 +1,9 @@
+{"name":"existing string opener","source":"猫\n\n```json\n[\"a\"]\n```","heads":[14],"regions":[[13,18]],"next":"猫\n\n```json\n[\"\"\"a\"]\n```","afterHeads":[15]}
+{"name":"inside string punctuation","source":"```json\n[\"! ?\"]\n```","heads":[12],"regions":[[8,15]],"next":null,"afterHeads":null}
+{"name":"ordinary value gap","source":"```json\r\n{ \"猫\":  }\r\n```\r\n","heads":[18],"regions":[[9,20]],"next":"```json\r\n{ \"猫\": \"\" }\r\n```\r\n","afterHeads":[19]}
+{"name":"inside segmented string","source":"> ```json\r\n> [\r\n> \"💡 ! ?\"\r\n> ]\r\n> ```","heads":[26],"regions":[[13,16],[18,30],[32,33]],"next":null,"afterHeads":null}
+{"name":"before segmented string","source":"> ```json\r\n> [\r\n> \"💡\"\r\n> ]\r\n> ```","heads":[18],"regions":[[13,16],[18,26],[28,29]],"next":"> ```json\r\n> [\r\n> \"\"\"💡\"\r\n> ]\r\n> ```","afterHeads":[19]}
+{"name":"between two mounts","source":"```json\n[\"x\"]\n```\n\n? !\n\n```json\n[\"y\"]\n```","heads":[21],"regions":[[8,13],[32,37]],"next":"```json\n[\"x\"]\n```\n\n? \"\"!\n\n```json\n[\"y\"]\n```","afterHeads":[22]}
+{"name":"second mount after UTF-8","source":"```json\n[\"💡\"]\n```\n\n```json\n[\"y\"]\n```","heads":[31],"regions":[[8,16],[30,35]],"next":"```json\n[\"💡\"]\n```\n\n```json\n[\"\"\"y\"]\n```","afterHeads":[32]}
+{"name":"mixed multiple carets","source":"```json\n[\"a\", \"! ?\"]\n```","heads":[9,17],"regions":[[8,20]],"next":null,"afterHeads":null}
+{"name":"both mounts at string openers","source":"```json\n[\"a\"]\n```\n\n```json\n[\"b\"]\n```","heads":[9,28],"regions":[[8,13],[27,32]],"next":"```json\n[\"\"\"a\"]\n```\n\n```json\n[\"\"\"b\"]\n```","afterHeads":[10,31]}

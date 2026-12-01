@@ -34,7 +34,7 @@ impl PythonDocument {
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
         let pairs = bracket_pairs(config);
-        let lines = self.editor_lines.as_ref().unwrap_or(&self.text);
+        let lines = self.editor_lines();
         directional_bracket_near(
             self.text.as_str(),
             head,
@@ -82,7 +82,7 @@ impl PythonDocument {
             });
             return Some(match_editor_siblings(node.range(), index, siblings));
         }
-        let lines = self.editor_lines.as_ref().unwrap_or(&self.text);
+        let lines = self.editor_lines();
         match_editor_text(lines, at..at + 1, index, |other| {
             self.resolve_bracket_at(other, Assoc::After)
                 .is_some_and(|candidate| candidate.data().term == term)

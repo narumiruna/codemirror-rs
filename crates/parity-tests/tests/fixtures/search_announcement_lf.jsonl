@@ -1,0 +1,7 @@
+{"id":"content CR at end of matched line","source":"😀 prefix\r\né hit\r\nsuffix","query":"hit","regexp":false,"separator":"\n","range":[16,19],"message":"current match. é hit\r on line 2."}
+{"id":"content CR within multiline match","source":"🦀é\r\nβ tail","query":"é\\r\\nβ","regexp":true,"separator":"\n","range":[4,10],"message":"current match. 🦀é\r\nβ tail on line 1."}
+{"id":"content CR within context margin","source":"🦀 hitxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\nnext","query":"hit","regexp":false,"separator":"\n","range":[5,8],"message":"current match. 🦀 hitxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r on line 1."}
+{"id":"content CR outside context margin","source":"🦀 hitxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\nnext","query":"hit","regexp":false,"separator":"\n","range":[5,8],"message":"current match. 🦀 hitxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx on line 1."}
+{"id":"LF without content CR","source":"🦀 hit\nnext","query":"hit","regexp":false,"separator":"\n","range":[5,8],"message":"current match. 🦀 hit on line 1."}
+{"id":"CRLF is a separator when configured","source":"😀 prefix\r\né hit\r\nsuffix","query":"hit","regexp":false,"separator":"\r\n","range":[16,19],"message":"current match. é hit on line 2."}
+{"id":"default CRLF is a separator","source":"😀 prefix\r\né hit\r\nsuffix","query":"hit","regexp":false,"separator":null,"range":[16,19],"message":"current match. é hit on line 2."}

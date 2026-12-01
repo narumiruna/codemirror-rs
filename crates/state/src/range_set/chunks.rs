@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::{Assoc, ChangeDesc, ChangeSet, MapMode, RangeTouch};
 
-use super::{Range, RangeSet, RangeSetUpdate, RangeValue, StoredRange, store_ranges};
+use super::{FAR_SIDE, Range, RangeSet, RangeSetUpdate, RangeValue, StoredRange, store_ranges};
 
 const CHUNK_SIZE: usize = 250;
 pub(super) type Edge = (usize, i32);
@@ -101,6 +101,22 @@ impl Chunk {
 
     pub(super) fn key(&self) -> *const () {
         Arc::as_ptr(&self.id)
+    }
+
+    pub(super) fn seek_end<T>(&self, ranges: &[StoredRange<T>], edge: Edge) -> usize {
+        // Crossed sides of empty ranges can put the end keys out of order.
+        // Use the same midpoint sequence as CodeMirror's Chunk.findIndex.
+        let mut low = 0;
+        let mut high = self.indices.len();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if ranges[self.indices[mid]].end() < edge {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        low
     }
 }
 
@@ -274,8 +290,18 @@ impl<T: RangeValue> RangeSet<T> {
             let mut layer = LayerBuilder::default();
             let mut spill = Vec::new();
             let mut add = incoming.into_iter().peekable();
-            for chunk in &old_layer.chunks {
-                for (j, &i) in chunk.indices.iter().enumerate() {
+            // CodeMirror seeks in the first chunk, then walks the layer in order.
+            // Do not apply the seek key again in later chunks.
+            for (chunk_index, chunk) in old_layer.chunks.iter().enumerate() {
+                let start = if chunk_index == 0 {
+                    chunk.seek_end(&self.ranges, (0, -FAR_SIDE))
+                } else {
+                    0
+                };
+                for &i in &chunk.indices[..start] {
+                    kept[i] = false;
+                }
+                for (j, &i) in chunk.indices.iter().enumerate().skip(start) {
                     let entry = &self.ranges[i];
                     while add.peek().is_some_and(|&i| get(i).start() <= entry.start()) {
                         let i = add.next().unwrap();

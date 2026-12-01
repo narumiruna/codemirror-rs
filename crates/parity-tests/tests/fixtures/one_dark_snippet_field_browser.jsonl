@@ -1,0 +1,7 @@
+{"template":"${1:left} + ${2:right}${0}"}
+{"name":"one-dark","doc":"left + right","anchor":0,"head":4,"fields":[{"from":0,"to":4,"rgba":"ffffff22"},{"from":7,"to":12,"rgba":"ffffff22"}]}
+{"name":"light","doc":"left + right","anchor":0,"head":4,"fields":[{"from":0,"to":4,"rgba":"00000022"},{"from":7,"to":12,"rgba":"00000022"}]}
+{"name":"highlight-only","doc":"left + right","anchor":0,"head":4,"fields":[{"from":0,"to":4,"rgba":"00000022"},{"from":7,"to":12,"rgba":"00000022"}]}
+{"name":"dark-only","doc":"left + right","anchor":0,"head":4,"fields":[{"from":0,"to":4,"rgba":"ffffff22"},{"from":7,"to":12,"rgba":"ffffff22"}]}
+{"name":"one-dark-restored","doc":"left + right","anchor":0,"head":4,"fields":[{"from":0,"to":4,"rgba":"ffffff22"},{"from":7,"to":12,"rgba":"ffffff22"}]}
+{"name":"cleared","doc":"left + right","anchor":0,"head":4,"fields":[]}

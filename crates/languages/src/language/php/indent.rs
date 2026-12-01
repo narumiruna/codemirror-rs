@@ -16,7 +16,11 @@ pub(super) fn indentation(
     let trimmed = trim_space(after);
     let closed_at = pos + after.len() - trimmed.len();
     let ignore_closed = cx.simulated_break() == Some(pos) && options.simulate_double_break;
-    for node in std::iter::successors(doc.path(pos, false).last(), |n| n.parent()) {
+    let mut node = doc.path(pos, false).last()?;
+    if doc.is_recovered() {
+        node = unfinished_before(node, pos);
+    }
+    for node in std::iter::successors(Some(node), |n| n.parent()) {
         let start = node.range().start;
         let units = match node.name() {
             "⚠" | "String" | "BlockComment" => return Some((start, None)),
@@ -69,6 +73,34 @@ pub(super) fn indentation(
         return Some((start, indent));
     }
     None
+}
+
+// A missing last token can put the unfinished construct just before the
+// indentation position, rather than around it. Follow the rightmost spine,
+// stepping past empty error markers to find nested unfinished constructs.
+fn unfinished_before(mut context: PhpNode<'_>, pos: usize) -> PhpNode<'_> {
+    let children = &context.data().children;
+    let index = children.partition_point(|&id| context.doc.nodes[id].range.start < pos);
+    let mut scan = index.checked_sub(1).map(|index| PhpNode {
+        id: children[index],
+        ..context
+    });
+    while let Some(node) = scan {
+        let mut children = node.children();
+        let Some(last) = children.next_back() else {
+            break;
+        };
+        if last.range().end != node.range().end {
+            break;
+        }
+        if last.name() == "⚠" && last.range().is_empty() {
+            context = node;
+            scan = children.next_back();
+        } else {
+            scan = Some(last);
+        }
+    }
+    context
 }
 
 fn word(text: &str, words: &[&str]) -> bool {

@@ -1,5 +1,6 @@
-// node merge_diff_oracle.mjs <archive-dir> [--audit]
-// The default emits the regression fixture. --audit emits all 11,328 audit pairs.
+// node merge_diff_oracle.mjs <archive-dir> [--audit | --extended-audit]
+// The default emits the regression fixture. --audit emits short-input comparisons;
+// --extended-audit emits longer pairs with multiple scan limits.
 import assert from 'node:assert/strict';
 import {mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -41,6 +42,18 @@ function* regressionCases() {
         yield [`${name}-reverse`, b, a, scanLimit];
     }
     yield* sizeLimitCases();
+
+    // The shared run is too short for a quarter seed. A coarse seed fits
+    // only when its size and start are measured in UTF-16 units, not scalars.
+    const coarse = scalar => scalar.repeat(28) + 'k'.repeat(58) + scalar.repeat(110);
+    yield ['astral-coarse-seed', coarse('😀'), coarse('🦊'), 12, false];
+    yield ['astral-coarse-seed-reverse', coarse('🦊'), coarse('😀'), 12, false];
+
+    const selected = new Set([
+        'long-2-0-27', 'long-2-12-23', 'long-2-32-15',
+        'long-2-96-16', 'long-2-500-17', 'long-2-500-30',
+    ]);
+    for (const row of extendedAuditCases()) if (selected.has(row[0])) yield row;
 }
 
 function* sizeLimitCases() {
@@ -115,6 +128,36 @@ function* auditCases() {
     }
 }
 
+function* extendedAuditCases() {
+    const alphabets = [
+        ['a', 'b', 'c', '0', ' ', '\r', '\n'],
+        ['a', 'é', 'β', '²', '\u0301', ' ', '\r', '\n'],
+        ['a', 'é', 'β', '😀', '😁', '🨀', '𐐀', '\u0301', ' ', '\r', '\n'],
+    ];
+    let state = 23;
+    function next(n) {
+        state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+        return (state >>> 16) % n;
+    }
+    function scalars(alphabet, size) {
+        return Array.from({length: size}, () => alphabet[next(alphabet.length)]);
+    }
+    for (const [group, alphabet] of alphabets.entries()) {
+        for (const scanLimit of [0, 4, 12, 32, 96, 500]) {
+            for (let i = 0; i < 36; i++) {
+                const a = scalars(alphabet, 24 + next(180));
+                const b = i % 2 ? [...a] : scalars(alphabet, 24 + next(180));
+                if (i % 2) {
+                    for (let j = 0; j < 6; j++) {
+                        b.splice(next(b.length + 1), next(12), ...scalars(alphabet, next(12)));
+                    }
+                }
+                yield [`long-${group}-${scanLimit}-${i}`, a.join(''), b.join(''), scanLimit];
+            }
+        }
+    }
+}
+
 function byteOffsets(text) {
     let units = 0, bytes = 0;
     const offsets = new Map([[0, 0]]);
@@ -140,7 +183,8 @@ const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'gpui-merge-diff.'));
 try {
     const {load} = pinnedModules(resolve(process.argv[2]), scratch);
     const {diff, presentableDiff} = await load('@codemirror/merge');
-    const cases = process.argv[3] === '--audit' ? auditCases() : regressionCases();
+    const cases = process.argv[3] === '--audit' ? auditCases()
+        : process.argv[3] === '--extended-audit' ? extendedAuditCases() : regressionCases();
     for (const [name, a, b, scanLimit, nativePrecise] of cases) {
         const options = {scanLimit: scanLimit ?? 500}; // Match native DiffConfig::default().
         const ma = byteOffsets(a), mb = byteOffsets(b);

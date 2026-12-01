@@ -222,7 +222,7 @@ fn projected_line_edits_do_not_join_separate_breaks() {
 }
 
 #[test]
-fn projected_moves_keep_blocked_ranges_and_handle_an_endpoint_inside_crlf() {
+fn projected_moves_drop_blocked_ranges_and_handle_an_endpoint_inside_crlf() {
     // The native API permits a selection inside CRLF; pinned state has no such position.
     let raw = "a\r😀b\r\nc\r終";
     let mut state = state(raw, selection(&[(8, 2), (14, 14)], 1, |pos| pos));
@@ -231,10 +231,7 @@ fn projected_moves_keep_blocked_ranges_and_handle_an_endpoint_inside_crlf() {
         .unwrap();
     state.update(edit).unwrap();
     assert_eq!(state.text().as_str(), "a\rc\r\n😀b\r終");
-    assert_eq!(
-        state.selection(),
-        &selection(&[(11, 5), (14, 14)], 1, |pos| pos)
-    );
+    assert_eq!(state.selection(), &selection(&[(11, 5)], 0, |pos| pos));
 }
 
 #[test]

@@ -1,12 +1,13 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use super::{
     super::lezer::{
-        CLOSED_BY, GROUP, GrammarSpec, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, NodeTypes,
-        OPENED_BY, ParseError, Parser, SerializedTables, Specializer, SyntaxTree, Tokenizer,
-        TreeFragment,
+        CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
+        LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, SerializedTables,
+        Specializer, SyntaxTree, Tokenizer, TreeFragment, stock_fold,
     },
-    Node, closed_by, group, isolates_direction, language_data, opened_by, tables,
+    FoldRule, Node, closed_by, fold_rule, group, highlight, indent, isolates_direction,
+    language_data, opened_by, tables,
 };
 
 static PROGRAM: LazyLock<Parser> = LazyLock::new(|| build(tables::PROGRAM));
@@ -40,12 +41,21 @@ pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
 pub(crate) fn stock_node_types() -> &'static NodeTypes {
     static TYPES: LazyLock<NodeTypes> = LazyLock::new(|| {
         let roots = [Mode::Program.term(), Mode::ClassContent.term()];
+        let comment: LrFoldCallback = Arc::new(|node, _| node.java_fold_range());
         NodeTypes::with_tops(
             tables::NODE_NAMES,
             tables::REPEAT_NODE_COUNT,
             &roots,
             &[0, 1, 2],
-            |term, _, props| {
+            |term, name, props| {
+                if let Some(rule) = indent::stock_strategy(term, name) {
+                    props.insert(&INDENT, Some(rule.clone()));
+                }
+                match fold_rule(name) {
+                    Some(FoldRule::Comment) => props.insert(&FOLD, Some(comment.clone())),
+                    Some(FoldRule::Inside) => props.insert(&FOLD, Some(stock_fold())),
+                    None => (),
+                }
                 if let Some(group) = group(term) {
                     props.insert(&GROUP, vec![group.to_owned()]);
                 }
@@ -63,6 +73,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 }
             },
         )
+        .extend(&[highlight::stock_style_tags()])
     });
     &TYPES
 }
@@ -105,7 +116,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn parser(self) -> &'static Parser {
+    pub(super) fn parser(self) -> &'static Parser {
         match self {
             Self::Program => parser(),
             Self::ClassContent => class_content_parser(),
@@ -142,7 +153,36 @@ fn try_glr(parser: &Parser, source: &str, error: ParseError) -> Result<SyntaxTre
     }
 }
 
-pub(super) type Parsed = (Vec<Node>, Option<ParseError>, Option<SyntaxTree>);
+pub(super) struct Parsed {
+    pub nodes: Vec<Node>,
+    pub parse_error: Option<ParseError>,
+    pub incremental: Option<SyntaxTree>,
+    pub grammar_tree: bool,
+}
+
+impl Parsed {
+    pub(super) fn from_tree(
+        tree: SyntaxTree,
+        parse_error: Option<ParseError>,
+        keep_checkpoints: bool,
+    ) -> Self {
+        Self {
+            nodes: collect(&tree, None),
+            parse_error,
+            incremental: (keep_checkpoints && tree.has_incremental_state()).then_some(tree),
+            grammar_tree: true,
+        }
+    }
+
+    fn fallback(nodes: Vec<Node>, error: ParseError) -> Self {
+        Self {
+            nodes,
+            parse_error: Some(error),
+            incremental: None,
+            grammar_tree: false,
+        }
+    }
+}
 
 pub(super) fn document_nodes(
     top: Mode,
@@ -157,9 +197,9 @@ pub(super) fn document_nodes(
     });
     let parser = top.parser();
     let error = match parser.parse_incremental(source, fragment.clone()) {
-        Ok(tree) => return (collect(&tree, None), None, Some(tree)),
+        Ok(tree) => return Parsed::from_tree(tree, None, true),
         Err(error) => match try_glr(parser, source, error) {
-            Ok(tree) => return (collect(&tree, None), None, None),
+            Ok(tree) => return Parsed::from_tree(tree, None, false),
             Err(error) => error,
         },
     };
@@ -179,12 +219,7 @@ pub(super) fn document_nodes(
             parser.parse_recovering(source)
         };
         if let Ok(tree) = recovered {
-            let nodes = collect(&tree, None);
-            return (
-                nodes,
-                Some(error),
-                tree.has_incremental_state().then_some(tree),
-            );
+            return Parsed::from_tree(tree, Some(error), true);
         }
         // If bounded recovery hits a limit, try only end punctuation or a
         // strict prefix. These fallback trees cannot seed the next parse.
@@ -192,7 +227,7 @@ pub(super) fn document_nodes(
             && offset == source.len()
             && let Some(tree) = close_at_end(parser, source)
         {
-            return (collect(&tree, Some(offset)), Some(error), None);
+            return Parsed::fallback(collect(&tree, Some(offset)), error);
         }
         if can_replay
             && offset < source.len()
@@ -202,11 +237,11 @@ pub(super) fn document_nodes(
             nodes = collect(&tree, None);
             nodes[0].range.end = source.len();
             add_error(&mut nodes, 0, offset..source.len());
-            return (nodes, Some(error), None);
+            return Parsed::fallback(nodes, error);
         }
     }
     add_error(&mut nodes, 0, 0..source.len());
-    (nodes, Some(error), None)
+    Parsed::fallback(nodes, error)
 }
 
 fn close_at_end(parser: &Parser, source: &str) -> Option<SyntaxTree> {

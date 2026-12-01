@@ -1,7 +1,9 @@
 //! Shared native futures for the `LanguageDescription.load` lifecycle.
 
 use std::{
+    any::Any,
     future::Future,
+    panic::{AssertUnwindSafe, resume_unwind},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
@@ -12,7 +14,9 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use super::LanguageDescription;
 
 type Outcome<T, E> = Result<Arc<T>, Arc<E>>;
-type SharedLoad<'a, T, E> = Shared<BoxFuture<'a, Outcome<T, E>>>;
+type SharedPanic = Arc<Mutex<Option<Box<dyn Any + Send>>>>;
+type AttemptOutcome<T, E> = Result<Outcome<T, E>, SharedPanic>;
+type SharedLoad<'a, T, E> = Shared<BoxFuture<'a, AttemptOutcome<T, E>>>;
 type Factory<'a, T, E> =
     dyn Fn(&'a LanguageDescription) -> BoxFuture<'a, Outcome<T, E>> + Send + Sync + 'a;
 
@@ -33,6 +37,10 @@ struct LoadState<'a, T, E> {
 /// Like a JavaScript promise factory, the loader is invoked on the first
 /// load request. The host schedules polling of the returned Rust future.
 /// Dropping a waiter does not cancel the attempt while the description exists.
+/// If polling the loader panics, a later load can retry and the current
+/// support stays in place. Waiters on the failed attempt panic when polled
+/// instead of returning a loader error. The first waiter to observe the
+/// failure receives the original panic payload.
 pub struct NativeAsyncLanguageLoad<'a, T, E> {
     description: &'a LanguageDescription,
     loader: Arc<Factory<'a, T, E>>,
@@ -118,6 +126,19 @@ where
             .clone()
     }
 
+    /// Join an unfinished attempt without invoking or polling the loader.
+    /// Return `None` if no attempt is pending. The host polls the returned
+    /// waiter, which retains this attempt even if a later request retries it.
+    pub fn pending_load(&self) -> Option<LanguageLoadFuture<'a, T, E>> {
+        let state = self.state.lock().expect("language load state not poisoned");
+        let attempt = state.attempt.as_ref()?;
+        attempt
+            .load
+            .peek()
+            .is_none()
+            .then(|| LanguageLoadFuture::from_attempt(attempt))
+    }
+
     /// Join the current attempt or invoke the loader to create a new one.
     pub fn load(&self) -> LanguageLoadFuture<'a, T, E> {
         let (future, slot) = {
@@ -162,29 +183,35 @@ where
         let current = identity.clone();
         let state = Arc::downgrade(&self.state);
         let load = async move {
-            let future = std::future::poll_fn(|context| {
-                let mut slot = slot
-                    .lock()
-                    .expect("language load factory state not poisoned");
-                if slot.panicked {
-                    drop(slot);
-                    panic!("language load factory panicked");
-                }
-                if let Some(load) = slot.future.take() {
-                    Poll::Ready(load)
-                } else {
-                    slot.waker = Some(context.waker().clone());
-                    Poll::Pending
-                }
+            // Let Shared publish a terminal result and wake the waiters
+            // instead of leaving the failed attempt poisoned.
+            let result = AssertUnwindSafe(async move {
+                let future = std::future::poll_fn(|context| {
+                    let mut slot = slot
+                        .lock()
+                        .expect("language load factory state not poisoned");
+                    if slot.panicked {
+                        drop(slot);
+                        panic!("language load factory panicked");
+                    }
+                    if let Some(load) = slot.future.take() {
+                        Poll::Ready(load)
+                    } else {
+                        slot.waker = Some(context.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+                future.await
             })
+            .catch_unwind()
             .await;
-            let result = future.await;
             if let Some(state) = state.upgrade() {
                 let replaced = {
                     let mut state = state.lock().expect("language load state not poisoned");
                     match &result {
-                        Ok(support) => state.support.replace(support.clone()),
-                        Err(_) => {
+                        Ok(Ok(support)) => state.support.replace(support.clone()),
+                        Ok(Err(_)) | Err(_) => {
                             if state
                                 .attempt
                                 .as_ref()
@@ -199,7 +226,7 @@ where
                 // Drop caller-supplied support outside the state lock.
                 drop(replaced);
             }
-            result
+            result.map_err(|payload| Arc::new(Mutex::new(Some(payload))))
         }
         .boxed()
         .shared();
@@ -278,6 +305,18 @@ impl<T, E> Future for LanguageLoadFuture<'_, T, E> {
     type Output = Outcome<T, E>;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        self.load.poll_unpin(context)
+        self.load.poll_unpin(context).map(|result| match result {
+            Ok(outcome) => outcome,
+            Err(panic) => {
+                let payload = panic
+                    .lock()
+                    .expect("language load panic not poisoned")
+                    .take();
+                match payload {
+                    Some(payload) => resume_unwind(payload),
+                    None => panic!("language load future panicked"),
+                }
+            }
+        })
     }
 }

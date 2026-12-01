@@ -1,0 +1,4 @@
+{"id":"cross-upper","source":"abcd\n\nfgh\nij","from":5,"to":0,"steps":[[0,"\n",false,true],[-2,"\n",false,true],[0,"\n",false,true],[0,"abcd",false,false],[0,"",true,false]]}
+{"id":"cap-at-lower-distance","source":"zero\none\ntwo\ntail","from":12,"to":7,"steps":[[0,"two",false,false],[-9,"tw",false,false],[0,"\n",false,true],[0,"e",false,false],[0,"",true,false]]}
+{"id":"within-cap","source":"zero\none\ntwo\ntail","from":12,"to":7,"steps":[[0,"two",false,false],[-1,"t",false,false],[0,"\n",false,true],[0,"e",false,false],[-1,"",true,false]]}
+{"id":"cross-upper-utf8-crlf","source":"éab\r\n\r\n𐐀z\r\ntail","from":6,"to":0,"steps":[[0,"\r\n",false,true],[-4,"\r\n",false,true],[0,"\r\n",false,true],[0,"éab",false,false],[0,"",true,false]]}

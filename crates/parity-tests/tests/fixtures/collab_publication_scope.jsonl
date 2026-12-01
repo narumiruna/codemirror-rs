@@ -1,0 +1,4 @@
+{"name":"raw insertion","source":"é🦊z","hooks":[{"wire":[4,[0,"λ"]],"bound":true}],"pending":[{"wire":[4,[0,"λ"]],"origin":{"wire":[4,[0,"λ"]],"bound":true},"marks":["scoped"]}],"text":"é🦊zλ","version":8,"afterEcho":0}
+{"name":"raw effect only","source":"é🦊z","hooks":[{"wire":[4],"bound":true}],"pending":[{"wire":[4],"origin":{"wire":[4],"bound":true},"marks":["scoped"]}],"text":"é🦊z","version":8,"afterEcho":0}
+{"name":"raw filter replacement","source":"é🦊z","hooks":[{"wire":[[1,"é"],3],"bound":true}],"pending":[{"wire":[[1,"é"],3],"origin":{"wire":[[1,"é"],3],"bound":true},"marks":["scoped"]}],"text":"é🦊z","version":8,"afterEcho":0}
+{"name":"split wire deletion","source":"é🦊z","hooks":[{"wire":[[1],[2],1],"bound":true}],"pending":[{"wire":[[1],[2],1],"origin":{"wire":[[1],[2],1],"bound":true},"marks":["scoped"]}],"text":"z","version":8,"afterEcho":0}

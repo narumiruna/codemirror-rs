@@ -51,6 +51,8 @@ pub struct Tooltip {
     pub end: Option<usize>,
     pub above: bool,
     pub strict_side: bool,
+    /// Request the stock arrow when this box is created. On a live box,
+    /// this flag controls placement of the existing arrow, not its lifetime.
     pub arrow: bool,
     pub clip: bool,
 }
@@ -79,8 +81,11 @@ impl Tooltip {
 
 /// Direct tooltip inputs, in extension precedence order. Use a computed input
 /// if an anchor must change with editor state. Constant inputs are not mapped.
+/// An input keeps the tooltip layout installed even when it contributes no box.
 pub static SHOW_TOOLTIP: LazyLock<Facet<Option<Tooltip>, Vec<Option<Tooltip>>>> =
-    LazyLock::new(Facet::collect);
+    LazyLock::new(|| {
+        Facet::collect_with(|options| options.enables(|_| layout::INSTALLATION.extension()))
+    });
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActiveTooltip {

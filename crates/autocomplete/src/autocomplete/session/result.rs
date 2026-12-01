@@ -15,6 +15,7 @@ pub struct CompletionItem {
     pub detail: Option<String>,
     pub kind: Option<String>,
     pub info: Option<String>,
+    /// Text for stock application. If absent or empty, insert `label`.
     pub insert: Option<String>,
     pub boost: i32,
     pub section: Option<(String, SectionRank)>,
@@ -112,11 +113,13 @@ impl SourceResult {
     }
 
     /// Keep the result after typing or deletion while the whole query text matches.
+    /// The text uses the current state's line separator.
     pub fn with_valid_for_regex(self, pattern: &str) -> Result<Self, regex::Error> {
         let regex = Regex::new(&format!(r"\A(?:{pattern})\z"))?;
         Ok(self.with_valid_for(move |value, _, _| regex.is_match(value)))
     }
 
+    /// Test the query text from [`EditorState::slice_doc`] and its original byte range.
     pub fn with_valid_for(
         mut self,
         valid: impl Fn(&str, Range<usize>, &EditorState) -> bool + Send + Sync + 'static,
@@ -163,13 +166,11 @@ impl SourceResult {
     }
 
     pub(super) fn valid_in(&self, state: &EditorState, range: Range<usize>) -> bool {
-        let Some(text) = state.text().slice(range.clone()) else {
+        let Some(check) = self.valid_for.as_ref().filter(|_| self.filter) else {
             return false;
         };
-        self.filter
-            && self
-                .valid_for
-                .as_ref()
-                .is_some_and(|check| check(text, range, state))
+        state
+            .slice_doc(range.clone())
+            .is_some_and(|text| check(&text, range, state))
     }
 }

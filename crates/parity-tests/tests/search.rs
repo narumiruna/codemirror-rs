@@ -222,7 +222,13 @@ fn regex_cursors_respect_ranges_anchors_and_empty_match_progress() {
 fn invalid_or_unsupported_regex_queries_return_errors() {
     let text = Text::new("test");
     for pattern in [
-        "[", r"\xQF", r"\uD800", r"(a+)\1", "(?=a*)", "(?i:a)", r"\z",
+        "[",
+        r"\xQF",
+        r"\uD800",
+        r"(a+)\1",
+        "(?=a*)",
+        r"(?i:\bk+)",
+        r"\z",
     ] {
         assert!(
             matches!(

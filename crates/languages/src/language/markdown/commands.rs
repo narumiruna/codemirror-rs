@@ -1,16 +1,21 @@
-use std::sync::LazyLock;
+use std::{num::NonZeroUsize, sync::LazyLock};
 
 use regex::Regex;
 
 use crate::{
     Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, Line, RangeEdit, Text,
-    Transaction, view::keymap::KeyBinding,
+    Transaction,
+    commands::CommandResult,
+    count_column,
+    language_data::{NativeLanguage, NativeSyntax, attached_language_snapshot},
+    view::keymap::KeyBinding,
 };
 
 use super::{
     super::indent_service::{IndentStyle, style},
     MarkdownDocument, MarkdownNode as Node,
     MarkdownNodeKind::*,
+    markdown_snapshot,
 };
 
 /// A Markdown command's edit and its cursor position in the changed document.
@@ -37,6 +42,90 @@ impl MarkdownMarkupCommand {
             Self::Continue => document.continue_markup_transaction(state, true),
             Self::DeleteBackward => document.delete_markup_backward_transaction(state),
         }
+    }
+}
+
+/// Options for [`insert_newline_continue_markup_command`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarkdownNewlineConfig {
+    /// Let an empty second item make a tight list loose. If false, exit one
+    /// level of markup instead. This option does not change how nonempty items
+    /// continue in a loose list.
+    pub non_tight_lists: bool,
+}
+
+impl Default for MarkdownNewlineConfig {
+    fn default() -> Self {
+        Self {
+            non_tight_lists: true,
+        }
+    }
+}
+
+/// Plan the stock Enter command without requiring the stock keymap.
+/// Use [`insert_newline_continue_markup_command`] to change the list policy.
+pub fn insert_newline_continue_markup(state: &EditorState) -> CommandResult {
+    insert_newline_continue_markup_command(MarkdownNewlineConfig::default())(state)
+}
+
+/// Build a state command for a custom Enter binding. The command reads the
+/// current installed Markdown snapshot, or the active catalog Markdown snapshot
+/// if no separate Markdown extension is installed. It can run even when
+/// `MarkdownConfig::add_keymap` is false. It does not install bindings or
+/// dispatch. Insertions use an adjacent source line ending, or LF if there is
+/// none. At an HTML overlay boundary, either side can provide Markdown
+/// context, including a quote marker outside the overlay. The command returns
+/// no transaction if the state is read-only or any range cannot continue markup.
+pub fn insert_newline_continue_markup_command(
+    config: MarkdownNewlineConfig,
+) -> impl Fn(&EditorState) -> CommandResult {
+    move |state| {
+        plan_markup(
+            state,
+            MarkdownMarkupCommand::Continue,
+            config.non_tight_lists,
+        )
+    }
+}
+
+/// Plan the stock Backspace command without requiring the stock keymap.
+/// It uses the same snapshot and all-or-nothing policy as the Enter command,
+/// but requires Markdown context on the left of each caret.
+pub fn delete_markup_backward(state: &EditorState) -> CommandResult {
+    plan_markup(state, MarkdownMarkupCommand::DeleteBackward, true)
+}
+
+fn plan_markup(
+    state: &EditorState,
+    command: MarkdownMarkupCommand,
+    non_tight_lists: bool,
+) -> CommandResult {
+    if state.read_only() {
+        return Ok(None);
+    }
+    let Some(snapshot) = markdown_snapshot(state).or_else(|| attached_language_snapshot(state))
+    else {
+        return Ok(None);
+    };
+    let NativeSyntax::Markdown(document) = snapshot.syntax() else {
+        return Ok(None);
+    };
+    if state.selection().ranges().iter().any(|range| {
+        let at = range.range().start;
+        let markdown = |side| {
+            snapshot.markdown_language_presence_at(at, side) == Some(NativeLanguage::Markdown)
+        };
+        !range.is_empty()
+            || (!markdown(Assoc::Before)
+                && (command != MarkdownMarkupCommand::Continue || !markdown(Assoc::After)))
+    }) {
+        return Ok(None);
+    }
+    match command {
+        MarkdownMarkupCommand::Continue => {
+            document.continue_markup_transaction(state, non_tight_lists)
+        }
+        MarkdownMarkupCommand::DeleteBackward => document.delete_markup_backward_transaction(state),
     }
 }
 
@@ -118,6 +207,8 @@ impl MarkdownDocument {
     }
 
     /// Continue the list item or quote at one cursor, or remove an empty level.
+    /// On a lazy list continuation, indent the new line if the leading
+    /// whitespace and marker characters cover the opening marker in UTF-16.
     /// When `non_tight_lists` is true, allow an empty second item to make a list loose.
     pub fn continue_markup(&self, position: usize, non_tight_lists: bool) -> Option<MarkdownEdit> {
         self.continue_markup_with_indent(position, non_tight_lists, false)
@@ -132,23 +223,30 @@ impl MarkdownDocument {
         let lines = self.syntax_lines();
         let line = lines.line_at(position)?;
         let offset = position.checked_sub(line.range.start)?;
-        if offset > line.text.len() {
-            return None;
-        }
+        let before_cursor = line.text.get(..offset)?;
         let path = self.path(position, true).collect::<Vec<_>>();
-        if in_html(&path) && in_html(&self.path(position, false).collect::<Vec<_>>()) {
+        if in_html_overlay(path.last().copied())
+            && in_html_overlay(self.path(position, false).last())
+        {
             return None;
         }
         let mut context = context(&path, lines);
-        while context.last().is_some_and(|inner| inner.from > offset) {
+        // The opening marker is ASCII, but these offsets also apply to lazy
+        // continuation lines. Do not use them as byte offsets on those lines.
+        let cursor_units = before_cursor.encode_utf16().count();
+        while context
+            .last()
+            .is_some_and(|inner| inner.from > cursor_units)
+        {
             context.pop();
         }
         let inner = context.last()?;
         let marker_end = inner.to - inner.after.len();
-        if marker_end > offset {
+        if marker_end > cursor_units {
             return None;
         }
-        let empty = whitespace(line.text.get(inner.to..).unwrap_or(""));
+        let prefix_end = markup_byte_offset(line.text, inner.to);
+        let empty = prefix_end.is_some_and(|end| whitespace(&line.text[end..]));
         let previous = line.number.checked_sub(1).and_then(|n| lines.line(n));
         let br = lines
             .line(line.number + 1)
@@ -162,7 +260,7 @@ impl MarkdownDocument {
         let mut changes = Vec::new();
         if let Some(item) = inner.item.filter(|_| empty) {
             if item.range.start < line.range.start
-                && !blank_quote(line.text.get(..inner.to).unwrap_or(line.text))
+                && !prefix_end.is_some_and(|end| blank_quote(&line.text[..end]))
             {
                 return None;
             }
@@ -185,7 +283,7 @@ impl MarkdownDocument {
                         }
                     },
                 );
-                let start = line.range.start + start.min(offset);
+                let start = line.range.start + markup_byte_offset(line.text, start)?.min(offset);
                 let cursor = start + insert.len();
                 changes.push(Change::new(start..position, insert));
                 renumber(inner, &self.text, -1, &mut changes);
@@ -209,13 +307,11 @@ impl MarkdownDocument {
                 .trim_end_matches(js_space)
                 .strip_suffix('>')
                 .map(str::len)
-            && at == inner.from
+            && markup_byte_offset(prev.text, inner.from) == Some(at)
         {
             changes.push(Change::new(prev.range.start + at..prev.range.end, ""));
-            changes.push(Change::new(
-                line.range.start + inner.from..line.range.end,
-                "",
-            ));
+            let start = line.range.start + markup_byte_offset(line.text, inner.from)?;
+            changes.push(Change::new(start..line.range.end, ""));
             let changes = ChangeSet::new(changes).ok()?;
             return Some(MarkdownEdit {
                 cursor: changes.map_pos(position, Assoc::Before),
@@ -230,11 +326,11 @@ impl MarkdownDocument {
         if !continued
             || line
                 .text
-                .bytes()
-                .take_while(|&b| {
-                    b.is_ascii_whitespace()
-                        || b.is_ascii_digit()
-                        || matches!(b, b'.' | b')' | b'-' | b'+' | b'*' | b'>')
+                .chars()
+                .take_while(|&ch| {
+                    js_space(ch)
+                        || ch.is_ascii_digit()
+                        || matches!(ch, '.' | ')' | '-' | '+' | '*' | '>')
                 })
                 .count()
                 >= inner.to
@@ -256,7 +352,7 @@ impl MarkdownDocument {
         if loose(inner.node, lines) {
             insert = blank_line(&context, &line, tabs) + br + &insert;
         }
-        let start = line.range.start + line.text[..offset].trim_end_matches(js_space).len();
+        let start = line.range.start + before_cursor.trim_end_matches(js_space).len();
         let insert = br.to_owned() + &insert;
         let cursor = start + insert.len();
         changes.push(Change::new(start..position, insert));
@@ -264,6 +360,7 @@ impl MarkdownDocument {
     }
 
     /// Delete one level of quote or list markup, when the cursor follows it.
+    /// Measure the prefix on continuation lines in UTF-16 code units.
     pub fn delete_markup_backward(&self, position: usize) -> Option<MarkdownEdit> {
         self.delete_markup_with_indent(position, false)
     }
@@ -272,11 +369,9 @@ impl MarkdownDocument {
         let lines = self.syntax_lines();
         let line = lines.line_at(position)?;
         let offset = position.checked_sub(line.range.start)?;
-        if offset > line.text.len() {
-            return None;
-        }
+        let before_cursor = line.text.get(..offset)?;
         let mut path = self.path(position, true).collect::<Vec<_>>();
-        if in_html(&path) {
+        if in_html_overlay(path.last().copied()) {
             return None;
         }
         let mut scan = position;
@@ -301,27 +396,32 @@ impl MarkdownDocument {
         let context = context(&path, lines);
         let inner = context.last()?;
         let space_end = inner.to - inner.after.len() + usize::from(!inner.after.is_empty());
-        if offset > space_end && line.text.get(space_end..offset).is_some_and(whitespace) {
-            let start = line.range.start + space_end;
+        let cursor_units = before_cursor.encode_utf16().count();
+        if cursor_units > space_end {
+            let padding_start = markup_byte_offset(before_cursor, space_end)?;
+            if !whitespace(&before_cursor[padding_start..]) {
+                return None;
+            }
+            let start = line.range.start + padding_start;
             return edit(vec![Change::new(start..position, "")], start);
         }
-        let before = line.text.get(..inner.to).unwrap_or(line.text);
-        if offset != space_end
-            || !(inner
-                .item
-                .is_some_and(|item| line.range.start <= item.range.start)
-                || blank_quote(before))
+        if cursor_units != space_end {
+            return None;
+        }
+        let prefix_end = markup_byte_offset(line.text, inner.to)?;
+        if !(inner
+            .item
+            .is_some_and(|item| line.range.start <= item.range.start)
+            || blank_quote(&line.text[..prefix_end]))
         {
             return None;
         }
-        let start = line.range.start + inner.from;
+        let marker_start = markup_byte_offset(before_cursor, inner.from)?;
+        let start = line.range.start + marker_start;
         if inner
             .item
             .is_some_and(|item| inner.node.range.start < item.range.start)
-            && line
-                .text
-                .get(inner.from..inner.to)
-                .is_some_and(|part| !whitespace(part))
+            && !whitespace(&line.text[marker_start..prefix_end])
         {
             let mut insert = inner.blank(
                 Some(columns(line.text, inner.to) - columns(line.text, inner.from)),
@@ -332,7 +432,7 @@ impl MarkdownDocument {
             }
             let cursor = start + insert.len();
             return edit(
-                vec![Change::new(start..line.range.start + inner.to, insert)],
+                vec![Change::new(start..line.range.start + prefix_end, insert)],
                 cursor,
             );
         }
@@ -342,9 +442,10 @@ impl MarkdownDocument {
     }
 }
 
-fn in_html(path: &[(&Node, &[Node])]) -> bool {
-    path.iter()
-        .any(|(node, _)| matches!(node.kind, HTMLBlock | HTMLTag | CommentBlock))
+fn in_html_overlay(deepest: Option<(&Node, &[Node])>) -> bool {
+    // An HTML overlay excludes the host node's children (quote marks).
+    // If this side resolves to a child, it remains Markdown.
+    deepest.is_some_and(|(node, _)| matches!(node.kind, HTMLBlock | HTMLTag | CommentBlock))
 }
 
 fn is_mark(node: &Node) -> bool {
@@ -529,14 +630,25 @@ fn normalize_indent(content: &mut String, tabs: bool) {
     }
 }
 
-fn columns(line: &str, end: usize) -> usize {
-    line.bytes().take(end).fold(0, |col, b| {
-        if b == b'\t' {
-            col + 4 - col % 4
-        } else {
-            col + 1
+// Like a JavaScript slice, clamp past the end. A split surrogate is not
+// whitespace on either side, and cannot be the endpoint of a native edit.
+fn markup_byte_offset(text: &str, mut offset: usize) -> Option<usize> {
+    for (byte, ch) in text.char_indices() {
+        if offset == 0 {
+            return Some(byte);
         }
-    })
+        offset = offset.checked_sub(ch.len_utf16())?;
+    }
+    Some(text.len())
+}
+
+fn columns(line: &str, end: usize) -> usize {
+    // Counting columns includes a cluster that starts before the limit,
+    // even if that limit splits its first code point.
+    let byte = markup_byte_offset(line, end)
+        .or_else(|| markup_byte_offset(line, end + 1))
+        .expect("UTF-16 position or end of line");
+    count_column(line, NonZeroUsize::new(4).unwrap(), byte).expect("character boundary")
 }
 
 fn whitespace(text: &str) -> bool {

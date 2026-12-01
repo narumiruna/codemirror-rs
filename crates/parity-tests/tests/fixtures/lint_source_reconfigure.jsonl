@@ -1,0 +1,8 @@
+{"operation":"initial","starts":[["a","text"]],"refreshChecks":[]}
+{"operation":"already started","starts":[],"refreshChecks":[]}
+{"operation":"same registration","starts":[],"refreshChecks":["a"]}
+{"operation":"unrelated reconfigure","starts":[],"refreshChecks":["a"]}
+{"operation":"cycle to a","starts":[["a","text"]],"refreshChecks":[]}
+{"operation":"already started","starts":[],"refreshChecks":[]}
+{"operation":"switch to b","starts":[["b","text"]],"refreshChecks":[]}
+{"operation":"cycle to b","starts":[["b","text"]],"refreshChecks":[]}

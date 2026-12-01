@@ -18,6 +18,7 @@ struct Context {
     closing: Option<char>,
     align: Option<bool>,
     indent: usize,
+    // The pinned mode aligns to a UTF-16 column, with tabs expanded.
     column: usize,
 }
 
@@ -41,9 +42,9 @@ impl State {
         }
 
         match punctuation {
-            Some('(') => self.push(Some(')'), stream.column()),
-            Some('[') => self.push(Some(']'), stream.column()),
-            Some('{') => self.push(Some('}'), stream.column()),
+            Some('(') => self.push(Some(')'), stream.column_utf16()),
+            Some('[') => self.push(Some(']'), stream.column_utf16()),
+            Some('{') => self.push(Some('}'), stream.column_utf16()),
             Some(')' | ']' | '}') => {
                 while self.in_pattern() {
                     self.pop();
@@ -56,10 +57,10 @@ impl State {
             _ if matches!(style, Some("atom" | "string" | "variable")) => {
                 if let Some(context) = self.contexts.last_mut() {
                     match context.closing {
-                        Some(']' | '}') => self.push(None, stream.column()),
+                        Some(']' | '}') => self.push(None, stream.column_utf16()),
                         None if context.align != Some(true) => {
                             context.align = Some(true);
-                            context.column = stream.column();
+                            context.column = stream.column_utf16();
                         }
                         _ => {}
                     }

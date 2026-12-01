@@ -1,10 +1,12 @@
 //! Input interception from `@codemirror/view` 6.44.0.
 //! See `docs/licenses/codemirror-view.txt`.
 //!
-//! The host detects input and decides whether to offer it to handlers. This module
-//! does not detect DOM changes, selection-only events, atomic ranges, or IME changes.
-//! The single-edit planner does not resolve or dispatch transactions. The opt-in
-//! headless path dispatches a replacement or a host default with optional completion.
+//! The host detects text edits, selection changes, atomic ranges, and composition.
+//! Use [`plan_observed_input`] for ordinary edits, [`plan_composition_start`] for
+//! the initial composition notification, [`plan_composition_input`] for composition
+//! edits, and [`plan_observed_selection`] for selection-only changes.
+//! These planners do not resolve or dispatch transactions. The opt-in headless
+//! path dispatches a replacement or a host default with optional completion.
 
 use std::{
     cell::{Cell, OnceCell},
@@ -13,11 +15,21 @@ use std::{
 };
 
 use crate::{
-    Change, ChangeSet, EditError, EditorState, Extension, Facet, History, SelectionRange,
-    StateEffect, Transaction, history::UpdateReport,
+    Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, Extension, Facet, History,
+    RangeEdit, SelectionRange, Transaction, history::UpdateReport,
 };
 
-use super::{EditorView, Transition};
+use super::{EditorView, TransactionStep, Transition, transactions::append_report};
+
+mod composition;
+mod observed;
+mod offsets;
+mod selection;
+pub use composition::{
+    CompositionInput, CompositionPhase, plan_composition_input, plan_composition_start,
+};
+pub use observed::{ObservedInput, plan_observed_input};
+pub use selection::{ObservedSelection, SelectionOrigin, plan_observed_selection};
 
 /// One host-detected text replacement and the state before it. Positions are UTF-8 bytes.
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +117,9 @@ pub fn run_input_handlers(
 #[derive(Clone, Debug)]
 pub enum InputProposal<'a> {
     /// Report the primary selection as the replacement range. The default
-    /// replaces every current selection and puts each caret after its insert.
+    /// replaces every current selection and puts each caret after its insert,
+    /// associated with the preceding side ([`Assoc::Before`]). This also applies
+    /// when the replacement is empty.
     ReplaceSelection(&'a str),
     /// Replace this exact old-document range. An optional primary selection
     /// uses post-edit coordinates. When it is absent, dispatch maps the old
@@ -125,7 +139,8 @@ pub enum InputProposal<'a> {
 /// the full selection and repeat at other selections. The browser can also
 /// use the composition node to decide which other cursors to edit. This
 /// planner does not infer either case or label IME changes. Use
-/// [`run_input_handlers`] to supply a host-specific default.
+/// [`plan_observed_input`] for host-detected ordinary edits, or
+/// [`run_input_handlers`] to supply a different host-specific default.
 ///
 /// The built-in defaults preserve the supplied text bytes, request scrolling,
 /// and carry `input.type`. Dispatch against the same state to run filters and
@@ -137,7 +152,7 @@ pub fn plan_input(
     let outcome = match proposal {
         InputProposal::ReplaceSelection(text) => {
             let change = InputChange::new(state, state.selection().main().range(), text)?;
-            process(change, || state.replace_selection(text).map(typed), true)?
+            process(change, || replace_typed_selection(state, text), true)?
         }
         InputProposal::Replace {
             range,
@@ -177,14 +192,8 @@ pub fn plan_input(
     }
 }
 
-/// One resolved step of a headless input. Changes use `start_state` positions.
-/// The explicit selection and effects use positions in `state`.
-#[derive(Debug)]
-pub struct InputStep {
-    pub start_state: EditorState,
-    pub state: EditorState,
-    pub transaction: Transaction,
-}
+/// One resolved step of a headless input.
+pub type InputStep = TransactionStep;
 
 /// The resolved host default and its resulting state, built on first use.
 /// All calls return the same step or error.
@@ -273,7 +282,16 @@ impl<M: Clone> EditorView<M> {
         };
         let start = steps[0].start_state.clone();
         let length = start.text().len();
-        self.report_transition(Some(start), report, length, Transition::Input(&steps));
+        self.report_transition(
+            Some(start),
+            report,
+            length,
+            Transition::Transactions {
+                steps: &steps,
+                input: true,
+                focus_changed: false,
+            },
+        );
         Ok(())
     }
 }
@@ -340,17 +358,12 @@ fn stage_input<M: Clone>(
             Transaction::user_event_annotation().of("input.complete".to_owned()),
         );
         let (step, completion) = apply_step(&mut history, proposal, metadata)?;
-        if let Some(changes) = &completion.changes {
-            let desc = changes.desc(step.start_state.text().len())?;
-            report.effects = StateEffect::map_all(&report.effects, &desc);
-        }
-        report.effects.extend(completion.effects);
-        report.selection_set |= completion.selection_set;
-        report.scroll_into_view |= completion.scroll_into_view;
-        report.changes = match (report.changes, completion.changes) {
-            (Some(first), Some(second)) => Some(first.compose(&second, length)?),
-            (first, second) => first.or(second),
-        };
+        append_report(
+            &mut report,
+            completion,
+            length,
+            step.start_state.text().len(),
+        )?;
         steps.push(step);
     }
     Ok(StagedInput {
@@ -368,15 +381,27 @@ fn apply_step<M: Clone>(
     let start_state = history.state().clone();
     let transaction = start_state.filter_transaction(proposal)?;
     let report = history.update_resolved_input_step(transaction.clone(), metadata)?;
-    let transaction = transaction.with_changes(report.changes.clone().unwrap_or_default());
-    Ok((
-        InputStep {
-            start_state,
-            state: history.state().clone(),
-            transaction,
-        },
-        report,
-    ))
+    let step = TransactionStep::accepted(start_state, history.state(), transaction, &report);
+    Ok((step, report))
+}
+
+fn replace_typed_selection(state: &EditorState, text: &str) -> Result<Transaction, EditError> {
+    // Match applyDefaultInsert's replaceSelection branch without reparsing
+    // the host's replacement bytes as line separators.
+    state
+        .change_by_range(|selection| {
+            let range = selection.range();
+            let head = range
+                .start
+                .checked_add(text.len())
+                .ok_or(EditError::InvalidRange)?;
+            Ok(RangeEdit {
+                changes: ChangeSet::single(Change::new(range, text))?,
+                selection: EditorSelection::cursor(head, Some(Assoc::Before), None, None),
+                effects: Vec::new(),
+            })
+        })
+        .map(typed)
 }
 
 fn typed(transaction: Transaction) -> Transaction {

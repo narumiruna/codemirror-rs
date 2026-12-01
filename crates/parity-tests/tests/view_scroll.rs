@@ -56,6 +56,40 @@ fn scroll_past_end_tracks_host_measurements_and_reconfiguration() {
 }
 
 #[test]
+fn scroll_past_end_restarts_after_removal_even_between_measurements() {
+    let source = "a😀\r\nβ\r\nlast";
+    let compartment = Compartment::new();
+    let mut state =
+        EditorState::with_extensions(source, compartment.of(scroll_past_end())).unwrap();
+    let mut padding = EndScrollPadding::default();
+    for row in include_str!("fixtures/view_scroll_past_end.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let step = row["step"].as_str().unwrap();
+        let next = match step {
+            "retained install" => Some(Extension::group([scroll_past_end(), scroll_past_end()])),
+            "unobserved removal" | "observed removal" => Some(Extension::default()),
+            "reinstalled too short" | "reinstalled after read" => Some(scroll_past_end()),
+            _ => None,
+        };
+        if let Some(next) = next {
+            state
+                .update(Transaction::default().with_effects([compartment.reconfigure(next)]))
+                .unwrap();
+        }
+        assert_eq!(state.text().as_str(), row["source"].as_str().unwrap());
+        if row["read"].as_bool().unwrap() {
+            let actual = padding.update(
+                &state,
+                row["height"].as_f64().unwrap(),
+                row["lineHeight"].as_f64().unwrap(),
+                row["topPadding"].as_f64().unwrap(),
+            );
+            assert_eq!(actual, row["bottomPadding"].as_f64(), "{step}");
+        }
+    }
+}
+
+#[test]
 fn maps_pinned_scroll_effect_ranges_and_options() {
     for row in include_str!("fixtures/view_scroll.jsonl").lines() {
         let row: Value = serde_json::from_str(row).unwrap();
@@ -80,6 +114,35 @@ fn maps_pinned_scroll_effect_ranges_and_options() {
             effect.map(&changes).unwrap().get(&SCROLL_INTO_VIEW),
             Some(&target(&row["mapped"]))
         );
+    }
+}
+
+#[test]
+fn empty_mapping_preserves_scroll_effects_until_dispatch_clips_them() {
+    for row in include_str!("fixtures/view_scroll_empty_mapping.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let mut view = EditorView::<()>::new(EditorState::new(row["doc"].as_str().unwrap()));
+        let changes = ChangeSet::default()
+            .desc(view.state().text().len())
+            .unwrap();
+        let effect = SCROLL_INTO_VIEW.of(target(&row["input"]));
+        let mapped = effect.map(&changes);
+        assert_eq!(
+            mapped
+                .as_ref()
+                .and_then(|effect| effect.get(&SCROLL_INTO_VIEW)),
+            Some(&target(&row["mapped"])),
+            "{name}: mapped target",
+        );
+        let transaction = Transaction::default().with_effects(mapped);
+        view.update(transaction, (), |_| (None, ())).unwrap();
+        assert_eq!(
+            view.take_scroll_target(),
+            Some(target(&row["reveals"][0])),
+            "{name}: dispatched target",
+        );
+        assert_eq!(view.take_scroll_target(), None);
     }
 }
 

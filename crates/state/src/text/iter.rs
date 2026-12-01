@@ -145,18 +145,21 @@ pub struct TextCursor<'a> {
     bounds: Range<usize>,
     position: usize,
     reverse: bool,
+    ranged: bool,
     value: &'a str,
     done: bool,
     line_break: bool,
 }
 
 impl<'a> TextCursor<'a> {
-    pub(super) fn new(text: &'a Text, from: usize, to: usize) -> Self {
+    pub(super) fn new(text: &'a Text, range: Option<(usize, usize)>) -> Self {
+        let (from, to) = range.unwrap_or((0, text.len()));
         Self {
             leaf: LeafCursor::new(text),
             bounds: from.min(to)..from.max(to),
             position: from,
             reverse: from > to,
+            ranged: range.is_some(),
             value: "",
             done: false,
             line_break: false,
@@ -179,29 +182,101 @@ impl<'a> TextCursor<'a> {
     }
 
     /// Skip bytes, then return the next chunk in the cursor's direction.
-    /// Count from the cursor's start or from the far edge of its last chunk.
-    /// A negative skip moves against the direction and can resume a completed
-    /// cursor, including a range cursor. Skips stop at the cursor's bounds.
-    /// Unlike CodeMirror, a skip cannot split a Unicode scalar value. It can
-    /// split CRLF.
+    /// Normally, count from the cursor's start or the far edge of its last chunk.
+    /// A negative skip moves against the direction. A cursor from [`Text::cursor`]
+    /// can rewind from EOF. A range cursor cannot rewind from its directional
+    /// endpoint, even before it reports completion.
+    ///
+    /// The first signed skip of a range can use CodeMirror's `iterRange`
+    /// rules instead of counting from `from`. See [`Text::cursor_range`].
+    /// Skips can split CRLF but cannot split a Unicode scalar value.
     ///
     /// # Errors
     ///
     /// Return [`EditError::InvalidRange`] without changing the cursor if the
-    /// resulting position is not a UTF-8 boundary.
+    /// skip target is not a UTF-8 boundary, even at the end of a range.
     pub fn next_with_skip(&mut self, skip: isize) -> Result<Option<&'a str>, EditError> {
-        let distance = skip.unsigned_abs();
-        let position = if (skip < 0) == self.reverse {
+        let position = self.skip_target(skip)?;
+        if skip != 0 && !self.leaf.text.is_char_boundary(position) {
+            return Err(EditError::InvalidRange);
+        }
+        let end = if self.reverse {
+            self.bounds.start
+        } else {
+            self.bounds.end
+        };
+        if self.ranged && self.position == end {
+            return Ok(self.advance(end));
+        }
+        Ok(self.advance(position))
+    }
+
+    fn skip_target(&mut self, skip: isize) -> Result<usize, EditError> {
+        if self.reverse && self.position > self.bounds.end {
+            return Ok(self.reverse_outer_target(self.position, skip));
+        }
+        if self.ranged && !self.done && self.value.is_empty() && !self.bounds.is_empty() {
+            if self.reverse && skip != 0 && self.projectable_bounds() {
+                return Ok(self.reverse_outer_target(self.leaf.text.len(), skip));
+            }
+            if !self.reverse && skip < 0 && self.bounds.start != 0 && self.projectable_bounds() {
+                return doubled_forward_start(self.leaf.text, &self.bounds);
+            }
+        }
+
+        let mut distance = skip.unsigned_abs();
+        if self.reverse
+            && skip < 0
+            && self.position > self.bounds.start
+            && self.projectable_bounds()
+        {
+            // A rewind is capped by the distance to the lower bound, not by
+            // the space left at the upper bound. It can read past that bound.
+            let cap = self.position - self.bounds.start;
+            let target = self.position.saturating_add(distance.min(cap));
+            if target <= self.leaf.text.len() {
+                return Ok(target);
+            }
+        }
+        if self.reverse && skip > 0 && self.position <= self.bounds.end {
+            // After the first step, CodeMirror caps a positive skip at the
+            // distance back to the upper bound. At that bound the cap is zero.
+            let cap = self.bounds.end - self.position;
+            if distance > cap && self.projectable_bounds() {
+                distance = cap;
+            }
+        }
+        Ok(if (skip < 0) == self.reverse {
             self.position.saturating_add(distance).min(self.bounds.end)
         } else {
             self.position
                 .saturating_sub(distance)
                 .max(self.bounds.start)
-        };
-        if skip != 0 && !self.leaf.text.is_char_boundary(position) {
-            return Err(EditError::InvalidRange);
+        })
+    }
+
+    fn projectable_bounds(&mut self) -> bool {
+        [self.bounds.start, self.bounds.end]
+            .into_iter()
+            .all(|at| self.leaf.byte(at) != Some(b'\n') || self.leaf.ending_start(at) == at)
+    }
+
+    fn reverse_outer_target(&self, raw: usize, skip: isize) -> usize {
+        // Before the cursor enters the range, a positive skip cancels the
+        // distance back to its start. A zero skip lands at that start.
+        if skip > 0 {
+            return raw;
         }
-        Ok(self.advance(position))
+        let distance = skip.unsigned_abs().min(raw - self.bounds.start);
+        let start = self.bounds.end;
+        let target = start.saturating_add(distance);
+        if target <= self.leaf.text.len() {
+            target
+        } else {
+            // The pin can track a logical position past EOF. There is no
+            // source byte at that position, so keep the native range clamp.
+            start
+        }
     }
 
     fn advance(&mut self, position: usize) -> Option<&'a str> {
@@ -233,8 +308,35 @@ impl<'a> Iterator for TextCursor<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.advance(self.position)
+        self.advance(self.position.min(self.bounds.end))
     }
+}
+
+fn doubled_forward_start(text: &Text, bounds: &Range<usize>) -> Result<usize, EditError> {
+    // The pin adds the distance from the raw cursor at 0 to `from` twice.
+    // Count UTF-16 units and treat CRLF as one unit. Walk tree leaves without
+    // flattening the text, including when CRLF straddles two leaves.
+    let mut chars = text
+        .0
+        .tree
+        .chunks(0..bounds.end)
+        .flat_map(str::chars)
+        .peekable();
+    let (mut at, mut remaining) = (0, 0_usize);
+    while let Some(ch) = chars.next() {
+        if at < bounds.start {
+            remaining += ch.len_utf16();
+        } else if remaining == 0 {
+            break;
+        } else {
+            remaining = remaining
+                .checked_sub(ch.len_utf16())
+                .ok_or(EditError::InvalidRange)?;
+        }
+        let crlf = ch == '\r' && chars.next_if_eq(&'\n').is_some();
+        at += ch.len_utf8() + usize::from(crlf);
+    }
+    Ok(at)
 }
 
 /// A forward cursor over logical line content, without line endings.
@@ -273,10 +375,11 @@ impl<'a> TextLineCursor<'a> {
 
     /// Skip bytes, then return the next line fragment. Count from the start of
     /// the cursor's range or the end of the last content or ending it read.
-    /// Negative skips rewind. Skips stop at the bounds and count both bytes of
-    /// CRLF. Landing on either byte of CRLF selects that line ending. A ranged
-    /// cursor cannot rewind from its upper bound. Once the cursor returns
-    /// `None`, skips cannot restart it.
+    /// Negative skips rewind. An initial negative skip in a ranged cursor
+    /// follows [`Text::line_cursor_range`] instead. Otherwise, skips stop at
+    /// the bounds and count both bytes of CRLF. Landing on either byte of
+    /// CRLF selects that line ending. A ranged cursor cannot rewind from
+    /// its upper bound. Once the cursor returns `None`, skips cannot restart it.
     ///
     /// # Errors
     ///
@@ -290,10 +393,18 @@ impl<'a> TextLineCursor<'a> {
         if self.bounds.is_some() && self.position == bounds.end {
             return Ok(self.next());
         }
-        let position = self
-            .position
-            .saturating_add_signed(skip)
-            .clamp(bounds.start, bounds.end);
+        let position = if self.bounds.is_some()
+            && skip < 0
+            && bounds.start != 0
+            && self.position == bounds.start
+            && self.state == LineCursorState::AfterBreak
+        {
+            doubled_forward_start(self.leaf.text, &bounds)?
+        } else {
+            self.position
+                .saturating_add_signed(skip)
+                .clamp(bounds.start, bounds.end)
+        };
         if position != self.position && !self.leaf.text.is_char_boundary(position) {
             return Err(EditError::InvalidRange);
         }

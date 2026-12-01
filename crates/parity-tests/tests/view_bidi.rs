@@ -8,7 +8,8 @@ use codemirror_rs::view::{
     },
 };
 use codemirror_rs::{
-    Assoc, EditError, EditorSelection, EditorState, Extension, RangeSet, SelectionRange, Text,
+    Assoc, EditError, EditorSelection, EditorState, Extension, LINE_SEPARATOR, RangeSet,
+    SelectionRange, Text,
 };
 use serde_json::Value;
 
@@ -244,6 +245,57 @@ fn decoration_sources_layer_and_clip_isolates_by_line() {
     let state =
         EditorState::with_extensions("😀", BIDI_ISOLATED_RANGES.of(Arc::new(invalid))).unwrap();
     assert_eq!(line_isolates(&state, 1), Err(EditError::InvalidRange));
+}
+
+#[test]
+fn isolate_projection_follows_the_editor_line_policy() {
+    for row in include_str!("fixtures/view_bidi_lines.jsonl").lines() {
+        let case: Value = serde_json::from_str(row).unwrap();
+        let name = case["name"].as_str().unwrap();
+        let source = case["source"].as_str().unwrap();
+        let marks = case["marks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mark| {
+                MarkDecoration::new("")
+                    .with_bidi_direction(Some(direction(&mark[2])))
+                    .range(byte(&mark[0])..byte(&mark[1]))
+                    .unwrap()
+            })
+            .collect();
+        let mut extensions =
+            vec![BIDI_ISOLATED_RANGES.of(Arc::new(RangeSet::of(marks, false).unwrap()))];
+        if let Some(separator) = case["separator"].as_str() {
+            extensions.push(LINE_SEPARATOR.of(separator.to_owned()));
+        }
+        // Preserve the source bytes; the pinned editor splits its input at creation.
+        let state = EditorState::with_extensions(source, Extension::group(extensions)).unwrap();
+        let lines = case["lines"].as_array().unwrap();
+        for (index, line) in lines.iter().enumerate() {
+            let number = index + 1;
+            let range = &line["range"];
+            let text = &source[byte(&range[0])..byte(&range[1])];
+            let actual = line_isolates(&state, number)
+                .and_then(|isolates| bidi_spans(text, Direction::Ltr, &isolates));
+            let expected = line["spans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|span| BidiSpan {
+                    from: byte(&span[0]),
+                    to: byte(&span[1]),
+                    level: byte(&span[2]),
+                })
+                .collect();
+            assert_eq!(actual, Ok(expected), "{name}, line {number}");
+        }
+        assert_eq!(
+            line_isolates(&state, lines.len() + 1),
+            Err(EditError::InvalidRange),
+            "{name}"
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,16 @@
+{"step":"install stock","ids":["stock"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":1}
+{"step":"repeat stock","ids":["stock","stock"],"doc":"<?php echo $x; ?><main>ok</main>","reused":true,"root":"Template","words":["$"],"htmlSources":1}
+{"step":"switch to a fresh default","ids":["default-a"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":1}
+{"step":"add the inactive stock bundle","ids":["default-a","stock"],"doc":"<?php echo $x; ?><main>ok</main>","reused":true,"root":"Template","words":["$","$"],"htmlSources":4}
+{"step":"switch to stock","ids":["stock","default-a"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$","$"],"htmlSources":4}
+{"step":"install both fresh defaults","ids":["default-a","default-b"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$","$"],"htmlSources":4}
+{"step":"switch between fresh defaults","ids":["default-b","default-a"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$","$"],"htmlSources":4}
+{"step":"remove the inactive default","ids":["default-b"],"doc":"<?php echo $x; ?><main>ok</main>","reused":true,"root":"Template","words":["$"],"htmlSources":1}
+{"step":"switch to the bare parser","ids":["bare"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":0}
+{"step":"switch to a fresh unmounted parser","ids":["no-base-a"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":0}
+{"step":"repeat the unmounted parser","ids":["no-base-a","no-base-a"],"doc":"<?php echo $x; ?><main>ok</main>","reused":true,"root":"Template","words":["$"],"htmlSources":0}
+{"step":"add another unmounted parser","ids":["no-base-a","no-base-b"],"doc":"<?php echo $x; ?><main>ok</main>","reused":true,"root":"Template","words":["$","$"],"htmlSources":0}
+{"step":"switch between unmounted parsers","ids":["no-base-b"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":0}
+{"step":"detach","ids":[],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":null,"words":[],"htmlSources":0}
+{"step":"restore stock","ids":["stock"],"doc":"<?php echo $x; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":1}
+{"step":"edit under restored stock","ids":["stock"],"edit":[12,13,"value"],"doc":"<?php echo $value; ?><main>ok</main>","reused":false,"root":"Template","words":["$"],"htmlSources":1}

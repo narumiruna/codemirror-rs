@@ -60,6 +60,28 @@ pub fn configured_editor_lines(
     state.facet(&EDITOR_LINES)
 }
 
+/// Get a same-width view of the default editor lines, even without the
+/// preset line extension. Reuse its cached result when it is installed.
+/// Return `None` for an explicit separator or if no lone CR needs projection.
+pub fn logical_editor_line_view(
+    state: &StateContext<'_>,
+) -> Result<Option<Text>, ConfigurationError> {
+    if uses_default_editor_lines(state)? {
+        return Ok(configured_editor_lines(state)?.as_ref().clone());
+    }
+    Ok(
+        if state
+            .facet(&LINE_SEPARATOR)?
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
+            editor_lines(state.text().as_str())
+        } else {
+            None
+        },
+    )
+}
+
 pub fn command_line_projection(state: &EditorState) -> Option<Text> {
     configured_editor_lines(&state.context())
         .expect("valid editor line projection")
@@ -141,8 +163,46 @@ pub struct NormalizedInput<'a> {
 pub struct NormalizedOffsets(Vec<(usize, usize)>);
 
 impl<'a> NormalizedInput<'a> {
+    /// Normalize default editor breaks, including lone CR.
     pub fn new(source: &'a str) -> Self {
-        let mut breaks = source.match_indices('\r').peekable();
+        Self::with_lone_cr_breaks(source, true)
+    }
+
+    /// Normalize the lines of an editor state. With an explicit separator,
+    /// only native logical LF and CRLF breaks become one LF. CR in a line's
+    /// content remains unchanged.
+    pub fn for_state(state: &'a EditorState) -> Self {
+        let separator = state
+            .context()
+            .facet(&LINE_SEPARATOR)
+            .expect("valid line separator facet");
+        let lone_cr_breaks = separator.as_ref().as_deref().is_none_or(str::is_empty);
+        Self::with_lone_cr_breaks(state.text().as_str(), lone_cr_breaks)
+    }
+
+    /// Normalize native LF and CRLF breaks. If `lone_cr_breaks` is false,
+    /// keep each lone CR as line content.
+    pub fn with_lone_cr_breaks(source: &'a str, lone_cr_breaks: bool) -> Self {
+        Self::with_crlf_filter(source, lone_cr_breaks, |_| true)
+    }
+
+    /// Normalize only the CRLF pairs selected by their local CR offset.
+    #[doc(hidden)]
+    pub fn with_crlf_filter(
+        source: &'a str,
+        lone_cr_breaks: bool,
+        include: impl Fn(usize) -> bool,
+    ) -> Self {
+        let mut breaks = source
+            .match_indices('\r')
+            .filter(|&(at, _)| {
+                if source.as_bytes().get(at + 1) == Some(&b'\n') {
+                    include(at)
+                } else {
+                    lone_cr_breaks
+                }
+            })
+            .peekable();
         let mut crlf = Vec::new();
         if breaks.peek().is_none() {
             return Self {
@@ -269,6 +329,21 @@ mod tests {
         )
         .unwrap();
         assert!(command_line_projection(&state).is_none());
+        assert!(
+            logical_editor_line_view(&state.context())
+                .unwrap()
+                .is_none()
+        );
+        let bare = EditorState::new("a\rb");
+        assert!(command_line_projection(&bare).is_none());
+        assert_eq!(
+            logical_editor_line_view(&bare.context())
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "a\nb"
+        );
+        assert_eq!(bare.text().as_str(), "a\rb");
         state
             .update(
                 Transaction::default()

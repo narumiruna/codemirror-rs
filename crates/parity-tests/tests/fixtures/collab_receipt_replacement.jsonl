@@ -1,0 +1,7 @@
+{"name":"local edit","doc":"é🦊a!","selection":0,"version":7,"shares":1,"pending":[["a",[4,[0,"!"]],[],11]]}
+{"name":"acknowledgement replaced by local metadata","doc":"é🦊a!","selection":6,"version":7,"shares":1,"pending":[["a",[4,[0,"!"]],[],11],["a",[5],[12],12]]}
+{"name":"empty receipt replaced by local metadata","doc":"é🦊a!","selection":6,"version":7,"shares":1,"pending":[["a",[4,[0,"!"]],[],11],["a",[5],[12],12],["a",[5],[13],13]]}
+{"name":"acknowledgement replaced by a local text edit","doc":"é🦊λa!","selection":6,"version":7,"shares":1,"pending":[["a",[4,[0,"!"]],[],11],["a",[5],[12],12],["a",[5],[13],13],["a",[3,[0,"λ"],2],[14],14]]}
+{"name":"empty receipt replaced by a same-text edit","doc":"é🦊λa!","selection":6,"version":7,"shares":1,"pending":[["a",[4,[0,"!"]],[],11],["a",[5],[12],12],["a",[5],[13],13],["a",[3,[0,"λ"],2],[14],14],["a",[[1,"é"],5],[15],15]]}
+{"name":"retry acknowledgement","doc":"é🦊λa!","selection":6,"version":8,"shares":0,"pending":[["a",[5],[12],12],["a",[5],[13],13],["a",[3,[0,"λ"],2],[14],14],["a",[[1,"é"],5],[15],15]]}
+{"name":"acknowledge replacement edits and effects","doc":"é🦊λa!","selection":6,"version":12,"shares":0,"pending":[]}

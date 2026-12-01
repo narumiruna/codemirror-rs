@@ -9,6 +9,10 @@ use std::fmt;
 use std::ops::Range as ByteRange;
 use std::sync::Arc;
 
+mod block_wrappers;
+
+pub use block_wrappers::{BLOCK_WRAPPERS, BlockWrapper, BlockWrapperSet, block_wrappers_at};
+
 use super::MarkDecoration;
 use crate::{
     ChangeDesc, ChangeSet, EditError, MapMode, Range, RangeSet, RangeSetError, RangeValue, Text,
@@ -241,7 +245,7 @@ impl<W: PartialEq> RangeValue for Decoration<W> {
     }
 }
 
-/// Invalid decoration offsets, range shape, or input order.
+/// Invalid decoration or block wrapper offsets, range shape, or input order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecorationSetError {
     InvalidRange,

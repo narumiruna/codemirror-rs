@@ -11,8 +11,7 @@ use codemirror_state::{
 use codemirror_view::MarkDecoration;
 
 use super::{
-    BracketConfig, BracketDirection, BracketMatch, bracket_near_with_units, editor_scan_units,
-    match_in,
+    BracketConfig, BracketDirection, BracketMatch, ScanPolicy, bracket_near_with_policy, match_in,
 };
 
 /// Native renderer for a single match in the current immutable editor state.
@@ -25,6 +24,8 @@ pub type BracketMatchRender =
 #[derive(Clone, Default)]
 pub struct BracketMatchingOptions {
     pub after_cursor: Option<bool>,
+    /// Consecutive opening and closing UTF-16 units. Matches use valid UTF-8
+    /// byte ranges. A native pair can also use two complete supplementary scalars.
     pub brackets: Option<Arc<str>>,
     /// Maximum scan distance in UTF-16 units at logical chunk boundaries.
     /// Zero means the stock limit.
@@ -108,6 +109,12 @@ impl<'a> BracketMatchContext<'a> {
         self.projection.as_ref().as_ref().unwrap_or(self.source)
     }
 
+    fn scan_policy(&self) -> ScanPolicy {
+        ScanPolicy::Editor {
+            logical_lines: self.logical_lines,
+        }
+    }
+
     /// Scan in one direction using the configured line view and distance limit.
     /// `same_syntax` tests each bracket, including the starting bracket, at its
     /// original byte offset.
@@ -125,7 +132,7 @@ impl<'a> BracketMatchContext<'a> {
             direction,
             self.config,
             |_, at| same_syntax(at),
-            |chunk| editor_scan_units(self.logical_lines, chunk),
+            self.scan_policy(),
         )
     }
 }
@@ -250,13 +257,13 @@ fn plain_near(
     head: usize,
     same_syntax: impl Fn(usize, usize) -> bool,
 ) -> Option<BracketMatch> {
-    bracket_near_with_units(
+    bracket_near_with_policy(
         context.lines(),
         scope,
         head,
         context.config(),
         same_syntax,
-        |chunk| editor_scan_units(context.logical_lines, chunk),
+        context.scan_policy(),
     )
 }
 

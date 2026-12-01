@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{Assoc, ChangeDesc, ChangeSet, MapMode, Text};
+use crate::{Assoc, ChangeDesc, ChangeSet, EditorState, MapMode, Text, view::ViewUpdate};
 
 use super::{DocumentSnapshot, LspError, Position, PositionIndex, SyncKind, did_change};
 
@@ -22,7 +22,26 @@ pub struct WorkspaceFile {
     synced: Text,
     draft: Text,
     pending: ChangeSet,
+    editor_state: Option<EditorState>,
+    draft_anchors: Mutex<Vec<Weak<AnchorOffset>>>,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AnchorKind {
+    Request,
+    Tooltip,
+}
+
+#[derive(Debug)]
+struct AnchorOffset {
+    kind: AnchorKind,
+    offset: Mutex<usize>,
+}
+
+/// A signature position mapped through accepted edits. Requests use each
+/// composed view update, whereas shown tooltips use each transaction.
+#[derive(Clone)]
+pub(super) struct DraftAnchor(Arc<AnchorOffset>);
 
 impl WorkspaceFile {
     pub fn uri(&self) -> &str {
@@ -49,10 +68,65 @@ impl WorkspaceFile {
         !self.pending.is_empty()
     }
 
+    pub(super) fn editor_state(&self) -> Option<&EditorState> {
+        self.editor_state.as_ref()
+    }
+
     pub(super) fn pending_desc(&self) -> ChangeDesc {
         self.pending
             .desc(self.synced.len())
             .expect("valid pending changes")
+    }
+
+    pub(super) fn track_draft_anchor(&self, offset: usize, kind: AnchorKind) -> DraftAnchor {
+        let anchor = Arc::new(AnchorOffset {
+            kind,
+            offset: Mutex::new(offset),
+        });
+        let mut anchors = self.draft_anchors.lock().expect("draft anchor list lock");
+        anchors.retain(|anchor| anchor.strong_count() != 0);
+        anchors.push(Arc::downgrade(&anchor));
+        DraftAnchor(anchor)
+    }
+
+    pub(super) fn draft_anchor_offset(&self, anchor: &DraftAnchor) -> Option<usize> {
+        let anchors = self.draft_anchors.lock().expect("draft anchor list lock");
+        if !anchors
+            .iter()
+            .any(|entry| entry.as_ptr() == Arc::as_ptr(&anchor.0))
+        {
+            return None;
+        }
+        Some(*anchor.0.offset.lock().expect("draft anchor offset lock"))
+    }
+
+    fn map_draft_anchors(&mut self, changes: &ChangeDesc, kind: Option<AnchorKind>) {
+        self.draft_anchors
+            .get_mut()
+            .expect("draft anchor list lock")
+            .retain(|anchor| {
+                let Some(anchor) = anchor.upgrade() else {
+                    return false;
+                };
+                if kind.is_none_or(|kind| anchor.kind == kind) {
+                    let mut offset = anchor.offset.lock().expect("draft anchor offset lock");
+                    *offset = changes
+                        .map_pos(*offset, Assoc::Before, MapMode::Simple)
+                        .expect("draft anchor is within the document");
+                }
+                true
+            });
+    }
+
+    fn invalidate_request_anchors(&mut self) {
+        self.draft_anchors
+            .get_mut()
+            .expect("draft anchor list lock")
+            .retain(|anchor| {
+                anchor
+                    .upgrade()
+                    .is_some_and(|anchor| anchor.kind != AnchorKind::Request)
+            });
     }
 
     /// The version and bytes of the document against which the server works.
@@ -81,6 +155,8 @@ impl WorkspaceFile {
 struct MappedFile {
     start_doc: Text,
     changes: ChangeDesc,
+    // Unlike the composed changes, this stays set when later edits cancel out.
+    edited: bool,
 }
 
 type Mappings = RwLock<HashMap<String, MappedFile>>;
@@ -104,6 +180,12 @@ impl WorkspaceMapping {
     pub fn get_mapping(&self, uri: &str) -> Option<ChangeDesc> {
         let files = self.0.read().expect("workspace mapping lock is valid");
         files.get(uri).map(|file| file.changes.clone())
+    }
+
+    /// Require a still-tracked snapshot with no intervening draft edits.
+    pub(super) fn is_unedited(&self, uri: &str) -> bool {
+        let files = self.0.read().expect("workspace mapping lock is valid");
+        files.get(uri).is_some_and(|file| !file.edited)
     }
 
     /// Map an already converted UTF-8 byte offset from the request's document.
@@ -179,6 +261,8 @@ impl DocumentWorkspace {
             synced: doc.clone(),
             draft: doc,
             pending: ChangeSet::default(),
+            editor_state: None,
+            draft_anchors: Mutex::default(),
         };
         let message = file.did_open();
         self.files.push(file);
@@ -187,7 +271,7 @@ impl DocumentWorkspace {
     }
 
     /// Return a close notification only for an open document. Discard its draft
-    /// changes and mark outstanding mappings stale for that document.
+    /// changes and invalidate outstanding mappings and anchors for that document.
     pub fn close_file(&mut self, uri: &str) -> Option<Value> {
         let index = self.files.iter().position(|file| file.uri == uri)?;
         self.files.remove(index);
@@ -228,6 +312,7 @@ impl DocumentWorkspace {
                     MappedFile {
                         start_doc: file.synced.clone(),
                         changes: file.pending_desc(),
+                        edited: file.has_pending_changes(),
                     },
                 )
             })
@@ -243,6 +328,12 @@ impl DocumentWorkspace {
     }
 
     pub(super) fn invalidate_mappings(&mut self) {
+        for file in &mut self.files {
+            file.draft_anchors
+                .get_mut()
+                .expect("draft anchor list lock")
+                .clear();
+        }
         for mapping in self
             .mappings
             .get_mut()
@@ -257,9 +348,58 @@ impl DocumentWorkspace {
         }
     }
 
-    /// Record edits against the current draft. Invalid UTF-8 ranges or edits
-    /// leave the file, pending changes, and request mappings unchanged.
+    /// Keep the current configuration for an attached editor, including
+    /// accepted view updates that do not change the document.
+    pub(super) fn record_editor_state(&mut self, uri: &str, state: &EditorState) {
+        let file = self
+            .files
+            .iter_mut()
+            .find(|file| file.uri == uri)
+            .expect("the editor's file is attached");
+        file.editor_state = Some(state.clone());
+    }
+
+    pub(super) fn record_view_update(
+        &mut self,
+        uri: &str,
+        update: &ViewUpdate<'_>,
+    ) -> Result<(), LspError> {
+        // The composed update can move the anchor differently than the
+        // transaction steps, or omit steps whose edits cancel out.
+        for step in update.transactions {
+            let changes = step.transaction.changes();
+            if !changes.is_empty() {
+                self.record_change_inner(uri, changes, Some(AnchorKind::Tooltip))?;
+            }
+        }
+        if update.selection_set || update.doc_changed() {
+            let file = self
+                .files
+                .iter_mut()
+                .find(|file| file.uri == uri)
+                .expect("the editor's file is attached");
+            if update.selection_set {
+                file.invalidate_request_anchors();
+            } else {
+                file.map_draft_anchors(update.changes, Some(AnchorKind::Request));
+            }
+        }
+        self.record_editor_state(uri, update.state);
+        Ok(())
+    }
+
+    /// Record edits against the current draft as one update. Invalid UTF-8
+    /// ranges or edits leave the file, pending changes, and mappings unchanged.
     pub fn record_change(&mut self, uri: &str, changes: &ChangeSet) -> Result<(), LspError> {
+        self.record_change_inner(uri, changes, None)
+    }
+
+    fn record_change_inner(
+        &mut self,
+        uri: &str,
+        changes: &ChangeSet,
+        anchor_kind: Option<AnchorKind>,
+    ) -> Result<(), LspError> {
         let file = self
             .files
             .iter_mut()
@@ -304,12 +444,12 @@ impl DocumentWorkspace {
             .collect::<Result<Vec<_>, _>>()?;
         file.draft = draft;
         file.pending = pending;
+        file.map_draft_anchors(&desc, anchor_kind);
         for (mapping, changes) in mapped {
             let mut entries = mapping.write().expect("workspace mapping lock is valid");
-            entries
-                .get_mut(uri)
-                .expect("mapped document is open")
-                .changes = changes;
+            let entry = entries.get_mut(uri).expect("mapped document is open");
+            entry.changes = changes;
+            entry.edited |= !desc.is_empty();
         }
         Ok(())
     }

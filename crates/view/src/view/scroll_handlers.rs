@@ -105,8 +105,9 @@ type Provider = Arc<dyn Fn(ScrollView<'_>, ScrollRect) -> Option<CoveredMargins>
 static COVERED_MARGINS: LazyLock<Facet<Provider, Vec<Provider>>> = LazyLock::new(Facet::collect);
 
 /// Register the geometry of an overlay that covers part of this scroller.
-/// Each provider receives the original client bounds, without any covered
-/// edges applied. Return `None` when the overlay does not cover the scroller.
+/// Each provider receives the original bounds, without any covered edges
+/// applied. For pointer auto-scroll these bounds can use a different scrollport
+/// per axis. Return `None` when the overlay does not cover the scrollport.
 /// Providers combine by intersection, not addition.
 pub fn covered_margins(
     provider: impl Fn(ScrollView<'_>, ScrollRect) -> Option<CoveredMargins> + Send + Sync + 'static,
@@ -151,25 +152,73 @@ impl ScrollView<'_> {
         })
     }
 
+    /// Plan one auto-scroll tick for an active pointer selection drag.
+    /// Supply the enclosing scrollport's left and right bounds for the X
+    /// axis, and the enclosing scrollport's top and bottom bounds for the Y
+    /// axis. Use the window bounds on an axis without a scrollable ancestor.
+    /// Use the same client coordinates for the bounds and pointer position.
+    /// This applies covered edges without running reveal handlers. Return
+    /// `None` for invalid input bounds, nonfinite edges or pointer coordinates,
+    /// or nonfinite movement. Zero movement is valid.
+    ///
+    /// A pointer at most six units inside an edge, or past it, activates
+    /// that axis. If both edge bands overlap, the left or top edge wins.
+    /// Apply the same rule when opposing covered edges cross.
+    /// Apply each delta to its own scrollport or window, with no scale
+    /// conversion. The host owns gesture routing, the interval (50 ms
+    /// upstream), clamping, and repeating hit testing after scrolling.
+    pub fn plan_pointer_auto_scroll(
+        self,
+        bounds: ScrollRect,
+        [x, y]: [f64; 2],
+    ) -> Option<ScrollDelta> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let clip = self.covered_bounds(bounds)?;
+        let delta = ScrollDelta {
+            x: pointer_scroll_delta(x, clip.left, clip.right),
+            y: pointer_scroll_delta(y, clip.top, clip.bottom),
+        };
+        (delta.x.is_finite() && delta.y.is_finite()).then_some(delta)
+    }
+
     /// Clip one scroller to its covered edges for a default reveal. Pass
     /// unclipped client bounds in `scroller.clip`. Do not call this after a
     /// handler accepts the reveal or for a snapshot restoration.
     /// Return `None` if the input bounds or an edge are not finite, or if
     /// the intersection crosses its edges. A zero extent is valid.
     pub fn clip_scroller(self, mut scroller: FixedScroller) -> Option<FixedScroller> {
-        let bounds = scroller.clip;
+        scroller.clip = self.covered_bounds(scroller.clip)?;
+        scroller.clip.is_valid().then_some(scroller)
+    }
+
+    fn covered_bounds(self, bounds: ScrollRect) -> Option<ScrollRect> {
         if !bounds.is_valid() {
             return None;
         }
         let providers = self.state.context().facet(&COVERED_MARGINS).ok()?;
+        let mut clip = bounds;
         let mut finite = true;
         for edges in providers
             .iter()
             .filter_map(|provider| provider(self, bounds))
         {
             finite &= edges.is_finite();
-            scroller.clip = edges.intersect(scroller.clip);
+            clip = edges.intersect(clip);
         }
-        (finite && scroller.clip.is_valid()).then_some(scroller)
+        finite.then_some(clip)
+    }
+}
+
+fn pointer_scroll_delta(position: f64, start: f64, end: f64) -> f64 {
+    const MARGIN: f64 = 6.0;
+    let speed = |outside: f64| outside.max(0.0) * 0.7 + 8.0;
+    if position <= start + MARGIN {
+        -speed(start - position)
+    } else if position >= end - MARGIN {
+        speed(position - end)
+    } else {
+        0.0
     }
 }

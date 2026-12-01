@@ -20,9 +20,8 @@ use crate::{
         MarkDecoration, SpecialChar, ViewHighlight,
         decorations::{Decoration, DecorationSet, ReplaceSpec},
         gutters::{
-            GutterConfig, GutterMarker, GutterSlot, gutter_installed, gutter_slots,
-            gutter_slots_with_line_marker, gutter_with_identity, highlight_active_line_gutter,
-            preset_line_numbers,
+            GutterConfig, GutterMarker, GutterSlot, gutter_installed, gutter_with_identity,
+            highlight_active_line_gutter, preset_line_numbers,
         },
         special_char_decorations,
     },
@@ -115,7 +114,7 @@ impl<M: Clone> SetupEditor<M> {
 
     /// Project gutters for the given one-based logical lines. The host can
     /// override attached syntax and decides which rows to draw after wrapping
-    /// or folding.
+    /// or folding. The projection uses the view's retained spacer samples.
     pub fn gutters(
         &self,
         lines: RangeInclusive<usize>,
@@ -123,11 +122,12 @@ impl<M: Clone> SetupEditor<M> {
     ) -> Result<Vec<GutterSlot>, EditError> {
         let state = self.view.state();
         let Some(syntax) = current_syntax(state, syntax).filter(|_| self.basic) else {
-            return gutter_slots(state, lines);
+            return self.view.gutter_slots(lines);
         };
-        gutter_slots_with_line_marker(state, lines, &FOLD_GUTTER, &|state, line, _| {
-            fold_marker(state, line, Some(syntax))
-        })
+        self.view
+            .gutter_slots_with_line_marker(lines, &FOLD_GUTTER, &|state, line, _| {
+                fold_marker(state, line, Some(syntax))
+            })
     }
 
     /// Act on a basic preset fold marker. The existing fold takes precedence

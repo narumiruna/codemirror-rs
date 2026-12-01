@@ -12,6 +12,8 @@ use std::{
 
 use crate::{ConfigurationError, EditorState, Extension, Facet};
 
+mod legacy_codes;
+
 type KeymapInput = Arc<dyn Any + Send + Sync>;
 pub type KeymapInputs = Arc<Vec<KeymapInput>>;
 static KEYMAP_INPUTS: LazyLock<Facet<KeymapInput, Vec<KeymapInput>>> =
@@ -88,13 +90,62 @@ pub struct KeyEvent<'a> {
 }
 
 impl<'a> KeyEvent<'a> {
+    /// Build an event from a canonical key name. AltGraph and CapsLock count
+    /// as modifier-only keys, so they do not consume a pending key sequence.
     pub fn new(name: &'a str, modifiers: KeyModifiers) -> Self {
         Self {
             name,
             modifiers,
             base_name: None,
             shifted_base_name: None,
-            modifier_only: matches!(name, "Alt" | "Control" | "Meta" | "Shift"),
+            modifier_only: matches!(
+                name,
+                "Alt" | "AltGraph" | "CapsLock" | "Control" | "Meta" | "Shift"
+            ),
+        }
+    }
+
+    /// Adapt a host event that uses legacy W3C key codes. Do not pass hardware
+    /// scan codes or an unrelated toolkit's key numbers. A reported key name
+    /// takes precedence, except for unidentified events and macOS Command-Shift
+    /// without Control or Alt. The adapter resolves the pinned aliases and
+    /// supplies the base and shifted names for layout fallback. It does not
+    /// detect the host platform or emulate Internet Explorer's key events.
+    /// Use the same platform to build the dispatch keymap.
+    pub fn from_legacy_key_code(
+        reported: Option<&'a str>,
+        code: u16,
+        modifiers: KeyModifiers,
+        platform: KeyPlatform,
+    ) -> Self {
+        let (base_name, shifted_base_name) = match legacy_codes::names(code) {
+            Some((base, shifted)) => (Some(base), Some(shifted)),
+            None => (None, None),
+        };
+        let reported = reported.filter(|name| !name.is_empty());
+        let prefer_code = reported == Some("Unidentified")
+            || platform == KeyPlatform::Mac
+                && modifiers.meta
+                && modifiers.shift
+                && !modifiers.control
+                && !modifiers.alt;
+        let from_code = if modifiers.shift {
+            shifted_base_name
+        } else {
+            base_name
+        };
+        let name = if prefer_code {
+            from_code.or(reported)
+        } else {
+            reported.or(from_code)
+        }
+        .unwrap_or("Unidentified");
+        Self {
+            name: legacy_codes::canonical(name),
+            modifiers,
+            base_name,
+            shifted_base_name,
+            modifier_only: matches!(code, 16 | 17 | 18 | 20 | 91 | 92 | 224 | 225),
         }
     }
 

@@ -1,0 +1,8 @@
+{"id":"edit-bmp","source":"IF(flag,\r\n\tPROJECT(\"β\", ROW(first,\r\nnext,\r\n),\r\n),\r\n);","tabSize":4,"unit":2,"indents":[0,3,21,20,11,2]}
+{"id":"edit-supplementary","source":"IF(flag,\r\n\tPROJECT(\"🧪\", ROW(first,\r\nnext,\r\n),\r\n),\r\n);","tabSize":4,"unit":2,"indents":[0,3,22,21,11,2]}
+{"id":"aligned-bracket","source":"PROJECT(\"🧪😺\", [first,\nnext,\n]);","tabSize":4,"unit":2,"indents":[0,17,16]}
+{"id":"aligned-brace","source":"PROJECT(\"🧪\", {first,\nnext,\n});","tabSize":4,"unit":2,"indents":[0,2,14]}
+{"id":"same-tab-stop","source":"f(\"🧪\",\tg(first,\nnext,\n),\n);","tabSize":8,"unit":3,"indents":[0,10,9,1]}
+{"id":"next-tab-stop","source":"f(\"🧪\", \tg(first,\nnext,\n),\n);","tabSize":8,"unit":3,"indents":[0,18,17,1]}
+{"id":"unaligned-after-comment","source":"\tPROJECT(\"🧪\", ROW( // note\nnext\n),\n);","tabSize":4,"unit":2,"indents":[0,6,4,11]}
+{"id":"ascii","source":"PROJECT(\"x\", ROW(first,\nnext,\n));","tabSize":4,"unit":2,"indents":[0,17,16]}

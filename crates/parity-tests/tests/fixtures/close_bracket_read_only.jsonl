@@ -1,0 +1,6 @@
+{"name":"default pair","readOnly":false,"source":"é()","heads":[3],"main":0,"custom":false,"configReads":0,"handled":true,"event":"delete.backward","scroll":true,"text":"é","resultHeads":[2],"resultMain":0}
+{"name":"default pair","readOnly":true,"source":"é()","heads":[3],"main":0,"custom":false,"configReads":0,"handled":false,"event":null,"scroll":false,"text":"é()","resultHeads":[3],"resultMain":0}
+{"name":"custom pairs","readOnly":false,"source":"é<> <>","heads":[3,6],"main":1,"custom":true,"configReads":1,"handled":true,"event":"delete.backward","scroll":true,"text":"é ","resultHeads":[2,3],"resultMain":1}
+{"name":"custom pairs","readOnly":true,"source":"é<> <>","heads":[3,6],"main":1,"custom":true,"configReads":0,"handled":false,"event":null,"scroll":false,"text":"é<> <>","resultHeads":[3,6],"resultMain":1}
+{"name":"one unmatched caret","readOnly":false,"source":"é<> <x","heads":[3,6],"main":1,"custom":true,"configReads":1,"handled":false,"event":null,"scroll":false,"text":"é<> <x","resultHeads":[3,6],"resultMain":1}
+{"name":"one unmatched caret","readOnly":true,"source":"é<> <x","heads":[3,6],"main":1,"custom":true,"configReads":0,"handled":false,"event":null,"scroll":false,"text":"é<> <x","resultHeads":[3,6],"resultMain":1}

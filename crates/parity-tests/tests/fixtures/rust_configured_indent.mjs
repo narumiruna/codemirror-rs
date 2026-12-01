@@ -78,11 +78,14 @@ function config(base, props, calls, rawOf) {
   for (const [id, mode] of props) if (mode === null) assert.equal(configured.parser.nodeSet.types[id].prop(indentNodeProp),null);
   return configured;
 }
+function closedBy(language, rows) {
+  return language.configure({props:[NodeProp.closedBy.add(r => Object.hasOwn(rows, r.name) ? rows[r.name] : undefined)]});
+}
 function query(caseName, marked, props = [], opt = {}) {
   const {raw,q,pos} = point(marked), b = byteFn(raw);
   const calls = [];
   let language = stock;
-  if (opt.closedByEmpty) language = language.configure({props:[NodeProp.closedBy.add(r => r.id === 48 ? [] : undefined)]});
+  if (opt.closedBy) language = closedBy(language, opt.closedBy);
   if (opt.unrelated) language = language.configure({props:[foldNodeProp.add(r => r.id === 43 ? null : undefined), NodeProp.group.add(r => r.id === 226 ? [] : undefined)]});
   if (opt.before) language = config(language,opt.before,calls,() => raw);
   if (props.length) language = config(language,props,calls,() => raw);
@@ -142,8 +145,13 @@ query('line-comment-not-anchor','fn f() {\n\tcall( // 🦀\n« 2);\n}',[]);
 query('block-comment-not-anchor','fn f() {\n\tcall( /* 🦀 */\n« 2);\n}',[]);
 query('block-comment-before-content','fn f() {\n\tcall( /* 🦀 */ 1,\n« 2);\n}',[]);
 query('error-not-anchor','fn f() {\n\tg( @\n« 1);\n}',[]);
-query('closed-by-empty-scout','fn f() {\n\tcall(  1\n« );\n}',[[141,null]],{closedByEmpty:true});
+query('closed-by-empty-scout','fn f() {\n\tcall(  1\n« );\n}',[[141,null]],{closedBy:{'(':[]}});
+query('closed-by-multiple-closers','fn f() {\n\tcall(  1\n« );\n}',[],{closedBy:{'(':['?',')']}});
+query('closed-by-override-wins','fn f() {\n\tcall(  1\n« );\n}',[[141,'17']],{closedBy:{'(':[]}});
+query('closed-by-recovered-missing','fn f() {\r\n\tcall(  1\r\n«',[],{closedBy:{'(':['⚠']}});
 query('angle-list-is-not-delimited','fn f() {\n  let a: Foo<\n«    i32\n  > = b;\n}',[]);
+query('closed-by-added-opener','fn f() {\r\n  let a: Foo<  i32,\r«    f32\n  > = b;\r\n}',[],{strict:true,closedBy:{'<':['>']}});
+query('closed-by-added-closer','fn f() {\r\n  let a: Foo<  i32,\r    f32\n«  > = b;\r\n}',[],{strict:true,closedBy:{'<':['>']}});
 query('param-term-194','fn f(\n« x: i32\n) {}',[[156,'18'],[194,'28']]);
 query('param-term-156','fn f() {\n  let t = move |\n« x: i32\n  | x;\n}',[[156,'18'],[194,'28']]);
 query('single-break','\tfn λ() {«  }\r\n',[[43,'context']],{sim:1,override:7});
@@ -154,6 +162,8 @@ query('lone-cr-stock-scout','fn f() {\r\tcall(\r« 1);\r}',[]);
 query('lone-cr-unrelated','fn f() {\r\tcall(\r« 1);\r}',[],{unrelated:true});
 query('lone-cr-unused-indent','fn f() {\r\tcall(\r« 1);\r}',[[115,'21']]);
 query('lone-cr-callback','fn f() {\r\tcall(\r« 1);\r}',[[141,'context']]);
+query('lone-cr-indented-block','// 🦀\r  fn f() {\r«\twork();\r}',[]);
+query('lone-cr-indented-closer','// 🦀\r  fn f() {\r\twork();\r«}',[]);
 query('zero-break-scout','«fn f() {}',[[8,'context']],{sim:1});
 query('offset-after-emoji','fn f() { \t"🦀";« f(); }\r\n',[[43,'context']],{select:'f();'});
 query('utf16-100-vs-scalars','fn f() { /* x«' + '😀'.repeat(60) + 'abc */ }',[[7,'context']]);
@@ -182,14 +192,25 @@ for (const quoted of [false,true]) for (const fallback of [false,true]) {
   emit({kind:'markdown',case:'continue-through-root',raw,pos,props,result,calls});
 }
 
+{
+  const {raw,q,pos} = point('Head 😀\r\n\r\n> ```rr\r\n> fn λ() {\r\n> \tcall(   1\r\n>  «);\r\n> }\r\n> ```\r\n');
+  const rows = {'(':[]};
+  const indentation = language => getIndentation(create(raw,markdown({codeLanguages:name => name==='rr' ? language : null,addKeymap:false})),q);
+  const result = indentation(closedBy(stock, rows));
+  assert.notEqual(result, indentation(stock));
+  assert.equal(typeof result, 'number');
+  emit({kind:'markdown',case:'quoted-closed-by',raw,pos,closedBy:rows,result,calls:[]});
+}
+
 const inputMarked='// 🦀\r\nfn λ() {\r\n    «\r\n';
-for (const mode of ['17','stop','reconfigure','strict-repair','strict-reject','starting-data-only','starting-data-disabled','reconfigure-service','disabled-if']) {
+for (const mode of ['17','stop','reconfigure','strict-repair','strict-reject','starting-data-only','starting-data-disabled','reconfigure-service','disabled-if','closed-by-only']) {
   const marked = mode === 'disabled-if' ? 'fn f() {\n  if yes\n        «\n    g();\n  }\n}' : inputMarked;
   const {raw,q,pos} = point(marked), calls = [];
   const insert = ['strict-reject','disabled-if'].includes(mode) ? '{' : '}';
   const interim = Buffer.concat([Buffer.from(raw).subarray(0,pos),Buffer.from(insert),Buffer.from(raw).subarray(pos)]).toString();
-  const props = mode === 'disabled-if' ? [[64,null]] : [[43,mode==='stop'?'stop':'17']];
-  const watch = config(stock,props,calls,() => interim);
+  const props = mode === 'closed-by-only' ? [] : mode === 'disabled-if' ? [[64,null]] : [[43,mode==='stop'?'stop':'17']];
+  const rows = mode === 'closed-by-only' ? {'{':[]} : undefined;
+  const watch = rows ? closedBy(stock, rows) : config(stock,props,calls,() => interim);
   const strict = watch.configure({strict:true});
   // Strict editor failure is a native safety policy; compare strict parsers
   // directly for the negative case instead of depending on JS state laziness.
@@ -212,7 +233,7 @@ for (const mode of ['17','stop','reconfigure','strict-repair','strict-reject','s
   const event = mode === '17' ? 'input.complete' : 'input.type';
   const tr = state.update({changes:{from:q,insert},selection:{anchor:q+insert.length},effects:mode==='starting-data-disabled' ? [slot.reconfigure(watch)] : mode==='reconfigure-service' ? [slot.reconfigure([watch, indentService.of(() => 5)])] : mode==='reconfigure' ? [slot.reconfigure([watch,indentUnit.of('   ')])] : mode==='starting-data-only' ? [slot.reconfigure([])] : mode==='strict-repair' ? [slot.reconfigure(strict)] : [],annotations:Transaction.userEvent.of(event)});
   const result = projectInput(raw,tr);
-  emit({kind:'input',case:mode,raw,pos,insert,interim,result,head:byteFn(result)(tr.newSelection.main.head),event,calls});
+  emit({kind:'input',case:mode,raw,pos,insert,interim,result,head:byteFn(result)(tr.newSelection.main.head),event,calls,closedBy:rows});
 }
 for (const mode of ['17', 'stop', 'continue']) {
   const {raw,q,pos} = point('Before.\r\n\r\n```rr\r\n// 字😀\r\nfn λ() {\r\n    «\r\n```\r\n');

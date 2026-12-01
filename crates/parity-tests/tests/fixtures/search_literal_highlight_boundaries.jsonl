@@ -1,0 +1,6 @@
+{"id":"left margin splits a pair","doc":"𝐚𝐛c abc","query":"abc","explicit":false,"selection":[0,0],"visible":[8,13],"expected":{"visits":[[10,13]],"marks":[[10,13,"cm-searchMatch"]]}}
+{"id":"right margin splits a pair","doc":"cba c𝐛𝐚","query":"cba","explicit":false,"selection":[0,0],"visible":[0,5],"expected":{"visits":[[0,3]],"marks":[[0,3,"cm-searchMatch"]]}}
+{"id":"left margin keeps a complete pair","doc":"𝐚bc","query":"abc","explicit":false,"selection":[0,6],"visible":[5,6],"expected":{"visits":[[0,6]],"marks":[[0,6,"cm-searchMatch cm-searchMatch-selected"]]}}
+{"id":"right margin keeps a complete pair","doc":"cb𝐚","query":"cba","explicit":false,"selection":[0,0],"visible":[0,1],"expected":{"visits":[[0,6]],"marks":[[0,6,"cm-searchMatch"]]}}
+{"id":"default CRLF counts as one unit in the left margin","doc":"𝐚\r\n𝐛c","query":"a\nbc","explicit":false,"selection":[0,0],"visible":[10,11],"expected":{"visits":[],"marks":[]}}
+{"id":"explicit CRLF counts as one unit in the right margin","doc":"c𝐛\r\n𝐚","query":"cb\na","explicit":true,"selection":[0,0],"visible":[0,1],"expected":{"visits":[],"marks":[]}}

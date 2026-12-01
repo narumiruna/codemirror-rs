@@ -5,6 +5,8 @@ use std::{cmp::Reverse, collections::BTreeSet, fmt::Write, mem};
 use super::{after_braces, ascii, case_fold, class_code_point, class_set_character_end};
 
 const STRING_OPERAND: [u16; 3] = [b'\\' as u16, b'q' as u16, b'{' as u16];
+const INTERSECTION: &[u16] = &[b'&' as u16; 2];
+const DIFFERENCE: &[u16] = &[b'-' as u16; 2];
 // A successful rewrite recompiles the whole pattern, not just this atom.
 const MAX_PATTERN_UNITS: usize = 4096;
 // Bound the source span, total range width, and depth of each outer class.
@@ -19,9 +21,13 @@ pub(super) const MAX_FOLDED_SCOPE_DEPTH: usize = 254;
 
 type Members = BTreeSet<Vec<u32>>;
 
-/// Skip the pass unless the source fits the recompile budget and contains `\q{`.
-pub(super) fn has_string_operand(pattern: &[u16]) -> bool {
-    pattern.len() <= MAX_PATTERN_UNITS && pattern.windows(3).any(|window| window == STRING_OPERAND)
+/// Skip the pass unless the source fits the recompile budget and may need a rewrite.
+pub(super) fn may_rewrite_pattern(pattern: &[u16]) -> bool {
+    pattern.len() <= MAX_PATTERN_UNITS
+        && (pattern.windows(3).any(|window| window == STRING_OPERAND)
+            || pattern
+                .windows(2)
+                .any(|pair| matches!(pair, INTERSECTION | DIFFERENCE)))
 }
 
 /// Return the exclusive end and the replacement for a complete outer `v` class.
@@ -33,13 +39,13 @@ pub(super) fn rewrite(
 ) -> Option<(usize, Vec<u16>)> {
     let rest = pattern.get(start..)?;
     let source = &rest[..rest.len().min(MAX_CLASS_UNITS)];
+    let icase = folded_budget.is_some();
     if folded_budget.is_some_and(|units| units < 2)
         || ascii(source, 0) != Some(b'[')
-        || !might_contain_string_operand(source)
+        || !might_need_rewrite(source, icase)
     {
         return None;
     }
-    let icase = folded_budget.is_some();
     let mut parser = Parser {
         source,
         pos: 0,
@@ -125,9 +131,8 @@ fn write_code(output: &mut String, code: u32) {
     }
 }
 
-// Skip allocations for other class atoms in a pattern that uses `\q`.
-// This is only a probe. The parser checks the complete atom before rewriting.
-fn might_contain_string_operand(source: &[u16]) -> bool {
+// Skip allocations for unrelated class atoms. Only the parser can approve a rewrite.
+fn might_need_rewrite(source: &[u16], icase: bool) -> bool {
     let mut depth = 0;
     let mut pos = 0;
     while pos < source.len() {
@@ -145,6 +150,9 @@ fn might_contain_string_operand(source: &[u16]) -> bool {
                     return pos != 1 || ascii(source, after_braces(source, pos + 2)) != Some(b']');
                 }
                 pos += 1;
+            }
+            Some(op @ (b'&' | b'-')) if icase && ascii(source, pos + 1) == Some(op) => {
+                return true;
             }
             _ => {}
         }
@@ -230,9 +238,9 @@ impl Parser<'_> {
     }
 
     fn operator(&self) -> (Operation, usize) {
-        match (self.peek(), ascii(self.source, self.pos + 1)) {
-            (Some(b'&'), Some(b'&')) => (Operation::Intersection, 2),
-            (Some(b'-'), Some(b'-')) => (Operation::Difference, 2),
+        match self.source.get(self.pos..self.pos + 2) {
+            Some(INTERSECTION) => (Operation::Intersection, 2),
+            Some(DIFFERENCE) => (Operation::Difference, 2),
             _ => (Operation::Union, 0),
         }
     }
@@ -286,6 +294,7 @@ impl Parser<'_> {
             first
         };
         Some(if self.icase {
+            // Fold each ordinary operand before the enclosing set operation.
             (first..=last)
                 .flat_map(case_fold::equivalents)
                 .map(|code| vec![code])
@@ -462,6 +471,39 @@ mod tests {
     }
 
     #[test]
+    fn folded_character_operations_use_the_same_limits() {
+        let budget = MAX_FOLDED_OUTPUT_UNITS;
+        let intersection = "[a&&A]";
+        let expected = "(?-i:A|a)";
+        assert_eq!(
+            rewrite_folded_class(intersection, expected.len()).as_deref(),
+            Some(expected)
+        );
+        assert!(rewrite_folded_class(intersection, expected.len() - 1).is_none());
+        assert!(rewrite_class(intersection).is_none());
+        for (source, expected) in [
+            (r"[[\u0100-\u01ff]&&a]", Some("[]")),
+            (r"[[\u0100-\u0200]&&a]", None),
+            (r"[a&&\w]", None),
+            (r"[a--\p{ASCII}]", None),
+            (r"[[^a]&&A]", None),
+            (r"[\&\&]", None),
+            (r"[a-z]", None),
+        ] {
+            assert_eq!(rewrite_folded_class(source, budget).as_deref(), expected);
+        }
+
+        for (depth, supported) in [(MAX_DEPTH, true), (MAX_DEPTH + 1, false)] {
+            let source = format!(
+                "{}{intersection}{}",
+                "[".repeat(depth - 1),
+                "]".repeat(depth - 1)
+            );
+            assert_eq!(rewrite_folded_class(&source, budget).is_some(), supported);
+        }
+    }
+
+    #[test]
     fn folded_sets_limit_total_range_width_before_set_operations() {
         let budget = MAX_FOLDED_OUTPUT_UNITS;
         for source in [
@@ -480,11 +522,13 @@ mod tests {
 
     #[test]
     fn composite_string_sets_bound_recompile_size_probe_span_and_depth() {
-        let mut pattern = vec![u16::from(b'a'); MAX_PATTERN_UNITS - STRING_OPERAND.len()];
-        pattern.extend(STRING_OPERAND);
-        assert!(has_string_operand(&pattern));
-        pattern.push(u16::from(b'a'));
-        assert!(!has_string_operand(&pattern));
+        for token in [STRING_OPERAND.as_slice(), INTERSECTION, DIFFERENCE] {
+            let mut pattern = vec![u16::from(b'a'); MAX_PATTERN_UNITS - token.len()];
+            pattern.extend(token);
+            assert!(may_rewrite_pattern(&pattern));
+            pattern.push(u16::from(b'a'));
+            assert!(!may_rewrite_pattern(&pattern));
+        }
 
         let nesting = |depth| format!(r"{}\q{{ab|}}{}", "[".repeat(depth), "]".repeat(depth));
         assert!(rewrite_class(&nesting(MAX_DEPTH)).is_some());

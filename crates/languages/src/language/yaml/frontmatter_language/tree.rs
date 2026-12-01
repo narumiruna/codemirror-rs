@@ -27,8 +27,15 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     .expect("valid tables for the pinned YAML wrapper grammar")
 });
 
-pub(super) fn parse(source: &str) -> Result<SyntaxTree, ParseError> {
-    let input = NormalizedInput::new(source);
+pub(super) fn parse(source: &str, explicit_lf: bool) -> Result<SyntaxTree, ParseError> {
+    let input = if explicit_lf {
+        NormalizedInput {
+            text: source.into(),
+            offsets: Default::default(),
+        }
+    } else {
+        NormalizedInput::new(source)
+    };
     let mut tree = match PARSER.parse(&input.text) {
         Err(ParseError::Ambiguous { .. } | ParseError::UnexpectedToken { .. }) => {
             PARSER.parse_recovering(&input.text)

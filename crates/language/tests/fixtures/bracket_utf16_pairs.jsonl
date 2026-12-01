@@ -1,0 +1,12 @@
+{"name":"BMP control","source":"é <🌿> «b»","brackets":"<>«»","syntax":false,"pos":15,"dir":-1,"hit":[[13,15],[10,12],true],"marks":[[10,12,"cm-matchingBracket"],[13,15,"cm-matchingBracket"]]}
+{"name":"BMP control","source":"é <🌿> «b»","brackets":"<>«»","syntax":false,"pos":3,"dir":1,"hit":[[3,4],[8,9],true],"marks":[[3,4,"cm-matchingBracket"],[8,9,"cm-matchingBracket"]]}
+{"name":"supplementary prefix","source":"é <🌿> «b»","brackets":"😀<>«»","syntax":false,"pos":15,"dir":-1,"hit":[[13,15],[10,12],true],"marks":[[10,12,"cm-matchingBracket"],[13,15,"cm-matchingBracket"]]}
+{"name":"supplementary prefix","source":"é <🌿> «b»","brackets":"😀<>«»","syntax":false,"pos":3,"dir":1,"hit":[[3,4],[8,9],true],"marks":[[3,4,"cm-matchingBracket"],[8,9,"cm-matchingBracket"]]}
+{"name":"supplementary between pairs","source":"é <🌿> «b»","brackets":"<>😀«»","syntax":false,"pos":15,"dir":-1,"hit":[[13,15],[10,12],true],"marks":[[10,12,"cm-matchingBracket"],[13,15,"cm-matchingBracket"]]}
+{"name":"supplementary between pairs","source":"é <🌿> «b»","brackets":"<>😀«»","syntax":false,"pos":3,"dir":1,"hit":[[3,4],[8,9],true],"marks":[[3,4,"cm-matchingBracket"],[8,9,"cm-matchingBracket"]]}
+{"name":"supplementary between endpoints","source":"é <🌿>","brackets":"<😀>","syntax":false,"pos":9,"dir":-1,"hit":[[8,9],[3,4],false],"marks":[[3,4,"cm-nonmatchingBracket"],[8,9,"cm-nonmatchingBracket"]]}
+{"name":"supplementary between endpoints","source":"é <🌿>","brackets":"<😀>","syntax":false,"pos":3,"dir":1,"hit":[[3,4],[8,9],false],"marks":[[3,4,"cm-nonmatchingBracket"],[8,9,"cm-nonmatchingBracket"]]}
+{"name":"named siblings after supplementary prefix","source":"<<body>>","brackets":"😀<>","syntax":true,"pos":8,"dir":-1,"hit":[[6,8],[0,2],true],"marks":[[0,2,"cm-matchingBracket"],[6,8,"cm-matchingBracket"]]}
+{"name":"named siblings after supplementary prefix","source":"<<body>>","brackets":"😀<>","syntax":true,"pos":0,"dir":1,"hit":[[0,2],[6,8],true],"marks":[[0,2,"cm-matchingBracket"],[6,8,"cm-matchingBracket"]]}
+{"name":"named siblings with surrogate mates","source":"<<body>>","brackets":"<😀>","syntax":true,"pos":8,"dir":-1,"hit":[[6,8],[0,2],false],"marks":[[0,2,"cm-nonmatchingBracket"],[6,8,"cm-nonmatchingBracket"]]}
+{"name":"named siblings with surrogate mates","source":"<<body>>","brackets":"<😀>","syntax":true,"pos":0,"dir":1,"hit":[[0,2],[6,8],false],"marks":[[0,2,"cm-nonmatchingBracket"],[6,8,"cm-nonmatchingBracket"]]}

@@ -1,0 +1,7 @@
+paint=gutter value=#282c34
+paint=gutter-active value=#2c313a
+gutter=initial rows=[1x1*⌄,2x2,3x1,4x1] placeholder=- extra=- spacer=4 head=0 focused=true
+gutter=number rows=[1x1*⌄,2x2,3x1,4x1] placeholder=- extra=- spacer=4 head=0 focused=false
+gutter=fold rows=[1x1*›] placeholder=… extra=4 spacer=4 head=0 focused=false
+gutter=unfold rows=[1x1*⌄,2x2,3x1,4x1] placeholder=- extra=- spacer=4 head=0 focused=true
+gutter=edit rows=[1x1*⌄,2x2,3x1,4x1,5x1] placeholder=- extra=- spacer=4 head=0 focused=true

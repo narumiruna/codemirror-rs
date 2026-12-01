@@ -46,8 +46,10 @@ impl State {
             '(' | ')' | ',' | ';' | '[' | ']' | '`' | '{' | '}' => return None,
             '\'' => {
                 stream.eat('\\');
-                stream.next();
-                if stream.eat('\'').is_some() {
+                // Upstream expects the closing quote after one UTF-16 unit.
+                // Keep a supplementary scalar intact, but leave the quote for recovery.
+                if stream.next().is_some_and(|ch| ch.len_utf16() == 1) && stream.eat('\'').is_some()
+                {
                     "string"
                 } else {
                     "error"

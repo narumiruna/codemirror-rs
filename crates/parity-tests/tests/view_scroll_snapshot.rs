@@ -1,8 +1,10 @@
 use codemirror_rs::{
-    Assoc, Change, ChangeDesc, ChangeSet, EditorSelection, SelectionRange, Text,
+    Assoc, Change, ChangeDesc, ChangeSet, EditorSelection, EditorState, SelectionRange, Text,
+    Transaction,
     view::{
-        FixedScroller, SCROLL_SNAPSHOT, ScrollBlock, ScrollDelta, ScrollOffset, ScrollRect,
-        ScrollSnapshot, ScrollSnapshotGeometry, ScrollStrategy, ScrollTarget, bidi::Direction,
+        EditorView, FixedScroller, SCROLL_SNAPSHOT, ScrollBlock, ScrollDelta, ScrollOffset,
+        ScrollRect, ScrollSnapshot, ScrollSnapshotGeometry, ScrollStrategy, ScrollTarget,
+        bidi::Direction,
     },
 };
 use serde_json::Value;
@@ -132,6 +134,63 @@ fn snapshots_match_capture_mapping_and_raw_restore_assignments_in_chrome() {
 }
 
 #[test]
+fn empty_mapping_preserves_scroll_snapshots_until_restore_clips_them() {
+    let row: Value = serde_json::from_str(include_str!(
+        "fixtures/view_scroll_snapshot_empty_mapping.jsonl"
+    ))
+    .unwrap();
+    let doc = row["doc"].as_str().unwrap();
+    let text = Text::new(doc);
+    let geometry = &row["geometry"];
+    let captured = ScrollSnapshot::capture(
+        &text,
+        ScrollSnapshotGeometry {
+            offset: offset(&geometry["offset"]),
+            padding_top: pixel(&geometry["paddingTop"]),
+            viewport_from: number(&geometry["viewportFrom"]),
+            first_viewport_block: block(&geometry["firstViewportBlock"]),
+        },
+        |_| Some(block(&row["probe"])),
+    )
+    .unwrap();
+    assert_eq!(captured.anchor(), number(&row["input"]["anchor"]));
+    for case in row["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let length = number(&case["length"]);
+        let changes = ChangeDesc::new(length, vec![]).unwrap();
+        let mapped = SCROLL_SNAPSHOT.of(captured).map(&changes);
+        let snapshot = mapped
+            .as_ref()
+            .and_then(|effect| effect.get(&SCROLL_SNAPSHOT));
+        assert_eq!(snapshot, Some(&captured), "{name}: mapped snapshot");
+        let snapshot = snapshot.unwrap();
+        let expected = &case["mapped"];
+        let anchor = number(&expected["anchor"]);
+        assert_eq!(snapshot.anchor(), anchor, "{name}");
+        assert_eq!(
+            snapshot.plan_restore(&text, |_| Some(0.0)),
+            Some(ScrollOffset {
+                x: pixel(&expected["x"]),
+                y: -pixel(&expected["lineOffset"]),
+            }),
+            "{name}: mapped scroll offsets",
+        );
+
+        let mut view = EditorView::<()>::new(EditorState::new(&doc[..length]));
+        view.update(Transaction::default().with_effects(mapped), (), |_| {
+            (None, ())
+        })
+        .unwrap();
+        let restore = view.take_scroll_snapshot().unwrap();
+        assert_eq!(
+            restore.anchor(),
+            anchor.min(length),
+            "{name}: restore anchor"
+        );
+    }
+}
+
+#[test]
 fn fixed_scroller_reveal_matches_chrome_before_clamp_and_rounding() {
     let mut count = 0;
     for row in cases("reveal") {
@@ -243,7 +302,10 @@ fn snapshots_reject_invalid_geometry_and_interior_byte_positions() {
         ScrollSnapshot::capture(&text, valid, |_| Some(ScrollBlock { from: 5, top: 0.0 })).unwrap();
     assert_eq!(snapshot.plan_restore(&text, |_| None), None);
     assert_eq!(snapshot.plan_restore(&text, |_| Some(f64::INFINITY)), None);
-    assert_eq!(snapshot.map(&ChangeDesc::new(4, vec![]).unwrap()), None);
+    assert_eq!(
+        snapshot.map(&ChangeDesc::new(4, vec![(0..0, 1)]).unwrap()),
+        None
+    );
     // A length-only synthetic change description can produce an interior byte.
     let malformed = ChangeDesc::new(text.len(), vec![(0..0, 1)]).unwrap();
     let mapped = snapshot.map(&malformed).unwrap();

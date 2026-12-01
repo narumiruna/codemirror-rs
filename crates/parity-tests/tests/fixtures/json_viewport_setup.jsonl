@@ -1,0 +1,9 @@
+{"name":"Enter splits the spaced array","raw":"[    ]","separator":null,"command":"enter","insert":"","head":3,"output":"[\n  \n]","selection":4}
+{"name":"Enter splits a nested object","raw":"{\"x\": {  }}","separator":null,"command":"enter","insert":"","head":8,"output":"{\"x\": {\n  \n}}","selection":10}
+{"name":"Enter within a string does not split bracket text","raw":"{\"x\": \"[    ]\"}","separator":null,"command":"enter","insert":"","head":10,"output":"{\"x\": \"[  \n  ]\"}","selection":13}
+{"name":"typed closing bracket","raw":"{\"💡\": [\n 0\n       \n}","separator":null,"command":"input.type","insert":"]","head":21,"output":"{\"💡\": [\n 0\n]\n}","selection":15}
+{"name":"typed closing brace","raw":"{\n  \"x\": 0\n      ","separator":null,"command":"input.type","insert":"}","head":17,"output":"{\n  \"x\": 0\n}","selection":12}
+{"name":"typed closer with literal CR in its reference line","raw":"  {\r      \"💡\": [\n 0\n       \n}","separator":"||","command":"input.type","insert":"]","head":30,"output":"  {\r      \"💡\": [\n 0\n  ]\n}","selection":26}
+{"name":"completion reindents","raw":"[\n1\n   ","separator":null,"command":"input.complete","insert":"]","head":7,"output":"[\n1\n]","selection":5}
+{"name":"paste does not reindent","raw":"[\n1\n   ","separator":null,"command":"input.paste","insert":"]","head":7,"output":"[\n1\n   ]","selection":8}
+{"name":"input beyond the stock prefix cap","raw":"[\n1\n                                                                                                                                                                                                        ","separator":null,"command":"input.type","insert":"]","head":204,"output":"[\n1\n                                                                                                                                                                                                        ]","selection":205}

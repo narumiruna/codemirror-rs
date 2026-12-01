@@ -325,7 +325,7 @@ fn request_and_plan_refuse_a_different_workspace_and_a_reopened_document() {
 }
 
 #[test]
-fn pending_drafts_and_deleted_request_anchors_cannot_be_reused() {
+fn pending_drafts_block_new_requests_but_existing_requests_map_to_the_edit() {
     let mut workspace = open("arg");
     let request = signature_request(&workspace, URI, 1, SignatureTrigger::Invoked, None).unwrap();
     change(&mut workspace, 0..3, "");
@@ -334,14 +334,10 @@ fn pending_drafts_and_deleted_request_anchors_cannot_be_reused() {
         Err(FeatureError::UnsyncedDocument(_))
     ));
     let result = json!({"signatures":[{"label":"fn(arg)"}]});
-    assert!(matches!(
-        request.resolve(&workspace, &result, None),
-        Err(FeatureError::StaleResponse {
-            requested: 0,
-            current: Some(0),
-            ..
-        })
-    ));
+    let SignatureEffect::Show(plan) = request.resolve(&workspace, &result, None).unwrap() else {
+        panic!("expected a signature plan");
+    };
+    assert_eq!(plan.anchor(&workspace), Ok(0));
 }
 
 #[test]

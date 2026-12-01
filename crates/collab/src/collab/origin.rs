@@ -111,8 +111,8 @@ impl TransactionContext {
     }
 
     /// After acceptance, read the recording session at the transaction result.
-    /// The queue includes the new local update. For a synthetic text group,
-    /// this is the result before the grouping receipt replaces its queue.
+    /// The queue includes the new local update. A synthetic text group's
+    /// result queue includes the committed update instead of the private edits.
     pub fn collab_state(&self) -> Option<OriginCollabState<'_>> {
         Some(OriginCollabState(self.states.get()?.result_collab.as_ref()))
     }
@@ -123,7 +123,7 @@ impl TransactionContext {
 #[derive(Clone, Copy)]
 pub struct OriginCollabState<'a>(Option<&'a QueueSnapshot>);
 
-impl OriginCollabState<'_> {
+impl<'a> OriginCollabState<'a> {
     /// Return the send queue at this state, including the origins of its updates.
     pub fn sendable_updates(&self) -> Result<Vec<Update>, CollabError> {
         let snapshot = self.0.ok_or(CollabError::NotConfigured)?;
@@ -141,6 +141,14 @@ impl OriginCollabState<'_> {
         Ok(self.0.ok_or(CollabError::NotConfigured)?.version)
     }
 
+    /// The confirmed authority text at this snapshot's version, before pending
+    /// edits. Encode the snapshot's sendable updates starting from this text,
+    /// not the origin's optimistic document. Apply each update before encoding
+    /// the next one. Returns [`CollabError::NotConfigured`] if there was no session.
+    pub fn synced_text(&self) -> Result<&'a Text, CollabError> {
+        Ok(&self.0.ok_or(CollabError::NotConfigured)?.synced_text)
+    }
+
     /// The effective client ID, or an empty string if collaboration was disabled.
     pub fn client_id(&self) -> &str {
         self.0.map_or("", |snapshot| &snapshot.client_id)
@@ -150,6 +158,7 @@ impl OriginCollabState<'_> {
 pub(super) struct QueueSnapshot {
     client_id: String,
     version: usize,
+    synced_text: Text,
     history: PendingHistory,
     // A result can show the update that owns it without retaining itself.
     appended: Option<(Update, Weak<TransactionContext>)>,
@@ -175,6 +184,7 @@ impl QueueSnapshot {
         Self {
             client_id: session.client_id.clone(),
             version: session.version,
+            synced_text: session.synced_text.clone(),
             history,
             appended,
         }

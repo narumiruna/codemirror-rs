@@ -1,0 +1,20 @@
+{"name":"top open","source":"---\r\ntitle: 説明 😀\n---\r\n<ro","separator":null,"explicit":false,"at":32,"result":{"from":30,"to":null,"options":[["root","type",0]]}}
+{"name":"top open","source":"---\r\ntitle: 説明 😀\n---\r\n<ro","separator":"||","explicit":false,"at":32,"result":{"from":30,"to":null,"options":[["root","type",0]]}}
+{"name":"child open","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n  <ch\n</root>","separator":null,"explicit":false,"at":52,"result":{"from":50,"to":null,"options":[["child","type",0]]}}
+{"name":"child open","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n  <ch\n</root>","separator":"||","explicit":false,"at":52,"result":{"from":50,"to":null,"options":[["child","type",0]]}}
+{"name":"close name","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n</>","separator":null,"explicit":false,"at":49,"result":{"from":49,"to":50,"options":[["root>","type",0]]}}
+{"name":"close name","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n</>","separator":"||","explicit":false,"at":49,"result":{"from":49,"to":50,"options":[["root>","type",0]]}}
+{"name":"attr name","source":"---\r\ntitle: 説明 😀\n---\r\n<root fl></root>","separator":null,"explicit":false,"at":37,"result":{"from":35,"to":null,"options":[["id","property",0],["flag","property",0]]}}
+{"name":"attr name","source":"---\r\ntitle: 説明 😀\n---\r\n<root fl></root>","separator":"||","explicit":false,"at":37,"result":{"from":35,"to":null,"options":[["id","property",0],["flag","property",0]]}}
+{"name":"attr value","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\" flag=\"o\"></root>","separator":null,"explicit":false,"at":52,"result":{"from":50,"to":53,"options":[["\"on\"","constant",0],["\"off\"","constant",0]]}}
+{"name":"attr value","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\" flag=\"o\"></root>","separator":"||","explicit":false,"at":52,"result":{"from":50,"to":53,"options":[["\"on\"","constant",0],["\"off\"","constant",0]]}}
+{"name":"text","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n\t</root>","separator":null,"explicit":true,"at":48,"result":{"from":48,"to":null,"options":[["<child","type",0],["yes","text",0]]}}
+{"name":"text","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n\t</root>","separator":"||","explicit":true,"at":48,"result":{"from":48,"to":null,"options":[["<child","type",0]]}}
+{"name":"implicit text","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n\t</root>","separator":null,"explicit":false,"at":48,"result":null}
+{"name":"implicit text","source":"---\r\ntitle: 説明 😀\n---\r\n<root id=\"😀\">\r\n\t</root>","separator":"||","explicit":false,"at":48,"result":null}
+{"name":"literal CR whitespace","source":"---\r\ntitle: 説明 😀\n---\r\n<root>\r \r\n\t</root>","separator":null,"explicit":true,"at":40,"result":{"from":40,"to":null,"options":[["<child","type",0],["yes","text",0]]}}
+{"name":"literal CR whitespace","source":"---\r\ntitle: 説明 😀\n---\r\n<root>\r \r\n\t</root>","separator":"||","explicit":true,"at":40,"result":{"from":40,"to":null,"options":[["<child","type",0]]}}
+{"name":"comment","source":"---\r\ntitle: 説明 😀\n---\r\n<root><!--  --></root>","separator":null,"explicit":true,"at":40,"result":null}
+{"name":"comment","source":"---\r\ntitle: 説明 😀\n---\r\n<root><!--  --></root>","separator":"||","explicit":true,"at":40,"result":null}
+{"name":"header","source":"---\r\ntitle: 説明 😀\n---\r\n<root/>","separator":null,"explicit":true,"at":15,"result":null}
+{"name":"header","source":"---\r\ntitle: 説明 😀\n---\r\n<root/>","separator":"||","explicit":true,"at":15,"result":null}

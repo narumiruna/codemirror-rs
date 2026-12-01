@@ -4,19 +4,22 @@ use super::{CommandResult, caret, select, selection_by};
 use crate::{
     Assoc, EditorSelection, EditorState, SelectionRange,
     language::{
-        brackets::{BracketConfig, BracketDirection, BracketMatch, match_bracket},
+        brackets::{BracketConfig, BracketDirection, BracketMatch, match_configured_editor_text},
         lezer::{SyntaxNode, SyntaxTree},
+        line_projection::command_line_projection,
     },
 };
 
 /// Move each cursor to the other bracket of a plain `()`, `[]`, or `{}` pair.
-/// A bracket of a different type can be the other end of a pair.
+/// A bracket of a different type can be the other end of a pair. The scan
+/// checks its UTF-16 distance limit at logical line chunk boundaries.
 pub fn cursor_matching_bracket(state: &EditorState) -> CommandResult {
     to_matching_bracket(state, false)
 }
 
 /// Move each selection head to the other bracket of a plain pair.
-/// This does not use syntax classes or grammar-specific bracket handles.
+/// Use the same scan as [`cursor_matching_bracket`], without syntax classes
+/// or grammar-specific bracket handles.
 pub fn select_matching_bracket(state: &EditorState) -> CommandResult {
     to_matching_bracket(state, true)
 }
@@ -24,9 +27,11 @@ pub fn select_matching_bracket(state: &EditorState) -> CommandResult {
 fn to_matching_bracket(state: &EditorState, extend: bool) -> CommandResult {
     use BracketDirection::{Backward, Forward};
 
-    let text = state.text();
-    let scan =
-        |pos, direction| match_bracket(text, pos, direction, BracketConfig::default(), |_, _| true);
+    let projection = command_line_projection(state);
+    let lines = projection.as_ref().unwrap_or(state.text());
+    let scan = |pos, direction| {
+        match_configured_editor_text(lines, pos, direction, BracketConfig::default(), |_| true)
+    };
     let mut found = false;
     let selection = selection_by(state, |range| {
         let head = range.head();

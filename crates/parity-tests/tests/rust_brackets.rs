@@ -212,6 +212,26 @@ fn configured_rust_brackets_use_pinned_roles_handles_and_setup_marks() {
 }
 
 #[test]
+fn published_rust_brackets_keep_configured_roles_and_handles() {
+    for row in fixture().filter(|row| row["case"] == "query") {
+        let language = configured(&row["props"]);
+        let options = options(&row["options"]);
+        let state = EditorState::with_extensions(
+            row["source"].as_str().unwrap(),
+            Extension::group([language.viewport_extension(), bracket_matching(options)]),
+        )
+        .unwrap();
+        for expected in row["queries"].as_array().unwrap() {
+            check_setup(
+                selected(state.clone(), expected),
+                expected,
+                row["label"].as_str().unwrap(),
+            );
+        }
+    }
+}
+
+#[test]
 fn configured_rust_bracket_handles_use_mapped_markdown_ranges() {
     for row in fixture().filter(|row| row["case"] == "markdown") {
         let source = row["source"].as_str().unwrap();

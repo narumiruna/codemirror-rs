@@ -5,12 +5,67 @@
 //! native UTF-8 bytes; a split surrogate pair snaps to the scalar start.
 
 use codemirror_rs::{
-    EditorSelection, EditorState, READ_ONLY, SelectionRange, Text, Transaction, search,
+    EditorSelection, EditorState, Extension, LINE_SEPARATOR, READ_ONLY, SelectionRange, Text,
+    Transaction,
+    language::line_projection::editor_line_extension,
+    search,
     view::{SCROLL_INTO_VIEW, ScrollStrategy, ScrollTarget},
 };
 
+use serde_json::Value;
+
 const SOURCE: &str = "zero\nA🦀é\tX\n\nlast\n";
 const HEAD: usize = 18;
+
+#[test]
+fn editor_snapshot_resolves_projected_lines_like_the_pinned_dialog() {
+    for line in include_str!("fixtures/search_goto_line_projected_browser.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let byte = |key: &str| usize::try_from(row[key].as_u64().unwrap()).unwrap();
+        let source = row["source"].as_str().unwrap();
+        let extensions = Extension::group([
+            row["separator"]
+                .as_str()
+                .map_or_else(Extension::default, |sep| LINE_SEPARATOR.of(sep.into())),
+            editor_line_extension(),
+        ]);
+        let anchor = byte("anchor");
+        let state = EditorState::create_from_text(
+            Text::new(source),
+            Some(EditorSelection::single(anchor, anchor)),
+            extensions,
+        )
+        .unwrap();
+        let submitted = search::goto_line_transaction(&state, row["input"].as_str().unwrap());
+        if row["scroll"].is_null() {
+            assert!(submitted.is_none(), "{}", row["name"]);
+            assert_eq!(anchor, byte("head"));
+        } else {
+            let tx = submitted.unwrap();
+            let head = byte("head");
+            assert_eq!(
+                tx.selection(),
+                Some(&EditorSelection::single(head, head)),
+                "{}",
+                row["name"]
+            );
+            let scroll = tx
+                .effects()
+                .iter()
+                .find_map(|effect| effect.get(&SCROLL_INTO_VIEW))
+                .unwrap();
+            assert_eq!(
+                scroll,
+                &ScrollTarget {
+                    y: ScrollStrategy::Center,
+                    ..ScrollTarget::at(head)
+                }
+            );
+            assert_eq!(row["scroll"], "center");
+        }
+        assert_eq!(state.text().as_str(), source);
+    }
+}
 
 #[test]
 fn resolves_absolute_relative_and_optional_line_input() {

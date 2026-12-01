@@ -1,0 +1,4 @@
+{"id":"identical","doc":"aé😀zb","head":3,"specs":[[1,8,"é😀z"]],"replacement":[1,8,"é😀z"],"changes":[1,[4,"é😀z"],1],"docChanged":true,"next":"aé😀zb","nextHead":1,"changedCount":1}
+{"id":"mixed","doc":"aé😀zb","head":3,"specs":[[1,8,"é😀z"],[9,9,"!"]],"replacement":[1,8,"é😀z"],"changes":[1,[4,"é😀z"],1,[0,"!"]],"docChanged":true,"next":"aé😀zb!","nextHead":1,"changedCount":1}
+{"id":"filter-replacement","doc":"aé😀zb","head":3,"specs":[[9,9,"!"]],"replacement":[1,8,"é😀z"],"changes":[1,[4,"é😀z"],1],"docChanged":true,"next":"aé😀zb","nextHead":1,"changedCount":1}
+{"id":"rejected","doc":"aé😀zb","head":3,"specs":[[1,8,"é😀z"]],"replacement":[1,8,"é😀z"],"changes":[6],"docChanged":false,"next":"aé😀zb","nextHead":3,"changedCount":0}

@@ -14,6 +14,7 @@ mod effects;
 use crate::HistoryPolicy as Config;
 use branch::{Branch, BranchMapping, Entry};
 use config::Clock;
+use effects::ApplyMode;
 pub use effects::inverted_effects;
 
 enum ReplaySelection {
@@ -82,6 +83,9 @@ impl Input {
 #[derive(Default)]
 #[doc(hidden)]
 pub struct UpdateReport {
+    /// The resolved replay proposal when reporting was requested. The view
+    /// supplies the actual changes and selection from the applied result.
+    pub replayed_transaction: Option<Transaction>,
     pub changes: Option<ChangeSet>,
     pub selection_set: bool,
     pub scroll_into_view: bool,
@@ -127,7 +131,7 @@ impl<M: Clone> History<M> {
         &self.state
     }
 
-    // Keep both branches private until all steps of a headless input succeed.
+    // Keep both branches private until all staged input or batch steps succeed.
     pub fn staging_copy(&self) -> Self {
         Self {
             state: self.state.clone(),
@@ -216,6 +220,8 @@ impl<M: Clone> History<M> {
 
     /// Apply an edit and let the caller derive the final selection and metadata from
     /// the resulting state. An invalid transaction or final selection leaves no edit.
+    /// Configured join callbacks receive the applied changes bound to the start
+    /// document length, including for effect-only transactions.
     pub fn update(
         &mut self,
         transaction: Transaction,
@@ -290,16 +296,14 @@ impl<M: Clone> History<M> {
         let length = self.state.text().len();
         let before_selection = self.state.selection().clone();
         let checkpoint = self.state.checkpoint();
-        let (edit, effects) = effects::apply(&mut self.state, transaction, record)?;
+        let (edit, effects) =
+            effects::apply(&mut self.state, transaction, ApplyMode::Update { record })?;
         let config = self.state.configured_history();
         let config = config.as_ref().as_ref();
-        if config.is_some_and(Config::needs_transaction)
-            && let Some(transaction) = &mut input.accepted
-        {
-            *transaction = transaction.clone().with_changes(
-                edit.as_ref()
-                    .map_or_else(ChangeSet::default, |edit| edit.forward.clone()),
-            );
+        if config.is_some_and(Config::needs_transaction) {
+            input.accepted = input.accepted.map(|transaction| {
+                transaction.with_changes(effects::callback_changes(edit.as_ref(), length).0)
+            });
         }
         let (selection, after) = finish(&self.state);
         input.selection_changed |= selection.is_some();
@@ -342,6 +346,7 @@ impl<M: Clone> History<M> {
         Ok((
             after,
             UpdateReport {
+                replayed_transaction: None,
                 changes,
                 selection_set,
                 scroll_into_view,
@@ -492,7 +497,9 @@ impl<M: Clone> History<M> {
     }
 
     /// Replay an undo step even when the editor state is read-only.
-    /// For a user command, use [`Self::undo_command`].
+    /// A stored replacement counts as a change even if it leaves the text unchanged.
+    /// Extenders receive changes bound to the start document length, including
+    /// for effect-only steps. For a user command, use [`Self::undo_command`].
     pub fn undo(&mut self) -> Option<M> {
         self.undo_reporting(false).map(|(metadata, _)| metadata)
     }
@@ -502,6 +509,7 @@ impl<M: Clone> History<M> {
     }
 
     /// Replay a redo step even when the editor state is read-only.
+    /// Changes and extenders follow the same rules as [`Self::undo`].
     /// For a user command, use [`Self::redo_command`].
     pub fn redo(&mut self) -> Option<M> {
         self.redo_reporting(false).map(|(metadata, _)| metadata)
@@ -529,7 +537,10 @@ impl<M: Clone> History<M> {
 
     /// Undo the latest selection change, or fall back to [`Self::undo`].
     /// This command is also available when the state is read-only.
-    /// Selection replay retains the caller's `metadata`.
+    /// Selection replay retains the caller's `metadata`. A selection-only
+    /// proposal starts with empty changes bound to the start document length.
+    /// If a filter adds a replacement, the redo branch records it even if it
+    /// leaves the text unchanged.
     pub fn undo_selection(&mut self, metadata: M) -> Option<M> {
         self.undo_selection_reporting(metadata, false)
             .map(|(metadata, _)| metadata)
@@ -545,7 +556,10 @@ impl<M: Clone> History<M> {
 
     /// Redo the latest selection change, or fall back to [`Self::redo`].
     /// This command is also available when the state is read-only.
-    /// Selection replay retains the caller's `metadata`.
+    /// Selection replay retains the caller's `metadata`. A selection-only
+    /// proposal starts with empty changes bound to the start document length.
+    /// If a filter adds a replacement, the undo branch records it even if it
+    /// leaves the text unchanged.
     pub fn redo_selection(&mut self, metadata: M) -> Option<M> {
         self.redo_selection_reporting(metadata, false)
             .map(|(metadata, _)| metadata)
@@ -579,28 +593,34 @@ impl<M: Clone> History<M> {
             return Some((metadata, accepted));
         }
         let entry = source.entries.back()?;
-        let reverse_selection = entry.reverse_selection(self.state.text().len()).ok()?;
+        let length = self.state.text().len();
+        let reverse_selection = entry.reverse_selection(length).ok()?;
         let rest = entry
             .mapped
             .clone()
             .map(|mapping| BranchMapping::new(source, 1, mapping))
             .transpose()
             .ok()?;
+        // Effect-only or restored entries can carry an unbound change set.
+        let (changes, _) = entry.changes.clone().into_scoped(length).ok()?;
         let transaction = self
             .state
             .filter_transaction(
-                Transaction::new(entry.changes.clone())
+                Transaction::new(changes)
                     .with_selection(entry.selection.clone())
                     .with_effects(entry.effects.iter().cloned())
                     .with_user_event(event)
                     .with_scroll_into_view()
-                    .without_filtering(),
+                    .without_filtering()
+                    .with_default_time(),
             )
             .ok()?;
         let before = self.state.selection().clone();
         let scroll_into_view = report && transaction.scroll_into_view();
         let accepted_effects = UpdateReport::effects(&transaction, report);
-        let (edit, effects) = effects::apply(&mut self.state, transaction, true).ok()?;
+        let replayed_transaction = report.then(|| transaction.clone());
+        let (edit, effects) =
+            effects::apply(&mut self.state, transaction, ApplyMode::Replay).ok()?;
         let mut entry = source.entries.pop_back().expect("replay requires an entry");
         if let Some(rest) = rest {
             rest.apply(source);
@@ -631,6 +651,7 @@ impl<M: Clone> History<M> {
         Some((
             metadata,
             UpdateReport {
+                replayed_transaction,
                 changes: forward,
                 selection_set: true,
                 scroll_into_view,
@@ -648,18 +669,23 @@ impl<M: Clone> History<M> {
         report: bool,
     ) -> Option<UpdateReport> {
         let selections = source.selections();
+        let (changes, _) = ChangeSet::default().into_scoped(state.text().len()).ok()?;
         let transaction = state
             .filter_transaction(
-                Transaction::default()
+                Transaction::new(changes)
                     .with_selection(selections.last()?.clone())
                     .with_user_event(format!("select.{event}"))
-                    .with_scroll_into_view(),
+                    .with_scroll_into_view()
+                    .with_default_time(),
             )
             .ok()?;
         let before = state.selection().clone();
         let scroll_into_view = report && transaction.scroll_into_view();
         let accepted_effects = UpdateReport::effects(&transaction, report);
-        let (edit, effects) = effects::apply(state, transaction, true).ok()?;
+        let replayed_transaction = report.then(|| transaction.clone());
+        // A filter can add replacements to a selection replay. Keep their
+        // accepted ranges even if the inserted text equals the replaced text.
+        let (edit, effects) = effects::apply(state, transaction, ApplyMode::Replay).ok()?;
         let (forward, inverse) = edit.map_or((None, ChangeSet::default()), |edit| {
             (report.then_some(edit.forward), edit.inverse)
         });
@@ -685,6 +711,7 @@ impl<M: Clone> History<M> {
         }
         source.pop_selection();
         Some(UpdateReport {
+            replayed_transaction,
             changes: forward,
             selection_set: true,
             scroll_into_view,

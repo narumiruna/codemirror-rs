@@ -1,0 +1,5 @@
+{"name":"empty apply","source":"🧪 ca!","from":5,"at":7,"filter":true,"item":{"label":"café","displayLabel":"Coffee","apply":""},"handled":true,"result":"🧪 café!","caret":10,"originalItem":true,"userEvent":"input.complete","scroll":true}
+{"name":"absent apply","source":"🧪 ca!","from":5,"at":7,"filter":true,"item":{"label":"café"},"handled":true,"result":"🧪 café!","caret":10,"originalItem":true,"userEvent":"input.complete","scroll":true}
+{"name":"custom apply","source":"🧪 ca!","from":5,"at":7,"filter":true,"item":{"label":"café","apply":"cafés 🥐"},"handled":true,"result":"🧪 cafés 🥐!","caret":16,"originalItem":true,"userEvent":"input.complete","scroll":true}
+{"name":"space apply","source":"🧪 ca!","from":5,"at":7,"filter":true,"item":{"label":"café","apply":" "},"handled":true,"result":"🧪  !","caret":6,"originalItem":true,"userEvent":"input.complete","scroll":true}
+{"name":"empty label and apply","source":"🧪 ca!","from":5,"at":7,"filter":false,"item":{"label":"","displayLabel":"Remove prefix","apply":""},"handled":true,"result":"🧪 !","caret":5,"originalItem":true,"userEvent":"input.complete","scroll":true}

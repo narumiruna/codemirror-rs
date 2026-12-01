@@ -7,7 +7,10 @@ use crate::{
         LanguageData,
         css::{CssPropertySnapshot, css_completion_source_with_properties},
         html::HtmlEmbeddedDocument,
+        line_projection::splits_crlf,
+        markdown::markdown_snapshot,
         sass::SassDialect,
+        yaml::frontmatter_language::YamlFrontmatterDocument,
     },
 };
 
@@ -38,6 +41,25 @@ impl NativeLanguage {
             _ => return None,
         })
     }
+
+    /// Install the stock completion datum without selecting a parser. Use this
+    /// with Markdown fences and as body support for YAML front matter. The
+    /// source uses the active stylesheet facet and verified original byte ranges.
+    /// Sass and SCSS share the callback. Return `None` for other languages.
+    pub fn stylesheet_support_extension(self) -> Option<Extension> {
+        static CSS: OnceLock<StylesheetCompletionSource> = OnceLock::new();
+        static LESS: OnceLock<StylesheetCompletionSource> = OnceLock::new();
+        static SASS: OnceLock<StylesheetCompletionSource> = OnceLock::new();
+        let facet = self.stylesheet_data_facet()?;
+        let source = match self {
+            Self::Css => &CSS,
+            Self::Less => &LESS,
+            Self::Sass(_) => &SASS,
+            _ => return None,
+        };
+        let source = Arc::clone(source.get_or_init(|| completion_source(facet)));
+        Some(facet.of(LanguageData::default().with("autocomplete", source)))
+    }
 }
 
 pub(super) fn extension(language: NativeLanguage) -> Extension {
@@ -54,44 +76,45 @@ pub(super) fn extension(language: NativeLanguage) -> Extension {
     };
     bundle
         .get_or_init(|| {
-            let support = match language {
-                NativeLanguage::Css => css_support(),
-                _ => {
-                    let facet = language.stylesheet_data_facet().expect("stock stylesheet");
-                    let source = if matches!(language, NativeLanguage::Sass(_)) {
-                        // Each Sass bundle has a distinct input for a shared source.
-                        static SOURCE: OnceLock<StylesheetCompletionSource> = OnceLock::new();
-                        SOURCE.get_or_init(|| completion_source(facet)).clone()
-                    } else {
-                        completion_source(facet)
-                    };
-                    facet.of(LanguageData::default().with("autocomplete", source))
-                }
-            };
+            let support = language
+                .stylesheet_support_extension()
+                .expect("stock stylesheet");
             Extension::group([language.support().tracked_syntax_extension(), support])
         })
         .clone()
 }
 
 pub(super) fn css_support() -> Extension {
-    let facet = NativeLanguage::Css
-        .stylesheet_data_facet()
-        .expect("stock CSS");
-    static SOURCE: LazyLock<StylesheetCompletionSource> = LazyLock::new(|| {
-        completion_source(
-            NativeLanguage::Css
-                .stylesheet_data_facet()
-                .expect("stock CSS"),
-        )
-    });
-    facet.of(LanguageData::default().with("autocomplete", Arc::clone(&SOURCE)))
+    NativeLanguage::Css
+        .stylesheet_support_extension()
+        .expect("stock CSS")
 }
 
 fn completion_source(facet: &'static LrDataFacet) -> StylesheetCompletionSource {
     Arc::new(move |state, at, explicit| {
-        let active = attached_language_snapshot(state)?;
+        if splits_crlf(state.text().as_str(), at) {
+            return None;
+        }
         let properties = CssPropertySnapshot::source_for(state);
-        if let Some(site) = route::html_data_site(&active, at, Assoc::Before) {
+        let Some(active) = attached_language_snapshot(state).or_else(|| markdown_snapshot(state))
+        else {
+            let wrapper = YamlFrontmatterDocument::state_snapshot(state)?;
+            let (start, document) = wrapper.as_ref().as_ref()?.stylesheet_body_at(at, facet)?;
+            let mut result = document
+                .indexed_completions_with_css_properties(
+                    at - start,
+                    explicit,
+                    properties.as_deref(),
+                )
+                .next()?
+                .1;
+            result.from += start;
+            result.to = result.to.map(|at| at + start);
+            return Some(result);
+        };
+        if let Some(site) = route::html_data_site(&active, at, Assoc::Before)
+            && !matches!(site, HtmlDataSite::MarkdownRoot)
+        {
             if NativeLanguage::Css.stylesheet_data_facet()? != facet {
                 return None;
             }

@@ -14,6 +14,7 @@ use super::{
     lezer::{ReuseStats, SyntaxTree, TreeFragment},
 };
 
+mod base;
 mod brackets;
 mod close_tags;
 mod completion;
@@ -23,23 +24,27 @@ mod lexer;
 mod lr;
 mod nesting;
 mod parser;
+mod projected_folding;
 mod quotes;
 mod tables;
 mod tag_context;
 
+pub use base::{HtmlBase, HtmlMountParser};
 pub use close_tags::{auto_close_tags, auto_close_tags_in};
 pub(crate) use close_tags::{
     close_tags_after, html_input_is_active, tag_close_insert, xml_policy_end_tag_name,
 };
-pub(crate) use completion::html_schema_completion_source;
+pub(crate) use completion::{CompletionSchema, STOCK_SCHEMA};
 pub use completion::{
     HtmlAttributeSpec, HtmlCompletionConfig, HtmlTagSpec, html_completion_source,
     html_completion_source_with,
 };
+pub(super) use indent::indentation_with_source;
 pub use nesting::{
     HtmlAttributes, HtmlCustomDocument, HtmlEmbeddedDocument, HtmlEmbeddedLanguage, HtmlMount,
     HtmlNestedAttribute, HtmlNestedLanguage, HtmlNestedParser, HtmlNesting,
 };
+pub(super) use projected_folding::projected_html_fold;
 
 /// Name of the upstream language provider.
 pub const NAME: &str = "html";
@@ -354,27 +359,56 @@ impl HtmlDocument {
         Some(spans.into_iter())
     }
 
-    /// Find the outermost fold that starts on this line and continues past it.
+    /// Find a fold that starts on this line and continues past it.
+    /// Prefer the outermost eligible HTML element whose opening tag starts
+    /// on this line. Otherwise use the innermost eligible HTML element.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
-        self.path(line_end, Some(Assoc::After))
-            .filter_map(HtmlNode::fold_range)
-            .find(|range| (line_start..=line_end).contains(&range.start) && line_end < range.end)
-            .or_else(|| nesting::foldable(self, line_start, line_end))
+        let mut fold = None;
+        for node in self.path(line_end, Some(Assoc::After)) {
+            let Some(range) = node.fold_range().filter(|range| {
+                (line_start..=line_end).contains(&range.start) && line_end < range.end
+            }) else {
+                continue;
+            };
+            // Upstream walks from the inside out. After finding a fold it
+            // stops at ancestors that start before the line.
+            if node.data().range.start >= line_start {
+                return Some(range);
+            }
+            fold = Some(range);
+        }
+        fold.or_else(|| nesting::foldable(self, line_start, line_end))
     }
 
-    /// Compute indentation in columns. Return `None` if no indentation applies
-    /// or if the position is not a UTF-8 byte boundary.
+    /// Compute indentation in columns. If a mounted script has no indentation
+    /// rule at this position, use the enclosing HTML rule. Return `None` when
+    /// a rule preserves indentation, no rule applies, or the position is invalid.
     pub fn indentation(
         &self,
         position: usize,
         settings: StreamSettings,
         options: IndentOptions<'_>,
     ) -> Option<usize> {
+        self.indentation_rule(position, settings, options).flatten()
+    }
+
+    /// A matched rule can return `None` to preserve indentation. An absent
+    /// rule lets a template that hosts this document use its own rule.
+    pub(super) fn indentation_rule(
+        &self,
+        position: usize,
+        settings: StreamSettings,
+        options: IndentOptions<'_>,
+    ) -> Option<Option<usize>> {
         indent::indentation(self, position, settings, options)
     }
 
-    fn path(&self, position: usize, side: Option<Assoc>) -> impl Iterator<Item = HtmlNode<'_>> {
+    pub(super) fn path(
+        &self,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> impl Iterator<Item = HtmlNode<'_>> {
         let mut next = Some(self.root());
         std::iter::from_fn(move || {
             let node = next?;

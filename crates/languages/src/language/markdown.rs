@@ -4,6 +4,16 @@
 //! CommonMark is the default, as in `markdown()`. The extended dialect adds
 //! GFM and Pandoc-style scripts and emoji. All positions are original UTF-8
 //! byte offsets, including in documents with CRLF or lone CR line breaks.
+//! A quote marker can continue an already-open blockquote at any indentation.
+//! Four or more columns of indentation still do not open a new blockquote.
+//! Inline HTML tags use ECMAScript whitespace between and around attributes.
+//! This does not change recognition of HTML blocks.
+//! In recognized block-tag or tag-only HTML (CommonMark types 6 and 7),
+//! a line with only a complete quote prefix does not end the HTML block.
+//! Recovery does not split lazy prose that crosses the quote boundary.
+//! Repeated link reference definitions are retained when each uncovered line
+//! in a block gap is a complete single-line definition with a valid container
+//! prefix. This does not recover multiline or lazy continuation definitions.
 
 use std::{
     ops::Range,
@@ -15,6 +25,7 @@ use crate::{Assoc, ChangeSet, EditError, Text};
 use super::{
     HighlightSpan, HighlightTag, LanguageData,
     line_projection::{NormalizedInput, editor_lines},
+    wast::WastLinePolicy,
 };
 
 mod commands;
@@ -26,6 +37,8 @@ mod install;
 mod mounts;
 mod parser;
 mod paste_link;
+mod quotes;
+mod selection;
 mod table;
 
 use super::line_projection::EditorOffsets;
@@ -36,7 +49,10 @@ pub use mounts::{
     MarkdownParserConfig,
 };
 
-pub use commands::{MarkdownEdit, MarkdownMarkupCommand, markdown_keymap};
+pub use commands::{
+    MarkdownEdit, MarkdownMarkupCommand, MarkdownNewlineConfig, delete_markup_backward,
+    insert_newline_continue_markup, insert_newline_continue_markup_command, markdown_keymap,
+};
 pub use completion::{markdown_completion_source, markdown_completion_start};
 pub use install::{
     MarkdownCompletionSource, MarkdownConfig, configured_markdown_parser, markdown,
@@ -44,6 +60,7 @@ pub use install::{
     plan_markdown_markup, plan_markdown_paste, plan_markdown_refresh,
 };
 pub use paste_link::paste_url_as_link;
+pub use selection::select_markdown_parent_syntax;
 
 pub const NAME: &str = "markdown";
 pub const BLOCK_COMMENT: (&str, &str) = ("<!--", "-->");
@@ -208,6 +225,8 @@ impl MarkdownNode {
         self.kind
     }
 
+    /// The node's range in original UTF-8 bytes. A list item can start before
+    /// its `ListMark`, including at a tab after an opening quote marker.
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
     }
@@ -235,6 +254,7 @@ pub enum MarkdownOverlay<'a> {
 pub struct MarkdownDocument {
     text: Text,
     editor_lines: Option<Text>,
+    mount_line_policy: WastLinePolicy,
     dialect: MarkdownDialect,
     tree: Arc<MarkdownTree>,
     pending_code: Arc<[mounts::PendingCodeMount]>,
@@ -289,14 +309,15 @@ impl MarkdownDocument {
                     self.dialect,
                 )
             };
-        Ok(Self::from_root(
-            text,
-            lines,
-            self.dialect,
-            root,
-            parsed_bytes,
-            reused_blocks,
-        ))
+        Ok(
+            Self::from_root(text, lines, self.dialect, root, parsed_bytes, reused_blocks)
+                .with_mounted_line_policy(self.mount_line_policy),
+        )
+    }
+
+    pub(crate) fn with_mounted_line_policy(mut self, policy: WastLinePolicy) -> Self {
+        self.mount_line_policy = policy;
+        self
     }
 
     fn from_root(
@@ -311,6 +332,7 @@ impl MarkdownDocument {
         Self {
             text,
             editor_lines,
+            mount_line_policy: WastLinePolicy::Default,
             dialect,
             tree: Arc::new(MarkdownTree { root, highlights }),
             pending_code: Arc::default(),
@@ -341,6 +363,28 @@ impl MarkdownDocument {
         // CodeMirror calls top.resolve(pos - top.from, side) on a node whose
         // positions still refer to the host. The subtraction uses UTF-16.
         offsets.source(offsets.editor(at) - offsets.editor(origin))
+    }
+
+    pub(crate) fn indent_overlay_at(&self, at: usize, bounds: Range<usize>) -> bool {
+        let Some((fence, _)) = self.path(at, false).find(|(node, _)| {
+            matches!(
+                node.kind,
+                MarkdownNodeKind::FencedCode | MarkdownNodeKind::CodeBlock
+            )
+        }) else {
+            return false;
+        };
+        if bounds.start < fence.range.start || bounds.end > fence.range.end {
+            return false;
+        }
+        let offsets = self
+            .editor_offsets
+            .get_or_init(|| Arc::new(EditorOffsets::new(self.text.as_str())));
+        let origin = offsets.editor(fence.range.start);
+        // At a segment edge, the pinned resolveStack fallback compares the
+        // absolute query with the fence-relative overlay range in UTF-16.
+        (offsets.editor(bounds.start) - origin..=offsets.editor(bounds.end) - origin)
+            .contains(&offsets.editor(at))
     }
 
     pub(super) fn projected_lines(&self) -> Option<&Text> {
@@ -456,6 +500,8 @@ impl MarkdownDocument {
     }
 
     /// Return the code and HTML source regions available to nested parsers.
+    /// Blank lines inside indented code contribute the line break, not the
+    /// indentation or quote markers.
     pub fn overlays(&self) -> impl Iterator<Item = MarkdownOverlay<'_>> {
         self.nodes().filter_map(|node| match node.kind {
             FencedCode | CodeBlock => {

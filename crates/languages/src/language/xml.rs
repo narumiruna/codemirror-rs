@@ -9,35 +9,58 @@
 
 use std::{ops::Range, sync::OnceLock};
 
-use crate::{Assoc, ChangeSet, EditError, Text};
+use crate::{Assoc, ChangeSet, EditError, EditorState, Text, commands::CommentTokens};
 
 use super::{
-    HighlightSpan, IndentContext, IndentOptions, StreamSettings,
-    lezer::{ReuseStats, SyntaxTree},
+    HighlightSpan, IndentContext, IndentOptions, LanguageData, StreamSettings,
+    bidi::IsolateRanges,
+    lezer::{
+        CLOSED_BY, ConfiguredHighlights, LrSyntaxNode, NodeType, NodeTypes, ParseError, ReuseStats,
+        StyledNode, SyntaxTree, indent,
+    },
+    line_projection::editor_lines,
 };
 
+mod bidi;
 mod brackets;
 mod close_tags;
 mod completion;
 mod highlight;
+mod job;
 mod lr;
+
+pub use job::{XmlParseJob, XmlParseOutput, XmlParseStep};
 mod native;
 mod parser;
 mod quotes;
 mod tables;
 mod tokens;
 
+pub use bidi::viewport_bidi_isolate_marks;
 pub use close_tags::{auto_close_tags, auto_close_tags_in};
-pub(crate) use close_tags::{close_tags_after, html_policy_end_tag_name};
-pub(crate) use completion::schema_completion_source;
+pub(crate) use close_tags::{close_tag_at, close_tags_after, html_policy_end_tag_name};
 pub use completion::{
     XmlAttrSpec, XmlAttribute, XmlCompletion, XmlCompletionResult, XmlCompletionValidity,
     XmlElementSpec, XmlSchema, XmlValue, xml_completion_source,
 };
+pub(crate) use completion::{published_schema_completion, schema_completion_source};
+pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types};
 pub use native::NativeXmlSchemaExtension;
 
 /// Block comment delimiters from the upstream language data.
 pub const BLOCK_COMMENT: (&str, &str) = ("<!--", "-->");
+
+pub(crate) fn language_data() -> LanguageData {
+    LanguageData::default()
+        .with(
+            "commentTokens",
+            CommentTokens {
+                line: None,
+                block: Some(BLOCK_COMMENT),
+            },
+        )
+        .with("indentOnInput", indent_on_input as fn(&str) -> bool)
+}
 
 /// Whether the text from a line's start to the cursor triggers reindentation.
 pub fn indent_on_input(line_prefix: &str) -> bool {
@@ -108,6 +131,7 @@ impl XmlNodeKind {
 #[derive(Debug)]
 struct Node {
     kind: XmlNodeKind,
+    term: Option<u16>,
     range: Range<usize>,
     parent: Option<usize>,
     children: Vec<usize>,
@@ -118,6 +142,7 @@ struct Node {
 #[derive(Clone, Copy, Debug)]
 pub struct XmlNode<'a> {
     nodes: &'a [Node],
+    node_types: &'a NodeTypes,
     id: usize,
 }
 
@@ -126,8 +151,18 @@ impl<'a> XmlNode<'a> {
         &self.nodes[self.id]
     }
 
+    pub(super) fn same_tree(self, other: Self) -> bool {
+        std::ptr::eq(self.nodes, other.nodes)
+    }
+
     pub fn kind(self) -> XmlNodeKind {
         self.data().kind
+    }
+
+    /// The configured grammar row for this node. Local recovery fallback
+    /// nodes do not claim a grammar row, except for the document root.
+    pub fn node_type(self) -> Option<&'a NodeType> {
+        self.node_types.get(self.data().term?)
     }
 
     pub fn range(self) -> Range<usize> {
@@ -188,19 +223,50 @@ impl<'a> XmlNode<'a> {
     }
 }
 
+impl<'a> StyledNode<'a> for XmlNode<'a> {
+    fn child(self, index: usize) -> Option<Self> {
+        self.data()
+            .children
+            .get(index)
+            .map(|&id| Self { id, ..self })
+    }
+
+    fn range(self) -> Range<usize> {
+        self.range()
+    }
+
+    fn name(self) -> &'a str {
+        self.kind().name()
+    }
+
+    fn node_type(self) -> Option<&'a NodeType> {
+        self.node_type()
+    }
+}
+
 /// One XML document and its recovered syntax tree.
 #[derive(Debug)]
 pub struct XmlDocument {
     text: Text,
     nodes: Vec<Node>,
+    node_types: NodeTypes,
     highlights: Vec<HighlightSpan<'static>>,
-    strict: Option<Box<SyntaxTree>>,
-    bracket_lines: OnceLock<Option<Text>>,
+    configured_highlights: OnceLock<Option<ConfiguredHighlights>>,
+    configured_indent: bool,
+    strict: Option<Box<lr::Cache>>,
+    // None keeps standalone parsing on the original input.
+    editor_policy: Option<bool>,
+    editor_lines: OnceLock<Option<Text>>,
+    isolate_ranges: OnceLock<IsolateRanges>,
 }
 
 impl XmlDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_prefix(text, None)
+        Self::parse_with_prefix(text, None, None)
+    }
+
+    pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        Self::parse_with_prefix(text, None, Some(lone_cr_breaks))
     }
 
     /// Apply byte edits and parse the new document. Reuse a validated LR
@@ -214,7 +280,8 @@ impl XmlDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.strict.as_deref().map(|tree| (tree, end));
-        Ok(Self::parse_with_prefix(text, prefix))
+        Ok(Self::parse_with_prefix(text, prefix, self.editor_policy)
+            .with_node_types(self.node_types.clone()))
     }
 
     /// LR checkpoint reuse in the last parse, in original UTF-8 bytes.
@@ -222,19 +289,87 @@ impl XmlDocument {
     pub fn reuse_stats(&self) -> ReuseStats {
         self.strict
             .as_deref()
-            .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats)
+            .map_or_else(ReuseStats::default, |cache| cache.reuse)
     }
 
-    fn parse_with_prefix(text: Text, prefix: Option<(&SyntaxTree, usize)>) -> Self {
-        let (nodes, strict) = lr::parse(text.as_str(), prefix);
+    pub(crate) fn parse_editor_strict(
+        text: Text,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
+        let nodes = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+        Ok(Self::from_parse(text, nodes, None, Some(lone_cr_breaks)))
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.editor_policy.unwrap_or(true)
+    }
+
+    pub(crate) fn node_types(&self) -> &NodeTypes {
+        &self.node_types
+    }
+
+    pub(crate) fn with_node_types(mut self, rows: NodeTypes) -> Self {
+        let stock = stock_node_types();
+        self.configured_indent = !rows.same_set(stock)
+            && (indent::changed_indent_rows(&rows, stock)
+                || rows
+                    .iter()
+                    .zip(stock.iter())
+                    .any(|(row, original)| row.prop(&CLOSED_BY) != original.prop(&CLOSED_BY)))
+            && self.nodes.iter().all(|node| node.term.is_some());
+        self.node_types = rows;
+        self.isolate_ranges.take();
+        self.configured_highlights.take();
+        self
+    }
+
+    fn parse_with_prefix(
+        text: Text,
+        prefix: Option<(&lr::Cache, usize)>,
+        editor_policy: Option<bool>,
+    ) -> Self {
+        let (nodes, strict) = lr::parse(text.as_str(), prefix, editor_policy);
+        Self::from_parse(text, nodes, strict, editor_policy)
+    }
+
+    fn from_parse(
+        text: Text,
+        nodes: Vec<Node>,
+        strict: Option<lr::Cache>,
+        editor_policy: Option<bool>,
+    ) -> Self {
         let highlights = highlight::collect(&nodes);
         Self {
             text,
             nodes,
+            node_types: stock_node_types().clone(),
             highlights,
+            configured_highlights: OnceLock::new(),
+            configured_indent: false,
             strict: strict.map(Box::new),
-            bracket_lines: OnceLock::new(),
+            editor_policy,
+            editor_lines: OnceLock::new(),
+            isolate_ranges: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn from_projected_tree(text: Text, tree: &SyntaxTree, lone_cr_breaks: bool) -> Self {
+        Self::from_parse(text, lr::published_nodes(tree), None, Some(lone_cr_breaks))
+            .with_node_types(
+                tree.configured_node_types()
+                    .expect("configured viewport rows")
+                    .clone(),
+            )
+    }
+
+    pub(crate) fn editor_lines(&self) -> &Text {
+        if !self.uses_lone_cr_breaks() {
+            return &self.text;
+        }
+        self.editor_lines
+            .get_or_init(|| editor_lines(self.text.as_str()))
+            .as_ref()
+            .unwrap_or(&self.text)
     }
 
     pub fn text(&self) -> &Text {
@@ -245,6 +380,7 @@ impl XmlDocument {
     pub fn root(&self) -> XmlNode<'_> {
         XmlNode {
             nodes: &self.nodes,
+            node_types: &self.node_types,
             id: 0,
         }
     }
@@ -261,6 +397,27 @@ impl XmlDocument {
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
+        let configured = self
+            .configured_highlights
+            .get_or_init(|| {
+                (self.node_types.has_different_styles(stock_node_types())
+                    && self.nodes.iter().all(|node| node.term.is_some()))
+                .then(|| ConfiguredHighlights::build(self.root()))
+            })
+            .as_ref();
+        let stock = configured
+            .is_none()
+            .then(|| self.stock_highlights(range.clone()));
+        let configured = configured.map(|spans| spans.clipped(range));
+        Some(
+            stock
+                .into_iter()
+                .flatten()
+                .chain(configured.into_iter().flatten()),
+        )
+    }
+
+    fn stock_highlights(&self, range: Range<usize>) -> impl Iterator<Item = HighlightSpan<'_>> {
         let first = self
             .highlights
             .partition_point(|span| span.range.end <= range.start);
@@ -270,14 +427,12 @@ impl XmlDocument {
             self.highlights
                 .partition_point(|span| span.range.start < range.end)
         };
-        Some(
-            self.highlights[first..end]
-                .iter()
-                .map(move |span| HighlightSpan {
-                    range: span.range.start.max(range.start)..span.range.end.min(range.end),
-                    tags: span.tags,
-                }),
-        )
+        self.highlights[first..end]
+            .iter()
+            .map(move |span| HighlightSpan {
+                range: span.range.start.max(range.start)..span.range.end.min(range.end),
+                tags: span.tags,
+            })
     }
 
     /// Find a fold that starts on this line and continues past its end.
@@ -303,14 +458,30 @@ impl XmlDocument {
     /// Compute the indentation in columns. A line inside a tag uses the
     /// column of the opening `<` plus one unit. Element content uses the
     /// opening line's indentation plus one unit, except before `</`.
+    /// On a verified tree with configured rows, a node without an explicit
+    /// indent strategy uses delimiter indentation if its first child has `CLOSED_BY`.
+    /// LF, CRLF, and lone CR are line breaks. Positions use original bytes.
     pub fn indentation(
         &self,
         position: usize,
         settings: StreamSettings,
         options: IndentOptions<'_>,
     ) -> Option<usize> {
+        self.indentation_with_state(None, position, settings, options)
+    }
+
+    pub(crate) fn indentation_with_state(
+        &self,
+        state: Option<&EditorState>,
+        position: usize,
+        settings: StreamSettings,
+        options: IndentOptions<'_>,
+    ) -> Option<usize> {
         use XmlNodeKind::*;
-        let cx = IndentContext::new(&self.text, position, settings, options)?;
+        let cx = IndentContext::new(self.editor_lines(), position, settings, options)?;
+        if self.configured_indent {
+            return indent::indentation(LrSyntaxNode::xml(self.root()), state, &cx, Some(0));
+        }
         let strict = self.path(position, Side::Strict).last()?;
         let mut inner = strict;
         let mut scan = strict.child_before(position);
@@ -334,27 +505,28 @@ impl XmlDocument {
         for node in std::iter::successors(Some(inner), |node| node.parent()) {
             let start = node.data().range.start;
             match node.kind() {
-                Element => {
-                    let line = cx.line_indent(start, Assoc::After)?;
-                    let after = cx.text_after_pos(position, Assoc::After)?;
-                    return Some(if trim_js_space(after).starts_with("</") {
-                        line
-                    } else {
-                        line.saturating_add(cx.unit())
-                    });
-                }
-                OpenTag | CloseTag | SelfClosingTag => {
-                    let column = cx.column(start, Assoc::After)?;
-                    return Some(if column < 0 {
-                        cx.unit().saturating_sub(column.unsigned_abs())
-                    } else {
-                        (column as usize).saturating_add(cx.unit())
-                    });
-                }
+                Element => return element_indentation(&cx, start),
+                OpenTag | CloseTag | SelfClosingTag => return tag_indentation(&cx, start),
                 _ => {}
             }
         }
         Some(0)
+    }
+
+    pub(super) fn bracket_node(&self, position: usize, side: Assoc) -> Option<XmlNode<'_>> {
+        if !self.text.is_char_boundary(position)
+            || super::line_projection::splits_crlf(self.text.as_str(), position)
+        {
+            return None;
+        }
+        self.path(
+            position,
+            match side {
+                Assoc::Before => Side::Left,
+                Assoc::After => Side::Right,
+            },
+        )
+        .last()
     }
 
     fn path(&self, position: usize, side: Side) -> impl Iterator<Item = XmlNode<'_>> {
@@ -381,6 +553,25 @@ enum Side {
     Left,
     Strict,
     Right,
+}
+
+fn element_indentation(cx: &IndentContext<'_>, start: usize) -> Option<usize> {
+    let line = cx.line_indent(start, Assoc::After)?;
+    let after = cx.text_after_pos(cx.position(), Assoc::After)?;
+    Some(if trim_js_space(after).starts_with("</") {
+        line
+    } else {
+        line.saturating_add(cx.unit())
+    })
+}
+
+fn tag_indentation(cx: &IndentContext<'_>, start: usize) -> Option<usize> {
+    let column = cx.column(start, Assoc::After)?;
+    Some(if column < 0 {
+        cx.unit().saturating_sub(column.unsigned_abs())
+    } else {
+        (column as usize).saturating_add(cx.unit())
+    })
 }
 
 fn trim_js_space(text: &str) -> &str {

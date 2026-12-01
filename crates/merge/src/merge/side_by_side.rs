@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    ops::Range,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -10,7 +12,7 @@ use crate::{
 
 use super::{
     Chunk, CollapseConfig, DiffConfig, DiffOverride, MergeChunks, MergeProjection, SessionDiff,
-    Side,
+    Side, projection::map_collapsed_range, session::EXPAND_UNCHANGED, update::boundary,
 };
 
 /// Settings for a headless side-by-side merge.
@@ -46,10 +48,21 @@ pub struct RevertControl {
     pub positions: [usize; 2],
 }
 
+/// A visible revert control and its host-measured placement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeasuredRevertControl {
+    pub control: RevertControl,
+    /// The top of the chunk's block relative to document A.
+    pub top: f64,
+    /// The destination is the first column in display order.
+    pub points_left: bool,
+}
+
 /// Two editable states with shared chunks and a fixed-height projection.
 ///
-/// Use `dispatch` to edit either side. There is no DOM, viewport, or built-in
-/// undo history. Hidden lines do not block direct transactions, as in upstream.
+/// Use `dispatch` to edit either side. The host supplies viewport measurements
+/// and rendering. There is no built-in undo history. Hidden lines do not block
+/// direct transactions, as in upstream.
 #[derive(Clone, Debug)]
 pub struct MergeView {
     a: EditorState,
@@ -172,12 +185,19 @@ impl MergeView {
     /// Replace the collapse setting and rebuild the hidden ranges, even when
     /// the new setting equals the old one. This discards prior expansions but
     /// preserves both editor states and the current chunks.
+    /// With zero margin, a reset can hide unchanged lines immediately after a
+    /// chunk. With a minimum size of one, it can also hide the final changed
+    /// line of an unterminated document. The next document edit drops a range
+    /// if it touches a changed chunk.
     pub fn reconfigure_collapse(&mut self, config: Option<CollapseConfig>) {
-        self.projection = MergeProjection::new(self.a.text(), self.b.text(), &self.chunks, config);
+        self.projection.reset_collapse(config);
         self.config.collapse_unchanged = config;
     }
 
-    /// Expand a hidden range and its peer at the current byte position.
+    /// Expand all hidden ranges at the current byte start and all ranges
+    /// at the corresponding start in the other pane. A chunk that starts
+    /// at this byte does not contribute to the peer offset. To expand only
+    /// one pane in a transaction, use [`super::UnifiedMerge::expand_effect`].
     pub fn expand(&mut self, side: Side, byte_start: usize) -> bool {
         self.projection.expand(side, byte_start)
     }
@@ -187,8 +207,12 @@ impl MergeView {
     }
 
     /// Apply transactions for one side in order. Each transaction uses the state
-    /// left by the previous one. Update chunks once from the accepted changes.
-    /// An error leaves both states, chunks, and projection unchanged.
+    /// left by the previous one. Map collapsed ranges through each accepted
+    /// edit, then apply expansion effects from that transaction to the target
+    /// pane only. Update chunks once from the combined changes, starting with
+    /// 1,000 UTF-16 units of context around each edit. Prune hidden ranges
+    /// against those final chunks. An error leaves both states, chunks, and
+    /// projection unchanged.
     pub fn dispatch_batch(
         &mut self,
         side: Side,
@@ -196,36 +220,70 @@ impl MergeView {
     ) -> Result<(), EditError> {
         let mut target = self.state(side).clone();
         let mut changes: Option<ChangeDesc> = None;
+        let previous_ranges = self.projection.collapsed_ranges(side);
+        let mut collapsed = Cow::Borrowed(previous_ranges);
         for transaction in transactions {
             let length = target.text().len();
-            if let Some(edit) = target.apply(transaction)? {
+            let transaction = target.filter_transaction(transaction)?;
+            let mut expanded = Vec::new();
+            if !collapsed.is_empty() {
+                expanded.extend(
+                    transaction
+                        .effects()
+                        .iter()
+                        .filter_map(|effect| effect.get(&EXPAND_UNCHANGED).copied()),
+                );
+            }
+            if let Some(edit) = target.apply_resolved(transaction)? {
                 let next = edit.forward.desc(length)?;
+                if !collapsed.is_empty() {
+                    // Only a zero-width replacement tracks the character before
+                    // its start. An intermediate edit can change its width.
+                    collapsed.to_mut().retain_mut(|range| {
+                        if let Some(mapped) = map_collapsed_range(target.text(), range, Some(&next))
+                        {
+                            *range = mapped;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
                 changes = Some(match changes {
                     Some(previous) => previous.compose(&next)?,
                     None => next,
                 });
             }
+            if !expanded.is_empty() {
+                collapsed
+                    .to_mut()
+                    .retain(|range| !expanded.contains(&range.start));
+            }
         }
         let mut peer = self.state(side.other()).clone();
-        let mut chunks = self.chunks.clone();
-        let projection = if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
-            let (a, b) = match side {
-                Side::A => (target.text(), peer.text()),
-                Side::B => (peer.text(), target.text()),
-            };
-            chunks = Chunk::update_for_session(
-                &chunks,
-                a,
-                b,
+        let docs = match side {
+            Side::A => (target.text(), peer.text()),
+            Side::B => (peer.text(), target.text()),
+        };
+        let chunks = if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
+            Chunk::update_for_session(
+                &self.chunks,
+                docs,
                 side,
+                self.state(side).text(),
                 &changes,
                 self.config.diff_config,
                 &self.diff,
-            )?;
-            Some(self.projection.update(a, b, &chunks, side, &changes))
+            )?
         } else {
-            None
+            self.chunks.clone()
         };
+        let chunks_changed = !Arc::ptr_eq(&self.chunks, &chunks);
+        let ranges_changed = matches!(&collapsed, Cow::Owned(ranges) if ranges != previous_ranges);
+        let projection = (chunks_changed || ranges_changed).then(|| {
+            self.projection
+                .update(docs, &chunks, side, &collapsed, chunks_changed)
+        });
         sync_chunks(&mut target, &chunks, side)?;
         sync_chunks(&mut peer, &chunks, side.other())?;
         (self.a, self.b) = match side {
@@ -253,8 +311,51 @@ impl MergeView {
         })
     }
 
+    /// Plan controls whose chunk starts are visible in both panes. Supply
+    /// viewport endpoints in UTF-8 bytes in A, B order, with both ends inclusive.
+    /// Endpoints must be in bounds and must not split a character or CRLF.
+    /// `line_top` measures the block at the given byte position in A, relative
+    /// to document A, after applying alignment spacers. Display order does not
+    /// change the measured pane. Read a new plan after edits or layout changes.
+    ///
+    /// Return `None` for an invalid viewport or missing or non-finite top.
+    /// The plan does not edit either state or limit programmatic reverts.
+    pub fn plan_revert_controls(
+        &self,
+        viewports: [Range<usize>; 2],
+        mut line_top: impl FnMut(usize) -> Option<f64>,
+    ) -> Option<Vec<MeasuredRevertControl>> {
+        for (side, viewport) in [Side::A, Side::B].into_iter().zip(&viewports) {
+            let text = self.state(side).text().as_str();
+            if viewport.start > viewport.end
+                || !boundary(text, viewport.start)
+                || !boundary(text, viewport.end)
+            {
+                return None;
+            }
+        }
+        let mut plan = Vec::new();
+        for control in self.revert_controls() {
+            let [a, b] = control.positions;
+            if a > viewports[0].end || b > viewports[1].end {
+                break;
+            }
+            if a < viewports[0].start || b < viewports[1].start {
+                continue;
+            }
+            let top = line_top(a).filter(|top| top.is_finite())?;
+            plan.push(MeasuredRevertControl {
+                control,
+                top,
+                points_left: self.config.first == control.destination,
+            });
+        }
+        Some(plan)
+    }
+
     /// Activate the revert control for the current chunk index. Return `false`
-    /// if no such control exists. The destination filters can reject the edit.
+    /// if no such control exists. The edit is scoped to the destination's
+    /// byte length before its filters run. The filters can reject the edit.
     pub fn revert(&mut self, index: usize) -> Result<bool, EditError> {
         let (Some(destination), Some(chunk)) = (self.config.revert_to, self.chunks.get(index))
         else {
@@ -266,7 +367,8 @@ impl MergeView {
             .text()
             .slice_string(chunk.range(source))
             .ok_or(EditError::InvalidRange)?;
-        let changes = ChangeSet::single(Change::new(chunk.range(destination), insert))?;
+        let (changes, _) = ChangeSet::single(Change::new(chunk.range(destination), insert))?
+            .into_scoped(self.state(destination).text().len())?;
         self.dispatch(
             destination,
             Transaction::new(changes).with_user_event("revert"),

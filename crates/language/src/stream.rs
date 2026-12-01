@@ -1,10 +1,14 @@
 //! Stream language adapter for one native [`Text`] document.
 //!
-//! Positions are UTF-8 byte offsets. Logical lines do not depend on display wrapping.
+//! Positions are original UTF-8 byte offsets. By default, LF, CRLF, and
+//! lone CR each end a logical line. Display wrapping does not affect these lines.
 
 use std::{collections::HashMap, fmt, num::NonZeroUsize, ops::Range, sync::Arc};
 
-use codemirror_state::{Assoc, ChangeSet, EditError, LanguageData, Text};
+use codemirror_state::{
+    Assoc, ChangeSet, EditError, LanguageData, Text,
+    line_projection::{editor_lines, splits_crlf},
+};
 use codemirror_stream_parser::{StreamParser, StringStream, TokenizeError, read_token};
 
 use crate::{
@@ -64,7 +68,8 @@ impl<M: StreamParser> StreamLanguage<M> {
     }
 
     /// Set an indent function that can inspect the full indentation context.
-    /// If absent, use [`StreamParser::indent`].
+    /// The context keeps the source text, but its line queries use the same
+    /// logical breaks as the parser. If absent, use [`StreamParser::indent`].
     pub fn with_indent(
         mut self,
         indent: impl Fn(&M, &M::State, &str, &IndentContext<'_>) -> Option<usize>
@@ -85,19 +90,41 @@ impl<M: StreamParser> StreamLanguage<M> {
         &self.data
     }
 
-    /// Parse a complete document with one mode state. For consistent replay,
-    /// modes must derive results from their state, stream, and settings.
+    /// Parse a complete document with one mode state. On a long line the
+    /// last token can start just beyond 10,000 UTF-16 units. The rest of the
+    /// line is not tokenized and does not update the mode state.
+    /// For consistent replay, modes must derive results from their state,
+    /// stream, and settings.
     /// [`StreamParser::copy_state`] must copy the parts of state the mode changes.
     pub fn parse(
         &self,
         text: Text,
         settings: StreamSettings,
     ) -> Result<StreamDocument<'_, M>, TokenizeError> {
+        self.parse_with_lone_cr_breaks(text, settings, true)
+    }
+
+    /// Parse with the given line policy. If `lone_cr_breaks` is false, only
+    /// LF and CRLF end a line. Edits retain this policy and all source bytes.
+    pub fn parse_with_lone_cr_breaks(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<StreamDocument<'_, M>, TokenizeError> {
         let state = self.mode.start_state(settings.indent_unit);
-        let parsed = self.parse_suffix(&text, 0, state, settings)?;
+        let projected_lines = if lone_cr_breaks {
+            editor_lines(text.as_str())
+        } else {
+            None
+        };
+        let lines = projected_lines.as_ref().unwrap_or(&text);
+        let parsed = self.parse_suffix(lines, 0, state, settings)?;
         Ok(StreamDocument {
             language: self,
             text,
+            projected_lines,
+            lone_cr_breaks,
             settings,
             parsed,
         })
@@ -126,41 +153,44 @@ impl<M: StreamParser> StreamLanguage<M> {
             if line.is_empty() {
                 self.mode.blank_line(&mut state, settings.indent_unit);
             } else {
+                const LAST_TOKEN_START: usize = 10_000;
                 let mut stream = StringStream::new(line, settings.tab_size, settings.indent_unit);
+                let mut units = 0;
                 while !stream.eol() {
                     let token = read_token(&self.mode, &mut state, from, &mut stream)?;
-                    let Some(raw_style) = token.style.filter(|style| !style.is_empty()) else {
-                        continue;
-                    };
-                    let style = styles.entry(raw_style).or_insert_with_key(|raw| {
-                        Style::resolve(raw, &self.token_table).map(Arc::new)
-                    });
-                    let Some(style) = style else { continue };
-                    if self.mode.merge_tokens()
-                        && let Some(last) = parsed.tokens.last_mut()
-                        && last.range.end == token.range.start
-                        && last.style == *style
+                    if let Some(raw_style) = token.style.filter(|style| !style.is_empty())
+                        && let Some(style) = styles.entry(raw_style).or_insert_with_key(|raw| {
+                            Style::resolve(raw, &self.token_table).map(Arc::new)
+                        })
                     {
-                        last.range.end = token.range.end;
-                    } else {
-                        parsed.tokens.push(CachedToken {
-                            range: token.range,
-                            style: Arc::clone(style),
-                        });
+                        if self.mode.merge_tokens()
+                            && let Some(last) = parsed.tokens.last_mut()
+                            && last.range.end == token.range.start
+                            && last.style == *style
+                        {
+                            last.range.end = token.range.end;
+                        } else {
+                            parsed.tokens.push(CachedToken {
+                                range: token.range,
+                                style: Arc::clone(style),
+                            });
+                        }
                     }
+                    if units > LAST_TOKEN_START || stream.eol() {
+                        break;
+                    }
+                    units += token.text.encode_utf16().count();
                 }
             }
             from += segment.len();
         }
-        // The parser stops at EOF, but indentation still needs the state at
-        // the start of an empty document or a final empty logical line.
-        if start == text.len() || text.as_str().ends_with('\n') {
-            parsed.lines.push(Checkpoint {
-                start: from,
-                token_index: parsed.tokens.len(),
-                state,
-            });
-        }
+        // Indentation at EOF can reuse the final state, including the state
+        // of a last line whose tokenization stopped at the line limit.
+        parsed.lines.push(Checkpoint {
+            start: from,
+            token_index: parsed.tokens.len(),
+            state,
+        });
         Ok(parsed)
     }
 }
@@ -210,6 +240,8 @@ impl std::error::Error for StreamUpdateError {}
 pub struct StreamDocument<'a, M: StreamParser> {
     language: &'a StreamLanguage<M>,
     text: Text,
+    projected_lines: Option<Text>,
+    lone_cr_breaks: bool,
     settings: StreamSettings,
     parsed: Parsed<M::State>,
 }
@@ -217,6 +249,17 @@ pub struct StreamDocument<'a, M: StreamParser> {
 impl<M: StreamParser> StreamDocument<'_, M> {
     pub fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// Logical lines used by this parser, with the same byte positions as
+    /// the original text. Returns the original text when no projection is needed.
+    pub fn syntax_lines(&self) -> &Text {
+        self.projected_lines.as_ref().unwrap_or(&self.text)
+    }
+
+    /// Whether a lone CR ends a line in this document.
+    pub fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     /// Query styled tokens in a byte range. The parse behind the query includes
@@ -258,7 +301,9 @@ impl<M: StreamParser> StreamDocument<'_, M> {
     }
 
     /// Get the mode's indentation at a byte position, or `None` if the mode
-    /// gives no indentation or the position is invalid.
+    /// gives no indentation, the position is invalid, or the query is too far
+    /// into a logical line to replay. With no indentation override, a query at
+    /// EOF uses the saved final parse state.
     pub fn indentation(
         &self,
         position: usize,
@@ -267,8 +312,26 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         let Some(context) = IndentContext::new(&self.text, position, self.settings, options) else {
             return Ok(None);
         };
+        let lines = self.projected_lines.as_ref().unwrap_or(&self.text);
+        let context = context.with_lines(lines);
         let mode = &self.language.mode;
         let line_index = self.line_index(position);
+        let line_start = self.parsed.lines[line_index].start;
+        // CodeMirror limits the distance from its resume position to 10,000
+        // UTF-16 units. A previous chunk can resume one unit past a later line's
+        // start. Use that upper bound with our per-line checkpoints.
+        const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
+        let limit = MAX_INDENT_SCAN_DISTANCE + usize::from(line_start != 0);
+        if position - line_start > limit {
+            let end = position - usize::from(splits_crlf(lines.as_str(), position));
+            if lines.as_str()[line_start..end]
+                .encode_utf16()
+                .nth(limit)
+                .is_some()
+            {
+                return Ok(None);
+            }
+        }
         // An override can affect state on any earlier line. Do not reuse
         // checkpoints made with the document's original indentation.
         let first = if options.override_indentation.is_some() {
@@ -287,7 +350,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
                 .lines
                 .get(first + index + 1)
                 .map_or(self.text.len(), |next| next.start);
-            let line = line_content(&self.text.as_str()[start..end]);
+            let line = line_content(&lines.as_str()[start..end]);
             if line.is_empty() {
                 mode.blank_line(&mut state, self.settings.indent_unit);
             } else {
@@ -309,8 +372,9 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         })
     }
 
-    /// Apply changes in old-document coordinates. Keep complete lines before
-    /// the first change and parse the remainder with the saved mode state.
+    /// Apply changes in old-document coordinates. Reparse from the first
+    /// affected logical line, including the prior line if an edit can join
+    /// its lone CR with LF.
     pub fn apply_changes(&mut self, changes: &ChangeSet) -> Result<(), StreamUpdateError> {
         let desc = changes
             .desc(self.text.len())
@@ -322,12 +386,24 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         changes
             .apply_to(&mut text)
             .map_err(StreamUpdateError::Edit)?;
-        let index = self.line_index(old.start);
+        // An edit just after a lone CR can join it with an LF. In that case
+        // the old checkpoint after the CR is now inside a line ending.
+        let start = old.start - usize::from(splits_crlf(text.as_str(), old.start));
+        // Appending at EOF can change the last token of a nonempty final line.
+        // Start at that line's checkpoint, not the saved EOF state.
+        let old_lines = self.projected_lines.as_ref().unwrap_or(&self.text);
+        let index = self.line_index(old_lines.line_at(start).unwrap().range.start);
         let checkpoint = &self.parsed.lines[index];
         let state = self.language.mode.copy_state(&checkpoint.state);
+        let projected_lines = if self.lone_cr_breaks {
+            editor_lines(text.as_str())
+        } else {
+            None
+        };
+        let lines = projected_lines.as_ref().unwrap_or(&text);
         let new = self
             .language
-            .parse_suffix(&text, checkpoint.start, state, self.settings)
+            .parse_suffix(lines, checkpoint.start, state, self.settings)
             .map_err(StreamUpdateError::Tokenize)?;
         let token_index = checkpoint.token_index;
         self.parsed.tokens.truncate(token_index);
@@ -340,6 +416,7 @@ impl<M: StreamParser> StreamDocument<'_, M> {
                 line
             }));
         self.text = text;
+        self.projected_lines = projected_lines;
         Ok(())
     }
 

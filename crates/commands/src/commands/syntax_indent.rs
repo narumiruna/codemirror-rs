@@ -195,6 +195,8 @@ fn insert_indented_break(
 /// document order, with overrides for earlier replacements. The provider sees
 /// the original text and can return `None` to keep a line's indentation.
 /// A nonempty range that ends at a line start does not select that line.
+/// If the range starts inside the indentation, keep the replacement even when
+/// the bytes are unchanged so the edit can be undone.
 /// A read-only state returns `None`. If no edit is needed, return a handled
 /// empty transaction with no selection or user event (upstream does not dispatch).
 pub fn indent_selection(
@@ -276,7 +278,9 @@ fn indent_selected_lines(
     Ok(Some(if changes.changes().is_empty() {
         Transaction::default()
     } else {
-        changes.with_user_event("indent")
+        changes
+            .with_preserved_replacements()
+            .with_user_event("indent")
     }))
 }
 

@@ -125,9 +125,7 @@ pub fn go_snippet_completion(
     explicit: bool,
 ) -> Option<SourceResult> {
     let inner = resolve_left(doc, position)?;
-    if recovered_selector(doc, inner.kind(), position)
-        || ancestors(inner).any(|node| suppresses_completion(node.kind()))
-    {
+    if ancestors(inner).any(|node| suppresses_completion(node.kind())) {
         return None;
     }
     // The upstream list matches an ASCII word suffix within 250 UTF-16 units.
@@ -154,7 +152,7 @@ pub fn go_local_completion(
     explicit: bool,
 ) -> Option<SourceResult> {
     let inner = resolve_left(doc, position)?;
-    if suppresses_completion(inner.kind()) || recovered_selector(doc, inner.kind(), position) {
+    if suppresses_completion(inner.kind()) {
         return None;
     }
     let source = doc.text().as_str();
@@ -178,19 +176,6 @@ pub fn go_local_completion(
     Some(SourceResult::new(from, options).with_valid_for(|value, _, _| identifier(value)))
 }
 
-// If recovery loses the function containing an unfinished selector, keep the
-// dot a completion boundary. Do not treat a numeric literal as a selector.
-fn recovered_selector(doc: &GoDocument, kind: GoNodeKind, position: usize) -> bool {
-    if kind != Error {
-        return false;
-    }
-    let Some(prefix) = doc.text().as_str()[..position].strip_suffix('.') else {
-        return false;
-    };
-    let before = prefix.trim_end_matches(|ch: char| ch == '_' || ch.is_alphanumeric());
-    prefix[before.len()..].starts_with(|ch: char| ch == '_' || ch.is_alphabetic())
-}
-
 fn resolve_left(doc: &GoDocument, position: usize) -> Option<GoNode<'_>> {
     if !doc.text().as_str().is_char_boundary(position) {
         return None;
@@ -211,6 +196,7 @@ fn ancestors(node: GoNode<'_>) -> impl Iterator<Item = GoNode<'_>> {
 }
 
 fn suppresses_completion(kind: GoNodeKind) -> bool {
+    // An unexpected dot in a declaration can be an error node, not a dot token.
     matches!(
         kind,
         String | LineComment | BlockComment | DefName | LabelName | FieldName | Dot

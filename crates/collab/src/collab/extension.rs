@@ -4,14 +4,15 @@ use std::{
 };
 
 use crate::{
-    AnnotationType, ChangeSet, ConfigurationError, EditError, EditorState, Extension, Facet,
-    HISTORY_INFER_SELECTION, PRESERVE_REPLACEMENTS, ResolvedValues, StateContext, StateEffect,
-    StateField, StateFieldOptions, Transaction, TransactionValidation, post_resolve,
+    AnnotationType, ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorState, Extension,
+    Facet, HISTORY_INFER_SELECTION, PRESERVE_REPLACEMENTS, ResolvedValues, StateContext,
+    StateEffect, StateField, StateFieldOptions, TRANSACTION_DRAFT_SCOPES, TRANSACTION_TIMESTAMPS,
+    Transaction, TransactionValidation, post_resolve,
 };
 
 use super::{
     Collab, CollabError, QueueSnapshot, SharedEffects, SharedEffectsContext, TransactionContext,
-    Update,
+    Update, receipt_changes_match,
 };
 
 /// Settings for the collaboration state extension.
@@ -129,23 +130,24 @@ fn combine<T>(
 struct Acknowledged {
     from: Arc<()>,
     next: Collab,
-    permits_changes: bool,
+    changes: ChangeDesc,
+    includes_peer_updates: bool,
 }
 
 static ACKNOWLEDGED: LazyLock<AnnotationType<Acknowledged>> =
     LazyLock::new(|| AnnotationType::with_validation(validate_receipt));
 
 static COLLAB_STATE: LazyLock<StateField<Collab>> = LazyLock::new(|| {
-    StateField::define(
+    StateField::define_shared(
         |state| {
             let config = state.facet(&CONFIG)?;
             let config = config.as_ref().as_ref().map_err(|error| *error)?;
             let mut session =
                 Collab::from_text(config.client_id.clone(), config.start_version, state.text());
             session.share.clone_from(&config.share);
-            Ok(session)
+            Ok(Arc::new(session))
         },
-        |previous: &Collab, update| {
+        |previous: &Arc<Collab>, update| {
             let transaction = update.transaction();
             let text = update.state().text();
             let config = update.state().facet(&CONFIG)?;
@@ -161,17 +163,26 @@ static COLLAB_STATE: LazyLock<StateField<Collab>> = LazyLock::new(|| {
                 let start = update.start();
                 let start_config = start.facet(&CONFIG)?;
                 let start_config = start_config.as_ref().as_ref().map_err(|error| *error)?;
-                let mut next = previous.clone();
+                let mut next = previous.as_ref().clone();
                 // Publish the reconfiguration transaction with its start policy.
                 next.client_id.clone_from(&start_config.client_id);
                 next.share.clone_from(&start_config.share);
-                next.record(
-                    transaction.clone(),
-                    *start,
-                    *update.state(),
-                    Some(&config.client_id),
-                )
-                .map_err(|_| ConfigurationError::InvalidFieldData)?;
+                let recorded = next
+                    .record(
+                        transaction.clone(),
+                        *start,
+                        *update.state(),
+                        Some(&config.client_id),
+                    )
+                    .map_err(|_| ConfigurationError::InvalidFieldData)?;
+                let same_policy = match (&previous.share, &config.share) {
+                    (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if recorded.is_none() && previous.client_id == config.client_id && same_policy {
+                    return Ok(previous.clone());
+                }
                 next
             };
             if previous.client_id != config.client_id {
@@ -180,7 +191,7 @@ static COLLAB_STATE: LazyLock<StateField<Collab>> = LazyLock::new(|| {
             }
             next.client_id.clone_from(&config.client_id);
             next.share.clone_from(&config.share);
-            Ok(next)
+            Ok(Arc::new(next))
         },
         StateFieldOptions::default().provide(|_| post_resolve(capture_origin_states)),
     )
@@ -188,10 +199,22 @@ static COLLAB_STATE: LazyLock<StateField<Collab>> = LazyLock::new(|| {
 
 /// Install collaboration state. Ordinary transactions, including local undo
 /// and redo, queue their accepted changes and selected effects automatically.
+/// When installed at the start of a transaction, bind its changes and any
+/// filter replacement to the start document's byte length before running
+/// hooks, even for transactions that do not edit the document.
 /// Multiple instances combine settings. Conflicting settings reject the
 /// configuration with [`ConfigurationError::InvalidFieldData`].
-/// Reload from the authority before replacing a session. Do not change a live
-/// client's ID while it has unacknowledged or in-flight updates.
+/// Changing a live client's ID keeps its synchronized version and pending
+/// updates. A receipt with only echoes leaves the remaining IDs unchanged.
+/// A receipt with a peer update relabels the remaining updates with the
+/// current ID. The initial ID and IDs previously used by the local queue
+/// remain reserved for checked echoes. Do not assign a reserved ID to another
+/// peer during this session. A receipt rejects unmatched updates under those IDs.
+///
+/// If the authority has history from a previous owner of a newly adopted ID,
+/// receive it in one batch before the local queue uses that ID. Resolve any
+/// in-flight submissions under the old ID before a receipt can relabel them.
+/// Reload from the authority before replacing the session.
 pub fn collab(config: CollabConfig) -> Extension {
     let random = std::hash::RandomState::new().hash_one(());
     let input = ConfigInput {
@@ -203,6 +226,8 @@ pub fn collab(config: CollabConfig) -> Extension {
         CONFIG.of(input),
         PRESERVE_REPLACEMENTS.of(()),
         HISTORY_INFER_SELECTION.of(()),
+        TRANSACTION_DRAFT_SCOPES.of(()),
+        TRANSACTION_TIMESTAMPS.of(()),
     ])
 }
 
@@ -238,7 +263,9 @@ pub(super) fn origin_values(
     context.capture_without(&COLLAB_STATE)
 }
 
-/// Read the configured client ID, synchronized version, and sendable updates.
+/// Read the client ID, confirmed authority text and version, and sendable updates
+/// from one snapshot. Ordinary transactions reuse it if they do not queue an
+/// update or change the client ID or sharing policy. Accepted receipts replace it.
 pub fn collab_state(state: &EditorState) -> Result<Option<Arc<Collab>>, ConfigurationError> {
     state.context().field(&COLLAB_STATE)
 }
@@ -283,7 +310,16 @@ fn validate_receipt(
         .annotation_values(&ACKNOWLEDGED)
         .nth(1)
         .is_some()
-        || (!receipt.permits_changes && !transaction.changes().is_empty())
+        || !receipt_changes_match(transaction, &receipt.changes)
+        // Equal geometry pairs each edit with its exact result range. Check
+        // the bytes there without building another copy of the result text.
+        || !transaction
+            .changes()
+            .changes()
+            .zip(receipt.changes.changed_ranges())
+            .all(|((_, inserted), (_, result))| receipt.next.optimistic_text.range_eq(result, inserted))
+        || (receipt.includes_peer_updates
+            && (!transaction.is_remote() || transaction.add_to_history()))
         || reconfiguration.is_some_and(|config| !config.has_facet(&CONFIG))
         || current.is_none_or(|current| !Arc::ptr_eq(&current.generation, &receipt.from))
     {
@@ -295,23 +331,26 @@ fn validate_receipt(
 /// Prepare an authority transaction for this state's collaboration extension.
 /// Dispatch it to the same editor while the extension is still enabled, before
 /// other shared edits or acknowledgements. Dispatch rejects a stale receipt,
-/// multiple receipts in one transaction, or removal of the extension.
-/// Remote edits bypass filters and local undo. Empty and acknowledgement-only
-/// receipts run filters, but reject any added document changes. Extenders run
-/// at dispatch for both forms.
+/// changes to the prepared edit's geometry or inserted bytes, multiple receipts
+/// in one transaction, or removal of the extension. These checks run before
+/// resolving the result's fields and facets.
+/// The prepared change set is bound to the current editor's byte length,
+/// including pending edits, even when empty. Peer receipts bypass filters and
+/// local undo. If you merge one with another transaction, keep its remote
+/// marker and keep local undo disabled. Empty and acknowledgement-only receipts
+/// run filters. A transaction that keeps the receipt annotation cannot change
+/// the prepared edit. A filter replacement that discards the annotation is a
+/// local transaction and does not acknowledge the batch.
+/// The returned transaction has a timestamp in milliseconds since the Unix
+/// epoch. Filters and extenders run at dispatch.
 pub fn receive_updates(
     state: &EditorState,
     from_version: usize,
     updates: &[Update],
 ) -> Result<Transaction, CollabError> {
     let current = require_collab(state)?;
-    let (next, transaction) =
-        if let Some(receipt) = current.prepare(state.text(), from_version, updates)? {
-            (receipt.next, receipt.transaction.unwrap_or_default())
-        } else {
-            ((*current).clone(), Transaction::default())
-        };
-    Ok(session_receipt(transaction, &current, next))
+    let receipt = current.prepare(state.text(), from_version, updates)?;
+    session_receipt(receipt.transaction, &current, receipt.next)
 }
 
 /// Prepare a receipt that replaces the text-only suffix queued since `start`
@@ -320,7 +359,11 @@ pub fn receive_updates(
 ///
 /// The receipt does not edit the document or add history. It uses the current
 /// queue generation, so dispatch rejects it if subsequent updates change that
-/// queue. The returned change set describes the grouped edit in `start` bytes.
+/// queue. The receipt's empty change set requires `state`'s byte length.
+/// The returned grouped edit requires `start`'s byte length, even when empty.
+/// The grouped update's origin records the time this receipt was prepared, in
+/// milliseconds since the Unix epoch. Its collaboration snapshots show the start
+/// queue and the queue with the committed update, not the private suffix.
 /// Return `None` if there are no new queued updates.
 pub fn prepare_text_update_group(
     start: &EditorState,
@@ -374,50 +417,58 @@ pub fn prepare_text_update_group(
     if &result != state.text() {
         return Err(CollabError::StateMismatch);
     }
-    let mut pending = prefix.to_vec();
+    let mut next = (*current).clone();
+    next.pending.clone_from(&initial.pending);
+    next.pending_history.clone_from(&initial.pending_history);
+    next.generation = Arc::new(());
+    let (identity, _) = ChangeSet::default().into_scoped(state.text().len())?;
     let changes = if start.text() == state.text() {
-        ChangeSet::default()
+        identity.clone()
     } else {
         let changes = combined.changes.clone();
         let transaction = Transaction::new(changes.clone())
             .with_selection(state.selection().clone())
-            .with_user_event("input.type.compose");
+            .with_user_event("input.type.compose")
+            .with_default_time();
         let origin = Arc::new(TransactionContext::new(
             transaction,
             start.context(),
             state.context(),
         ));
+        next.push_pending(Update {
+            client_id: current.client_id.clone(),
+            edit: combined,
+            effects: Vec::new(),
+            origin: Some(origin.clone()),
+        });
         origin.capture(
             origin_values(start.context()).map_err(EditError::from)?,
             origin_values(state.context()).map_err(EditError::from)?,
             Some(QueueSnapshot::new(&initial, None)),
-            Some(QueueSnapshot::new(&current, None)),
+            Some(QueueSnapshot::new(&next, Some(&origin))),
         );
-        pending.push(Update {
-            client_id: current.client_id.clone(),
-            edit: combined,
-            effects: Vec::new(),
-            origin: Some(origin),
-        });
         changes
     };
-    let mut next = (*current).clone();
-    next.replace_pending(pending);
-    next.generation = Arc::new(());
-    let transaction = Transaction::default()
+    let transaction = Transaction::new(identity)
         .with_add_to_history(false)
         .without_filtering();
     Ok(Some((
-        session_receipt(transaction, &current, next),
+        session_receipt(transaction, &current, next)?,
         changes,
     )))
 }
 
-fn session_receipt(transaction: Transaction, current: &Collab, next: Collab) -> Transaction {
-    let permits_changes = !transaction.changes().is_empty();
-    transaction.with_annotation(ACKNOWLEDGED.of(Acknowledged {
+fn session_receipt(
+    transaction: Transaction,
+    current: &Collab,
+    next: Collab,
+) -> Result<Transaction, CollabError> {
+    let changes = transaction.changes().desc(current.optimistic_text.len())?;
+    let includes_peer_updates = transaction.is_remote();
+    Ok(transaction.with_annotation(ACKNOWLEDGED.of(Acknowledged {
         from: current.generation.clone(),
         next,
-        permits_changes,
-    }))
+        changes,
+        includes_peer_updates,
+    })))
 }

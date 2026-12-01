@@ -17,28 +17,62 @@ use crate::{
 /// This native facet accepts computed inputs, but [`EditorState::create`] and
 /// [`EditorState::create_from_text`] require static inputs for the initial policy.
 pub static ALLOW_MULTIPLE_SELECTIONS: LazyLock<Facet<bool, bool>> =
-    LazyLock::new(|| Facet::new(|values: &[&bool]| values.is_empty() || values.contains(&&true)));
+    LazyLock::new(|| bool_facet(|values| values.is_empty() || values.contains(&&true)));
 
 /// The first input sets the separator for explicit string conversion. An
 /// absent or empty value selects the default input split (CRLF, LF, or CR) and
 /// LF output. It does not change raw text or raw change sets. This native facet
 /// accepts computed inputs, but [`EditorState::create`] requires static inputs
 /// to parse its initial string.
-pub static LINE_SEPARATOR: LazyLock<Facet<String, Option<String>>> =
-    LazyLock::new(|| Facet::new(|values: &[&String]| values.first().map(|value| (*value).clone())));
+pub static LINE_SEPARATOR: LazyLock<Facet<String, Option<String>>> = LazyLock::new(|| {
+    let default = Arc::new(None);
+    Facet::define_shared_output(
+        move |values: &[&String]| {
+            values
+                .first()
+                .map_or_else(|| default.clone(), |value| Arc::new(Some((*value).clone())))
+        },
+        |options| {
+            options.compare_input(String::eq);
+            options.compare(Option::eq);
+        },
+    )
+});
 
 /// Whether commands that check read-only state should refuse edits. The first
-/// input wins. This does not block programmatic transactions.
+/// input wins. This does not block programmatic transactions. A dependency on
+/// this facet invalidates a computed input only when the effective value changes.
 pub static READ_ONLY: LazyLock<Facet<bool, bool>> =
-    LazyLock::new(|| Facet::new(|values: &[&bool]| values.first().is_some_and(|value| **value)));
+    LazyLock::new(|| bool_facet(|values| values.first().is_some_and(|value| **value)));
+
+fn bool_facet(combine: fn(&[&bool]) -> bool) -> Facet<bool, bool> {
+    let disabled = Arc::new(false);
+    let enabled = Arc::new(true);
+    Facet::define_shared_output(
+        move |values: &[&bool]| {
+            if combine(values) {
+                enabled.clone()
+            } else {
+                disabled.clone()
+            }
+        },
+        |options| options.compare_input(bool::eq),
+    )
+}
 
 /// The first tab size input wins. The default is four columns.
 pub static TAB_SIZE: LazyLock<Facet<NonZeroUsize, NonZeroUsize>> = LazyLock::new(|| {
-    Facet::new(|values: &[&NonZeroUsize]| {
-        values
-            .first()
-            .map_or(NonZeroUsize::new(4).unwrap(), |value| **value)
-    })
+    let default = Arc::new(NonZeroUsize::new(4).unwrap());
+    Facet::define_shared_output(
+        move |values: &[&NonZeroUsize]| match values.first().copied() {
+            Some(value) if *value != *default => Arc::new(*value),
+            _ => default.clone(),
+        },
+        |options| {
+            options.compare_input(NonZeroUsize::eq);
+            options.compare(NonZeroUsize::eq);
+        },
+    )
 });
 
 // Collaboration uses replacement geometry even when the inserted bytes
@@ -51,11 +85,29 @@ pub static HISTORY_INFER_SELECTION: LazyLock<Facet<(), bool>> =
 pub static PRESERVE_REPLACEMENTS: LazyLock<Facet<(), bool>> =
     LazyLock::new(|| Facet::new(|inputs: &[&()]| !inputs.is_empty()));
 
+/// Bind raw transaction drafts to the start document length before hooks run.
+#[doc(hidden)]
+pub static TRANSACTION_DRAFT_SCOPES: LazyLock<Facet<(), bool>> =
+    LazyLock::new(|| Facet::new(|inputs: &[&()]| !inputs.is_empty()));
+
+/// Supply a clock to raw transaction resolution for collaboration.
+#[doc(hidden)]
+pub static TRANSACTION_TIMESTAMPS: LazyLock<Facet<(), bool>> =
+    LazyLock::new(|| Facet::new(|inputs: &[&()]| !inputs.is_empty()));
+
 pub type PhraseMap = HashMap<String, String>;
 
 /// Ordered translations. The first map containing a phrase wins.
+/// Reuse the cached output when it contains the same map allocations in the
+/// same order. Distinct maps are not equal, even if their translations match.
 pub static PHRASES: LazyLock<Facet<Arc<PhraseMap>, Vec<Arc<PhraseMap>>>> = LazyLock::new(|| {
-    Facet::new(|maps: &[&Arc<PhraseMap>]| maps.iter().map(|map| Arc::clone(map)).collect())
+    Facet::collect_with(|options| {
+        options.compare_input(Arc::ptr_eq);
+        options.compare(|next, previous| {
+            next.len() == previous.len()
+                && next.iter().zip(previous).all(|(a, b)| Arc::ptr_eq(a, b))
+        });
+    })
 });
 
 pub(crate) fn parse_lines(source: &str, separator: &str) -> String {
@@ -206,6 +258,7 @@ impl EditorState {
     /// the start state's separator and validate each range against its text.
     /// Each range refers to the start document. An out-of-order or overlapping
     /// range starts a new group that maps over all preceding groups.
+    /// The set requires the start document's byte length, even with no edits.
     /// Transactions that take a prebuilt [`ChangeSet`] do not parse it again.
     /// At an edit boundary, adjacent CR and LF bytes become one line ending.
     pub fn changes<S: AsRef<str>>(
@@ -224,6 +277,7 @@ impl EditorState {
     /// Build changes from strings, existing text, sets, and nested groups.
     /// Strings use the state's separator. A prebuilt set ends the current
     /// group and is rebased as a unit against the preceding changes.
+    /// The set requires the start document's byte length, even with no edits.
     /// Reject invalid ranges without changing the state.
     pub fn changes_from_specs(&self, specs: &[ChangeSpec<'_>]) -> Result<ChangeSet, EditError> {
         let separator = self.line_separator();

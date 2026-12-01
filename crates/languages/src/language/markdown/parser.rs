@@ -1,19 +1,64 @@
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, RefDefs, Tag};
+use regex::Regex;
 
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, inline, table};
 
 pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
-    let parser = Parser::new(source);
-    let definitions: Vec<_> = parser
-        .reference_definitions()
-        .iter()
-        .map(|(_, def)| def.span.clone())
-        .collect();
+    let mut parser = Parser::new(source).into_offset_iter();
+    let root = parse_blocks(source, &mut parser, &[]);
+    let tabs = if source.contains(">\t") {
+        quote_list_tabs(source, &root)
+    } else {
+        Vec::new()
+    };
+    let (mut root, mut recovery) = if tabs.is_empty() {
+        recover_tree(source, root, dialect, parser.reference_definitions(), &[])
+    } else {
+        parse_projected(source, dialect, &tabs, &[])
+    };
+    // Collect all visible reference breaks in one pass and apply them in a
+    // second pass. Do not reparse repeatedly: each pass scans the whole input.
+    if !recovery.reference_breaks.is_empty() {
+        (root, recovery) = parse_projected(source, dialect, &tabs, &recovery.reference_breaks);
+    }
+    recovery.marks.sort_unstable();
+    recovery.marks.dedup();
+    inline::scan_tree(source, &mut root, dialect, &recovery.marks);
+    for mark in recovery.marks {
+        inject(&mut root, Node::leaf(QuoteMark, mark..mark + 1));
+    }
+    root
+}
+
+fn parse_projected(
+    source: &str,
+    dialect: MarkdownDialect,
+    tabs: &[(usize, usize)],
+    breaks: &[ReferenceBreak],
+) -> (Node, BlockRecovery) {
+    let (projected, offsets) = project_blocks(source, tabs, breaks);
+    let mut parser = Parser::new(&projected).into_offset_iter();
+    let root = parse_blocks(source, &mut parser, &offsets);
+    recover_tree(
+        source,
+        root,
+        dialect,
+        parser.reference_definitions(),
+        &offsets,
+    )
+}
+
+fn parse_blocks(
+    source: &str,
+    parser: &mut pulldown_cmark::OffsetIter<'_>,
+    offsets: &[BlockOffset],
+) -> Node {
     let mut stack = vec![Frame::new(None, 0..source.len())];
     let mut skipped_depth = 0;
-    for (event, range) in parser.into_offset_iter() {
+    for (event, range) in parser {
+        let range = original_offset(offsets, range.start)..original_offset(offsets, range.end);
         // Keep the native tree bounded even for generated input with enormous
         // container or delimiter depth. The enclosing source range survives.
         if skipped_depth > 0 {
@@ -78,10 +123,13 @@ pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
                 let mut start = range.start;
                 for part in source[range].split_inclusive('\n') {
                     let end = start + part.len();
-                    let from = if part.ends_with('\n')
-                        && source[line_start(source, start)..end - 1]
+                    // The event starts after the container prefix. Ignore quote
+                    // markers there, but not literal `>` in the code itself.
+                    let from = if let Some(content) = part.strip_suffix('\n')
+                        && content.bytes().all(|b| matches!(b, b' ' | b'\t'))
+                        && source[line_start(source, start)..start]
                             .bytes()
-                            .all(|b| matches!(b, b' ' | b'\t'))
+                            .all(|b| matches!(b, b' ' | b'\t' | b'>'))
                     {
                         end - 1
                     } else {
@@ -97,32 +145,173 @@ pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
     if stack.last().is_some_and(|frame| frame.tight) {
         finish(&mut stack, source);
     }
-    let mut root = stack.pop().unwrap().build(source);
-    for range in definitions {
-        if let Some(mut definition) = inline::definition(source, range.clone()) {
-            let end = definition.range.end;
-            definition.range.end = line_end(source, end);
+    stack.pop().unwrap().build(source)
+}
+
+#[derive(Default)]
+struct BlockRecovery {
+    marks: Vec<usize>,
+    reference_breaks: Vec<ReferenceBreak>,
+}
+
+fn recover_tree(
+    source: &str,
+    mut root: Node,
+    dialect: MarkdownDialect,
+    definitions: &RefDefs<'_>,
+    offsets: &[BlockOffset],
+) -> (Node, BlockRecovery) {
+    for (_, def) in definitions.iter() {
+        let range =
+            original_offset(offsets, def.span.start)..original_offset(offsets, def.span.end);
+        let text = &source[range.clone()];
+        let contexts = if text.contains('\n') && text.contains('>') {
+            reference_contexts(source, &mut root, range.start)
+        } else {
+            Vec::new()
+        };
+        if let Some(mut definition) = reference_definition(source, range.clone(), &contexts) {
+            let end = line_end(source, definition.range.end);
+            definition.range.end = end;
             inject(&mut root, definition);
-            if end < range.end {
-                let start = line_end(source, end) + 1;
+            if end + 1 < range.end {
+                let start = skip_indent(source, prefix(source, end + 1, &contexts).pos);
                 if start < range.end {
-                    let start = skip_indent(source, start);
-                    if start < range.end {
-                        inject(&mut root, Node::leaf(Paragraph, start..range.end));
-                    }
+                    inject(&mut root, Node::leaf(Paragraph, start..range.end));
                 }
             }
         }
     }
-    let mut marks = Vec::new();
-    blocks(source, &mut root, &mut Vec::new(), &mut marks, dialect);
-    marks.sort_unstable();
-    marks.dedup();
-    inline::scan_tree(source, &mut root, dialect, &marks);
-    for mark in marks {
-        inject(&mut root, Node::leaf(QuoteMark, mark..mark + 1));
+    let mut recovery = BlockRecovery::default();
+    blocks(
+        source,
+        &mut root,
+        &mut Vec::new(),
+        &mut recovery,
+        dialect,
+        definitions,
+        offsets,
+    );
+    (root, recovery)
+}
+
+// Pulldown consumes one *column* after every quote marker. Lezer retains
+// tabs on an opening marker but consumes the *whole tab* on a continuing
+// marker. Correct this for lists directly inside top-level quotes, where
+// crossing the item indent can change which item owns an entire block. Use
+// the first parse to avoid rewriting quote-like text in other block types.
+fn quote_list_tabs(source: &str, root: &Node) -> Vec<(usize, usize)> {
+    let mut tabs = Vec::new();
+    for quote in root.children.iter().filter(|quote| {
+        quote.kind == Blockquote
+            && quote
+                .children
+                .iter()
+                .any(|child| matches!(child.kind, BulletList | OrderedList))
+    }) {
+        let mut line = line_start(source, quote.range.start);
+        let first_tab = tabs.len();
+        let mut continues_with_tab = false;
+        while line < quote.range.end {
+            let marker = skip_indent(source, line);
+            if column(source, line, marker) < 4
+                && source.as_bytes().get(marker..marker + 2) == Some(b">\t")
+            {
+                let opening = marker == quote.range.start;
+                continues_with_tab |= !opening;
+                let from = marker + 1;
+                let end = skip_indent(source, from);
+                let mut col = column(source, line, from);
+                for (offset, byte) in source.as_bytes()[from..end].iter().copied().enumerate() {
+                    let next = advance_column(col, byte);
+                    if byte == b'\t' {
+                        let spaces = match offset {
+                            // Pulldown will eat one space, so add it to the
+                            // original tab width when Lezer leaves the tab.
+                            0 if opening => next - col + 1,
+                            0 => 1,
+                            // Keep the original column widths after the quote.
+                            _ => next - col,
+                        };
+                        tabs.push((from + offset, spaces));
+                    }
+                    col = next;
+                }
+            }
+            line = line_end(source, line) + 1;
+        }
+        if !continues_with_tab {
+            tabs.truncate(first_tab);
+        }
     }
-    root
+    tabs
+}
+
+struct BlockOffset {
+    original: Range<usize>,
+    projected: Range<usize>,
+}
+
+struct ReferenceBreak {
+    line: usize,
+    prefix_end: usize,
+}
+
+enum BlockEdit {
+    BlankLine(usize),
+    ExpandTab(usize),
+}
+
+fn project_blocks(
+    source: &str,
+    tabs: &[(usize, usize)],
+    breaks: &[ReferenceBreak],
+) -> (String, Vec<BlockOffset>) {
+    let mut edits: Vec<_> = breaks
+        .iter()
+        .map(|b| (b.line, BlockEdit::BlankLine(b.prefix_end)))
+        .chain(
+            tabs.iter()
+                .map(|&(at, spaces)| (at, BlockEdit::ExpandTab(spaces))),
+        )
+        .collect();
+    // If a line starts with an expanded tab, insert the blank line first.
+    edits.sort_by_key(|&(at, _)| at);
+    let mut text = String::with_capacity(source.len());
+    let mut offsets = Vec::new();
+    let mut start = 0;
+    for (at, edit) in edits {
+        text.push_str(&source[start..at]);
+        let from = text.len();
+        start = match edit {
+            BlockEdit::BlankLine(prefix_end) => {
+                text.push_str(&source[at..prefix_end]);
+                text.push('\n');
+                at
+            }
+            BlockEdit::ExpandTab(spaces) => {
+                text.extend(std::iter::repeat_n(' ', spaces));
+                at + 1
+            }
+        };
+        offsets.push(BlockOffset {
+            original: at..start,
+            projected: from..text.len(),
+        });
+    }
+    text.push_str(&source[start..]);
+    (text, offsets)
+}
+
+fn original_offset(offsets: &[BlockOffset], pos: usize) -> usize {
+    let i = offsets.partition_point(|offset| offset.projected.start <= pos);
+    offsets[..i].last().map_or(pos, |offset| {
+        if pos < offset.projected.end {
+            offset.original.start
+        } else {
+            offset.original.end + pos - offset.projected.end
+        }
+    })
 }
 
 fn block_event(event: &Event<'_>) -> bool {
@@ -406,110 +595,514 @@ fn inject(parent: &mut Node, node: Node) {
 enum Context {
     Quote(usize),
     Item {
-        start: usize,
-        content: usize,
+        marker: usize,
+        marker_end: usize,
         width: usize,
     },
 }
 
-pub(super) fn column(source: &str, line: usize, to: usize) -> usize {
-    source.as_bytes()[line..to].iter().fold(0, |col, &b| {
-        if b == b'\t' {
-            col + 4 - col % 4
-        } else {
-            col + 1
-        }
-    })
+struct Prefix {
+    pos: usize,
+    // The base can fall inside a tab, while pos points past that byte.
+    indent: usize,
+    quote: Option<usize>,
+    // Block gap recovery requires all prefixes to match without ambiguity
+    // from tabs under CommonMark's indentation rules.
+    complete: bool,
+    // End of the matched prefix before the first missing container.
+    unmatched: Option<usize>,
 }
 
-fn prefix(source: &str, line: usize, contexts: &[Context]) -> (usize, Option<usize>) {
+fn advance_column(col: usize, byte: u8) -> usize {
+    if byte == b'\t' {
+        col + 4 - col % 4
+    } else {
+        col + 1
+    }
+}
+
+pub(super) fn column(source: &str, line: usize, to: usize) -> usize {
+    source.as_bytes()[line..to]
+        .iter()
+        .copied()
+        .fold(0, advance_column)
+}
+
+fn prefix(source: &str, line: usize, contexts: &[Context]) -> Prefix {
     let mut pos = line;
+    let mut indent = 0;
     let mut quote = None;
+    let mut complete = true;
+    let mut unmatched = None;
     for context in contexts {
         match *context {
             Context::Quote(start) => {
-                let next = if start >= line && start <= skip_indent(source, pos) {
-                    start
-                } else {
-                    skip_indent(source, pos)
-                };
-                if source.as_bytes().get(next) != Some(&b'>')
-                    || column(source, line, next) - column(source, line, pos) >= 4
-                {
-                    return (pos, None);
+                let next = skip_indent(source, pos);
+                // Lezer accepts the next marker at any indent when it
+                // continues a quote that is already open.
+                if source.as_bytes().get(next) != Some(&b'>') {
+                    return Prefix {
+                        pos,
+                        indent,
+                        quote: None,
+                        complete: false,
+                        unmatched: unmatched.or(Some(pos)),
+                    };
                 }
                 quote = Some(next);
                 pos = next + 1;
-                if matches!(source.as_bytes().get(pos), Some(b' ' | b'\t')) {
-                    pos += 1;
-                }
-            }
-            Context::Item {
-                start,
-                content,
-                width,
-            } => {
-                if start >= pos && start <= skip_indent(source, pos) {
-                    pos = content;
-                } else {
-                    let mut at = column(source, line, pos);
-                    let target = at + width;
-                    while at < target {
-                        at += match source.as_bytes().get(pos) {
-                            Some(b' ') => 1,
-                            Some(b'\t') => 4 - at % 4,
-                            _ => break,
-                        };
+                match source.as_bytes().get(pos) {
+                    Some(b' ') => pos += 1,
+                    // A quote opener consumes only a literal space. A
+                    // continuing quote consumes one space or tab byte.
+                    Some(b'\t') if next != start => {
+                        complete &= column(source, line, pos) % 4 == 3;
                         pos += 1;
                     }
+                    _ => (),
+                }
+                indent = column(source, line, pos);
+            }
+            Context::Item {
+                marker,
+                marker_end,
+                width,
+            } => {
+                let target = indent + width;
+                let base_pos = pos;
+                if marker >= pos && marker <= skip_indent(source, pos) {
+                    pos = marker_end;
+                }
+                let mut at = column(source, line, pos);
+                while at < target {
+                    let Some(&b @ (b' ' | b'\t')) = source.as_bytes().get(pos) else {
+                        break;
+                    };
+                    at = advance_column(at, b);
+                    pos += 1;
+                }
+                indent = at.min(target);
+                complete &= at == target;
+                if at < target {
+                    unmatched.get_or_insert(base_pos);
                 }
                 quote = None;
             }
         }
     }
-    (pos, quote)
+    Prefix {
+        pos,
+        indent,
+        quote,
+        complete,
+        unmatched,
+    }
+}
+
+fn container_context(source: &str, node: &mut Node, contexts: &[Context]) -> Option<Context> {
+    match node.kind {
+        Blockquote => Some(Context::Quote(node.range.start)),
+        ListItem => list_item_context(source, node, contexts),
+        _ => None,
+    }
+}
+
+fn reference_contexts(source: &str, mut node: &mut Node, start: usize) -> Vec<Context> {
+    let mut contexts = Vec::new();
+    loop {
+        if let Some(context) = container_context(source, node, &contexts) {
+            contexts.push(context);
+        }
+        let i = node
+            .children
+            .partition_point(|child| child.range.end <= start);
+        let Some(child) = node
+            .children
+            .get_mut(i)
+            .filter(|child| child.range.contains(&start))
+        else {
+            return contexts;
+        };
+        node = child;
+    }
+}
+
+fn reference_definition(source: &str, range: Range<usize>, contexts: &[Context]) -> Option<Node> {
+    // Pulldown reports the span in the original text, including quote prefixes
+    // on continuation lines. Lezer parses the definition after blanking the
+    // prefixes. Leave literal `>` in the definition's content alone.
+    if !contexts
+        .iter()
+        .any(|context| matches!(context, Context::Quote(_)))
+    {
+        return inline::definition(source, range);
+    }
+    let mut text = source.as_bytes()[range.clone()].to_vec();
+    let mut line = line_end(source, range.start) + 1;
+    while line < range.end {
+        let end = prefix(source, line, contexts).pos.min(range.end);
+        text[line - range.start..end - range.start].fill(b' ');
+        line = line_end(source, line) + 1;
+    }
+    let text = std::str::from_utf8(&text).expect("container prefixes are ASCII");
+    let mut node = inline::definition(text, 0..text.len())?;
+    node.shift(range.start as isize);
+    Some(node)
+}
+
+/// Pulldown consumes all definitions but stores only the first span per label.
+/// Recover duplicates with a label and destination on the same line. A title
+/// can occupy the next line if it has the full quote and list prefix.
+fn recover_references(
+    source: &str,
+    node: &mut Node,
+    contexts: &[Context],
+    definitions: &RefDefs,
+    offsets: &[BlockOffset],
+) {
+    if definitions.iter().next().is_none() {
+        return;
+    }
+    let mut recovered = Vec::new();
+    let mut start = node.range.start;
+    for range in node
+        .children
+        .iter()
+        .map(|child| child.range.clone())
+        .chain(std::iter::once(node.range.end..node.range.end))
+    {
+        if start < range.start && source[start..range.start].contains('[') {
+            let len = recovered.len();
+            if !reference_gap(
+                source,
+                start..range.start,
+                contexts,
+                definitions,
+                offsets,
+                &mut recovered,
+            ) {
+                recovered.truncate(len);
+            }
+        }
+        start = start.max(range.end);
+    }
+    if !recovered.is_empty() {
+        node.children.extend(recovered);
+        node.children.sort_by_key(|child| child.range.start);
+    }
+}
+
+fn reference_gap(
+    source: &str,
+    gap: Range<usize>,
+    contexts: &[Context],
+    definitions: &RefDefs,
+    offsets: &[BlockOffset],
+    recovered: &mut Vec<Node>,
+) -> bool {
+    let mut line = line_start(source, gap.start);
+    while line < gap.end {
+        let mut end = line_end(source, line);
+        if end > gap.end {
+            break;
+        }
+        let base = prefix(source, line, contexts);
+        let start = skip_indent(source, base.pos);
+        if start >= gap.start && start < end {
+            if !base.complete
+                || source.as_bytes()[start] != b'['
+                || column(source, line, start) - base.indent >= 4
+            {
+                return false;
+            }
+            let parser = Parser::new(&source[start..end]);
+            let Some((label, def)) = parser.reference_definitions().iter().next() else {
+                return false;
+            };
+            if !definitions
+                .get(label)
+                .is_some_and(|first| original_offset(offsets, first.span.start) < start)
+            {
+                return false;
+            }
+            let Some(mut node) = inline::definition(source, start..start + def.span.end) else {
+                return false;
+            };
+            if skip_indent(source, node.range.end) != end {
+                return false;
+            }
+            node.range.end = end;
+            if let Some(with_title) =
+                reference_with_next_line_title(source, start, end + 1, gap.end, contexts)
+            {
+                end = with_title.range.end;
+                node = with_title;
+            }
+            recovered.push(node);
+        }
+        line = end + 1;
+    }
+    // Commit the gap only if every nonblank line was part of a definition.
+    // A line that looks like a definition can be inside a multiline title.
+    true
+}
+
+fn reference_with_next_line_title(
+    source: &str,
+    start: usize,
+    line: usize,
+    limit: usize,
+    contexts: &[Context],
+) -> Option<Node> {
+    if line >= limit {
+        return None;
+    }
+    let end = line_end(source, line);
+    if end > limit {
+        return None;
+    }
+    let base = prefix(source, line, contexts);
+    let title_start = skip_indent(source, base.pos);
+    if !base.complete
+        || title_start >= end
+        || !matches!(source.as_bytes()[title_start], b'\'' | b'"' | b'(')
+    {
+        return None;
+    }
+    // Reuse the definition parser, which blanks quote markers without changing
+    // byte offsets. The title must fill this line, not start on the first line.
+    let mut node = reference_definition(source, start..end, contexts)?;
+    let title = node.children.last()?;
+    if title.kind != LinkTitle
+        || title.range.start != title_start
+        || skip_indent(source, title.range.end) != end
+    {
+        return None;
+    }
+    node.range.end = end;
+    Some(node)
+}
+
+// Pulldown rejects an open parenthesis in a bare reference destination.
+// Lezer accepts it at the end of the destination, even without a closing `)`.
+fn recover_unclosed_reference(
+    source: &str,
+    mut paragraph: Node,
+    contexts: &[Context],
+    children: &mut Vec<Node>,
+) {
+    let mut recovered = false;
+    while source.as_bytes().get(paragraph.range.start) == Some(&b'[') {
+        let start = paragraph.range.start;
+        let end = line_end(source, start).min(paragraph.range.end);
+        let range = start..end;
+        let definition = if recovered {
+            inline::definition(source, range)
+        } else {
+            inline::definition_with_unclosed_destination(source, range)
+        };
+        let Some(mut definition) =
+            definition.filter(|node| skip_indent(source, node.range.end) == end)
+        else {
+            break;
+        };
+        definition.range.end = end;
+        if let Some(with_title) =
+            reference_with_next_line_title(source, start, end + 1, paragraph.range.end, contexts)
+        {
+            definition = with_title;
+        }
+        let end = definition.range.end;
+        children.push(definition);
+        if end >= paragraph.range.end {
+            return;
+        }
+        let line = end + 1;
+        let base = prefix(source, line, contexts);
+        paragraph.range.start = skip_indent(source, base.pos).min(paragraph.range.end);
+        recovered = true;
+        if !base.complete
+            || paragraph.range.is_empty()
+            || column(source, line, paragraph.range.start) - base.indent >= 4
+        {
+            break;
+        }
+    }
+    if !paragraph.range.is_empty() {
+        if recovered {
+            paragraph
+                .children
+                .retain(|child| child.range.start >= paragraph.range.start);
+        }
+        children.push(paragraph);
+    }
+}
+
+fn blank_terminated_html_opener(line: &str) -> bool {
+    static TYPE_6: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^</?(?i-u:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|",
+            r"fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|",
+            r"noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s\u{feff}--\u{85}]|/?>|$)"
+        ))
+        .expect("valid HTML block opener pattern")
+    });
+    static RAW_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^<(?i-u:script|pre|style|textarea)(?:[\s\u{feff}--\u{85}]|>|$)")
+            .expect("valid raw HTML opener pattern")
+    });
+    static TYPE_7: LazyLock<Regex> = LazyLock::new(|| {
+        // Unlike the inline rule, Lezer's tag-only opener must fill the line
+        // and does not allow a self-closing slash. Match its ASCII names and
+        // ECMAScript whitespace, not pulldown's broader tag syntax.
+        Regex::new(
+            r#"(?x)^<
+                (?: /[a-zA-Z][a-zA-Z0-9_-]* [\s\u{feff}--\u{85}]*
+                  | [a-zA-Z][a-zA-Z0-9_-]*
+                    (?: [\s\u{feff}--\u{85}]+ [a-zA-Z:_][a-zA-Z0-9_.-]*
+                        (?: [\s\u{feff}--\u{85}]* = [\s\u{feff}--\u{85}]*
+                            (?: [^\s"'=<>`\u{feff}--\u{85}]+ | '[^']*' | "[^"]*" )
+                        )?
+                    )* [\s\u{feff}--\u{85}]*
+                ) > [\s\u{feff}--\u{85}]* $"#,
+        )
+        .expect("valid tag-only HTML opener pattern")
+    });
+    // A raw-text opener takes precedence over the tag-only rule. Closing
+    // tags such as `</script>` can still start a tag-only block.
+    TYPE_6.is_match(line) || (!RAW_TEXT.is_match(line) && TYPE_7.is_match(line))
+}
+
+// Lezer ends type 6 and 7 HTML blocks at a blank source line, not at a
+// line that is blank only after its quote prefix. Join the blocks that
+// pulldown split there, without splitting a lazy continuation outside the
+// quote. This does not change recognition of HTML openers.
+fn extend_quoted_html(source: &str, container: &mut Node, contexts: &[Context]) {
+    if !contexts.iter().any(|c| matches!(c, Context::Quote(_)))
+        || !container
+            .children
+            .iter()
+            .any(|child| child.kind == HTMLBlock)
+    {
+        return;
+    }
+    let mut children = std::mem::take(&mut container.children).into_iter();
+    container.children = Vec::with_capacity(children.len());
+    let mut rejected_until = 0;
+    while let Some(mut child) = children.next() {
+        if child.kind == HTMLBlock
+            && child.range.end >= rejected_until
+            && blank_terminated_html_opener(
+                &source[child.range.start..line_end(source, child.range.start)],
+            )
+            && let Some(end) =
+                quoted_html_end(source, child.range.end, container.range.end, contexts)
+        {
+            let following = children.as_slice();
+            let count = following.partition_point(|node| node.range.start < end);
+            if following[..count]
+                .last()
+                .is_some_and(|node| node.range.end > end)
+            {
+                // Other HTML blocks in this run would reach the same split.
+                rejected_until = end;
+            } else {
+                child.range.end = end;
+                if count > 0 {
+                    children.nth(count - 1);
+                }
+            }
+        }
+        container.children.push(child);
+    }
+}
+
+fn quoted_html_end(source: &str, end: usize, limit: usize, contexts: &[Context]) -> Option<usize> {
+    let mut line = match source.as_bytes().get(end) {
+        Some(b'\n') => end + 1,
+        // Pulldown can stop after consuming the quote prefix but before
+        // consuming the rest of the indentation on a blank line.
+        Some(b' ' | b'\t') => line_start(source, end),
+        _ => return None,
+    };
+    let mut last = end;
+    while line < limit {
+        let next = line_end(source, line);
+        let base = prefix(source, line, contexts);
+        if next > limit || !base.complete || (last == end && skip_indent(source, base.pos) != next)
+        {
+            break;
+        }
+        last = next;
+        line = next + 1;
+    }
+    (last > end).then_some(last)
 }
 
 fn blocks(
     source: &str,
     node: &mut Node,
     contexts: &mut Vec<Context>,
-    marks: &mut Vec<usize>,
+    recovery: &mut BlockRecovery,
     dialect: MarkdownDialect,
+    definitions: &RefDefs,
+    offsets: &[BlockOffset],
 ) {
-    let context = match node.kind {
-        Blockquote => Some(Context::Quote(node.range.start)),
-        ListItem => node
-            .children
-            .first()
-            .filter(|n| n.kind == ListMark)
-            .map(|mark| {
-                let line = line_start(source, mark.range.start);
-                let after = skip_indent(source, mark.range.end);
-                let pad = column(source, line, after) - column(source, line, mark.range.end);
-                let content = if pad > 4 { mark.range.end + 1 } else { after };
-                let width = column(source, line, content) - column(source, line, node.range.start)
-                    + usize::from(pad == 0);
-                Context::Item {
-                    start: node.range.start,
-                    content,
-                    width,
-                }
-            }),
-        _ => None,
-    };
+    let context = container_context(source, node, contexts);
     if let Some(context) = context {
         contexts.push(context);
         if node.kind == Blockquote {
             let mut line = line_start(source, node.range.start);
             while line < node.range.end {
                 if let Some(mark) = prefix(source, line, contexts)
-                    .1
+                    .quote
                     .filter(|&mark| node.range.contains(&mark))
                 {
-                    marks.push(mark);
+                    recovery.marks.push(mark);
                 }
                 line = line_end(source, line) + 1;
+            }
+        }
+    }
+    if matches!(node.kind, Blockquote | ListItem) {
+        extend_quoted_html(source, node, contexts);
+    }
+    if matches!(node.kind, Document | Blockquote | ListItem) {
+        recover_references(source, node, contexts, definitions, offsets);
+        let candidate = |child: &Node| {
+            child.kind == Paragraph && source.as_bytes().get(child.range.start) == Some(&b'[')
+        };
+        if node.children.iter().any(candidate) {
+            let original = std::mem::take(&mut node.children);
+            node.children = Vec::with_capacity(original.len());
+            for child in original {
+                if candidate(&child) {
+                    recover_unclosed_reference(source, child, contexts, &mut node.children);
+                } else {
+                    node.children.push(child);
+                }
+            }
+        }
+        if !contexts.is_empty() {
+            for pair in node.children.windows(2) {
+                let (reference, following) = (&pair[0], &pair[1]);
+                let line = reference.range.end + 1;
+                if reference.kind == LinkReference
+                    && matches!(
+                        following.kind,
+                        Paragraph | LinkReference | SetextHeading1 | SetextHeading2
+                    )
+                    && line == line_start(source, following.range.start)
+                    && let Some(prefix_end) = prefix(source, line, contexts).unmatched
+                {
+                    // Lezer starts a new leaf after a definition. Pulldown
+                    // accepts this line as lazy text and can turn it into a
+                    // Setext heading. Insert a virtual blank line with just
+                    // the surviving prefix to restart block parsing there.
+                    recovery
+                        .reference_breaks
+                        .push(ReferenceBreak { line, prefix_end });
+                }
             }
         }
     }
@@ -532,7 +1125,7 @@ fn blocks(
             .into_iter()
             .flat_map(|child| {
                 let (before, after) = table::convert(source, child, |line| {
-                    let base = prefix(source, line, contexts).0;
+                    let base = prefix(source, line, contexts).pos;
                     (base, skip_indent(source, base))
                 });
                 before.into_iter().chain(std::iter::once(after))
@@ -540,14 +1133,79 @@ fn blocks(
             .collect();
     }
     for child in &mut node.children {
-        blocks(source, child, contexts, marks, dialect);
+        blocks(
+            source,
+            child,
+            contexts,
+            recovery,
+            dialect,
+            definitions,
+            offsets,
+        );
     }
     if let Some(last) = node.children.last() {
         node.range.end = node.range.end.max(last.range.end);
     }
+    if matches!(node.kind, OrderedList | BulletList)
+        && let Some(first) = node.children.first()
+    {
+        node.range.start = first.range.start;
+    }
     if context.is_some() {
         contexts.pop();
     }
+}
+
+fn list_item_context(source: &str, node: &mut Node, contexts: &[Context]) -> Option<Context> {
+    let line = line_start(source, node.range.start);
+    let base = prefix(source, line, contexts);
+    let limit = node
+        .children
+        .get(1)
+        .map_or(node.range.end, |child| child.range.start);
+    let mark = node.children.first_mut().filter(|n| n.kind == ListMark)?;
+    // The event offset can start inside the container prefix: pulldown
+    // subtracts an indent in columns even when part of it is a tab. Find the
+    // marker from the actual source prefix instead of scanning that offset.
+    let start = skip_indent(source, base.pos);
+    if start >= node.range.start && start < limit {
+        let end = match source.as_bytes()[start] {
+            b'-' | b'+' | b'*' => Some(start + 1),
+            b'0'..=b'9' => {
+                let digits = source.as_bytes()[start..limit]
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                (digits <= 9 && matches!(source.as_bytes().get(start + digits), Some(b'.' | b')')))
+                    .then_some(start + digits + 1)
+            }
+            _ => None,
+        };
+        if let Some(end) = end.filter(|&end| {
+            end <= limit
+                && source
+                    .as_bytes()
+                    .get(end)
+                    .is_none_or(|b| matches!(b, b' ' | b'\t' | b'\n'))
+        }) {
+            node.range.start = base.pos;
+            mark.range = start..end;
+        }
+    }
+    let after = skip_indent(source, mark.range.end);
+    let end_col = column(source, line, mark.range.end);
+    let after_col = column(source, line, after);
+    let blank = source.as_bytes().get(after).is_none_or(|&b| b == b'\n');
+    let content_col = if after_col - end_col > 4 || blank {
+        end_col + 1
+    } else {
+        after_col
+    };
+    Some(Context::Item {
+        marker: mark.range.start,
+        marker_end: mark.range.end,
+        width: content_col.saturating_sub(base.indent),
+    })
 }
 
 fn fenced(source: &str, node: &mut Node, contexts: &[Context]) {
@@ -566,15 +1224,15 @@ fn fenced(source: &str, node: &mut Node, contexts: &[Context]) {
     let mut line = open_end + 1;
     let mut first = true;
     while line < node.range.end {
-        let (base, _) = prefix(source, line, contexts);
-        let end = line_end(source, base).min(node.range.end);
-        let mark = skip_indent(source, base).min(end);
+        let base = prefix(source, line, contexts);
+        let end = line_end(source, base.pos).min(node.range.end);
+        let mark = skip_indent(source, base.pos).min(end);
         let run = source.as_bytes()[mark..end]
             .iter()
             .take_while(|&&b| b == fence)
             .count();
         let is_close = run >= width
-            && column(source, line, mark) - column(source, line, base) < 4
+            && column(source, line, mark) - base.indent < 4
             && skip_indent(source, mark + run) == end;
         if is_close {
             if !first && node.children.last().is_none_or(|n| n.kind != CodeText) {
@@ -587,7 +1245,7 @@ fn fenced(source: &str, node: &mut Node, contexts: &[Context]) {
         if !first {
             push_code(&mut node.children, line - 1..line);
         }
-        push_code(&mut node.children, base..end);
+        push_code(&mut node.children, base.pos..end);
         line = end + 1;
         first = false;
     }

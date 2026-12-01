@@ -1,0 +1,18 @@
+{"name":"sparql","id":"edit-bmp","source":"SELECT * WHERE {\r\n\tBIND(CONCAT(\"β\", UCASE(?x,\r\n?y\r\n)), ?label)\r\n}\r\nLIMIT 1","tabSize":4,"unit":2,"indents":[[0,0],[18,2],[48,27],[52,26],[65,0],[68,0]]}
+{"name":"sparql","id":"edit-supplementary","source":"SELECT * WHERE {\r\n\tBIND(CONCAT(\"🧪\", UCASE(?x,\r\n?y\r\n)), ?label)\r\n}\r\nLIMIT 1","tabSize":4,"unit":2,"indents":[[0,0],[18,2],[50,28],[54,27],[67,0],[70,0]]}
+{"name":"sparql","id":"square-property-list","source":"SELECT * WHERE {\n\t<urn:🧪> [ <urn:pred> <urn:obj> ;\n<urn:next> <urn:obj>\n] .\n}","tabSize":4,"unit":2,"indents":[[0,0],[17,2],[54,26],[75,13],[79,0]]}
+{"name":"sparql","id":"aligned-brace","source":"SELECT * WHERE { BIND(\"🧪\" AS ?label) OPTIONAL { ?s ?p ?o .\n?s ?p ?next .\n}\n}","tabSize":4,"unit":2,"indents":[[0,0],[62,48],[76,47],[78,15]]}
+{"name":"sparql","id":"pattern-start","source":"SELECT * WHERE { \"🧪\" . ?s\n?p ?o .\n}","tabSize":4,"unit":2,"indents":[[0,0],[29,24],[37,15]]}
+{"name":"sparql","id":"pattern-realign","source":"SELECT * WHERE { <urn:🧪> <urn:predicate> ;\n<urn:next> <urn:obj> .\n}","tabSize":4,"unit":2,"indents":[[0,0],[46,26],[69,15]]}
+{"name":"sparql","id":"tab-column","source":"SELECT * WHERE { BIND(CONCAT(\"🧪😺\",\tUCASE(?x,\n?y\n)), ?label)\n}","tabSize":8,"unit":3,"indents":[[0,0],[51,46],[54,45],[66,15]]}
+{"name":"sparql","id":"unaligned-comment","source":"\tSELECT * WHERE { BIND(\"🧪\" AS ?label) OPTIONAL { # comment\n?s ?p ?o .\n}\n}","tabSize":4,"unit":2,"indents":[[0,0],[62,6],[73,4],[75,19]]}
+{"name":"sparql","id":"supplementary-after-opener","source":"SELECT * WHERE { BIND(CONCAT(\"🧪\",\n?y), ?label)\n}","tabSize":4,"unit":2,"indents":[[0,0],[37,29],[50,15]]}
+{"name":"turtle","id":"edit-bmp","source":"@prefix ex: <https://example.org/> .\r\n\tex:items (\"β\" (\"x\"\r\n\"y\"\r\n)) .\r\n# after","tabSize":4,"unit":2,"indents":[[0,0],[38,0],[60,19],[65,18],[71,0]]}
+{"name":"turtle","id":"edit-supplementary","source":"@prefix ex: <https://example.org/> .\r\n\tex:items (\"🧪\" (\"x\"\r\n\"y\"\r\n)) .\r\n# after","tabSize":4,"unit":2,"indents":[[0,0],[38,0],[62,20],[67,19],[73,0]]}
+{"name":"turtle","id":"square-property-list","source":"ex:s <urn:🧪> [ ex:pred \"value\" ;\nex:next \"other\"\n] .","tabSize":4,"unit":2,"indents":[[0,0],[36,24],[52,14]]}
+{"name":"turtle","id":"aligned-brace","source":"{ ex:s ex:p \"🧪\" . { ex:s ex:p \"x\" .\nex:s ex:p \"y\" .\n}\n}","tabSize":4,"unit":2,"indents":[[0,0],[39,20],[55,19],[57,0]]}
+{"name":"turtle","id":"pattern-start","source":"{ \"🧪\" . ex:s\nex:p \"value\" .\n}","tabSize":4,"unit":2,"indents":[[0,0],[16,9],[31,0]]}
+{"name":"turtle","id":"pattern-realign","source":"{ <urn:🧪> <urn:predicate> ;\n<urn:next> \"value\" .\n}","tabSize":4,"unit":2,"indents":[[0,0],[31,11],[52,0]]}
+{"name":"turtle","id":"tab-column","source":"ex:items (\"🧪😺\"\t(\"x\"\n\"y\"\n)) .","tabSize":8,"unit":3,"indents":[[0,0],[26,25],[30,24]]}
+{"name":"turtle","id":"unaligned-comment","source":"\t{ ex:s ex:p \"🧪\" . { # comment\nex:s ex:p \"x\" .\n}\n}","tabSize":4,"unit":2,"indents":[[0,0],[34,6],[50,4],[52,4]]}
+{"name":"turtle","id":"supplementary-after-opener","source":"ex:items (\"🧪\"\n\"y\"\n) .","tabSize":4,"unit":2,"indents":[[0,0],[17,10],[21,9]]}

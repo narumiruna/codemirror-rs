@@ -5,8 +5,7 @@ use crate::Assoc;
 use super::{
     super::{
         IndentContext, IndentOptions, StreamSettings,
-        lezer::{INDENT, LrIndentStrategy},
-        markdown::MarkdownSourceMap,
+        lezer::{CLOSED_BY, INDENT, LrIndentStrategy, service_node::Coordinates},
     },
     RustDocument, RustNode,
     RustNodeKind::*,
@@ -44,16 +43,18 @@ pub(super) fn stock_strategy(term: u16) -> Option<&'static LrIndentStrategy> {
 
 pub(super) fn has_configured_indentation(doc: &RustDocument) -> bool {
     let rows = doc.node_types();
-    !rows.same_set(stock_node_types())
-        && rows.iter().any(|row| {
-            match (
-                row.prop(&INDENT).and_then(Option::as_ref),
-                stock_strategy(row.term()),
-            ) {
-                (Some(rule), Some(stock)) => !Arc::ptr_eq(rule, stock),
-                (None, None) => false,
-                _ => true,
-            }
+    let stock = stock_node_types();
+    !rows.same_set(stock)
+        && rows.iter().zip(stock.iter()).any(|(row, stock)| {
+            row.prop(&CLOSED_BY) != stock.prop(&CLOSED_BY)
+                || match (
+                    row.prop(&INDENT).and_then(Option::as_ref),
+                    stock.prop(&INDENT).and_then(Option::as_ref),
+                ) {
+                    (Some(rule), Some(stock)) => !Arc::ptr_eq(rule, stock),
+                    (None, None) => false,
+                    _ => true,
+                }
         })
 }
 
@@ -64,7 +65,13 @@ pub(super) fn indentation(
     options: IndentOptions<'_>,
 ) -> Option<usize> {
     let cx = IndentContext::new(doc.syntax_lines(), position, settings, options)?;
-    indentation_from(doc, Some(indentation_node(doc, position)?), &cx, None, None)
+    indentation_from(
+        doc,
+        Some(indentation_node(doc, position)?),
+        &cx,
+        Coordinates::Linear(0),
+        None,
+    )
 }
 
 pub(in crate::language) fn indentation_node(
@@ -80,13 +87,13 @@ pub(in crate::language) fn indentation_from<'a>(
     doc: &'a RustDocument,
     start: Option<RustNode<'a>>,
     cx: &IndentContext<'_>,
-    map: Option<MarkdownSourceMap<'_>>,
+    coordinates: Coordinates<'_>,
     run_custom: Option<&RunCustom<'a, '_>>,
 ) -> Option<usize> {
-    let source = |at| map.map_or(at, |map| map.source_offset(at));
-    let base = |node| match map {
-        Some(_) => callback_base_indent(doc, node, cx, map),
-        None => base_indent(doc, node, cx),
+    let source = |at| coordinates.source(at);
+    let base = |node| match coordinates {
+        Coordinates::Linear(0) => base_indent(doc, node, cx),
+        _ => callback_base_indent(doc, node, cx, coordinates),
     };
     let position = cx.position();
     let after = cx.text_after_pos(position, Assoc::After)?;
@@ -122,14 +129,26 @@ pub(in crate::language) fn indentation_from<'a>(
         let Some(open) = node.children().next() else {
             continue;
         };
-        let closer = match open.kind() {
-            OpenBrace => CloseBrace,
-            OpenBracket => CloseBracket,
-            OpenParen => CloseParen,
-            _ => continue,
-        };
         let last = node.children().next_back()?;
-        let closed = last.kind() == closer
+        let closes = if let Some(row) = open.node_type().filter(|_| run_custom.is_some()) {
+            let Some(closers) = row.prop(&CLOSED_BY) else {
+                continue;
+            };
+            // An empty list still selects delimiter indentation, but never a closer.
+            let name = last
+                .node_type()
+                .map_or_else(|| last.kind().name(), |row| row.name());
+            closers.iter().any(|closer| closer == name)
+        } else {
+            let closer = match open.kind() {
+                OpenBrace => CloseBrace,
+                OpenBracket => CloseBracket,
+                OpenParen => CloseParen,
+                _ => continue,
+            };
+            last.kind() == closer
+        };
+        let closed = closes
             && source(last.data().range.start) == position + (after.len() - trimmed.len())
             && !cx.at_double_break();
         if let Some(column_at) = aligned(node, open, cx, source) {
@@ -147,7 +166,7 @@ pub(in crate::language) fn indentation_from<'a>(
             base.saturating_add(cx.unit())
         });
     }
-    map.is_none().then_some(0)
+    matches!(coordinates, Coordinates::Linear(_)).then_some(0)
 }
 
 fn if_extra(trimmed: &str, unit: usize) -> usize {
@@ -221,13 +240,14 @@ fn aligned(
 
 fn base_indent(doc: &RustDocument, node: RustNode<'_>, cx: &IndentContext<'_>) -> Option<usize> {
     let start = node.data().range.start;
-    let mut line = doc.text().line_at(start)?.range.start;
+    let lines = cx.text();
+    let mut line = lines.line_at(start)?.range.start;
     loop {
         let at_break = covering_node(doc, line)?;
         if at_break.data().range.end > start || at_break.data().range.start >= line {
             return cx.line_indent(line, Assoc::After);
         }
-        line = doc.text().line_at(at_break.data().range.start)?.range.start;
+        line = lines.line_at(at_break.data().range.start)?.range.start;
     }
 }
 
@@ -235,19 +255,14 @@ pub(in crate::language) fn callback_base_indent(
     doc: &RustDocument,
     node: RustNode<'_>,
     cx: &IndentContext<'_>,
-    map: Option<MarkdownSourceMap<'_>>,
+    coordinates: Coordinates<'_>,
 ) -> Option<usize> {
-    let source = |at| map.map_or(at, |map| map.source_offset(at));
+    let source = |at| coordinates.source(at);
     let text = cx.text();
     let mut line = text.line_at(source(node.data().range.start))?.range.start;
     loop {
-        let local = match map {
-            None => Some(line),
-            Some(map) => map
-                .segment_at(line, Assoc::After)
-                .map(|(segment, start)| start + (line - segment.start)),
-        };
-        // A Markdown prefix can put the physical line start outside Rust.
+        let local = coordinates.local(line, Assoc::After);
+        // A host prefix can put the physical line start outside Rust.
         let Some(at_break) = local.and_then(|at| covering_node(doc, at)) else {
             return cx.line_indent(line, Assoc::After);
         };

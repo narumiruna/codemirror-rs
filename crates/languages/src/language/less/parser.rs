@@ -151,9 +151,10 @@ pub(super) fn parse_tree(source: &str) -> Result<SyntaxTree, ParseError> {
 
 pub(super) fn parse(
     source: &str,
+    lone_cr_breaks: bool,
     prefix: Option<(&SyntaxTree, usize)>,
 ) -> (Vec<Node>, Option<SyntaxTree>) {
-    let input = Input::new(source, false);
+    let input = Input::new(source, lone_cr_breaks);
     let fragment = prefix.map(|(tree, end)| input.fragment(tree, end));
     let byte = |at| input.byte(at);
     let result = match PARSER.parse_incremental(&input.text, fragment) {

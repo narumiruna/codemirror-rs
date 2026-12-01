@@ -17,36 +17,51 @@ fn offset(value: &Value) -> Option<usize> {
     value.as_u64().map(|value| usize::try_from(value).unwrap())
 }
 
+fn assert_cursor_steps(row: &Value) {
+    let id = row["id"].as_str().unwrap();
+    let text = Text::new(row["source"].as_str().unwrap());
+    let mut cursor = if row["raw"] == true {
+        text.cursor()
+    } else {
+        text.cursor_range(offset(&row["from"]).unwrap(), offset(&row["to"]).unwrap())
+            .unwrap()
+    };
+    assert_eq!(
+        json!([cursor.value(), cursor.line_break(), cursor.done()]),
+        row["initial"],
+        "{id}"
+    );
+    for (index, step) in row["steps"].as_array().unwrap().iter().enumerate() {
+        let skip = isize::try_from(step[0].as_i64().unwrap()).unwrap();
+        let chunk = if skip == 0 {
+            cursor.next()
+        } else {
+            cursor.next_with_skip(skip).unwrap()
+        };
+        assert_eq!(
+            chunk,
+            (step[3] == false).then(|| step[1].as_str().unwrap()),
+            "{id} step {index}"
+        );
+        assert_eq!(
+            json!([cursor.value(), cursor.line_break(), cursor.done()]),
+            json!([step[1], step[2], step[3]]),
+            "{id} step {index}"
+        );
+    }
+}
+
 #[test]
 fn cursor_steps_match_the_pinned_iterator_on_corresponding_offsets() {
     for row in rows("cursor") {
-        let id = row["id"].as_str().unwrap();
-        let text = Text::new(row["source"].as_str().unwrap());
-        let mut cursor = if row["raw"] == true {
-            text.cursor()
-        } else {
-            text.cursor_range(offset(&row["from"]).unwrap(), offset(&row["to"]).unwrap())
-                .unwrap()
-        };
-        assert_eq!(
-            json!([cursor.value(), cursor.line_break(), cursor.done()]),
-            row["initial"],
-            "{id}"
-        );
-        for (index, step) in row["steps"].as_array().unwrap().iter().enumerate() {
-            let skip = isize::try_from(step[0].as_i64().unwrap()).unwrap();
-            let chunk = if skip == 0 {
-                cursor.next()
-            } else {
-                cursor.next_with_skip(skip).unwrap()
-            };
-            assert_eq!(chunk, (step[3] == false).then(|| step[1].as_str().unwrap()));
-            assert_eq!(
-                json!([cursor.value(), cursor.line_break(), cursor.done()]),
-                json!([step[1], step[2], step[3]]),
-                "{id} step {index}"
-            );
-        }
+        assert_cursor_steps(&row);
+    }
+}
+
+#[test]
+fn range_cursor_stays_at_its_directional_endpoint_like_the_pin() {
+    for line in include_str!("fixtures/text_range_terminal.jsonl").lines() {
+        assert_cursor_steps(&serde_json::from_str(line).unwrap());
     }
 }
 
@@ -104,12 +119,24 @@ fn ranged_line_cursor_validates_bounds() {
     assert!(text.line_cursor_range(descending).is_none());
     let mut cursor = text.line_cursor_range(2..4).unwrap();
     assert_eq!(cursor.next_with_skip(3), Err(EditError::InvalidRange));
-    assert_eq!(
-        cursor.next_with_skip(isize::MIN).unwrap().as_deref(),
-        Some("α💡")
-    );
+    assert_eq!(cursor.next().as_deref(), Some("α💡"));
     assert_eq!(cursor.next().as_deref(), Some("b"));
     assert_eq!(cursor.next_with_skip(isize::MIN), Ok(None));
+}
+
+#[test]
+fn doubled_initial_line_skip_rejects_a_split_scalar_without_advancing() {
+    let row = line_cursor_rows()
+        .find(|row| row["id"] == "ranged-invalid-initial-negative")
+        .unwrap();
+    assert_eq!(row["initial"], json!([0xdca1, 121]));
+    let text = Text::new(row["source"].as_str().unwrap());
+    let mut cursor = text.line_cursor_range(2..4).unwrap();
+    assert_eq!(cursor.next_with_skip(-1), Err(EditError::InvalidRange));
+    assert!(!cursor.done());
+    assert_eq!(cursor.next().as_deref(), Some("x💡y"));
+    assert_eq!(cursor.next().as_deref(), Some("z"));
+    assert_eq!(cursor.next(), None);
 }
 
 #[test]
@@ -270,16 +297,21 @@ fn native_cursor_checks_utf8_and_keeps_position_at_its_bounds() {
     assert!(!partial.done());
     assert!(!partial.line_break());
     assert_eq!(partial.next(), None);
-    assert_eq!(row["partialRewind"][2], json!(["", false, true]));
-    assert_eq!(partial.next_with_skip(-4), Ok(Some("💡")));
-    assert!(!partial.done());
+    assert_eq!(partial.next_with_skip(-4), Ok(None));
+    assert_eq!(
+        json!([partial.value(), partial.line_break(), partial.done()]),
+        row["partialRewind"][2]
+    );
 
     let mut reverse = text.cursor_range(9, 0).unwrap();
-    assert_eq!(row["reverseInitialSkip"], json!(["\n", true, false]));
-    assert_eq!(reverse.next_with_skip(isize::MAX), Ok(None));
-    assert!(reverse.done());
-    assert_eq!(reverse.next_with_skip(isize::MIN), Ok(Some("\n")));
-    assert!(reverse.line_break());
+    assert_eq!(reverse.next_with_skip(isize::MAX), Ok(Some("\n")));
+    assert_eq!(
+        json!([reverse.value(), reverse.line_break(), reverse.done()]),
+        row["reverseInitialSkip"]
+    );
+    assert_eq!(reverse.by_ref().collect::<Vec<_>>(), ["\n", "\n", "a💡bc"]);
+    assert_eq!(reverse.next_with_skip(isize::MIN), Ok(None));
+    assert!(!reverse.line_break());
 }
 
 #[test]
@@ -318,8 +350,8 @@ fn cursor_labels_partial_crlf_without_changing_its_bytes() {
         assert!(reverse.line_break());
     }
     assert_eq!(reverse.next(), None);
-    assert_eq!(reverse.next_with_skip(-1), Ok(Some("\n")));
-    assert!(reverse.line_break());
+    assert_eq!(reverse.next_with_skip(-1), Ok(None));
+    assert!(!reverse.line_break());
 
     let mut forward = text.cursor_range(1023, 1027).unwrap();
     assert_eq!(forward.next_with_skip(1), Ok(Some("\n")));

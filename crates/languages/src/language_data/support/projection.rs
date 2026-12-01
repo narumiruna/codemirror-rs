@@ -8,7 +8,7 @@ use crate::{
 use super::NativeSyntax;
 
 /// Map the compact HTML tree in a template back to original byte positions.
-pub(super) struct HtmlProjection<'a> {
+pub(crate) struct HtmlProjection<'a> {
     pub document: &'a HtmlDocument,
     segments: Vec<Segment>,
 }
@@ -82,7 +82,11 @@ impl<'a> HtmlProjection<'a> {
         Self { document, segments }
     }
 
-    pub fn at(&self, position: usize, side: Assoc) -> Option<(&Segment, usize)> {
+    pub(crate) fn contains(&self, position: usize, side: Assoc) -> bool {
+        self.at(position, side).is_some()
+    }
+
+    pub(super) fn at(&self, position: usize, side: Assoc) -> Option<(&Segment, usize)> {
         let index = self.segments.partition_point(|seg| {
             seg.source.end < position || (side == Assoc::After && seg.source.end == position)
         });

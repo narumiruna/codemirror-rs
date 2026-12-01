@@ -5,21 +5,35 @@ use std::{
 };
 
 use crate::{
-    Assoc, EditorState, StateContext, StatePublication,
-    language::{HighlightContext, HighlightSpan, LanguageData},
+    Assoc, EditorState, StateContext, StatePublication, Text,
+    autocomplete::brackets::CloseBracketSyntax,
+    language::{
+        HighlightContext, HighlightSpan, IndentContext, LanguageData,
+        bidi::IsolateRanges,
+        brackets::{BracketConfig, BracketMatch},
+        lezer::more_than_fifty_units,
+        line_projection::{editor_lines, splits_crlf},
+    },
     language_data::active_wast_viewport,
 };
 
 use super::data::WastNodeData;
-use super::{ConfiguredHighlights, WastDataNodes, WastParseOutput, WastSyntaxTreeExt};
+use super::{
+    ConfiguredHighlights, FOLD, WastDataNodes, WastNode, WastNodeKind, WastParseOutput,
+    WastSyntaxTreeExt,
+    brackets::{BracketSyntax, QuoteSyntax},
+    indent::indentation_from_root,
+    isolation,
+};
 
-/// Shared by states that hold the same parse result. The indexes depend only
-/// on the tree, not on a view, the state facets, or the current parse job.
+/// Shared by states that hold the same parse result and line policy.
 #[doc(hidden)]
 pub struct WastPublication {
     pub(crate) output: Arc<WastParseOutput>,
     highlights: OnceLock<ConfiguredHighlights>,
     data_nodes: OnceLock<WastDataNodes>,
+    indent_lines: OnceLock<Option<Text>>,
+    isolates: OnceLock<IsolateRanges>,
 }
 
 impl fmt::Debug for WastPublication {
@@ -37,7 +51,115 @@ impl WastPublication {
             output,
             highlights: OnceLock::new(),
             data_nodes: OnceLock::new(),
+            indent_lines: OnceLock::new(),
+            isolates: OnceLock::new(),
         }
+    }
+
+    pub(in crate::language) fn syntax_lines(state: &EditorState) -> Option<(&Self, &Text)> {
+        let publication = state.publication::<Self>()?;
+        let config = active_wast_viewport(&state.context())?;
+        let text = state.text();
+        let lines = publication.indent_lines.get_or_init(|| {
+            config
+                .lone_cr_breaks()
+                .then(|| editor_lines(text.as_str()))
+                .flatten()
+        });
+        Some((publication, lines.as_ref().unwrap_or(text)))
+    }
+
+    pub(in crate::language) fn indentation(
+        &self,
+        state: &EditorState,
+        context: &IndentContext<'_>,
+    ) -> Option<usize> {
+        indentation_from_root(self.nodes().root(), Some(state), context, Some(0))
+    }
+
+    pub(in crate::language) fn foldable(
+        &self,
+        state: &EditorState,
+        line: Range<usize>,
+    ) -> Option<Range<usize>> {
+        let text = state.text();
+        let covers = |at| self.output.covers(at, text.len());
+        if !text.is_valid_range(line.clone())
+            || !covers(line.end)
+            || splits_crlf(text.as_str(), line.start)
+            || splits_crlf(text.as_str(), line.end)
+        {
+            return None;
+        }
+        let root = self.nodes().root();
+        root.foldable_by(line.start, line.end, |node| {
+            let end = node.range().end;
+            if !self.output.complete
+                && node.children().next_back().is_some_and(|child| {
+                    child.kind() == WastNodeKind::Error && child.range().end == end
+                })
+                && !text
+                    .slice(end..root.range().end)
+                    .is_some_and(more_than_fifty_units)
+            {
+                return None;
+            }
+            let range = node.prop(&FOLD)?.as_ref()?(node, state)?;
+            (text.is_valid_range(range.clone())
+                && covers(range.end)
+                && !splits_crlf(text.as_str(), range.start)
+                && !splits_crlf(text.as_str(), range.end))
+            .then_some(range)
+        })
+    }
+
+    pub(in crate::language) fn bracket_near(
+        &self,
+        text: &Text,
+        lines: &Text,
+        head: usize,
+        config: BracketConfig<'_>,
+    ) -> Option<BracketMatch> {
+        let covers = |at| self.output.covers(at, text.len());
+        BracketSyntax {
+            text,
+            lines,
+            root: self.nodes().root(),
+        }
+        .near(head, config)
+        .filter(|hit| covers(hit.start.end) && hit.end.as_ref().is_none_or(|end| covers(end.end)))
+    }
+
+    pub(crate) fn quote_syntax(
+        state: &EditorState,
+        visit: &mut dyn FnMut(&dyn CloseBracketSyntax),
+    ) -> bool {
+        let Some(publication) = state.publication::<Self>() else {
+            return false;
+        };
+        visit(&QuoteSyntax {
+            text: state.text(),
+            root: publication.nodes().root(),
+            origin: 0,
+            through: publication.output.parsed_to,
+        });
+        true
+    }
+
+    pub(super) fn root(&self) -> WastNode<'_> {
+        self.nodes().root()
+    }
+
+    pub(super) fn isolate_ranges(&self) -> &IsolateRanges {
+        self.isolates.get_or_init(|| {
+            let root = self.root();
+            isolation::index(root.nodes, root.node_types, self.output.parsed_to)
+        })
+    }
+
+    fn nodes(&self) -> &WastDataNodes {
+        self.data_nodes
+            .get_or_init(|| WastDataNodes::new(&self.output.tree))
     }
 
     #[cfg(test)]
@@ -128,12 +250,7 @@ impl WastStateExt for EditorState {
         };
         config.root_node_type().configured_data_at(self, || {
             let published = self.publication::<WastPublication>()?;
-            Some(
-                published
-                    .data_nodes
-                    .get_or_init(|| WastDataNodes::new(&published.output.tree))
-                    .resolve_at(position, side),
-            )
+            Some(published.nodes().resolve_at(position, side))
         })
     }
 }

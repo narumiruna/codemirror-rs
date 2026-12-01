@@ -176,8 +176,8 @@ impl LegacyClikeConfig {
 /// punctuation or context, or override the scanner's indent method. Use
 /// [`StreamLanguage::with_indent`] to override document indentation. Namespace
 /// separators are literals, not patterns. Empty number matches are ignored to
-/// keep the scanner moving. Token ranges use UTF-8 bytes, columns count Unicode
-/// scalars with tab expansion, and negative indentation is clamped to zero.
+/// keep the scanner moving. Token ranges use UTF-8 bytes. Delimiter alignment
+/// uses tab-expanded UTF-16 columns. Negative indentation is clamped to zero.
 pub fn clike(config: LegacyClikeConfig) -> LegacyClike {
     LegacyClike(Arc::new(config))
 }

@@ -34,6 +34,14 @@ try {
         ['skip-to-lf-at-leaf-seam', `${'x'.repeat(1023)}\r\nb`, [[1024, 1023], 0, 0]],
         ['skip-across-tree-branches', `${'é\n'.repeat(345)}tail`,
             [[1035, 690], [-1039, -694], [1033, 689], 0, [-7, -6], 0, 0]],
+        ['ranged-initial-negative', 'a\nabc\nxyz', [-1, 0, 0], [2, 4]],
+        ['ranged-initial-negative-large', 'a\nabc\nxyz', [-100, 0, 0], [2, 4]],
+        ['ranged-initial-negative-crlf', 'a\r\nabc\r\nxyz', [-1, 0, [-4, -3], 0, 0], [2, 4]],
+        ['ranged-initial-negative-utf16-prefix', 'α😀\nabc\nxyz', [-1, -1, 0], [2, 4]],
+        ['ranged-initial-negative-utf16-line', 'a\n💡z\nxyz', [-1, 0, 0], [2, 4]],
+        ['ranged-initial-negative-to-break', 'aaa\nx💡y\nb', [-1, 0, 0], [2, 4]],
+        ['ranged-initial-negative-to-end', 'outside\nabc\ndef\ntail', [-1, -1, 0], [2, 4]],
+        ['ranged-initial-negative-across-leaves', `${'x'.repeat(1023)}\r\n${'y'.repeat(1024)}z\r\nlast`, [-1, 0, 0], [2, 4]],
         ['ranged-middle', 'outside\nabc\ndef\noutside', [0, 2, -4, 0, -100], [2, 4]],
         ['ranged-rewind', 'outside\nabc\ndef\nghi\noutside', [0, 2, -100, 0, 0, 0], [2, 5]],
         ['ranged-after-content', 'outside\nabc\ndef\noutside', [0, 0, -100, 0], [2, 4]],
@@ -64,6 +72,9 @@ try {
     const initial = split(cursor.next(2));
     const rewind = split(cursor.next(-1));
     console.log(JSON.stringify({id: 'invalid-scalar-boundary', source, initial, rewind}));
+    const ranged = 'a\nx💡y\nz';
+    const rangedSplit = Text.of(ranged.split('\n')).iterLines(2, 4).next(-1);
+    console.log(JSON.stringify({id: 'ranged-invalid-initial-negative', source: ranged, initial: split(rangedSplit)}));
 } finally {
     rmSync(root, {recursive: true, force: true});
 }

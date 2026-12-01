@@ -1,11 +1,11 @@
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, ops::Range, sync::Arc};
 
 use crate::{
     Assoc, EditorState,
     language::{IndentContext, IndentOptions, StreamSettings},
 };
 
-use super::{INDENT, WastDocument, WastNode};
+use super::{CLOSED_BY, INDENT, WastDocument, WastNode};
 
 // Bound both stack depth and work if callbacks call continue_indent more than once.
 const STRATEGY_LIMIT: usize = 64;
@@ -76,21 +76,74 @@ impl<'a> WastIndentContext<'a> {
         }))
     }
 
-    /// Get the next ancestor strategy's result. Without another strategy,
-    /// return zero in a standalone tree or `None` in a Markdown fence.
-    /// Return `None` if another call would exceed 64 strategies in this query.
+    /// Get the next ancestor strategy's result. An explicit indent prop takes
+    /// precedence over the automatic strategy for a first child with `CLOSED_BY`.
+    /// Without either strategy, return zero in a standalone tree or `None` in a
+    /// Markdown fence. Return `None` if the query would exceed 64 strategy calls.
     pub fn continue_indent(&self) -> Option<usize> {
         self.indent_from(self.node.parent())
     }
 
     fn indent_from(&self, start: Option<WastNode<'a>>) -> Option<usize> {
         for node in std::iter::successors(start, |node| node.parent()) {
+            let context = Self { node, ..*self };
             if let Some(strategy) = node.prop(&INDENT) {
                 self.remaining.set(self.remaining.get().checked_sub(1)?);
-                return strategy(&Self { node, ..*self });
+                return strategy(&context);
+            }
+            if let Some(closers) = node
+                .children()
+                .next()
+                .and_then(|open| open.prop(&CLOSED_BY))
+            {
+                self.remaining.set(self.remaining.get().checked_sub(1)?);
+                return context.delimiter_indent(closers);
             }
         }
         self.fallback
+    }
+
+    fn delimiter_indent(&self, closers: &[String]) -> Option<usize> {
+        let lines = self.lines;
+        let position = lines.position();
+        let after = lines.text_after_pos(position, Assoc::After)?;
+        let leading = after.len() - after.trim_start_matches(is_js_space).len();
+        let last = self.node.children().next_back()?;
+        let closed = !lines.at_double_break()
+            && last.range().start == position + leading
+            && closers.iter().any(|name| name == last.node_type().name());
+        if let Some(aligned) = self.delimiter_alignment() {
+            let at = if closed { aligned.start } else { aligned.end };
+            return Some(lines.column(at, Assoc::After)?.max(0) as usize);
+        }
+        Some(
+            self.base_indent()?
+                .saturating_add(if closed { 0 } else { lines.unit() }),
+        )
+    }
+
+    fn delimiter_alignment(&self) -> Option<Range<usize>> {
+        let mut children = self.node.children();
+        let start = self.node.range().start;
+        let open = children.find(|child| child.range().end > start)?.range();
+        let line = self.lines.text().line_at(open.start)?;
+        let end = self
+            .lines
+            .simulated_break()
+            .filter(|&at| at > line.range.start)
+            .map_or(line.range.end, |at| at.min(line.range.end));
+        // Skipped terms do not supply alignment. A closer on the opening line can.
+        children
+            .take_while(|child| child.range().start < end)
+            .find(|child| child.range().end > open.end && !child.node_type().is_skipped())?;
+        let spaces = self
+            .lines
+            .text()
+            .slice(open.end..line.range.end)?
+            .bytes()
+            .take_while(|&byte| byte == b' ')
+            .count();
+        Some(open.start..open.end + spaces)
     }
 }
 
@@ -138,7 +191,7 @@ impl WastDocument {
     }
 }
 
-fn indentation_from_root(
+pub(super) fn indentation_from_root(
     root: WastNode<'_>,
     state: Option<&EditorState>,
     lines: &IndentContext<'_>,

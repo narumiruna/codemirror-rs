@@ -1,0 +1,4 @@
+{"name":"automatic effect","hooks":["auto","auto","auto"],"text":"é🦊\r\nx\ry","selection":6,"version":7,"pending":[{"clientID":"a","edits":[],"time":"auto","effects":[["input.mark",6,"auto"]]}],"delivered":[]}
+{"name":"explicit zero","hooks":[0,0,0],"text":"é🦊\r\nλ\ry","selection":10,"version":7,"pending":[{"clientID":"a","edits":[],"time":"auto","effects":[["input.mark",6,"auto"]]},{"clientID":"a","edits":[[8,9,"λ"]],"time":0,"effects":[["input.replace",10,0]]}],"delivered":[]}
+{"name":"peer prefix","hooks":[],"text":"😀é🦊\r\nλ\ry","selection":14,"version":8,"pending":[{"clientID":"a","edits":[],"time":"auto","effects":[["input.mark",10,"auto"]]},{"clientID":"a","edits":[[12,13,"λ"]],"time":0,"effects":[["input.replace",14,0]]}],"delivered":[]}
+{"name":"exact echoes","hooks":[],"text":"😀é🦊\r\nλ\ry","selection":14,"version":10,"pending":[],"delivered":[["input.mark",10,"auto"],["input.replace",14,0]]}

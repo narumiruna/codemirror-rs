@@ -257,24 +257,20 @@ fn rename_precedence_versions_and_versionless_rebasing() {
 }
 
 #[test]
-fn rename_rejects_unknown_late_and_stale_targets_as_one_batch() {
+fn rename_rejects_new_and_reopened_targets_as_one_batch() {
     let mut workspace = DocumentWorkspace::default();
     open(&mut workspace, A, "foo");
     open(&mut workspace, B, "foo");
     let request = rename_request(&workspace, A, 0, "bar").unwrap();
     let response = json!({"changes": {
         (A): [wire_edit(0, 3, "bar")],
-        (UNKNOWN): [],
+        (UNKNOWN): [wire_edit(0, 3, "bar")],
     }});
-    let reject_unknown = |workspace: &DocumentWorkspace| {
-        assert_eq!(
-            request.resolve(workspace, &response),
-            Err(LspError::MissingDocument(UNKNOWN.into()).into())
-        );
-    };
-    reject_unknown(&workspace);
     open(&mut workspace, UNKNOWN, "foo");
-    reject_unknown(&workspace);
+    assert_eq!(
+        request.resolve(&workspace, &response),
+        Err(LspError::MissingDocument(UNKNOWN.into()).into())
+    );
     let response =
         json!({"changes": { (A): [wire_edit(0, 3, "bar")], (B): [wire_edit(0, 3, "bar")] }});
     change(&mut workspace, B, 1, "!");
@@ -287,6 +283,30 @@ fn rename_rejects_unknown_late_and_stale_targets_as_one_batch() {
         })
     );
     workspace.close_file(B);
+    open(&mut workspace, B, "foo");
+    assert_eq!(
+        request.resolve(&workspace, &response),
+        Err(FeatureError::StaleResponse {
+            uri: B.into(),
+            requested: 0,
+            current: Some(1)
+        })
+    );
+    assert_eq!(workspace.file(A).unwrap().draft().as_str(), "foo");
+}
+
+#[test]
+fn document_changes_rename_still_rejects_closed_targets() {
+    let mut workspace = DocumentWorkspace::default();
+    open(&mut workspace, A, "foo");
+    open(&mut workspace, B, "foo");
+    let request = rename_request(&workspace, A, 0, "bar").unwrap();
+    workspace.close_file(B);
+    let edit = wire_edit(0, 3, "bar");
+    let response = json!({"documentChanges": [
+        batch(A, Some(0), std::slice::from_ref(&edit)),
+        batch(B, Some(0), &[edit]),
+    ]});
     assert_eq!(
         request.resolve(&workspace, &response),
         Err(FeatureError::StaleResponse {
@@ -295,7 +315,6 @@ fn rename_rejects_unknown_late_and_stale_targets_as_one_batch() {
             current: None
         })
     );
-    assert_eq!(workspace.file(A).unwrap().draft().as_str(), "foo");
 }
 
 #[test]

@@ -76,7 +76,7 @@ impl State {
                         && !rest.starts_with([')', '}', ']'])
                         && !rest.starts_with("//")
                         && !rest.starts_with("/*"))
-                    .then(|| stream.column().saturating_add(1));
+                    .then(|| stream.column_utf16().saturating_add(1));
                     self.contexts.push(Context {
                         align,
                         indented: self.indented,

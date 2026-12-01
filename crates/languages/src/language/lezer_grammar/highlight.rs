@@ -124,8 +124,9 @@ mod tests {
         let source = r#"@top Main { "字" }"#;
         let properties =
             [style_tags([("Grammar/...", vec![HighlightTag::new("custom-root")])]).unwrap()];
-        let configured = LezerDocument::from_nodes(Text::new(source), parser::parse(source), None)
-            .with_node_types(stock_node_types().extend(&properties));
+        let configured =
+            LezerDocument::from_nodes(Text::new(source), parser::parse(source), None, true)
+                .with_node_types(stock_node_types().extend(&properties));
         assert!(
             configured
                 .nodes()

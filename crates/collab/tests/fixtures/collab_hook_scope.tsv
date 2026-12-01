@@ -1,0 +1,5 @@
+raw edit	change:true,filter:true,extend:true,share:true	true	draft	é🦊x界	8	0
+raw effect	change:true,filter:true,extend:true,share:true	true	draft,scoped	é🦊x	8	0
+replace edit	change:true,replace:true,filter:true,extend:true,share:true	true	replacement	λ🦊x	8	0
+replace effect	change:true,replace:true,filter:true,extend:true,share:true	true	replacement	é🦊x	8	0
+unfiltered	extend:true,share:true	true	draft	é🦊x界	8	0

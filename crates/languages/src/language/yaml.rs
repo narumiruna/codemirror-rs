@@ -13,23 +13,37 @@ use std::{
     sync::{LazyLock, OnceLock},
 };
 
-use crate::{Assoc, ChangeSet, EditError, Text, commands::CommentTokens};
+use crate::{Assoc, ChangeSet, EditError, EditorState, Text, commands::CommentTokens};
 
 use super::{
     HighlightSpan, HighlightTag, IndentContext, IndentOptions, LanguageData, StreamSettings,
     TagModifier,
-    lezer::{ParseError, ReuseStats},
-    line_projection::editor_lines,
+    bidi::IsolateRanges,
+    lezer::{
+        ConfiguredHighlights, LrSyntaxNode, NodeType, NodeTypes, ParseError, ReuseStats,
+        SyntaxTree, indent,
+    },
+    line_projection::{editor_lines, splits_crlf},
 };
 
-pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types, stock_root_type};
+pub(super) use lr::move_leading_comments;
+pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types};
 
+mod bidi;
+mod brackets;
 pub mod frontmatter_language;
+mod highlight;
+mod job;
 mod lexer;
 mod lr;
 mod parser;
+mod service_node;
 mod tables;
 mod tokens;
+
+pub use bidi::viewport_bidi_isolate_marks;
+pub use job::{YamlParseJob, YamlParseOutput, YamlParseStep};
+pub(super) use service_node::YamlServiceNode;
 
 /// The YAML line comment marker.
 pub const LINE_COMMENT: &str = "#";
@@ -180,6 +194,8 @@ impl YamlNodeKind {
 #[derive(Debug)]
 pub struct YamlNode {
     kind: YamlNodeKind,
+    term: Option<u16>,
+    ordinal: usize,
     range: Range<usize>,
     children: Vec<Self>,
     child_order: ChildOrder,
@@ -199,6 +215,8 @@ impl YamlNode {
             .all(|pair| pair[0].range.end <= pair[1].range.start);
         Self {
             kind,
+            term: None,
+            ordinal: 0,
             range,
             children,
             child_order: if disjoint_children {
@@ -226,6 +244,11 @@ impl YamlNode {
         self.kind
     }
 
+    /// The pinned grammar term, or `None` for a local fallback node.
+    pub fn term(&self) -> Option<u16> {
+        self.term
+    }
+
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
     }
@@ -234,12 +257,28 @@ impl YamlNode {
         &self.children
     }
 
+    fn contains_node(&self, node: &Self) -> bool {
+        // A subtree occupies one interval in the preorder numbering,
+        // even when its children have overlapping source ranges.
+        self.ordinal <= node.ordinal
+            && std::iter::successors(Some(self), |child| child.children.last())
+                .any(|child| child.ordinal >= node.ordinal)
+    }
+
     fn fold_range(&self, text: &Text) -> Option<Range<usize>> {
         let (start, end) = match self.kind {
             FlowMapping | FlowSequence => {
-                let first = self.children.first()?;
+                let start = self.children.first()?.range.end;
                 let last = self.children.last()?;
-                (first.range.end, last.range.start)
+                if start >= last.range.start {
+                    return None;
+                }
+                let end = if last.kind == Error {
+                    self.range.end
+                } else {
+                    last.range.start
+                };
+                (start, end)
             }
             Pair | Item | BlockLiteral => {
                 (text.line_at(self.range.start)?.range.end, self.range.end)
@@ -254,7 +293,12 @@ impl YamlNode {
         offset: usize,
         key: bool,
         out: &mut Vec<HighlightSpan<'static>>,
+        next: &mut usize,
+        verified: &mut bool,
     ) {
+        self.ordinal = *next;
+        *next += 1;
+        *verified &= self.term.is_some() && self.child_order == ChildOrder::Disjoint;
         self.range.start += offset;
         self.range.end += offset;
         if !self.range.is_empty()
@@ -266,7 +310,9 @@ impl YamlNode {
             });
         }
         for child in &mut self.children {
-            child.collect_highlights(offset, self.kind == Key, out);
+            *verified &= child.range.start + offset >= self.range.start
+                && child.range.end + offset <= self.range.end;
+            child.collect_highlights(offset, self.kind == Key, out, next, verified);
         }
     }
 }
@@ -276,21 +322,38 @@ impl YamlNode {
 pub struct YamlDocument {
     text: Text,
     editor_lines: OnceLock<Option<Text>>,
+    lone_cr_breaks: bool,
     root: YamlNode,
+    node_types: NodeTypes,
+    verified_tree: bool,
+    configured_indent: bool,
     highlights: Vec<HighlightSpan<'static>>,
+    configured_highlights: OnceLock<Option<ConfiguredHighlights>>,
+    isolate_ranges: OnceLock<IsolateRanges>,
     strict: Option<Box<lr::Cache>>,
     recovered: bool,
 }
 
 impl YamlDocument {
     pub fn parse(text: Text) -> Self {
-        let end = text.len();
-        Self::parse_range(text, 0..end, None)
+        Self::parse_editor(text, true)
     }
 
-    pub(crate) fn parse_editor_strict(text: Text) -> Result<Self, ParseError> {
-        let parsed = lr::parse_strict(text.as_str())?;
-        Ok(Self::from_parsed(text, 0, parsed))
+    pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
+        let end = text.len();
+        Self::parse_range(text, 0..end, None, lone_cr_breaks)
+    }
+
+    pub(crate) fn parse_editor_strict(
+        text: Text,
+        lone_cr_breaks: bool,
+    ) -> Result<Self, ParseError> {
+        let parsed = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+        Ok(Self::from_parsed(text, 0, parsed, lone_cr_breaks))
+    }
+
+    pub(crate) fn uses_lone_cr_breaks(&self) -> bool {
+        self.lone_cr_breaks
     }
 
     /// Apply byte edits and reuse a validated LR checkpoint when possible.
@@ -306,7 +369,8 @@ impl YamlDocument {
             .next()
             .map(|(edit, _)| edit.start.saturating_sub(old.start).min(range.len()));
         let prefix = self.strict.as_deref().map(|cache| (cache, first_edit));
-        Ok(Self::parse_range(text, range, prefix))
+        Ok(Self::parse_range(text, range, prefix, self.lone_cr_breaks)
+            .with_node_types(self.node_types.clone()))
     }
 
     /// Prefix reuse in the last strict LR parse. The offset is in the
@@ -332,23 +396,41 @@ impl YamlDocument {
         text: Text,
         range: Range<usize>,
         prefix: Option<(&lr::Cache, Option<usize>)>,
+        lone_cr_breaks: bool,
     ) -> Self {
-        let parsed = lr::parse(&text.as_str()[range.clone()], prefix);
-        Self::from_parsed(text, range.start, parsed)
+        let parsed = lr::parse(&text.as_str()[range.clone()], prefix, lone_cr_breaks);
+        Self::from_parsed(text, range.start, parsed, lone_cr_breaks)
     }
 
-    fn from_parsed(text: Text, offset: usize, parsed: lr::Parsed) -> Self {
+    fn from_parsed(text: Text, offset: usize, parsed: lr::Parsed, lone_cr_breaks: bool) -> Self {
         let mut root = parsed.root;
         let mut highlights = Vec::new();
-        root.collect_highlights(offset, false, &mut highlights);
+        let mut verified_tree = true;
+        root.collect_highlights(offset, false, &mut highlights, &mut 0, &mut verified_tree);
         Self {
             text,
             editor_lines: OnceLock::new(),
+            lone_cr_breaks,
             root,
+            node_types: stock_node_types().clone(),
+            verified_tree,
+            configured_indent: false,
             highlights,
+            configured_highlights: OnceLock::new(),
+            isolate_ranges: OnceLock::new(),
             strict: parsed.strict.map(Box::new),
             recovered: parsed.recovered,
         }
+    }
+
+    pub(in crate::language) fn from_published_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+    ) -> Option<Self> {
+        let parsed = lr::project_published(tree, text.as_str()).ok()?;
+        let rows = tree.configured_node_types()?.clone();
+        Some(Self::from_parsed(text, 0, parsed, lone_cr_breaks).with_node_types(rows))
     }
 
     /// The original source, including text outside an embedded YAML region.
@@ -356,9 +438,13 @@ impl YamlDocument {
         &self.text
     }
 
-    /// Logical line boundaries used by indentation and folding. Lone CR is
-    /// a break, but ranges keep the original source byte offsets.
+    /// Logical line boundaries used by indentation and folding. The default
+    /// policy treats lone CR as a break. An explicit line separator keeps
+    /// lone CR as line content. Byte offsets do not change.
     pub fn syntax_lines(&self) -> &Text {
+        if !self.lone_cr_breaks {
+            return &self.text;
+        }
         self.editor_lines
             .get_or_init(|| editor_lines(self.text.as_str()))
             .as_ref()
@@ -369,12 +455,60 @@ impl YamlDocument {
         &self.root
     }
 
+    /// Look up a row by [`YamlNode::term`], including configured properties.
+    pub fn node_type(&self, term: u16) -> Option<&NodeType> {
+        self.node_types.get(term)
+    }
+
+    pub(super) fn service_root(&self) -> Option<YamlServiceNode<'_>> {
+        YamlServiceNode::root(self)
+    }
+
+    pub(crate) fn node_types(&self) -> &NodeTypes {
+        &self.node_types
+    }
+
+    pub(crate) fn with_node_types(mut self, rows: NodeTypes) -> Self {
+        self.configured_indent =
+            self.verified_tree && indent::changed_indent_rows(&rows, stock_node_types());
+        self.node_types = rows;
+        self.configured_highlights.take();
+        self.isolate_ranges.take();
+        self
+    }
+
+    pub(crate) fn data_root_type(&self) -> &NodeType {
+        // Local fallback nodes have no terms. Keep their stock editor data
+        // without attaching configured properties to an unverified root.
+        match self.root.term() {
+            Some(term) => self.node_type(term).expect("YAML root term"),
+            None => lr::stock_root_type(),
+        }
+    }
+
     /// Highlight spans clipped to a valid byte range in the source.
     pub fn highlights(
         &self,
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = HighlightSpan<'_>>> {
         self.text.slice(range.clone())?;
+        let styled = self
+            .configured_highlights
+            .get_or_init(|| highlight::configured(self))
+            .as_ref();
+        let stock = styled
+            .is_none()
+            .then(|| self.stock_highlights(range.clone()));
+        let styled = styled.map(|styles| styles.clipped(range));
+        Some(
+            stock
+                .into_iter()
+                .flatten()
+                .chain(styled.into_iter().flatten()),
+        )
+    }
+
+    fn stock_highlights(&self, range: Range<usize>) -> impl Iterator<Item = HighlightSpan<'_>> {
         let first = self
             .highlights
             .partition_point(|span| span.range.end <= range.start);
@@ -382,14 +516,14 @@ impl YamlDocument {
             .highlights
             .partition_point(|span| span.range.start < range.end)
             .max(first);
-        Some(
-            self.highlights[first..last]
-                .iter()
-                .filter_map(move |span| clip(span, &range)),
-        )
+        self.highlights[first..last]
+            .iter()
+            .filter_map(move |span| clip(span, &range))
     }
 
     /// Find a fold that starts on the supplied line and continues past its end.
+    /// A flow collection folds up to its closing token or, if its last child
+    /// is a recovery error, to the end of the collection.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
         let lines = self.syntax_lines();
@@ -411,14 +545,37 @@ impl YamlDocument {
         found
     }
 
+    pub(super) fn has_configured_indent(&self) -> bool {
+        self.configured_indent
+    }
+
     /// Get syntax-based indentation in columns, or `None` when no rule applies.
+    /// For a flow collection without aligned content on its opening line,
+    /// a multiline key in the same pair does not move the indentation base
+    /// back to the key's first line.
     pub fn indentation(
         &self,
         position: usize,
         settings: StreamSettings,
         options: IndentOptions<'_>,
     ) -> Option<usize> {
+        self.indentation_with_state(None, position, settings, options)
+    }
+
+    pub(crate) fn indentation_with_state(
+        &self,
+        state: Option<&EditorState>,
+        position: usize,
+        settings: StreamSettings,
+        options: IndentOptions<'_>,
+    ) -> Option<usize> {
         let cx = IndentContext::new(self.syntax_lines(), position, settings, options)?;
+        if self.configured_indent {
+            if splits_crlf(self.text.as_str(), position) {
+                return None;
+            }
+            return indent::indentation(LrSyntaxNode::yaml(self.service_root()?), state, &cx, None);
+        }
         if !(self.root.range.start..=self.root.range.end).contains(&position) {
             return None;
         }
@@ -433,10 +590,10 @@ impl YamlDocument {
             let start = node.range.start;
             match node.kind {
                 BlockLiteralContent if !node.range.is_empty() => {
-                    return self.base_indent(&cx, start);
+                    return self.base_indent(&cx, node);
                 }
                 BlockLiteral => {
-                    return Some(self.base_indent(&cx, start)?.saturating_add(cx.unit()));
+                    return Some(self.base_indent(&cx, node)?.saturating_add(cx.unit()));
                 }
                 BlockMapping | BlockSequence => {
                     return column(&cx, node.children.first()?.range.start);
@@ -511,8 +668,11 @@ impl YamlDocument {
             .simulated_break()
             .filter(|&at| at > line.range.start)
             .map_or(line.range.end, |at| line.range.end.min(at));
-        if let Some(child) = rest.iter().find(|child| child.kind != Error)
-            && !std::ptr::eq(child, node.children.last()?)
+        // Lezer's childAfter can return the last child for alignment, even
+        // when it is the closer. It skips nodes that end at the opener's end.
+        if let Some(child) = rest
+            .iter()
+            .find(|child| child.range.end > open.range.end && child.kind != Error)
             && child.range.start < limit
         {
             let after = cx
@@ -531,7 +691,7 @@ impl YamlDocument {
                 },
             );
         }
-        let base = self.base_indent(cx, node.range.start)?;
+        let base = self.base_indent(cx, node)?;
         Some(if closed {
             base
         } else {
@@ -539,16 +699,29 @@ impl YamlDocument {
         })
     }
 
-    fn base_indent(&self, cx: &IndentContext<'_>, node_start: usize) -> Option<usize> {
-        let mut line = cx.text().line_at(node_start)?.range.start;
-        while let Some(previous) = self
-            .path(line, Assoc::Before, |node| {
+    fn base_indent(&self, cx: &IndentContext<'_>, node: &YamlNode) -> Option<usize> {
+        let mut line = cx.text().line_at(node.range.start)?.range.start;
+        loop {
+            let path = self.path(line, Assoc::Before, |node| {
                 node.range.start < line && line < node.range.end
-            })
-            .into_iter()
-            .rfind(|node| node.range.end <= node_start)
-        {
-            line = cx.text().line_at(previous.range.start)?.range.start;
+            });
+            let Some((&inner, parents)) = path.split_last() else {
+                break;
+            };
+            // Lezer climbs parents with the same start before checking
+            // ancestry. A multiline key can share its start with a Pair
+            // that also contains the collection being indented.
+            let at_break = parents
+                .iter()
+                .rev()
+                .copied()
+                .take_while(|parent| parent.range.start == inner.range.start)
+                .last()
+                .unwrap_or(inner);
+            if at_break.range.start == self.root.range.start || at_break.contains_node(node) {
+                break;
+            }
+            line = cx.text().line_at(at_break.range.start)?.range.start;
         }
         cx.line_indent(line, Assoc::After)
     }
@@ -600,10 +773,14 @@ impl YamlFrontmatter {
     /// after its line ending. The same marker closes the region. Without a
     /// closing marker, the YAML region continues to EOF.
     pub fn parse(text: &Text) -> Option<Self> {
-        Self::parse_with_prefix(text, None)
+        Self::parse_with_prefix(text, None, true)
     }
 
-    fn parse_with_prefix(text: &Text, previous: Option<(&Self, usize)>) -> Option<Self> {
+    fn parse_with_prefix(
+        text: &Text,
+        previous: Option<(&Self, usize)>,
+        lone_cr_breaks: bool,
+    ) -> Option<Self> {
         let source = lexer::Source(text.as_str());
         if !text.as_str().starts_with("---") {
             return None;
@@ -632,7 +809,7 @@ impl YamlFrontmatter {
         });
         Some(Self {
             opening: 0..start,
-            yaml: YamlDocument::parse_range(text.clone(), start..end, prefix),
+            yaml: YamlDocument::parse_range(text.clone(), start..end, prefix, lone_cr_breaks),
             closing,
             body,
         })

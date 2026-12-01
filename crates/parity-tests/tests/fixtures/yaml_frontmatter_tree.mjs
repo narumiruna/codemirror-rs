@@ -12,7 +12,7 @@ try {
     const name = '@codemirror/lang-yaml';
     assert.equal(pins.get(name).version, '6.1.3');
     const packaged = readFileSync(install(name).url, 'utf8');
-    const native = readFileSync(new URL('../../src/language/yaml/frontmatter_language/tree.rs', import.meta.url), 'utf8');
+    const native = readFileSync(new URL('../../../languages/src/language/yaml/frontmatter_language/tree.rs', import.meta.url), 'utf8');
     for (const [from, to] of [['states', 'states'], ['stateData', 'state_data'], ['goto', 'goto'], ['tokenData', 'token_data']]) {
         const field = (source, key) => source.match(new RegExp(`\\b${key}: "([^"]*)"`))?.[1];
         assert.ok(field(packaged, from));

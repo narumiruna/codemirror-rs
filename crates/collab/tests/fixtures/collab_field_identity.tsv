@@ -1,0 +1,10 @@
+selection	true	0	7	é🦊x	old
+unshared effect	true	0	7	é🦊x	old
+start version	true	0	7	é🦊x	old
+shared effect	false	1	7	é🦊x	old
+peer edit	false	1	8	é猫🦊x	-
+echo	false	0	9	é猫🦊x	-
+empty receipt	false	0	9	é猫🦊x	-
+share policy	true	0	9	é猫🦊x	old
+new shared effect	false	1	9	é猫🦊x	new
+selection after change	true	1	9	é猫🦊x	new

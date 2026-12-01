@@ -94,6 +94,9 @@ fn line_cursor_copies_only_a_spanning_line_and_keeps_the_snapshot_unflattened() 
         Some(prefix.as_str())
     );
     let mut ranged = text.line_cursor_range(2..4).unwrap();
+    // 1024 logical units into the next line lands inside an astral scalar.
+    assert_eq!(ranged.next_with_skip(-1), Err(EditError::InvalidRange));
+    assert!(text.0.flat.get().is_none());
     assert!(matches!(ranged.next(), Some(Cow::Owned(row)) if row == long));
     assert!(matches!(ranged.next(), Some(Cow::Borrowed("end"))));
     assert_eq!(ranged.next_with_skip(isize::MIN), Ok(None));

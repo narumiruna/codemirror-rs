@@ -1,0 +1,13 @@
+{"doc":"drop here","anchor":1,"target":5,"hostColor":"754eabff"}
+{"name":"light","applied":[],"focused":true,"installed":true,"event":"over","dark":false,"drop":"000000ff","caret":"000000ff"}
+{"name":"dark-only","applied":["dark"],"focused":true,"installed":true,"event":null,"dark":true,"drop":"000000ff","caret":"ddddddff"}
+{"name":"highlight-only","applied":["highlight"],"focused":true,"installed":true,"event":null,"dark":false,"drop":"000000ff","caret":"000000ff"}
+{"name":"theme","applied":["stock"],"focused":true,"installed":true,"event":null,"dark":true,"drop":"528bffff","caret":"528bffff"}
+{"name":"combined-blurred","applied":["combined"],"focused":false,"installed":true,"event":null,"dark":true,"drop":"528bffff","caret":null}
+{"name":"lower-override","applied":["low","stock"],"focused":false,"installed":true,"event":null,"dark":true,"drop":"528bffff","caret":null}
+{"name":"higher-override","applied":["stock","high"],"focused":false,"installed":true,"event":null,"dark":true,"drop":"754eabff","caret":null}
+{"name":"transparent-override","applied":["stock","clear"],"focused":true,"installed":true,"event":null,"dark":true,"drop":"00000000","caret":"528bffff"}
+{"name":"theme-removed","applied":["dark"],"focused":true,"installed":true,"event":null,"dark":true,"drop":"000000ff","caret":"ddddddff"}
+{"name":"tracking-removed","applied":["stock"],"focused":true,"installed":false,"event":null,"dark":true,"drop":null,"caret":"528bffff"}
+{"name":"tracking-restored","applied":["stock"],"focused":true,"installed":true,"event":"over","dark":true,"drop":"528bffff","caret":"528bffff"}
+{"name":"drag-left","applied":["stock"],"focused":false,"installed":true,"event":"leave","dark":true,"drop":null,"caret":null}

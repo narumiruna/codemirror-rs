@@ -4,7 +4,56 @@ use super::{
     HighlightSpan, Node,
     XmlNodeKind::{self, *},
 };
-use crate::language::{HighlightTag, TagModifier};
+use crate::language::{
+    HighlightTag, TagModifier,
+    lezer::{NodePropSource, style_tags},
+};
+
+static TAGS: LazyLock<[HighlightTag; 13]> = LazyLock::new(|| {
+    let mut tags = [
+        "content",
+        "angleBracket",
+        "tagName",
+        "attributeName",
+        "attributeValue",
+        "definitionOperator",
+        "character",
+        "blockComment",
+        "processingInstruction",
+        "documentMeta",
+        "string",
+        "tagName",
+        "invalid",
+    ]
+    .map(HighlightTag::new);
+    tags[10] = HighlightTag::new("string").with_modifier(TagModifier::Special);
+    tags
+});
+
+pub(super) fn stock_style_tags() -> NodePropSource {
+    style_tags(
+        [
+            ("Text", Text),
+            ("StartTag StartCloseTag EndTag SelfCloseEndTag", StartTag),
+            ("TagName", TagName),
+            ("AttributeName", AttributeName),
+            ("AttributeValue", AttributeValue),
+            ("Is", Is),
+            ("EntityReference CharacterReference", EntityReference),
+            ("Comment", Comment),
+            ("ProcessingInst", ProcessingInst),
+            ("DoctypeDecl", DoctypeDecl),
+            ("Cdata", Cdata),
+        ]
+        .map(|(selector, kind)| (selector, tags(kind, None).to_vec()))
+        .into_iter()
+        .chain([(
+            "MismatchedCloseTag/TagName",
+            tags(TagName, Some(MismatchedCloseTag)).to_vec(),
+        )]),
+    )
+    .expect("valid pinned XML style selectors")
+}
 
 pub(super) fn collect(nodes: &[Node]) -> Vec<HighlightSpan<'static>> {
     let mut spans = Vec::new();
@@ -38,36 +87,17 @@ fn push(
     if range.is_empty() {
         return;
     }
-    static TAGS: LazyLock<[HighlightTag; 13]> = LazyLock::new(|| {
-        let mut tags = [
-            "content",
-            "angleBracket",
-            "tagName",
-            "attributeName",
-            "attributeValue",
-            "definitionOperator",
-            "character",
-            "blockComment",
-            "processingInstruction",
-            "documentMeta",
-            "string",
-            "tagName",
-            "invalid",
-        ]
-        .map(HighlightTag::new);
-        tags[10] = HighlightTag::new("string").with_modifier(TagModifier::Special);
-        tags
-    });
+    let tags = tags(kind, parent);
+    if !tags.is_empty() {
+        spans.push(HighlightSpan { range, tags });
+    }
+}
+
+fn tags(kind: XmlNodeKind, parent: Option<XmlNodeKind>) -> &'static [HighlightTag] {
     let index = match kind {
         Text => 0,
         StartTag | StartCloseTag | EndTag | SelfCloseEndTag => 1,
-        TagName if parent == Some(MismatchedCloseTag) => {
-            spans.push(HighlightSpan {
-                range,
-                tags: &TAGS[11..],
-            });
-            return;
-        }
+        TagName if parent == Some(MismatchedCloseTag) => return &TAGS[11..],
         TagName => 2,
         AttributeName => 3,
         AttributeValue => 4,
@@ -77,10 +107,7 @@ fn push(
         ProcessingInst => 8,
         DoctypeDecl => 9,
         Cdata => 10,
-        _ => return,
+        _ => return &[],
     };
-    spans.push(HighlightSpan {
-        range,
-        tags: std::slice::from_ref(&TAGS[index]),
-    });
+    std::slice::from_ref(&TAGS[index])
 }

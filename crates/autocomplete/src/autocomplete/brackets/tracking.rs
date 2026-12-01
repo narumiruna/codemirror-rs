@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{
     Assoc, ConfigurationError, EditorState, Extension, MapMode, Range, RangeSet, RangeSetUpdate,
@@ -9,6 +12,14 @@ use crate::{
 static MARK: LazyLock<StateEffectType<usize>> = LazyLock::new(|| {
     StateEffectType::with_mapping(|pos, changes| {
         changes.map_pos(*pos, Assoc::Before, MapMode::TrackAfter)
+    })
+});
+
+static UNMARK: LazyLock<StateEffectType<ops::Range<usize>>> = LazyLock::new(|| {
+    StateEffectType::with_mapping(|range: &ops::Range<usize>, changes| {
+        let start = changes.map_pos(range.start, Assoc::After, MapMode::TrackAfter)?;
+        let end = changes.map_pos(range.end, Assoc::Before, MapMode::TrackBefore)?;
+        (start < end).then_some(start..end)
     })
 });
 
@@ -54,10 +65,16 @@ static TRACKED: LazyLock<StateField<Tracked>> = LazyLock::new(|| {
             } else {
                 None
             };
+            let skipped: Vec<_> = tr
+                .effects()
+                .iter()
+                .filter_map(|effect| effect.get(&UNMARK))
+                .collect();
             let mut keep = |range: &Range<Close>| {
                 keep_range
                     .as_ref()
                     .is_none_or(|line| (line.start..=line.end).contains(&range.from))
+                    && !skipped.iter().any(|skip| skip.contains(&range.from))
             };
             let add = tr
                 .effects()
@@ -88,6 +105,10 @@ pub(super) fn extension() -> Extension {
 
 pub(super) fn mark(pos: usize) -> StateEffect {
     MARK.of(pos)
+}
+
+pub(super) fn unmark(range: ops::Range<usize>) -> StateEffect {
+    UNMARK.of(range)
 }
 
 pub(super) fn get(state: &EditorState) -> Result<Option<Arc<Tracked>>, ConfigurationError> {

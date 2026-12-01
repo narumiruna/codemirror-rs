@@ -1,0 +1,10 @@
+{"name":"grow","running":false,"doc":"éad tail","position":4,"edit":[0,4,"extra"],"select":false,"after":["extra tail",5,"pending",0],"calls":[["extra tail",5,true]],"status":"active","labels":["fresh"]}
+{"name":"shrink","running":false,"doc":"😀ab tail","position":6,"edit":[0,5,""],"select":false,"after":["b tail",1,null,0],"calls":[],"status":null,"labels":[]}
+{"name":"same UTF-16 length","running":false,"doc":"abc tail","position":3,"edit":[0,3,"😀é"],"select":false,"after":["😀é tail",6,null,0],"calls":[],"status":null,"labels":[]}
+{"name":"elsewhere","running":false,"doc":"éad tail","position":4,"edit":[6,7,"x"],"select":false,"after":["éad txil",4,"pending",0],"calls":[["éad txil",4,true]],"status":"active","labels":["fresh"]}
+{"name":"explicit selection","running":false,"doc":"éad tail","position":4,"edit":[6,7,"x"],"select":true,"after":["éad txil",4,null,0],"calls":[],"status":null,"labels":[]}
+{"name":"grow","running":true,"doc":"éad tail","position":4,"edit":[0,4,"extra"],"select":false,"after":["extra tail",5,"pending",1],"calls":[["éad tail",4,true],["extra tail",5,true]],"status":"active","labels":["fresh"]}
+{"name":"shrink","running":true,"doc":"😀ab tail","position":6,"edit":[0,5,""],"select":false,"after":["b tail",1,null,1],"calls":[["😀ab tail",6,true]],"status":null,"labels":[]}
+{"name":"same UTF-16 length","running":true,"doc":"abc tail","position":3,"edit":[0,3,"😀é"],"select":false,"after":["😀é tail",6,null,1],"calls":[["abc tail",3,true]],"status":null,"labels":[]}
+{"name":"elsewhere","running":true,"doc":"éad tail","position":4,"edit":[6,7,"x"],"select":false,"after":["éad txil",4,"pending",1],"calls":[["éad tail",4,true],["éad txil",4,true]],"status":"active","labels":["fresh"]}
+{"name":"explicit selection","running":true,"doc":"éad tail","position":4,"edit":[6,7,"x"],"select":true,"after":["éad txil",4,null,1],"calls":[["éad tail",4,true]],"status":null,"labels":[]}

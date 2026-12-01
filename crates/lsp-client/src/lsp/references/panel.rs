@@ -3,13 +3,14 @@ use std::sync::{Arc, LazyLock};
 use serde_json::Value;
 
 use crate::{
-    EditorSelection, EditorState, StateEffectType, StateField, StateFieldOptions, Transaction,
+    Assoc, EditorSelection, EditorState, MapMode, StateEffectType, StateField, StateFieldOptions,
+    Transaction,
     view::panels::{Panel, PanelId, PanelPlacement, SHOW_PANEL},
 };
 
 use super::{
     DocumentWorkspace, FeatureError, FeatureRequest, PositionIndex, ReferenceLocation,
-    RequestDocument, byte_range, mapped_range, stale,
+    RequestDocument, stale,
 };
 
 /// One opening of the references panel. Entries and preview text are fixed
@@ -76,7 +77,8 @@ impl ReferencePanel {
     /// Build a cursor and scroll transaction for the selected reference in
     /// the current draft. Dispatch it only to the editor attached to the
     /// returned URI. This does not open a file, focus an editor, or close the
-    /// panel. It rejects a touched range or a closed or replaced snapshot.
+    /// panel. Map the original start after insertions, even when edits touch
+    /// the reference. Reject a closed or replaced snapshot.
     pub fn activate(
         &self,
         workspace: &DocumentWorkspace,
@@ -90,10 +92,10 @@ impl ReferencePanel {
             .mapping
             .get_mapping(uri)
             .ok_or_else(|| stale(workspace, uri, *version))?;
-        let range = byte_range(&PositionIndex::new(text), location.range)?;
-        let offset = mapped_range(&changes, range)
-            .ok_or_else(|| stale(workspace, uri, *version))?
-            .start;
+        let start = PositionIndex::new(text).offset(location.range.start)?;
+        let offset = changes
+            .map_pos(start, Assoc::After, MapMode::Simple)
+            .ok_or_else(|| stale(workspace, uri, *version))?;
         Ok((
             uri,
             Transaction::default()
@@ -119,7 +121,8 @@ pub enum ReferencePanelKeyAction {
 
 impl FeatureRequest<Vec<ReferenceLocation>> {
     /// Resolve the matching result for the editor that started this request.
-    /// A nonempty list of previews opens or replaces the bottom panel and
+    /// Omit references to targets that closed before the reply arrived. A
+    /// nonempty list of previews opens or replaces the bottom panel and
     /// selects its first row. Null, empty, and all-unavailable results return
     /// `None`, leaving the current panel and its selection unchanged.
     /// Dispatch the returned transaction against the supplied editor state.

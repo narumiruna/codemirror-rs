@@ -1,0 +1,8 @@
+{"id":"supplementary-head","source":"(🧪 first\nsecond)\nafter","indents":[[0,0],[12,4],[20,0]]}
+{"id":"bmp-head","source":"(β first\nsecond)\nafter","indents":[[0,0],[10,3],[18,0]]}
+{"id":"bracketed-head","source":"[foo🧪 first\nsecond]\nafter","indents":[[0,0],[15,7],[23,0]]}
+{"id":"tabbed-head","source":"\t(🧪\tfirst\r\n\tsecond)\r\nafter","indents":[[0,0],[14,8],[24,4]]}
+{"id":"nested-contexts","source":"'(🧪 first\n  [β🧪 value\n      more]\n  last)\nend","indents":[[0,0],[13,5],[29,7],[41,5],[49,0]]}
+{"id":"head-before-comment","source":"(🧪 ; no argument\nnext)","indents":[[0,0],[20,1]]}
+{"id":"head-at-eol","source":"(🧪\nnext)","indents":[[0,0],[6,1]]}
+{"id":"special-form","source":"(let ([name \"🧪\"])\nname)","indents":[[0,0],[21,2]]}

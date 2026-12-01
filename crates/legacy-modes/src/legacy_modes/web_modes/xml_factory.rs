@@ -115,10 +115,10 @@ impl LegacyXmlConfig {
 /// Build a configurable legacy XML stream parser. The HTML defaults do not
 /// nest other modes. This is separate from `@codemirror/lang-xml`.
 ///
-/// Token ranges use UTF-8 bytes, and indentation counts Unicode scalars, not
-/// UTF-16 code units. The typed options do not emulate JavaScript coercions
-/// or object prototypes. Parser state is opaque: direct mutation of upstream
-/// state fields such as `baseIndent` is not supported.
+/// Token ranges use UTF-8 bytes. Indentation columns count UTF-16 code units,
+/// and tabs advance to the next tab stop. The typed options do not emulate
+/// JavaScript coercions or object prototypes. Parser state is opaque: direct
+/// mutation of upstream state fields such as `baseIndent` is not supported.
 pub fn mk_xml(config: LegacyXmlConfig) -> LegacyXml {
     LegacyXml(Arc::new(config))
 }

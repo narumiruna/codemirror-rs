@@ -29,13 +29,13 @@ pub(super) fn label(source: &str, start: usize, mut require_text: bool) -> Optio
     None
 }
 
-fn destination(source: &str, start: usize) -> Option<Range<usize>> {
+fn destination(source: &str, start: usize) -> Option<(Range<usize>, bool)> {
     let bytes = source.as_bytes();
     if bytes.get(start) == Some(&b'<') {
         let mut escaped = false;
         for (i, &byte) in bytes.iter().enumerate().skip(start + 1) {
             match byte {
-                b'>' if !escaped => return Some(start..i + 1),
+                b'>' if !escaped => return Some((start..i + 1, false)),
                 b'<' if !escaped => return None,
                 b'\n' => return None,
                 _ => escaped = byte == b'\\',
@@ -63,7 +63,7 @@ fn destination(source: &str, start: usize) -> Option<Range<usize>> {
         }
         end += 1;
     }
-    (end > start).then_some(start..end)
+    (end > start).then_some((start..end, depth > 0))
 }
 
 fn quoted_title(source: &str, start: usize) -> Option<Range<usize>> {
@@ -87,7 +87,7 @@ pub(super) fn finish(source: &str, after: usize, children: &mut Vec<Node>) -> us
     match source.as_bytes().get(after) {
         Some(b'(') => {
             let mut end = skip_space(source, after + 1);
-            let dest = destination(source, end);
+            let dest = destination(source, end).map(|(range, _)| range);
             let mut title = None;
             if let Some(dest) = &dest {
                 end = skip_space(source, dest.end);
@@ -119,12 +119,24 @@ pub(super) fn finish(source: &str, after: usize, children: &mut Vec<Node>) -> us
 }
 
 pub(in super::super) fn definition(source: &str, range: Range<usize>) -> Option<Node> {
+    parse_definition(source, range).map(|(node, _)| node)
+}
+
+pub(in super::super) fn definition_with_unclosed_destination(
+    source: &str,
+    range: Range<usize>,
+) -> Option<Node> {
+    let (node, unclosed) = parse_definition(source, range)?;
+    unclosed.then_some(node)
+}
+
+fn parse_definition(source: &str, range: Range<usize>) -> Option<(Node, bool)> {
     let source = &source[..range.end];
     let label = label(source, range.start, true)?;
     if source.as_bytes().get(label.end) != Some(&b':') {
         return None;
     }
-    let dest = destination(source, skip_space(source, label.end + 1))?;
+    let (dest, unclosed) = destination(source, skip_space(source, label.end + 1))?;
     let start = skip_space(source, dest.end);
     let mut end = dest.end;
     let mark = label.end..label.end + 1;
@@ -133,14 +145,18 @@ pub(in super::super) fn definition(source: &str, range: Range<usize>) -> Option<
         Node::leaf(LinkMark, mark),
         Node::leaf(URL, dest),
     ];
-    if let Some(title) = quoted_title(source, start)
+    if start > end
+        && let Some(title) = quoted_title(source, start)
         && !(source[children[2].range.end..title.start].contains('\n')
             && source[title.clone()].contains('\n'))
     {
         end = title.end;
         children.push(Node::leaf(LinkTitle, title));
     }
-    Some(Node::new(LinkReference, range.start..end, children))
+    Some((
+        Node::new(LinkReference, range.start..end, children),
+        unclosed,
+    ))
 }
 
 pub(super) fn bare_url(source: &str, start: usize, open_link: bool) -> Option<usize> {
@@ -194,15 +210,12 @@ pub(super) fn bare_url(source: &str, start: usize, open_link: bool) -> Option<us
                 match bytes[at] {
                     b']' => break,
                     b'[' => {
-                        let Some(relative) = bytes[at + 1..end]
-                            .iter()
-                            .position(|b| matches!(b, b'[' | b']'))
+                        // A bracket group ends at the first `]`, even if it
+                        // contains more opening brackets.
+                        let Some(relative) = bytes[at + 1..end].iter().position(|&b| b == b']')
                         else {
                             break;
                         };
-                        if bytes[at + 1 + relative] == b'[' {
-                            break;
-                        }
                         at += relative + 2;
                     }
                     _ => at += 1,

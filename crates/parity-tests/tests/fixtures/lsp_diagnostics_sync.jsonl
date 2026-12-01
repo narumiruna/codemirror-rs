@@ -1,0 +1,16 @@
+{"package":"@codemirror/lsp-client@6.3.1","integrity":"sha512-8uCLbozDGJKxEHKkPy3np4dNOvN1sLkRogsFkqm9QSK5nWwPktiqIeh+c9PWD1P3PUwnCgwfS1YWWNuuyts/dw==","capabilities":{"textDocumentSync":2},"docs":[["file:///main.rs","old"],["file:///other.rs","🦊"]]}
+{"name":"open-two","time":0,"scheduled":[],"syncs":0,"messages":[{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.rs","languageId":"rust","text":"old","version":0}}},{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///other.rs","languageId":"rust","text":"🦊","version":0}}}]}
+{"name":"schedule-first","time":10,"edit":[0,"A"],"scheduled":[500],"syncs":0,"messages":[]}
+{"name":"ignore-selection-only","time":25,"select":0,"scheduled":[],"syncs":0,"messages":[]}
+{"name":"schedule-other","time":50,"edit":[1,"B"],"scheduled":[500],"syncs":0,"messages":[]}
+{"name":"replace-first-timer","time":100,"edit":[0,"é"],"scheduled":[500],"syncs":0,"messages":[]}
+{"name":"superseded-timer-does-not-fire","time":510,"scheduled":[],"syncs":0,"messages":[]}
+{"name":"other-view-timer-syncs-all-documents","time":550,"scheduled":[],"syncs":1,"messages":[{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///main.rs","version":1},"contentChanges":[{"text":"éAold"}]}},{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///other.rs","version":1},"contentChanges":[{"text":"B🦊"}]}}]}
+{"name":"first-view-timer-still-fires","time":600,"scheduled":[],"syncs":2,"messages":[]}
+{"name":"manual-sync-does-not-cancel-timer","time":650,"edit":[0,"!"],"manualSync":true,"scheduled":[500],"syncs":3,"messages":[{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///main.rs","version":2},"contentChanges":[{"text":"!éAold"}]}}]}
+{"name":"timer-after-manual-sync","time":1150,"scheduled":[],"syncs":4,"messages":[]}
+{"name":"pending-at-detach","time":1200,"edit":[0,"?"],"scheduled":[500],"syncs":4,"messages":[]}
+{"name":"detach","time":1210,"detach":0,"scheduled":[],"syncs":4,"messages":[{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///main.rs"}}}]}
+{"name":"pending-at-drop","time":1250,"edit":[1,"?"],"scheduled":[500],"syncs":4,"messages":[]}
+{"name":"drop","time":1260,"drop":1,"scheduled":[],"syncs":4,"messages":[{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///other.rs"}}}]}
+{"name":"neither-removed-timer-fires","time":1800,"scheduled":[],"syncs":4,"messages":[]}

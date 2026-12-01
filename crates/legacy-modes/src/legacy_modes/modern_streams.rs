@@ -1,8 +1,9 @@
 //! Go, Rust, and Jinja2 streams from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! These are not the modern grammar loaders. The native stream measures
-//! positions in UTF-8 bytes and columns in Unicode scalars.
+//! These are not the modern grammar loaders. Positions are UTF-8 bytes.
+//! Go uses UTF-16 columns for delimiter alignment. Jinja2 uses UTF-16 columns
+//! for the line-statement keyword check. Other column queries count Unicode scalars.
 
 use super::{LegacyMode, js_space};
 use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};

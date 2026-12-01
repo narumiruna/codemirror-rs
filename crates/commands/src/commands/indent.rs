@@ -158,11 +158,12 @@ pub fn indent_less_with(state: &EditorState, indent: Indentation) -> CommandResu
 }
 
 /// Insert tabs at carets, or indent the selected lines when any range is nonempty.
+/// Associate each caret with its inserted tab.
 pub fn insert_tab(state: &EditorState) -> CommandResult {
     insert_tab_with(state, Indentation::for_state(state))
 }
 
-/// Insert tabs at carets, or indent the selected lines with the given style.
+/// Like [`insert_tab`], but indent the selected lines with the given style.
 pub fn insert_tab_with(state: &EditorState, indent: Indentation) -> CommandResult {
     if state
         .selection()
@@ -175,7 +176,7 @@ pub fn insert_tab_with(state: &EditorState, indent: Indentation) -> CommandResul
     let source = state.text().as_str();
     let transaction = state.change_by_range(|selection| {
         let pos = selection.head() - usize::from(inside_crlf(source, selection.head()));
-        replace_range(pos..pos, "\t", pos + 1)
+        replace_range_with_assoc(pos..pos, "\t", pos + 1, Some(Assoc::Before))
     })?;
     Ok(Some(
         transaction.with_user_event("input").with_scroll_into_view(),

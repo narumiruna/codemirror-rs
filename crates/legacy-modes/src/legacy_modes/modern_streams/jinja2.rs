@@ -165,7 +165,7 @@ impl State {
             self.sign = true;
             return "variable";
         }
-        if tag == Tag::Line && stream.column() == 1 && keyword(stream) {
+        if tag == Tag::Line && stream.column_utf16() == 1 && keyword(stream) {
             return "keyword";
         }
         if stream.eat(' ').is_some() || stream.sol() {

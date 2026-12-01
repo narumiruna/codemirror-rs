@@ -1,0 +1,9 @@
+{"packages":[{"name":"@codemirror/lang-markdown","version":"6.5.2","integrity":"sha512-AwBOdkWYuA//WcM0xO5PfHPUcmz/O2i5o0Nsg1U69SII/loCJlFI1Romd9xp2HYb1kYJRGZotyqRghuHH5n8Kw==","commit":"f90daf6e56a72f1cf8bbe10b07867f535d0ad2e4"},{"name":"@lezer/markdown","version":"1.8.2","integrity":"sha512-q0kGuKOFrKEMi8d3ExryIOAT5XwjW86x1JO5scQB7gcXr8LobgXP3l6Gq6ArpXUQLeDju9cwRHF2Axjk6VMhLQ==","commit":"8d0600bd5aaf3b16c54399c0c19aa833079a9534"}]}
+["nested opener in an HTTP path","extended","[https://ex.org/a[b[c]d](dest)","Document:0..30 Paragraph:0..30 Link:0..30 LinkMark:0..1 URL:1..23 LinkMark:23..24 LinkMark:24..25 URL:25..29 LinkMark:29..30"]
+["two bracket groups in a www path","extended","[www.ex.org/a[b[c]d[e[f]g][ref]","Document:0..31 Paragraph:0..31 Link:0..31 LinkMark:0..1 URL:1..25 LinkMark:25..26 LinkLabel:26..31"]
+["image opener and Unicode path","extended","![café www.ex.org/a[[😀]猫](dest)","Document:0..37 Paragraph:0..37 Image:0..37 LinkMark:0..2 URL:8..30 LinkMark:30..31 LinkMark:31..32 URL:32..36 LinkMark:36..37"]
+["flat balanced group","extended","[https://ex.org/a[b]c](dest)","Document:0..28 Paragraph:0..28 Link:0..28 LinkMark:0..1 URL:1..21 LinkMark:21..22 LinkMark:22..23 URL:23..27 LinkMark:27..28"]
+["unterminated bracket group","extended","[https://ex.org/a[b[c","Document:0..21 Paragraph:0..21 URL:1..17"]
+["unpaired closer terminates a URL in a link","extended","[https://ex.org/a]suffix","Document:0..24 Paragraph:0..24 Link:0..18 LinkMark:0..1 URL:1..17 LinkMark:17..18"]
+["outside a link, brackets stay in the URL","extended","https://ex.org/a[b[c]d]","Document:0..23 Paragraph:0..23 URL:0..23"]
+["commonmark does not scan for bare URLs","commonmark","[https://ex.org/a[b[c]d](dest)","Document:0..30 Paragraph:0..30 Link:19..22 LinkMark:19..20 LinkMark:21..22"]

@@ -1,0 +1,5 @@
+{"events":[null],"focusChanged":true,"focused":true}
+{"events":["control"],"focusChanged":false,"focused":true}
+{"events":["single"],"focusChanged":true,"focused":true}
+{"events":["batch.first","batch.second"],"focusChanged":true,"focused":true}
+{"events":["strip"],"focusChanged":false,"focused":true}

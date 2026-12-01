@@ -2,10 +2,15 @@
 //! Lezer grammar. See `docs/licenses/codemirror-lang-sql.txt`.
 //!
 //! The parser uses the published grammar tables and a native dialect tokenizer.
-//! It can reuse a verified strict LR prefix after an edit. On bounded input,
-//! Lezer can recover one unexpected semicolon inside closed parentheses.
-//! Other rejected input uses native recovery, which closes open groups before
-//! a semicolon.
+//! It can reuse a verified strict LR prefix after an edit. On inputs up to
+//! 16 KiB, Lezer can recover one unexpected semicolon or closing delimiter
+//! in a closed group, or one stray closing delimiter in a qualified name.
+//! In a qualified name, it can skip one opening delimiter between a dot
+//! and the next identifier, or one unrecognized character between a dot
+//! and an adjacent identifier on either side. This keeps the path for alias
+//! completion.
+//! Other rejected input uses native recovery, which closes open groups
+//! before a semicolon.
 //! Ranges use original UTF-8 bytes. Fold endpoints inside a surrogate pair
 //! move back to the start of that scalar. The module supplies keyword and
 //! schema completion sources, an opt-in native schema registration, and
@@ -184,7 +189,7 @@ impl SqlLanguage {
                 strict.then(|| Box::new(tree)),
             ),
             Err(error) => (
-                recovery::closed_parens_semicolon(&self.parser, source, error)
+                recovery::single_deleted_token(&self.parser, source, error)
                     .unwrap_or_else(|| recovery::parse(source, &self.config)),
                 Some(error),
                 None,
@@ -400,7 +405,19 @@ impl SqlDocument {
     }
 
     /// Find a statement or block comment fold beginning on this line.
+    /// A statement fold starts at the earlier of its first logical line end or
+    /// 100 UTF-16 units from its start. This query uses the default LF, CRLF,
+    /// and lone CR rules. The returned range uses original UTF-8 bytes.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+        self.foldable_with_line_policy(line_start, line_end, true)
+    }
+
+    pub(crate) fn foldable_with_line_policy(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        lone_cr_breaks: bool,
+    ) -> Option<Range<usize>> {
         if !self.text.is_valid_range(line_start..line_end) {
             return None;
         }
@@ -417,7 +434,7 @@ impl SqlDocument {
                 SqlNodeKind::Statement => {
                     let line = self.text.line_at(span.start)?;
                     let first = self.text.slice(span.start..line.range.end)?;
-                    span.start + utf16_prefix_in_bytes(first, 100)..span.end
+                    span.start + statement_fold_offset(first, lone_cr_breaks)..span.end
                 }
                 SqlNodeKind::BlockComment if span.len() >= 4 => {
                     let comment = self.text.slice(span.clone())?;
@@ -518,9 +535,11 @@ fn incomplete_at_end(mut node: SqlNode<'_>, position: usize) -> bool {
     false
 }
 
-fn utf16_prefix_in_bytes(source: &str, mut count: usize) -> usize {
+fn statement_fold_offset(source: &str, lone_cr_breaks: bool) -> usize {
+    let mut count = 100;
     for (byte, ch) in source.char_indices() {
-        if count < ch.len_utf16() {
+        // Text already excludes LF and CRLF, but leaves lone CR in the line.
+        if (lone_cr_breaks && ch == '\r') || count < ch.len_utf16() {
             return byte;
         }
         count -= ch.len_utf16();

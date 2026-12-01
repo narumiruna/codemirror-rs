@@ -1,0 +1,6 @@
+{"mode":"stock","separator":null,"source":"```yaml\n# 猫\rhidden: 1\nvisible: 2\n```","comments":[[8,13]],"regions":[[8,34]]}
+{"mode":"stock","separator":"\n","source":"```yaml\n# 猫\rhidden: 1\nvisible: 2\n```","comments":[[8,23]],"regions":[[8,34]]}
+{"mode":"configured","separator":null,"source":"```strict-yaml\n# 猫\rhidden: 1\nvisible: 2\n```","comments":[[15,20]],"regions":[[15,41]]}
+{"mode":"configured","separator":"\n","source":"```strict-yaml\n# 猫\rhidden: 1\nvisible: 2\n```","comments":[[15,30]],"regions":[[15,41]]}
+{"mode":"fallback","separator":null,"source":"```\n# 猫\rhidden: 1\nvisible: 2\n```","comments":[[4,9]],"regions":[[4,30]]}
+{"mode":"fallback","separator":"\n","source":"```\n# 猫\rhidden: 1\nvisible: 2\n```","comments":[[4,19]],"regions":[[4,30]]}

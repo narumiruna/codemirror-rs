@@ -1,12 +1,12 @@
 //! Host scroll planning adapted from CodeMirror view 6.44.0.
 //! See `docs/licenses/codemirror-view.txt` for the upstream MIT notice.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use super::bidi::Direction;
 use crate::{
     Assoc, ChangeDesc, EditorState, Extension, Facet, MapMode, SelectionRange, StateEffectType,
-    Text,
+    StateField, StateFieldOptions, Text,
 };
 
 /// Align a target if it is outside the current viewport, or place it at the
@@ -226,6 +226,9 @@ impl ScrollTarget {
     }
 
     pub(super) fn map(self, changes: &ChangeDesc) -> Option<Self> {
+        if changes.is_empty() {
+            return Some(self);
+        }
         Some(Self {
             range: self.range.map(changes).ok()?,
             ..self
@@ -245,8 +248,9 @@ impl ScrollTarget {
     }
 }
 
-/// A mapped scroll request. The host reads it from an accepted view update
-/// and uses its layout to reveal the requested source range.
+/// A mapped scroll request. An empty change description preserves the target
+/// unchanged, even beyond the document end. The view clips the target when it
+/// accepts the request. The host uses its own layout to reveal the target.
 pub static SCROLL_INTO_VIEW: LazyLock<StateEffectType<ScrollTarget>> = LazyLock::new(|| {
     StateEffectType::with_mapping(|target: &ScrollTarget, changes| target.map(changes))
 });
@@ -346,10 +350,14 @@ impl ScrollSnapshot {
         self.anchor
     }
 
-    /// Map the anchor before an insertion at that position. Use a description
-    /// of changes to the snapshot's document. A description has only lengths;
-    /// `clip` or `plan_restore` checks the destination UTF-8 boundary.
+    /// Map the anchor before an insertion at that position. An empty change
+    /// description preserves the snapshot even if the anchor is beyond its
+    /// length. For other changes, use a description of edits to the snapshot's
+    /// document. `clip` or `plan_restore` checks the destination UTF-8 boundary.
     pub fn map(self, changes: &ChangeDesc) -> Option<Self> {
+        if changes.is_empty() {
+            return Some(self);
+        }
         Some(Self {
             anchor: changes.map_pos(self.anchor, Assoc::Before, MapMode::Simple)?,
             ..self
@@ -462,21 +470,32 @@ pub struct ScrollDelta {
     pub y: f64,
 }
 
-static SCROLL_PAST_END: LazyLock<Facet<(), bool>> =
-    LazyLock::new(|| Facet::new(|inputs| !inputs.is_empty()));
+// One token per continuous installation. An accepted removal discards it even
+// if the host does not read padding until after the extension is reinstalled.
+static SCROLL_PAST_END: LazyLock<StateField<()>> = LazyLock::new(|| {
+    StateField::define_shared(
+        |_| Ok(Arc::new(())),
+        |previous, _| Ok(previous.clone()),
+        StateFieldOptions::default(),
+    )
+});
 
 /// Enable bottom padding so the last line can scroll to the top of the editor.
 /// Use only in an editor with its own scroll viewport. The host measures the
 /// viewport and applies the padding from [`EndScrollPadding`].
 pub fn scroll_past_end() -> Extension {
-    SCROLL_PAST_END.of(())
+    SCROLL_PAST_END.extension()
 }
 
 /// The host retains one measurement per view. As in CodeMirror view 6.44.0,
 /// padding starts at 1,000 pixels and keeps its last value when the viewport
 /// is smaller than one line plus the document's top padding.
+///
+/// Removing and reinstalling the extension resets the padding, even when
+/// the host skips the disabled state. Use a fresh value when the host
+/// replaces the view, including when it reuses the same state snapshot.
 #[derive(Debug, Default)]
-pub struct EndScrollPadding(Option<f64>);
+pub struct EndScrollPadding(Option<(Arc<()>, f64)>);
 
 impl EndScrollPadding {
     /// Return bottom padding in the same pixel units as the input geometry.
@@ -489,15 +508,20 @@ impl EndScrollPadding {
         line_height: f64,
         top_padding: f64,
     ) -> Option<f64> {
-        if !*state.context().facet(&SCROLL_PAST_END).ok()? {
+        let Some(installation) = state.context().field(&SCROLL_PAST_END).ok()? else {
             self.0 = None;
             return None;
-        }
+        };
         let height = viewport_height - line_height - top_padding - 0.5;
-        let previous = self.0.get_or_insert(1000.0);
-        if height.is_finite() && height >= 0.0 {
-            *previous = height;
-        }
-        Some(*previous)
+        let padding = if height.is_finite() && height >= 0.0 {
+            height
+        } else {
+            self.0
+                .as_ref()
+                .filter(|(previous, _)| Arc::ptr_eq(previous, &installation))
+                .map_or(1000.0, |(_, padding)| *padding)
+        };
+        self.0 = Some((installation, padding));
+        Some(padding)
     }
 }

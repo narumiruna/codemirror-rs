@@ -55,16 +55,22 @@ impl LezerLanguage {
     }
 
     /// Track editor syntax and metadata without installing optional input or
-    /// key bindings. In strict mode a parse failure rejects the state change.
+    /// key bindings. A nonempty explicit separator keeps lone CR as line
+    /// content. In strict mode a parse failure rejects the state change.
     /// A strict edit parses from the start rather than reusing checkpoints.
     pub fn extension(&self) -> Extension {
         self.0.extension()
     }
 
     /// Install the opt-in viewport parser in place of synchronous syntax.
-    /// A strict parse failure stops the viewport job without publishing a tree.
+    /// Use the effective line policy. Indentation queries, folds, bracket and
+    /// quote input, Enter between delimiters, and opt-in isolation read
+    /// published syntax only. An unread-tail edit can keep verified parse work.
+    /// A completed permissive job can also resume from one bounded private
+    /// prefix when the edit leaves its observed input unchanged. Published
+    /// syntax records are rebuilt. A strict parse failure stops the job.
     pub fn viewport_extension(&self) -> Option<Extension> {
-        self.0.viewport_extension()
+        Some(self.0.viewport_extension())
     }
 
     /// Start a bounded job with this handle's strictness and node rows.
@@ -100,6 +106,16 @@ impl LezerLanguage {
         settings: StreamSettings,
     ) -> Result<SupportedDocument, ParseError> {
         self.0.parse_for_editor(text, settings)
+    }
+
+    pub(crate) fn parse_for_editor_with_lines(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+    ) -> Result<SupportedDocument, ParseError> {
+        self.0
+            .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
     }
 
     /// Parse original bytes without projecting editor line breaks.

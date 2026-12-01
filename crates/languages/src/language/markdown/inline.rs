@@ -5,7 +5,7 @@ use regex::Regex;
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*};
 
 mod links;
-pub(super) use links::definition;
+pub(super) use links::{definition, definition_with_unclosed_destination};
 
 // Keep recursive tree queries bounded on input with unusually deep markup.
 const MAX_INLINE_DEPTH: u8 = 96;
@@ -348,19 +348,38 @@ fn code(source: &str, start: usize) -> Option<Node> {
     None
 }
 
-fn html(source: &str, start: usize) -> Option<Node> {
-    static AUTO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:[a-zA-Z][a-zA-Z_0-9+.-]+:[^\s>]+|[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)>").unwrap()
+fn angle_autolink(after: &str) -> Option<usize> {
+    static SCHEME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z_0-9+.-]+:").unwrap());
+    static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*>").unwrap()
     });
+    if let Some(scheme) = SCHEME.find(after) {
+        // Lezer uses ECMAScript whitespace: BOM stops the URL, but NEL does not.
+        let start = scheme.end();
+        let end = start + after[start..].find(|ch| ch == '>' || js_space(ch))?;
+        (start < end && after.as_bytes()[end] == b'>').then_some(end + 1)
+    } else {
+        EMAIL.find(after).map(|m| m.end())
+    }
+}
+
+fn html(source: &str, start: usize) -> Option<Node> {
     static COMMENT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^!--(?:-?>|(?s:.*?)-->)").unwrap());
     static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\?(?s:.*?)\?>").unwrap());
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^(?:![A-Z](?s:.*?)>|!\[CDATA\[(?s:.*?)\]\]>|/[a-zA-Z][a-zA-Z0-9_-]*\s*>|[a-zA-Z][a-zA-Z0-9_-]*(?:\s+[a-zA-Z:_][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*/?>)"#).unwrap()
+        // Lezer uses ECMAScript whitespace for tag separators and excludes
+        // that same set from unquoted values. Quoted values are unaffected.
+        let space = r"[\s\u{feff}--\u{85}]";
+        Regex::new(&format!(
+            r#"^(?:![A-Z](?s:.*?)>|!\[CDATA\[(?s:.*?)\]\]>|/[a-zA-Z][a-zA-Z0-9_-]*{space}*>|[a-zA-Z][a-zA-Z0-9_-]*(?:{space}+[a-zA-Z:_][a-zA-Z0-9_.:-]*(?:{space}*={space}*(?:[^{space}"'=<>`]+|'[^']*'|"[^"]*"))?)*{space}*/?>)"#,
+        ))
+        .unwrap()
     });
     let after = &source[start + 1..];
-    if let Some(m) = AUTO.find(after) {
-        let end = start + 1 + m.end();
+    if let Some(len) = angle_autolink(after) {
+        let end = start + 1 + len;
         return Some(Node::new(
             Autolink,
             start..end,

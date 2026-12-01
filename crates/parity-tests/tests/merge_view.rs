@@ -6,11 +6,12 @@ use std::{ops::Range, sync::Arc};
 
 use codemirror_rs::{
     Change, ChangePermission, ChangeSet, EditError, EditorSelection, EditorState, Extension,
-    Transaction, change_filter,
+    SelectionRange, Transaction, change_filter,
     merge::{
         CollapseConfig, MergeView, MergeViewConfig, RevertControl, Side, get_chunks,
         go_to_next_chunk, go_to_previous_chunk,
     },
+    view::{SCROLL_INTO_VIEW, ScrollTarget},
 };
 
 fn edit(range: Range<usize>, insert: &str) -> Transaction {
@@ -106,7 +107,11 @@ fn edits_on_both_sides_map_hidden_ranges_without_recollapsing_unhidden_lines() {
     let previous = go_to_previous_chunk(merge.state(Side::B)).unwrap().unwrap();
     for (side, tr, head) in [(Side::A, next, 62), (Side::B, previous, 63)] {
         assert!(tr.is_user_event("select.byChunk"));
-        assert!(tr.scroll_into_view());
+        assert!(!tr.scroll_into_view());
+        assert_eq!(
+            tr.effects()[0].get(&SCROLL_INTO_VIEW),
+            Some(&ScrollTarget::new(SelectionRange::new(head + 6, head))),
+        );
         merge.dispatch(side, tr).unwrap();
         assert_eq!(merge.state(side).selection().main().head(), head);
     }

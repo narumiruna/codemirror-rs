@@ -1,0 +1,7 @@
+{"step":"install","length":21038,"viewport":1219,"coverage":3497,"complete":false,"data":["xml"],"root":3498,"anchor":[44,54,"first"]}
+{"step":"stage","length":21038,"viewport":1219,"coverage":4229,"complete":false,"data":["xml"],"root":3498,"anchor":[44,54,"first"],"request":4229,"available":true,"stage":{"root":4233,"anchor":[44,54,"first"]},"sameState":true}
+{"step":"publish","length":21038,"viewport":1219,"coverage":4229,"complete":false,"data":["xml"],"root":4233,"anchor":[44,54,"first"],"forced":true,"sameTree":true}
+{"step":"edit","length":21037,"viewport":1218,"coverage":4228,"complete":false,"data":["xml"],"root":4232,"anchor":[44,53,"first"],"retained":{"root":3498,"anchor":[44,54,"first"]},"sameInitial":true}
+{"step":"idle","length":21037,"viewport":1218,"coverage":21037,"complete":true,"data":["xml"],"root":21037,"anchor":[44,53,"first"]}
+{"step":"swap","length":21037,"viewport":1218,"coverage":3497,"complete":false,"data":["xml"],"root":3498,"anchor":[44,53,"next"]}
+{"step":"detach","length":21037,"viewport":1218,"coverage":0,"complete":false,"data":[],"root":0,"anchor":null}

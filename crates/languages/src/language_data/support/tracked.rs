@@ -1,15 +1,20 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    ConfigurationError, EditorState, Extension, Facet, StateContext, StateField, StateFieldOptions,
-    TAB_SIZE,
+    ConfigurationError, EditorState, Extension, Facet, LINE_SEPARATOR, StateContext, StateField,
+    StateFieldOptions, TAB_SIZE,
     autocomplete::brackets::{CloseBracketSyntax, close_bracket_syntax_provider},
-    language::{INDENT_UNIT, StreamSettings, language_data_provider, wast::WastStateExt},
+    language::{
+        INDENT_UNIT, StreamSettings,
+        html::HtmlBase,
+        language_data_provider,
+        wast::{WastLinePolicy, WastPublication, WastStateExt},
+    },
 };
 
 use super::{
     CatalogBundle, NativeLanguage, NativeLanguageSupport, NativeSyntax, SupportedDocument,
-    SyntaxUpdateError, html_install, script_install, xml_install,
+    SyntaxUpdateError, html_install, php_install::PhpAttachment, script_install,
 };
 
 mod cpp;
@@ -20,6 +25,7 @@ mod lezer;
 mod lr;
 mod rust;
 mod wast;
+mod xml;
 mod yaml;
 pub use cpp::{CppLanguage, cpp_language};
 pub use go::{GoLanguage, go_language};
@@ -30,30 +36,43 @@ pub(crate) use lr::LrConfig;
 pub use rust::{RustLanguage, rust_language};
 pub(crate) use wast::WastConfig;
 pub use wast::{WastLanguage, wast_language};
+pub use xml::{XmlLanguage, xml_language};
 pub use yaml::{YamlLanguage, yaml_language};
 
 #[derive(Clone)]
 enum Attachment {
     Native(NativeLanguageSupport),
+    HtmlBase(NativeLanguage, Arc<HtmlBase>),
+    Php(Arc<PhpAttachment>),
     Lr(Arc<lr::LrConfig>),
     Wast(Arc<WastConfig>),
     WastViewport(Arc<WastConfig>),
-    LrViewport(Arc<LrConfig>),
+    LrViewport {
+        default: Arc<LrConfig>,
+        explicit: Option<Arc<LrConfig>>,
+    },
 }
 
 impl Attachment {
     fn same_parser(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Native(a), Self::Native(b)) => a == b,
+            (Self::HtmlBase(lang_a, a), Self::HtmlBase(lang_b, b)) => {
+                lang_a == lang_b && Arc::ptr_eq(a, b)
+            }
+            (Self::Php(a), Self::Php(b)) => Arc::ptr_eq(a, b),
             (Self::Lr(a), Self::Lr(b)) => Arc::ptr_eq(a, b),
             (Self::Wast(a), Self::Wast(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 
+    fn is_catalog_stream(&self) -> bool {
+        matches!(self, Self::Native(support) if matches!(support.catalog_bundle, Some(CatalogBundle::Stream(_))))
+    }
+
     fn settings(&self, state: &StateContext<'_>) -> Result<StreamSettings, ConfigurationError> {
-        if !matches!(self, Self::Native(support) if matches!(support.catalog_bundle, Some(CatalogBundle::Stream(_))))
-        {
+        if !self.is_catalog_stream() {
             return Ok(StreamSettings::default());
         }
         let tab_size = *state.facet(&TAB_SIZE)?;
@@ -63,19 +82,52 @@ impl Attachment {
         })
     }
 
+    fn is_stylesheet(&self) -> bool {
+        matches!(self, Self::Native(support) if support.language().is_stylesheet())
+    }
+
+    fn lone_cr_breaks(&self, state: &StateContext<'_>) -> Result<bool, ConfigurationError> {
+        if self.is_catalog_stream()
+            || self.is_stylesheet()
+            || matches!(self, Self::Lr(config) if matches!(config.language(), NativeLanguage::Cpp | NativeLanguage::Go | NativeLanguage::Java | NativeLanguage::Json | NativeLanguage::LezerGrammar | NativeLanguage::Rust | NativeLanguage::Xml | NativeLanguage::Yaml))
+        {
+            return default_line_policy(state);
+        }
+        Ok(true)
+    }
+
     fn parse(
         &self,
         state: &StateContext<'_>,
         settings: StreamSettings,
+        lone_cr_breaks: bool,
     ) -> Result<Option<SupportedDocument>, ConfigurationError> {
         let text = state.text().clone();
         match self {
             Self::Lr(config) => config
-                .parse(text, StreamSettings::default())
+                .parse(text, StreamSettings::default(), lone_cr_breaks)
                 .map(Some)
                 .map_err(ConfigurationError::StrictSyntax),
-            Self::Wast(config) => wast::parse(text, config).map(Some),
-            Self::WastViewport(_) | Self::LrViewport(_) => Ok(None),
+            Self::Wast(config) => wast::parse(text, config, wast_line_policy(state)?).map(Some),
+            Self::WastViewport(_) | Self::LrViewport { .. } => Ok(None),
+            Self::HtmlBase(language, base) => Ok(Some(SupportedDocument::parse_html_base(
+                *language,
+                text,
+                settings,
+                base.clone(),
+            ))),
+            Self::Php(parser) => Ok(Some(parser.parse(text, settings))),
+            Self::Native(support) if self.is_stylesheet() => {
+                Ok(Some(SupportedDocument::parse_stylesheet_for_editor(
+                    support.language(),
+                    text,
+                    settings,
+                    lone_cr_breaks,
+                )))
+            }
+            Self::Native(support) if self.is_catalog_stream() => Ok(support
+                .parse_with_stream_line_policy(text, settings, lone_cr_breaks)
+                .ok()),
             Self::Native(support) => {
                 Ok(support.parse_with_code_languages(text, settings, &[]).ok())
             }
@@ -100,8 +152,30 @@ static ACTIVE_DOCUMENT: LazyLock<StateField<Option<ActiveDocument>>> = LazyLock:
             return Ok(None);
         };
         let settings = attachment.settings(state)?;
+        let lone_cr_breaks = attachment.lone_cr_breaks(state)?;
+        let wast_policy = matches!(attachment, Attachment::Wast(_))
+            .then(|| wast_line_policy(state))
+            .transpose()?;
         if let Some(previous) = previous.as_ref().filter(|old| {
-            old.attachment.same_parser(&attachment) && old.document.settings == settings
+            old.attachment.same_parser(&attachment)
+                && old.document.settings == settings
+                && match old.document.syntax() {
+                    NativeSyntax::Cpp(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Css(doc) => doc.uses_lone_cr_breaks() == Some(lone_cr_breaks),
+                    NativeSyntax::Go(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Java(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Json(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Less(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::LezerGrammar(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Rust(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Sass(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Xml(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Yaml(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Wast(doc) => Some(doc.line_policy()) == wast_policy,
+                    NativeSyntax::Asn1(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::Legacy(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    _ => true,
+                }
         }) {
             let changes = update.transaction().changes();
             if changes.is_empty() {
@@ -118,7 +192,7 @@ static ACTIVE_DOCUMENT: LazyLock<StateField<Option<ActiveDocument>>> = LazyLock:
                 Err(_) => Ok(None),
             };
         }
-        parse_document(attachment, state, settings)
+        parse_document(attachment, state, settings, lone_cr_breaks)
     })
 });
 
@@ -130,14 +204,34 @@ fn active_support(state: &StateContext<'_>) -> Result<Option<Attachment>, Config
 
 pub(crate) fn active_wast_viewport(state: &StateContext<'_>) -> Option<Arc<WastConfig>> {
     match active_support(state).expect("typed attached parser")? {
-        Attachment::WastViewport(config) => Some(config),
+        Attachment::WastViewport(config) => Some(
+            config.with_viewport_policy(wast_line_policy(state).expect("typed separator facet")),
+        ),
         _ => None,
     }
 }
 
+fn wast_line_policy(state: &StateContext<'_>) -> Result<WastLinePolicy, ConfigurationError> {
+    Ok(WastLinePolicy::for_editor(
+        state.facet(&LINE_SEPARATOR)?.as_deref(),
+    ))
+}
+
+fn default_line_policy(state: &StateContext<'_>) -> Result<bool, ConfigurationError> {
+    Ok(state
+        .facet(&LINE_SEPARATOR)?
+        .as_deref()
+        .is_none_or(str::is_empty))
+}
+
 pub(crate) fn active_lr_viewport(state: &StateContext<'_>) -> Option<Arc<LrConfig>> {
     match active_support(state).expect("typed attached parser")? {
-        Attachment::LrViewport(config) => Some(config),
+        Attachment::LrViewport { default, explicit } => Some(match explicit {
+            Some(explicit) if !default_line_policy(state).expect("typed separator facet") => {
+                explicit
+            }
+            _ => default,
+        }),
         _ => None,
     }
 }
@@ -147,16 +241,18 @@ fn parse_active(state: &StateContext<'_>) -> Result<Option<ActiveDocument>, Conf
         return Ok(None);
     };
     let settings = attachment.settings(state)?;
-    parse_document(attachment, state, settings)
+    let lone_cr_breaks = attachment.lone_cr_breaks(state)?;
+    parse_document(attachment, state, settings, lone_cr_breaks)
 }
 
 fn parse_document(
     attachment: Attachment,
     state: &StateContext<'_>,
     settings: StreamSettings,
+    lone_cr_breaks: bool,
 ) -> Result<Option<ActiveDocument>, ConfigurationError> {
     Ok(attachment
-        .parse(state, settings)?
+        .parse(state, settings, lone_cr_breaks)?
         .map(|document| ActiveDocument {
             attachment,
             document: Arc::new(document),
@@ -165,6 +261,15 @@ fn parse_document(
 
 fn attached_quote_syntax(state: &EditorState, use_syntax: &mut dyn FnMut(&dyn CloseBracketSyntax)) {
     let Some(document) = attached_language_snapshot(state) else {
+        if !WastPublication::quote_syntax(state, use_syntax)
+            && !crate::language::java::published_quote_syntax(state, use_syntax)
+            && !crate::language::cpp::published_quote_syntax(state, use_syntax)
+            && !crate::language::go::published_quote_syntax(state, use_syntax)
+            && !crate::language::rust::published_quote_syntax(state, use_syntax)
+            && !crate::language::lezer_grammar::published_quote_syntax(state, use_syntax)
+        {
+            crate::language::json::published_quote_syntax(state, use_syntax);
+        }
         return;
     };
     match document.syntax() {
@@ -173,10 +278,19 @@ fn attached_quote_syntax(state: &EditorState, use_syntax: &mut dyn FnMut(&dyn Cl
         NativeSyntax::Java(syntax) => use_syntax(&syntax.quote_syntax_in(0)),
         NativeSyntax::Json(syntax) => use_syntax(syntax),
         NativeSyntax::LezerGrammar(syntax) => use_syntax(&syntax.quote_syntax_in(0)),
+        NativeSyntax::Python(syntax) => use_syntax(&syntax.quote_syntax_in(0)),
         NativeSyntax::Rust(syntax) => use_syntax(&syntax.quote_syntax_in(0)),
         NativeSyntax::Wast(syntax) => use_syntax(&syntax.quote_syntax_in(0)),
         _ => {}
     }
+}
+
+pub(super) fn html_base_attachment(language: NativeLanguage, base: HtmlBase) -> Extension {
+    install_attachment(Attachment::HtmlBase(language, Arc::new(base)))
+}
+
+pub(super) fn php_attachment(parser: PhpAttachment) -> Extension {
+    install_attachment(Attachment::Php(Arc::new(parser)))
 }
 
 fn install_attachment(attachment: Attachment) -> Extension {
@@ -189,12 +303,23 @@ fn install_attachment(attachment: Attachment) -> Extension {
         crate::view::viewport_worker(crate::language_data::viewport::sync_binding),
         // Each language installation adds one provider for the active attachment.
         language_data_provider(|state, position, side| {
-            if let Some(document) = attached_language_snapshot(state) {
+            let active = state
+                .context()
+                .field(&ACTIVE_DOCUMENT)
+                .expect("typed active syntax field");
+            if let Some(active) = active.as_deref().and_then(Option::as_ref) {
+                if let Attachment::Native(support) = &active.attachment
+                    && let Some(facet) = support.stream_data_facet()
+                {
+                    return facet.read(state);
+                }
+                let document = &active.document;
                 return match document.syntax() {
                     NativeSyntax::Wast(syntax) => syntax.configured_data_at(state, position, side),
                     NativeSyntax::Cpp(_)
                     | NativeSyntax::Java(_)
                     | NativeSyntax::Rust(_)
+                    | NativeSyntax::Xml(_)
                     | NativeSyntax::Yaml(_) => document
                         .root_facet_at(position, side)
                         .map_or_else(Vec::new, |facet| facet.read(state)),
@@ -211,10 +336,10 @@ fn install_attachment(attachment: Attachment) -> Extension {
                     | NativeSyntax::Liquid(_)
                     | NativeSyntax::Markdown(_)
                     | NativeSyntax::Php(_) => {
-                        html_install::configured_data(state, &document, position, side)
+                        html_install::configured_data(state, document, position, side)
                     }
                     NativeSyntax::Javascript(_) | NativeSyntax::Python(_) => {
-                        script_install::configured_data(state, &document, position, side)
+                        script_install::configured_data(state, document, position, side)
                     }
                     NativeSyntax::Sql(_) => match document.language_at(position, side) {
                         Some(NativeLanguage::Sql(dialect)) => dialect.data_facet().read(state),
@@ -225,9 +350,6 @@ fn install_attachment(attachment: Attachment) -> Extension {
                             .language_at(position, side)
                             .and_then(NativeLanguage::stylesheet_data_facet)
                             .map_or_else(Vec::new, |facet| facet.read(state))
-                    }
-                    NativeSyntax::Xml(_) if document.language_at(position, side).is_some() => {
-                        xml_install::configured_data(state)
                     }
                     syntax => match syntax.lr_root_type() {
                         Some(row) => row

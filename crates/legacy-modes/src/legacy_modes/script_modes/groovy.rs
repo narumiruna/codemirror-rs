@@ -323,7 +323,7 @@ impl State {
         }
         self.contexts.last_mut().unwrap().align.get_or_insert(true);
         let ctx = self.top();
-        let column = stream.column();
+        let column = stream.column_utf16();
         match punc {
             Some(";" | ":") if ctx.kind == "statement" => self.pop(),
             Some("->")

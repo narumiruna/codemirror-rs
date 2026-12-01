@@ -7,7 +7,7 @@ use crate::{
         lezer::{NodeType, NodeTypes},
         lezer_grammar,
         line_projection::splits_crlf,
-        rust, yaml,
+        rust, xml, yaml,
     },
 };
 
@@ -27,6 +27,7 @@ impl LrGrammar {
             Self::Json => NativeLanguage::Json,
             Self::Lezer => NativeLanguage::LezerGrammar,
             Self::Rust => NativeLanguage::Rust,
+            Self::Xml => NativeLanguage::Xml,
             Self::Yaml => NativeLanguage::Yaml,
         }
     }
@@ -39,6 +40,7 @@ impl LrGrammar {
             Self::Json => json::stock_data_facet(),
             Self::Lezer => lezer_grammar::stock_data_facet(),
             Self::Rust => rust::stock_data_facet(),
+            Self::Xml => xml::stock_data_facet(),
             Self::Yaml => yaml::stock_data_facet(),
         }
     }
@@ -51,6 +53,7 @@ impl LrGrammar {
             Self::Json => json::stock_node_types(),
             Self::Lezer => lezer_grammar::stock_node_types(),
             Self::Rust => rust::stock_node_types(),
+            Self::Xml => xml::stock_node_types(),
             Self::Yaml => yaml::stock_node_types(),
         }
     }
@@ -65,24 +68,26 @@ impl NativeSyntax {
             Self::LezerGrammar(doc) => doc.root().node_type(),
             Self::Rust(doc) => doc.root().node_type(),
             Self::Wast(doc) => Some(doc.root().node_type()),
-            Self::Yaml(_) => Some(yaml::stock_root_type()),
+            Self::Xml(doc) => doc.root().node_type(),
+            Self::Yaml(doc) => Some(doc.data_root_type()),
             _ => None,
+        }
+    }
+
+    fn data_root_type(&self) -> Option<&NodeType> {
+        // Go uses its configured row when present and the stock row otherwise.
+        // Keep this separate from syntax-service routing.
+        match self {
+            Self::Go(doc) => Some(doc.root().node_type()),
+            _ => self.lr_root_type(),
         }
     }
 }
 
 impl<'a> Site<'a> {
     pub(super) fn data_root_type(&self) -> Option<&'a NodeType> {
-        // Configured Go rows are used for data only, not for editor services.
-        if let Grammar::Native(NativeSyntax::Go(doc)) = self.grammar {
-            return doc.configured_node_types()?.get(doc.root().term());
-        }
-        self.lr_root_type()
-    }
-
-    pub(super) fn lr_root_type(&self) -> Option<&'a NodeType> {
         match self.grammar {
-            Grammar::Native(syntax) => syntax.lr_root_type(),
+            Grammar::Native(syntax) => syntax.data_root_type(),
             _ => None,
         }
     }
@@ -91,11 +96,15 @@ impl<'a> Site<'a> {
 impl SupportedDocument {
     pub(crate) fn root_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
         let site = self.markdown_presence_site(position, side)?;
+        if let Some(facet) = site.language.stylesheet_data_facet() {
+            return (!splits_crlf(self.text().as_str(), position)).then_some(facet);
+        }
         if matches!(
             site.language,
             NativeLanguage::Cpp
                 | NativeLanguage::Java
                 | NativeLanguage::Rust
+                | NativeLanguage::Xml
                 | NativeLanguage::Yaml
         ) && splits_crlf(self.text().as_str(), position)
         {
@@ -115,7 +124,11 @@ impl SupportedDocument {
         self.markdown_mounts
             .iter()
             .filter(|mount| {
-                mount.syntax().lr_root_type().and_then(NodeType::data_facet) == Some(facet)
+                mount
+                    .syntax()
+                    .data_root_type()
+                    .and_then(NodeType::data_facet)
+                    == Some(facet)
             })
             .flat_map(super::MarkdownMount::source_ranges)
             .collect()

@@ -2,10 +2,12 @@
 //!
 //! The caller supplies geometry for the current document snapshot. This module
 //! does not measure text, find wraps, resolve bidirectional order, or scroll a
-//! viewport. See `docs/licenses/codemirror-commands.txt` and
+//! viewport. When extending an undirectional selection, move the edge in the
+//! command's direction and keep the opposite edge fixed.
+//! See `docs/licenses/codemirror-commands.txt` and
 //! `docs/licenses/codemirror-view.txt` for the upstream MIT notices.
 
-use std::{cmp::Ordering, collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range};
 
 use crate::{
     Assoc, CharCategory, EditError, EditorSelection, EditorState, SelectionRange, Transaction,
@@ -13,7 +15,13 @@ use crate::{
     view::{SCROLL_INTO_VIEW, ScrollStrategy, ScrollTarget},
 };
 
-use super::{CommandResult, caret, include_crlf, replace_range, select, space, unchanged};
+use super::{caret, select, space};
+
+mod delete;
+pub use delete::{
+    delete_group_backward, delete_group_forward, delete_group_forward_win, delete_line,
+    delete_line_boundary_backward, delete_line_boundary_forward,
+};
 
 /// Backward means up or toward the visual start. Forward means down or toward
 /// the visual end. A horizontal step can move against document order.
@@ -94,16 +102,9 @@ impl VisualCursor {
         EditorSelection::cursor(self.head, self.assoc, self.bidi_level, self.goal_column)
     }
 
-    fn directed(mut self, range: SelectionRange) -> Self {
+    fn with_range_defaults(mut self, range: SelectionRange) -> Self {
         self.bidi_level = self.bidi_level.or(range.bidi_level());
         self.assoc = self.assoc.or(range.assoc());
-        if self.assoc.is_none() {
-            self.assoc = match range.head().cmp(&range.anchor()) {
-                Ordering::Less => Some(Assoc::After),
-                Ordering::Greater => Some(Assoc::Before),
-                Ordering::Equal => None,
-            };
-        }
         self
     }
 
@@ -227,7 +228,7 @@ impl VisualSelection {
         let cursors = selection
             .ranges()
             .iter()
-            .map(|&range| VisualCursor::new(range.head()).directed(range))
+            .map(|&range| VisualCursor::new(range.head()).with_range_defaults(range))
             .collect();
         Self {
             selection: selection.clone(),
@@ -247,7 +248,7 @@ impl VisualSelection {
             if cursor.head != range.head() || !cursor.has_valid_goal() {
                 return Err(EditError::InvalidSelection);
             }
-            *cursor = cursor.directed(range);
+            *cursor = cursor.with_range_defaults(range);
         }
         Ok(Self {
             selection: selection.clone(),
@@ -278,10 +279,10 @@ impl VisualSelection {
                 end = Some(previous.max(span.end));
                 let merged = selection.ranges()[cursors.len() - 1];
                 *cursors.last_mut().expect("there is a previous cursor") =
-                    VisualCursor::new(merged.head()).directed(merged);
+                    VisualCursor::new(merged.head()).with_range_defaults(merged);
             } else {
                 end = Some(span.end);
-                cursors.push(cursor.directed(range));
+                cursors.push(cursor.with_range_defaults(range));
             }
         }
         Ok(Self { selection, cursors })
@@ -447,16 +448,26 @@ fn selection_update(selection: VisualSelection) -> VisualUpdate {
 
 fn move_selection(
     selection: &VisualSelection,
-    extend: bool,
+    extend: Option<VisualDirection>,
     compare_assoc: bool,
     mut target: impl FnMut(SelectionRange, VisualCursor) -> Result<Option<VisualCursor>, EditError>,
 ) -> Result<Option<VisualSelection>, EditError> {
     let mut ranges = Vec::with_capacity(selection.cursors.len());
     for (&range, &cursor) in selection.selection.ranges().iter().zip(&selection.cursors) {
+        let (range, cursor) = if let Some(direction) = extend
+            && range.undirectional()
+            && (range.head() >= range.anchor()) != (direction == Forward)
+        {
+            // The old head's layout metadata does not describe the other edge.
+            let flipped = SelectionRange::new(range.head(), range.anchor());
+            (flipped, VisualCursor::from_range(flipped))
+        } else {
+            (range, cursor)
+        };
         let Some(target) = target(range, cursor)? else {
             return Ok(None);
         };
-        let range = if extend {
+        let range = if extend.is_some() {
             SelectionRange::new(range.anchor(), target.head)
         } else {
             caret(target.head)
@@ -477,7 +488,7 @@ fn vertical(
 ) -> VisualCommandResult {
     let geometry = Geometry::new(state, raw, selection)?;
     let compare_assoc = !extend && distance == VerticalDistance::Line;
-    let next = move_selection(selection, extend, compare_assoc, |range, cursor| {
+    let target = |range: SelectionRange, cursor| {
         let target = if !extend && !range.range().is_empty() {
             VisualCursor::new(direction.edge(range.range()))
         } else {
@@ -489,7 +500,13 @@ fn vertical(
             }
         };
         Ok(Some(target))
-    })?;
+    };
+    let next = move_selection(
+        selection,
+        extend.then_some(direction),
+        compare_assoc,
+        target,
+    )?;
     let Some(next) = next else { return Ok(None) };
     let head = next.selection.main().head();
     let mut update = selection_update(next);
@@ -621,7 +638,7 @@ pub fn cursor_page_down(
     )
 }
 
-/// Extend each range up by one host-defined page, without moving its anchor.
+/// Extend each range up by one host-defined page.
 pub fn select_page_up(
     state: &EditorState,
     geometry: &dyn VisualGeometry,
@@ -637,7 +654,7 @@ pub fn select_page_up(
     )
 }
 
-/// Extend each range down by one host-defined page, without moving its anchor.
+/// Extend each range down by one host-defined page.
 pub fn select_page_down(
     state: &EditorState,
     geometry: &dyn VisualGeometry,
@@ -694,7 +711,7 @@ fn horizontal(
             }
         }
     };
-    let next = move_selection(selection, extend, !extend, |range, cursor| {
+    let target = |range: SelectionRange, cursor: VisualCursor| {
         let target = match unit {
             Char | Group | GroupWindows => {
                 if !extend && !range.range().is_empty() {
@@ -725,7 +742,8 @@ fn horizontal(
         target
             .map(|target| geometry.check_cursor(target))
             .transpose()
-    })?;
+    };
+    let next = move_selection(selection, extend.then_some(direction), !extend, target)?;
     Ok(next.map(selection_update))
 }
 
@@ -1024,75 +1042,4 @@ pub fn add_cursor_below(
     selection: &VisualSelection,
 ) -> VisualCommandResult {
     add_cursor(state, geometry, selection, Forward)
-}
-
-fn delete_boundary(
-    state: &EditorState,
-    raw: &dyn VisualGeometry,
-    selection: &VisualSelection,
-    direction: VisualDirection,
-) -> CommandResult {
-    if state.read_only() {
-        return Ok(None);
-    }
-    let geometry = Geometry::new(state, raw, selection)?;
-    let source = state.text().as_str();
-    let mut cursors = selection.cursors.iter().copied();
-    let mut event = "delete.selection";
-    let transaction = state.change_by_range(|range| {
-        let cursor = cursors.next().expect("one cursor per range");
-        let span = range.range();
-        let deleted = if span.is_empty() {
-            let at = cursor.head;
-            let edge = geometry.line_boundary(cursor, direction)?.head;
-            // At the wrap edge, delete one scalar in this direction. The
-            // browser can delete one UTF-16 unit; Rust cannot split a scalar.
-            let target = match direction {
-                Backward if edge < at => edge,
-                Forward if edge > at => edge,
-                Backward if source[..at].ends_with("\r\n") => at - 2,
-                Forward if source[at..].starts_with("\r\n") => at + 2,
-                Backward => source[..at]
-                    .char_indices()
-                    .next_back()
-                    .map_or(at, |(pos, _)| pos),
-                Forward => at + source[at..].chars().next().map_or(0, char::len_utf8),
-            };
-            event = match target.cmp(&at) {
-                Ordering::Less => "delete.backward",
-                Ordering::Greater => "delete.forward",
-                Ordering::Equal => return Ok(unchanged(range)),
-            };
-            let target = geometry.skip_atoms(target, direction, 0);
-            at.min(target)..at.max(target)
-        } else {
-            geometry.skip_atoms(span.start, Backward, 0)..geometry.skip_atoms(span.end, Forward, 0)
-        };
-        let deleted = include_crlf(source, deleted);
-        let start = deleted.start;
-        replace_range(deleted, "", start)
-    })?;
-    Ok(super::delete::finish_deletion(state, transaction, event))
-}
-
-/// Delete each selection, or delete back to the start of its displayed row.
-/// If that does not move backward, delete one scalar or line break instead.
-/// Reset retained visual selection information after applying the edit.
-pub fn delete_line_boundary_backward(
-    state: &EditorState,
-    geometry: &dyn VisualGeometry,
-    selection: &VisualSelection,
-) -> CommandResult {
-    delete_boundary(state, geometry, selection, Backward)
-}
-
-/// Delete each selection, or delete forward to the end of its displayed row.
-/// If that does not move forward, delete one scalar or line break instead.
-/// Reset retained visual selection information after applying the edit.
-pub fn delete_line_boundary_forward(
-    state: &EditorState,
-    geometry: &dyn VisualGeometry,
-    selection: &VisualSelection,
-) -> CommandResult {
-    delete_boundary(state, geometry, selection, Forward)
 }

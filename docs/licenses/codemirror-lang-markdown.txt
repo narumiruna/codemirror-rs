@@ -75,10 +75,11 @@ markdown({base}) for folds and commands. Fixtures convert upstream UTF-16
 positions to UTF-8 bytes. For CRLF, the parser sees CodeMirror's logical LF
 and the fixture maps the positions back to the original CRLF bytes.
 
-A supplemental comparison used all 652 CommonMark 0.31.2 example inputs.
-In this sample, 649 host trees and 649 host highlight streams matched. The
-three differences were duplicate reference definitions (#204 and #544)
-and the outer image node in ![[foo]] (#590). Of the fold results, 646 matched.
+A supplemental comparison of the initial port used all 652 CommonMark
+0.31.2 example inputs. In that comparison, 649 host trees and 649 host
+highlight streams matched. The three differences were duplicate reference
+definitions (#204 and #544) and the outer image node in ![[foo]] (#590).
+Of the fold results, 646 matched.
 The six differences (#148, #149, #153, #154, #172, and #173) are embedded
 HTML folds.
 
@@ -88,8 +89,9 @@ Known differences
   resolver. Callers can project the embedded highlights onto the source.
   Embedded indent and fold queries are not integrated into host queries.
 - Host parsing follows pulldown-cmark for block and inline resolution. It
-  does not preserve duplicate link definitions or every ambiguous link or
-  image candidate. Multiline references inside nested prefixes can differ.
+  recovers duplicate single-line definitions in verified gaps between blocks.
+  Ambiguous link and image candidates and multiline reference definitions
+  inside nested prefixes can differ.
   The extended dialect can differ on tokens that cross events, for example
   triple tildes and bare URLs that continue through a reference candidate.
   An empty quoted fence keeps its children in source order rather than

@@ -1,11 +1,65 @@
 //! Position tooltip boxes using geometry measured by the host.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
 use super::{
-    ActiveTooltip, TooltipId, TooltipParentId, TooltipPosition, active_tooltips, tooltip_settings,
+    ActiveTooltip, SHOW_TOOLTIP, Tooltip, TooltipId, TooltipParentId, TooltipPosition,
+    active_tooltips, tooltip_settings,
 };
-use crate::EditorState;
+use crate::{EditorState, StateField, StateFieldOptions};
+
+pub(super) static INSTALLATION: LazyLock<StateField<Installation>> = LazyLock::new(|| {
+    StateField::define_shared(
+        |state| Ok(Installation::new(state.facet(&SHOW_TOOLTIP)?, None)),
+        |previous, update| {
+            let inputs = update.state().facet(&SHOW_TOOLTIP)?;
+            Ok(if Arc::ptr_eq(&inputs, &previous.inputs) {
+                previous.clone()
+            } else {
+                Installation::new(inputs, Some(previous))
+            })
+        },
+        StateFieldOptions::default(),
+    )
+});
+
+pub(super) struct Installation {
+    lifetime: Arc<()>,
+    inputs: Arc<Vec<Option<Tooltip>>>,
+    boxes: HashMap<TooltipId, Arc<InstalledBox>>,
+}
+
+struct InstalledBox {
+    stock_arrow: bool,
+}
+
+impl Installation {
+    fn new(inputs: Arc<Vec<Option<Tooltip>>>, previous: Option<&Self>) -> Arc<Self> {
+        // The manager persists while a registration is installed. Each box
+        // only persists while its ID is present in every accepted state.
+        let mut boxes = HashMap::new();
+        for tip in inputs.iter().flatten() {
+            let id = tip.id();
+            let stock_arrow = tip.arrow;
+            boxes.entry(id).or_insert_with(|| {
+                previous
+                    .and_then(|previous| previous.boxes.get(&id))
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(InstalledBox { stock_arrow }))
+            });
+        }
+        Arc::new(Self {
+            lifetime: previous
+                .map(|previous| previous.lifetime.clone())
+                .unwrap_or_default(),
+            inputs,
+            boxes,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TooltipPoint {
@@ -39,7 +93,7 @@ pub struct TooltipGeometry {
 }
 
 /// Measurements for a single positioned box, including the shared hover host.
-/// Measure natural size, even when a previous layout restricted the height.
+/// Measure the current box, including any height assigned by a previous pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TooltipMeasurement {
     /// The host can override the text anchor rectangle. `None` hides the box.
@@ -67,9 +121,14 @@ impl TooltipMeasurement {
 /// Coordinates and height in the selected positioning space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TooltipPlacement {
+    /// The horizontal coordinate can retain its previous value to avoid jitter.
     pub origin: TooltipPoint,
     pub above: bool,
+    /// Height to assign to the visible box. `None` clears an assigned height.
     pub height_limit: Option<f64>,
+    /// The stock arrow's last assigned coordinate, in the box's layout units.
+    /// `None` means the box has not positioned a stock arrow. Turning off
+    /// [`Tooltip::arrow`] on a live box keeps the last assigned coordinate.
     pub arrow_left: Option<f64>,
 }
 
@@ -83,11 +142,35 @@ pub struct TooltipPositions {
     pub placements: Vec<(TooltipId, Option<TooltipPlacement>)>,
 }
 
-/// Keep one layout per view to retain side flips and the fallback to absolute
-/// positioning across measure passes.
+struct PlacementState {
+    lifetime: Arc<InstalledBox>,
+    above: bool,
+    left: f64,
+    arrow_left: Option<f64>,
+    known_height: Option<f64>,
+}
+
+/// Keep one layout per view to retain side flips, horizontal coordinates, and
+/// the fallback to absolute positioning across measure passes. A new tooltip
+/// starts at horizontal coordinate zero. The coordinate changes only if the
+/// proposed value differs from the integer part of the retained value by more
+/// than one pixel in the selected positioning space. If the tooltip stays
+/// active but is hidden, keep its coordinates and side. After the first
+/// successful height restriction, use the pre-restriction height for later
+/// placements of that box, even after the restriction clears. A stock arrow
+/// is created only if requested when the box first becomes active. It affects
+/// placement only while the active tooltip requests it. Reset the box when
+/// it is absent in an accepted state, even without a measure pass. In a batch
+/// of separate transactions, this includes intermediate states.
+///
+/// The fallback lasts while at least one [`SHOW_TOOLTIP`](super::SHOW_TOOLTIP)
+/// input is installed, even if there are no active boxes. Removing all inputs
+/// resets the layout, even if the host skips the pass while they are absent.
+/// Use a fresh layout when replacing the view or its state.
 #[derive(Default)]
 pub struct TooltipLayout {
-    above: HashMap<TooltipId, bool>,
+    installation: Option<Arc<()>>,
+    boxes: HashMap<TooltipId, PlacementState>,
     made_absolute: bool,
 }
 
@@ -98,11 +181,33 @@ impl TooltipLayout {
         geometry: TooltipGeometry,
         mut measure: impl FnMut(&ActiveTooltip) -> TooltipMeasurement,
     ) -> TooltipPositions {
+        let installation = state
+            .context()
+            .field(&INSTALLATION)
+            .expect("valid tooltip installation");
+        let lifetime = installation.as_ref().map(|installed| &installed.lifetime);
+        if self
+            .installation
+            .as_ref()
+            .zip(lifetime)
+            .is_none_or(|(previous, current)| !Arc::ptr_eq(previous, current))
+        {
+            *self = Self {
+                installation: lifetime.cloned(),
+                ..Self::default()
+            };
+        }
+        if let Some(installed) = &installation {
+            self.boxes.retain(|id, previous| {
+                installed
+                    .boxes
+                    .get(id)
+                    .is_some_and(|current| Arc::ptr_eq(&previous.lifetime, current))
+            });
+        }
         let settings = tooltip_settings(state);
         let config = settings.config;
         let active = active_tooltips(state);
-        let ids: HashSet<_> = active.iter().map(|tip| tip.tooltip.id()).collect();
-        self.above.retain(|id, _| ids.contains(id));
         let should_measure = geometry.in_view && !active.is_empty();
         let mut position = config.position.unwrap_or_default();
         if position == TooltipPosition::Fixed && should_measure {
@@ -132,21 +237,45 @@ impl TooltipLayout {
             .iter()
             .map(|tip| {
                 let id = tip.tooltip.id();
-                let above = self.above.entry(id).or_insert(tip.tooltip.above);
+                let previous = self.boxes.entry(id).or_insert_with(|| PlacementState {
+                    lifetime: installation.as_ref().expect("installed tooltip").boxes[&id].clone(),
+                    above: tip.tooltip.above,
+                    left: 0.0,
+                    arrow_left: None,
+                    known_height: None,
+                });
                 if !geometry.in_view {
                     return (id, None);
                 }
-                let placement = place(tip, measure(tip), &geometry, space, above, &mut others).map(
-                    |placement| TooltipPlacement {
+                let placement = place(
+                    &tip.tooltip,
+                    previous.lifetime.stock_arrow && tip.tooltip.arrow,
+                    measure(tip),
+                    &geometry,
+                    space,
+                    previous,
+                    &mut others,
+                )
+                .map(|placement| {
+                    // The pin compares to parseInt(style.left, 10). Arrow and
+                    // overlap geometry still use the proposed left edge.
+                    let left = (placement.origin.x - origin.x) / scale.x;
+                    if (left - previous.left.trunc()).abs() > 1.0 {
+                        previous.left = left;
+                    }
+                    if let Some(left) = placement.arrow_left {
+                        previous.arrow_left = Some(left / scale.x);
+                    }
+                    TooltipPlacement {
                         origin: TooltipPoint {
-                            x: (placement.origin.x - origin.x) / scale.x,
+                            x: previous.left,
                             y: (placement.origin.y - origin.y) / scale.y,
                         },
                         height_limit: placement.height_limit.map(|height| height / scale.y),
-                        arrow_left: placement.arrow_left.map(|left| left / scale.x),
+                        arrow_left: previous.arrow_left,
                         ..placement
-                    },
-                );
+                    }
+                });
                 (id, placement)
             })
             .collect();
@@ -160,16 +289,16 @@ impl TooltipLayout {
 }
 
 fn place(
-    active: &ActiveTooltip,
+    tip: &Tooltip,
+    place_arrow: bool,
     size: TooltipMeasurement,
     geometry: &TooltipGeometry,
     space: TooltipRect,
-    above: &mut bool,
+    previous: &mut PlacementState,
     others: &mut Vec<TooltipRect>,
 ) -> Option<TooltipPlacement> {
     const ARROW_SIZE: f64 = 7.0;
     const ARROW_OFFSET: f64 = 14.0;
-    let tip = &active.tooltip;
     let pos = size.anchor?;
     let visible = geometry.visible;
     if tip.clip
@@ -180,8 +309,8 @@ fn place(
     {
         return None;
     }
-    let arrow_height = if tip.arrow { ARROW_SIZE } else { 0.0 };
-    let arrow_offset = if tip.arrow { ARROW_OFFSET } else { 0.0 };
+    let arrow_height = if place_arrow { ARROW_SIZE } else { 0.0 };
+    let arrow_offset = if place_arrow { ARROW_OFFSET } else { 0.0 };
     let left = if size.width > space.right - space.left {
         if geometry.right_to_left {
             space.right - size.width
@@ -197,26 +326,33 @@ fn place(
             .min(space.right - size.width)
             .max(space.left)
     };
+    let natural_height = previous.known_height.unwrap_or(size.height);
     let room_above = pos.top - space.top;
     let room_below = space.bottom - pos.bottom;
-    let room = if *above { room_above } else { room_below };
+    let room = if previous.above {
+        room_above
+    } else {
+        room_below
+    };
     if !tip.strict_side
-        && room < size.height + arrow_height + size.offset.y
-        && *above == (room_below > room_above)
+        && room < natural_height + arrow_height + size.offset.y
+        && previous.above == (room_below > room_above)
     {
-        *above = !*above;
+        previous.above = !previous.above;
     }
-    let room = (if *above { room_above } else { room_below }) - arrow_height;
-    let height_limit = if size.resize && room < size.height {
+    let above = previous.above;
+    let room = (if above { room_above } else { room_below }) - arrow_height;
+    let height_limit = if size.resize && room < natural_height {
         if room < geometry.line_height {
             return None;
         }
+        previous.known_height = Some(natural_height);
         Some(room)
     } else {
         None
     };
-    let height = height_limit.unwrap_or(size.height);
-    let mut top = if *above {
+    let height = height_limit.unwrap_or(natural_height);
+    let mut top = if above {
         pos.top - height - arrow_height - size.offset.y
     } else {
         pos.bottom + arrow_height + size.offset.y
@@ -229,7 +365,7 @@ fn place(
                 && rect.top < top + height
                 && rect.bottom > top
             {
-                top = if *above {
+                top = if above {
                     rect.top - height - 2.0 - arrow_height
                 } else {
                     rect.bottom + arrow_height + 2.0
@@ -243,7 +379,7 @@ fn place(
             bottom: top + height,
         });
     }
-    let arrow_left = tip.arrow.then(|| {
+    let arrow_left = place_arrow.then(|| {
         let x = if geometry.right_to_left {
             -size.offset.x
         } else {
@@ -253,7 +389,7 @@ fn place(
     });
     Some(TooltipPlacement {
         origin: TooltipPoint { x: left, y: top },
-        above: *above,
+        above,
         height_limit,
         arrow_left,
     })

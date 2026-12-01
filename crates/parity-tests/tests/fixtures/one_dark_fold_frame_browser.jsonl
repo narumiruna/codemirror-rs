@@ -1,0 +1,12 @@
+{"layers":[],"compact":false,"foreground":"888888ff","background":"eeeeeeff","edges":[[1,"ddddddff"],[1,"ddddddff"],[1,"ddddddff"],[1,"ddddddff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["dark"],"compact":false,"foreground":"888888ff","background":"eeeeeeff","edges":[[1,"ddddddff"],[1,"ddddddff"],[1,"ddddddff"],[1,"ddddddff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["stock"],"compact":false,"foreground":"ddddddff","background":"00000000","edges":[null,null,null,null],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["a"],"compact":false,"foreground":"102030ff","background":"40608040","edges":[[1,"aa1020ff"],[1,"ddddddff"],[1,"ddddddff"],[1,"304050ff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["b","a"],"compact":false,"foreground":"102030ff","background":"40608040","edges":[[1,"00000000"],[1,"0480a0ff"],[1,"90705080"],[1,"304050ff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["a","b"],"compact":false,"foreground":"102030ff","background":"40608040","edges":[[1,"aa1020ff"],[1,"0480a0ff"],[1,"90705080"],[1,"304050ff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["a","high-b"],"compact":false,"foreground":"102030ff","background":"40608040","edges":[[1,"00000000"],[1,"0480a0ff"],[1,"90705080"],[1,"304050ff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["a","stock"],"compact":false,"foreground":"102030ff","background":"40608040","edges":[null,null,null,null],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["stock","a","b"],"compact":false,"foreground":"ddddddff","background":"00000000","edges":[null,null,null,null],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["dark","b"],"compact":false,"foreground":"888888ff","background":"eeeeeeff","edges":[[1,"00000000"],[1,"0480a0ff"],[1,"90705080"],[1,"ddddddff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":["b"],"compact":true,"foreground":"888888ff","background":"eeeeeeff","edges":[[1,"00000000"],[1,"0480a0ff"],[1,"90705080"],[1,"ddddddff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
+{"layers":[],"compact":true,"foreground":"888888ff","background":"eeeeeeff","edges":[[1,"ddddddff"],[1,"ddddddff"],[1,"ddddddff"],[1,"ddddddff"]],"margin":[1,1],"padding":[1,1],"radius":0.2}
