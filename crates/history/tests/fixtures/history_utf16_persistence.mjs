@@ -1,0 +1,109 @@
+// node crates/history/tests/fixtures/history_utf16_persistence.mjs <archive-root>
+import assert from 'node:assert/strict';
+import {mkdtempSync, realpathSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
+
+assert.equal(process.argv.length, 3, 'provide the directory of local npm archives');
+const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'history-utf16-persistence.'));
+try {
+    const {load, pins} = pinnedModules(resolve(process.argv[2]), scratch);
+    assert.equal(pins.get('@codemirror/commands').version, '6.11.2');
+    assert.equal(pins.get('@codemirror/state').version, '6.7.6');
+    const {EditorSelection, EditorState, Text, Transaction} = await load('@codemirror/state');
+    const {history, historyField, undo, redo, undoSelection, redoSelection,
+        undoDepth, redoDepth, canUndoSelection, canRedoSelection, isolateHistory} =
+        await load('@codemirror/commands');
+    const commands = {undo, redo, undoSelection, redoSelection};
+    const fields = {history: historyField};
+    const snapshot = state => ({lines: state.doc.toJSON(), selection: state.selection.toJSON(),
+        depth: [undoDepth(state), redoDepth(state)], canSelect: [canUndoSelection(state), canRedoSelection(state)]});
+    const selection = (...spans) => ({ranges: spans.map(([anchor, head = anchor]) => ({anchor, head})),
+        main: spans.length - 1});
+    const at = anchor => selection([anchor]);
+    const edit = (from, to, insert, anchor) => ({changes: [{from, to, insert}], selection: at(anchor)});
+
+    function scenario({name, lines, start, prepare, replay, unsupported}) {
+        const separator = '|';
+        const extensions = [history(), EditorState.lineSeparator.of(separator), EditorState.allowMultipleSelections.of(true)];
+        let state = EditorState.create({doc: Text.of(lines), selection: EditorSelection.fromJSON(start), extensions});
+        const run = command => {
+            let changes = null, proposed = null;
+            const handled = commands[command]({state, dispatch(tr) {
+                changes = tr.changes.toJSON();
+                proposed = tr.selection.toJSON();
+                state = tr.state;
+            }});
+            return {command, handled, changes, proposed, ...snapshot(state)};
+        };
+        for (const [i, step] of prepare.entries()) {
+            if (step.command) {
+                assert.ok(run(step.command).handled);
+                continue;
+            }
+            state = state.update({
+                changes: step.changes?.map(({from, to, insert}) => ({from, to, insert: Text.of(insert)})),
+                selection: step.selection && EditorSelection.fromJSON(step.selection),
+                annotations: [isolateHistory.of('full'), Transaction.time.of(1000 + i),
+                    Transaction.addToHistory.of(step.record !== false)],
+            }).state;
+        }
+        const saved = snapshot(state);
+        const persisted = JSON.parse(JSON.stringify(state.toJSON(fields)));
+        const live = replay.map(run);
+        state = EditorState.fromJSON(persisted, {extensions}, fields);
+        assert.deepEqual(snapshot(state), saved);
+        assert.deepEqual(JSON.parse(JSON.stringify(state.toJSON(fields))), persisted);
+        const restored = replay.map(run);
+        assert.deepEqual(restored, live);
+        console.log(JSON.stringify({name, lines, separator, start, prepare, unsupported, saved, persisted, restored}));
+    }
+
+    scenario({name: 'marker-only change', lines: ['a\nb', 'c'], start: at(2),
+        prepare: [edit(0, 3, ['a', 'b'], 3)], replay: ['undo', 'redo', 'undo']});
+    scenario({name: 'Unicode, both branches and saved selections', lines: ['😀a\nb', 'z', 'q'],
+        start: selection([5, 2], [8]),
+        prepare: [
+            {selection: selection([5, 2], [9])},
+            edit(0, 5, ['😀a', 'b'], 5),
+            {selection: at(7)},
+            edit(8, 9, ['é'], 9),
+            edit(8, 9, ['y\r', 'Z'], 10),
+            {command: 'undo'},
+            {selection: selection([2], [9, 4])},
+            {command: 'undoSelection'},
+            {selection: at(4)},
+        ],
+        replay: ['redoSelection', 'undoSelection', 'redo', 'undo', 'undo', 'undo', 'undoSelection',
+            'redoSelection', 'redo', 'redo', 'redo', 'redo']});
+    scenario({name: 'selection-only branches', lines: ['😀é\r\na', 'b'], start: at(2),
+        prepare: [{selection: at(7)}, {command: 'undoSelection'}],
+        replay: ['undo', 'redo', 'redoSelection', 'undoSelection']});
+
+    // The removed text (one supplementary scalar or four ASCII scalars) has
+    // the same byte width but different UTF-16 widths. Neither survives save.
+    for (const removed of ['🐙', 'abcd']) {
+        const end = 8 + removed.length;
+        scenario({name: `deferred mapping removed ${removed}`, lines: ['😀a\nb', removed, 'z'],
+            start: selection([5, 2]), unsupported: 'mapped',
+            prepare: [
+                edit(0, 5, ['😀a', 'b'], 5),
+                edit(end - 1, end, ['x'], end),
+                edit(end - 1, end, ['y\nY', 'Z\r'], end + 2),
+                {command: 'undo'},
+                {changes: [{from: 6, to: 6 + removed.length, insert: ['']}], record: false},
+            ],
+            replay: ['redo', 'undo', 'undo', 'undo', 'redo', 'redo', 'redo']});
+    }
+
+    // Keep the raw history payload nested as a string so the fixture file
+    // itself is readable by Rust's Unicode-scalar JSON parser.
+    const loneSurrogate = EditorState.create({doc: Text.of(['\ud800']), extensions: history()});
+    const edited = loneSurrogate.update({changes: {from: 0, to: 1, insert: 'X'}}).state;
+    const historyJson = JSON.stringify(edited.toJSON(fields).history);
+    assert.ok(historyJson.includes('\\ud800'));
+    console.log(JSON.stringify({name: 'lone surrogate in a history payload', unsupported: 'surrogate', historyJson}));
+} finally {
+    rmSync(scratch, {recursive: true, force: true});
+}

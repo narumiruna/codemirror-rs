@@ -8,6 +8,7 @@ use crate::{
 
 mod branch;
 mod codec;
+mod codec_utf16;
 mod config;
 mod effects;
 
