@@ -1,6 +1,6 @@
 use crate::{Assoc, EditError, MapMode};
 
-use super::ChangeSet;
+use super::{ChangeDesc, ChangeSet};
 
 /// The endpoints and direction of one selection, in UTF-16 units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,7 +41,7 @@ impl SelectionRange {
         self.from == self.to
     }
 
-    fn map(self, changes: &ChangeSet, assoc: Assoc) -> Result<Self, EditError> {
+    fn map(self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
         let map = |pos, assoc| {
             changes
                 .map_pos(pos, assoc, MapMode::Simple)
@@ -131,6 +131,11 @@ impl EditorSelection {
     /// Map through the edit. `assoc` sets the side of insertions for carets.
     /// Keep the pinned endpoint order when mapped endpoints cross.
     pub fn map(&self, changes: &ChangeSet, assoc: Assoc) -> Result<Self, EditError> {
+        self.map_desc(changes.desc(), assoc)
+    }
+
+    /// Map as in [`Self::map`], using only the edit's description.
+    pub fn map_desc(&self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
         self.check(changes.length())?;
         if changes.is_empty() {
             return Ok(self.clone());

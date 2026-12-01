@@ -2,7 +2,67 @@ use std::ops::Range;
 
 use crate::{Assoc, EditError, MapMode, utf16::Text};
 
-use super::{ChangeDesc, Payload, Section, compose, flush_specs, push, rebase};
+use super::{ChangeDesc as OffsetDesc, Payload, Section, compose, flush_specs, push, rebase};
+
+/// The old and new extents of an edit in UTF-16 units, without inserted text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeDesc(OffsetDesc);
+
+impl ChangeDesc {
+    pub(crate) fn from_wire_sections(
+        sections: Vec<(usize, Option<usize>)>,
+    ) -> Result<Self, EditError> {
+        OffsetDesc::from_section_lengths(sections).and_then(Self::check_lengths)
+    }
+
+    pub(crate) fn sections(&self) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        self.0.section_lengths()
+    }
+
+    /// Length before the edit, in UTF-16 units.
+    pub fn length(&self) -> usize {
+        self.0.length()
+    }
+
+    /// Length after the edit, in UTF-16 units.
+    pub fn new_length(&self) -> usize {
+        self.0.new_length()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Map a unit position into the result. Return `None` for an invalid
+    /// position or a position removed under the requested tracking mode.
+    pub fn map_pos(&self, position: usize, assoc: Assoc, mode: MapMode) -> Option<usize> {
+        self.0.map_pos(position, assoc, mode)
+    }
+
+    /// Describe the inverse edit.
+    pub fn inverted(&self) -> Self {
+        Self(self.0.inverted())
+    }
+
+    /// Describe this edit followed by an edit measured in its result.
+    pub fn compose(&self, after: &Self) -> Result<Self, EditError> {
+        self.0.compose(&after.0).and_then(Self::check_lengths)
+    }
+
+    /// Rebase onto a concurrent edit on the same original text.
+    /// Use `before` to give this edit priority at equal insertion positions.
+    pub fn map(&self, over: &Self, before: bool) -> Result<Self, EditError> {
+        self.0.map(&over.0, before).and_then(Self::check_lengths)
+    }
+
+    fn check_lengths(desc: OffsetDesc) -> Result<Self, EditError> {
+        let limit = isize::MAX as usize / size_of::<u16>();
+        if desc.length().max(desc.new_length()) > limit {
+            return Err(EditError::LengthOverflow);
+        }
+        Ok(Self(desc))
+    }
+}
 
 /// Replace a range of UTF-16 code units with indexed text.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,17 +112,24 @@ impl ChangeSet {
         Self::from_sections(total)
     }
 
+    pub(crate) fn from_wire_sections(
+        sections: Vec<(usize, Option<Text>)>,
+    ) -> Result<Self, EditError> {
+        Self::from_sections(
+            sections
+                .into_iter()
+                .map(|(old, insert)| Section { old, insert })
+                .collect(),
+        )
+    }
+
     fn from_sections(sections: Vec<Section<Text>>) -> Result<Self, EditError> {
-        let desc = ChangeDesc::from_section_lengths(
+        let desc = ChangeDesc::from_wire_sections(
             sections
                 .iter()
                 .map(|s| (s.old, s.insert.as_ref().map(Text::len)))
                 .collect(),
         )?;
-        let limit = isize::MAX as usize / size_of::<u16>();
-        if desc.length().max(desc.new_length()) > limit {
-            return Err(EditError::LengthOverflow);
-        }
         Ok(Self { sections, desc })
     }
 
@@ -78,6 +145,11 @@ impl ChangeSet {
 
     pub fn is_empty(&self) -> bool {
         self.desc.is_empty()
+    }
+
+    /// Return the mapping without the inserted text.
+    pub fn desc(&self) -> &ChangeDesc {
+        &self.desc
     }
 
     /// Old unit counts and optional inserted text, in document order.
@@ -154,11 +226,16 @@ impl ChangeSet {
     /// Rebase this edit over a concurrent edit on the same original text.
     /// Use `before` to give this set priority at equal insertion positions.
     pub fn map(&self, over: &Self, before: bool) -> Result<Self, EditError> {
+        self.map_desc(over.desc(), before)
+    }
+
+    /// Rebase as in [`Self::map`], using only the other edit's description.
+    pub fn map_desc(&self, over: &ChangeDesc, before: bool) -> Result<Self, EditError> {
         self.check_length(over.length())?;
         if over.is_empty() {
             return Ok(self.clone());
         }
-        Self::from_sections(rebase(&self.sections, &over.desc.sections, before)?)
+        Self::from_sections(rebase(&self.sections, &over.0.sections, before)?)
     }
 
     fn check_length(&self, length: usize) -> Result<(), EditError> {

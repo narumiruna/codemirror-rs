@@ -2,15 +2,16 @@
 //!
 //! Use this path when an input can contain lone surrogates or a position can
 //! split a surrogate pair. Do not pass its offsets to the UTF-8 byte APIs.
-//! This state supports basic transactions and their inverses. It does not
-//! install extensions, record history, or provide a JSON string codec.
+//! This state supports basic transactions, their inverses, and lossless JSON.
+//! It does not install extensions or record history.
 
 use crate::{Assoc, EditError};
 
 mod selection;
 mod text;
+mod wire;
 
-pub use crate::change::utf16_changes::{Change, ChangeSet};
+pub use crate::change::utf16_changes::{Change, ChangeDesc, ChangeSet};
 pub use selection::{EditorSelection, SelectionRange};
 pub use text::{Line, Text};
 
