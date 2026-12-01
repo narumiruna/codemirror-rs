@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::{
-    EditError, EditorSelection, SelectionRange,
+    EditError, EditorSelection, SelectionRange, Text,
     line_projection::{EditorOffsets, splits_crlf},
 };
 
@@ -15,21 +15,42 @@ pub(super) fn legal_range(source: &str, range: &Range<usize>) -> bool {
         && legal_position(source, range.end)
 }
 
+pub(super) fn legal_text_position(source: &Text, at: usize) -> bool {
+    source.is_char_boundary(at) && !source.splits_raw_crlf(at)
+}
+
 pub(super) struct LogicalOffsets<'a> {
     source: &'a str,
+    stored: Option<&'a Text>,
     pub(super) editor: EditorOffsets,
     len: usize,
 }
 
 impl<'a> LogicalOffsets<'a> {
     pub(super) fn new(source: &'a str) -> Self {
-        let editor = EditorOffsets::new(source);
+        Self::with_source(source, None)
+    }
+
+    pub(super) fn for_text(source: &'a Text) -> Self {
+        Self::with_source(source.as_str(), Some(source))
+    }
+
+    fn with_source(source: &'a str, stored: Option<&'a Text>) -> Self {
+        let editor = stored.map_or_else(|| EditorOffsets::new(source), EditorOffsets::for_text);
         let len = editor.editor(source.len());
         Self {
             source,
+            stored,
             editor,
             len,
         }
+    }
+
+    fn is_boundary(&self, at: usize) -> bool {
+        self.stored.map_or_else(
+            || legal_position(self.source, at),
+            |source| legal_text_position(source, at),
+        )
     }
 
     pub(super) fn source_at(&self, at: usize) -> Option<usize> {
@@ -37,7 +58,7 @@ impl<'a> LogicalOffsets<'a> {
             return None;
         }
         let byte = self.editor.source(at);
-        legal_position(self.source, byte).then_some(byte)
+        self.is_boundary(byte).then_some(byte)
     }
 }
 
@@ -65,18 +86,21 @@ impl<'a> EditOffsets<'a> {
 
     pub(super) fn editor_after(&self, at: usize) -> Option<usize> {
         if at <= self.range.start {
-            return legal_position(self.old.source, at).then(|| self.old.editor.editor(at));
+            return self.old.is_boundary(at).then(|| self.old.editor.editor(at));
         }
         let local = at - self.range.start;
         if local <= self.inserted.source.len() {
-            return legal_position(self.inserted.source, local)
+            return self
+                .inserted
+                .is_boundary(local)
                 .then(|| self.units.start + self.inserted.editor.editor(local));
         }
         let old = self
             .range
             .end
             .checked_add(local - self.inserted.source.len())?;
-        legal_position(self.old.source, old)
+        self.old
+            .is_boundary(old)
             .then(|| self.old.editor.editor(old) - self.units.len() + self.inserted.len)
     }
 
@@ -101,22 +125,22 @@ impl<'a> EditOffsets<'a> {
 /// inserted text, and unchanged suffix. The caller first rejects edits
 /// that join a new CRLF across any of the three segments.
 pub(super) fn legal_after_edit(
-    source: &str,
+    source: &Text,
     range: &Range<usize>,
-    insert: &str,
+    insert: &Text,
     at: usize,
 ) -> bool {
     if at <= range.start {
-        return legal_position(source, at);
+        return legal_text_position(source, at);
     }
     let local = at - range.start;
     if local <= insert.len() {
-        return legal_position(insert, local);
+        return legal_text_position(insert, local);
     }
     range
         .end
         .checked_add(local - insert.len())
-        .is_some_and(|old| legal_position(source, old))
+        .is_some_and(|old| legal_text_position(source, old))
 }
 
 pub(super) fn replace_main_selection(
@@ -127,7 +151,7 @@ pub(super) fn replace_main_selection(
     logical: bool,
 ) -> Result<EditorSelection, EditError> {
     let map = |at| {
-        if !legal_position(original.source, at) {
+        if !original.is_boundary(at) {
             return Err(EditError::InvalidSelection);
         }
         if logical {

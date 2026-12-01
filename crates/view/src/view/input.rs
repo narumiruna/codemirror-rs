@@ -16,7 +16,7 @@ use std::{
 
 use crate::{
     Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, Extension, Facet, History,
-    RangeEdit, SelectionRange, Transaction, history::UpdateReport,
+    RangeEdit, SelectionRange, Text, Transaction, history::UpdateReport,
 };
 
 use super::{EditorView, TransactionStep, Transition, transactions::append_report};
@@ -152,7 +152,11 @@ pub fn plan_input(
     let outcome = match proposal {
         InputProposal::ReplaceSelection(text) => {
             let change = InputChange::new(state, state.selection().main().range(), text)?;
-            process(change, || replace_typed_selection(state, text), true)?
+            process(
+                change,
+                || replace_typed_selection(state, &Text::new(text)),
+                true,
+            )?
         }
         InputProposal::Replace {
             range,
@@ -385,9 +389,8 @@ fn apply_step<M: Clone>(
     Ok((step, report))
 }
 
-fn replace_typed_selection(state: &EditorState, text: &str) -> Result<Transaction, EditError> {
-    // Match applyDefaultInsert's replaceSelection branch without reparsing
-    // the host's replacement bytes as line separators.
+fn replace_typed_selection(state: &EditorState, text: &Text) -> Result<Transaction, EditError> {
+    // Keep the replacement's line markers instead of parsing a string.
     state
         .change_by_range(|selection| {
             let range = selection.range();
@@ -396,7 +399,7 @@ fn replace_typed_selection(state: &EditorState, text: &str) -> Result<Transactio
                 .checked_add(text.len())
                 .ok_or(EditError::InvalidRange)?;
             Ok(RangeEdit {
-                changes: ChangeSet::single(Change::new(range, text))?,
+                changes: ChangeSet::single(Change::from_text(range, text.clone()))?,
                 selection: EditorSelection::cursor(head, Some(Assoc::Before), None, None),
                 effects: Vec::new(),
             })
