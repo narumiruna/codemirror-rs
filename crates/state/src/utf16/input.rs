@@ -4,6 +4,9 @@ use crate::EditError;
 
 use super::{Change, ChangeSet, EditorSelection, EditorState, Text, Transaction};
 
+const LF: u16 = b'\n' as u16;
+const CR: u16 = b'\r' as u16;
+
 /// Input settings shared by a lossless state and its successor states.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StateConfig {
@@ -57,6 +60,22 @@ pub struct ChangeSpec<'a> {
 }
 
 impl EditorState {
+    /// The unit separator used to write a stored break, or LF by default.
+    pub fn line_break(&self) -> &[u16] {
+        let configured = self.config().line_separator();
+        if configured.is_empty() {
+            &[LF]
+        } else {
+            configured
+        }
+    }
+
+    /// Copy a unit range using this state's output separator. Only stored
+    /// breaks are replaced. The range is in the document before rendering.
+    pub fn slice_doc(&self, range: Range<usize>) -> Result<Vec<u16>, EditError> {
+        self.text().slice_units(range, self.line_break())
+    }
+
     /// Parse raw UTF-16 units as text using this state's separator.
     pub fn to_text(&self, units: &[u16]) -> Result<Text, EditError> {
         TextInput::Units(units).parse(self.config())
@@ -98,9 +117,6 @@ impl EditorState {
 }
 
 pub(super) fn split_lines(source: &[u16], separator: &[u16]) -> Result<Text, EditError> {
-    const LF: u16 = b'\n' as u16;
-    const CR: u16 = b'\r' as u16;
-
     let mut lines = Vec::new();
     let mut start = 0;
     if separator.is_empty() {

@@ -120,6 +120,38 @@ impl Text {
         units
     }
 
+    /// Copy the requested units and emit `separator` for each stored break.
+    /// An empty separator omits those breaks. Content CR, LF, and surrogate
+    /// units are not changed. Return an error for an invalid range or if the
+    /// resulting sequence is too long.
+    pub fn slice_units(
+        &self,
+        range: Range<usize>,
+        separator: &[u16],
+    ) -> Result<Vec<u16>, EditError> {
+        let slice = self.slice(range)?;
+        let breaks = slice.line_count() - 1;
+        let inserted = breaks
+            .checked_mul(separator.len())
+            .ok_or(EditError::LengthOverflow)?;
+        let size = checked_len(slice.len() - breaks, inserted)?;
+        let mut units = Vec::with_capacity(size);
+        units.extend(slice.joined_units(separator));
+        Ok(units)
+    }
+
+    pub(super) fn joined_units<'a>(
+        &'a self,
+        separator: &'a [u16],
+    ) -> impl Iterator<Item = u16> + 'a {
+        self.leaves()
+            .flat_map(Leaf::logical_units)
+            .flat_map(move |unit| {
+                let break_units = if unit.is_none() { separator } else { &[] };
+                unit.into_iter().chain(break_units.iter().copied())
+            })
+    }
+
     /// Copy each logical line without its stored break. Preserve content CR and LF.
     pub fn to_lines(&self) -> Vec<Vec<u16>> {
         let mut lines = Vec::new();
@@ -677,6 +709,15 @@ mod tests {
         );
         assert_eq!(text.replace(0..len, &text).unwrap(), text);
         assert_eq!(text.slice(len - 1..len).unwrap().to_units(), [65]);
+
+        let mut breaks = Text::from_lines(&[&[], &[]]).unwrap();
+        while breaks.len() <= MAX_UNITS / 2 {
+            breaks = breaks.append(&breaks).unwrap();
+        }
+        assert_eq!(
+            breaks.slice_units(0..breaks.len(), &[LF, LF]),
+            Err(EditError::LengthOverflow)
+        );
     }
 
     #[test]

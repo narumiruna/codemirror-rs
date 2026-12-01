@@ -192,7 +192,7 @@ impl EditorState {
     /// offsets count each stored break as one unit. The JSON does not include
     /// the config. Use [`Self::from_json_with_config`] to restore with it.
     pub fn to_json(&self) -> String {
-        self.to_json_with_line_separator(self.config().line_separator())
+        self.to_json_with_line_separator(self.line_break())
     }
 
     /// Override the separator for this encoding only. An empty separator
@@ -205,12 +205,7 @@ impl EditorState {
             separator
         };
         let mut out = String::from("{\"doc\":");
-        let lines = self.text().to_lines();
-        let units = lines.iter().enumerate().flat_map(|(index, line)| {
-            let prefix = if index == 0 { &[] } else { separator };
-            prefix.iter().chain(line).copied()
-        });
-        write_string(&mut out, units);
+        write_string(&mut out, self.text().joined_units(separator));
         out.push_str(",\"selection\":");
         self.selection().write_json(&mut out);
         out.push('}');
