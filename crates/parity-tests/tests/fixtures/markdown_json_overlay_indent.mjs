@@ -9,7 +9,7 @@ import {projectedOffsets} from './editor_line_offsets.mjs';
 const scratch = mkdtempSync(join(tmpdir(), 'cm-markdown-json-overlay-indent.'));
 try {
     const {load} = pinnedModules(process.argv[2], scratch);
-    const {EditorState} = await load('@codemirror/state');
+    const {EditorState, Text} = await load('@codemirror/state');
     const {getIndentation, IndentContext, indentNodeProp, syntaxTree} = await load('@codemirror/language');
     const {insertNewlineAndIndent} = await load('@codemirror/commands');
     const {markdown, insertNewlineContinueMarkup} = await load('@codemirror/lang-markdown');
@@ -23,7 +23,7 @@ try {
         ['last segment start past fallback bound', 4, 2], ['complete last segment end', 4, 3],
         ['closing fence prefix', 5, 1],
     ];
-    for (const [name, lines, lead, lineBreak, probes, rootIndent] of [
+    for (const [name, lines, lead, lineBreak, probes, rootIndent, stored = false] of [
         ['quoted array', array, [], '\n', arrayProbes],
         ['shifted quoted array', array, ['hello 💡', ''], '\n', arrayProbes],
         ['quoted nested object with CRLF',
@@ -40,6 +40,8 @@ try {
         ]],
         ['configured root at opening prefix', array, [], '\n', [arrayProbes[0]], 7],
         ['shifted configured root at opening prefix', array, ['hello 💡', ''], '\n', [arrayProbes[0]], 7],
+        ['stored CR at overlay cutoff', array, ['aaaaaaaaa\r', ''], '\n', [arrayProbes[2]], undefined, true],
+        ['raw CRLF at overlay cutoff', array, ['aaaaaaaaa\r', ''], '\n', [arrayProbes[2]]],
         ['plain array control', ['```json', '[', '  1', ']', '```'], [], '\n', [
             ['array start', 1, 0], ['inside JSON', 2, 0], ['closing delimiter', 3, 0], ['closing fence', 4, 0],
         ]],
@@ -48,9 +50,11 @@ try {
             indentNodeProp.add({JsonText: () => rootIndent}),
         ]});
         const host = markdown({codeLanguages: name => name === 'json' ? language : null});
+        const storedLines = stored ? [...lead, ...lines] : undefined;
         const source = [...lead, ...lines].join(lineBreak);
-        const {byteAt} = projectedOffsets(source);
-        const create = anchor => EditorState.create({doc: source, selection: {anchor},
+        const doc = stored ? Text.of(storedLines) : source;
+        const byteAt = stored ? pos => Buffer.byteLength(source.slice(0, pos)) : projectedOffsets(source).byteAt;
+        const create = anchor => EditorState.create({doc, selection: {anchor},
             extensions: [host, lineBreak === '\r\n' ? EditorState.lineSeparator.of(lineBreak) : []]});
         const initial = create(0);
         const regions = jsonLanguage.findRegions(initial).map(({from, to}) => [byteAt(from), byteAt(to)]);
@@ -79,11 +83,12 @@ try {
                 output = Buffer.concat([output.subarray(0, from), Buffer.from(insert), output.subarray(to)]);
             }
             output = output.toString();
-            assert.equal(output.replaceAll('\r\n', '\n'), transaction.newDoc.toString());
-            const head = projectedOffsets(output).byteAt(transaction.newSelection.main.head);
+            const selectionHead = transaction.newSelection.main.head;
+            assert.equal(stored ? output : output.replaceAll('\r\n', '\n'), transaction.newDoc.toString());
+            const head = stored ? Buffer.byteLength(output.slice(0, selectionHead)) : projectedOffsets(output).byteAt(selectionHead);
             return {probe, at: byteAt(pos), stack, left, column, simulated, output, head};
         });
-        console.log(JSON.stringify({name, source, lineBreak, regions, probes: results, rootIndent}));
+        console.log(JSON.stringify({name, source, lineBreak, regions, probes: results, rootIndent, storedLines}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

@@ -363,10 +363,13 @@ impl MarkdownDocument {
         &self.text
     }
 
+    fn editor_offsets(&self) -> &EditorOffsets {
+        self.editor_offsets
+            .get_or_init(|| Arc::new(EditorOffsets::for_text(&self.text)))
+    }
+
     pub(crate) fn wast_sublanguage_position(&self, at: usize, origin: usize) -> usize {
-        let offsets = self
-            .editor_offsets
-            .get_or_init(|| Arc::new(EditorOffsets::new(self.text.as_str())));
+        let offsets = self.editor_offsets();
         // CodeMirror calls top.resolve(pos - top.from, side) on a node whose
         // positions still refer to the host. The subtraction uses UTF-16.
         offsets.source(offsets.editor(at) - offsets.editor(origin))
@@ -384,9 +387,7 @@ impl MarkdownDocument {
         if bounds.start < fence.range.start || bounds.end > fence.range.end {
             return false;
         }
-        let offsets = self
-            .editor_offsets
-            .get_or_init(|| Arc::new(EditorOffsets::new(self.text.as_str())));
+        let offsets = self.editor_offsets();
         let origin = offsets.editor(fence.range.start);
         // At a segment edge, the pinned resolveStack fallback compares the
         // absolute query with the fence-relative overlay range in UTF-16.

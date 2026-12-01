@@ -59,8 +59,14 @@ fn state(case: &Value, at: usize, configured: bool) -> EditorState {
     } else {
         Extension::default()
     };
+    let text = if let Some(stored) = case["storedLines"].as_array() {
+        let stored: Vec<_> = stored.iter().map(|line| line.as_str().unwrap()).collect();
+        Text::from_lines(&stored)
+    } else {
+        Text::new(case["source"].as_str().unwrap())
+    };
     EditorState::create_from_text(
-        Text::new(case["source"].as_str().unwrap()),
+        text,
         Some(EditorSelection::single(at, at)),
         Extension::group([markdown, lines]),
     )
