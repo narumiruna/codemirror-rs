@@ -163,12 +163,12 @@ pub(super) struct RequestDocument {
 #[derive(Clone)]
 pub(super) struct TargetDocument {
     pub(super) version: i32,
-    pub(super) text: Text,
+    text: Text,
     position_lines: PositionLines,
 }
 
 impl TargetDocument {
-    fn index(&self) -> PositionIndex<'_> {
+    pub(super) fn index(&self) -> PositionIndex<'_> {
         self.position_lines.index(&self.text)
     }
 }
