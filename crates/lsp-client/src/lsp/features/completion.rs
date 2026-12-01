@@ -10,7 +10,8 @@ use crate::{Assoc, Change, ChangeDesc, ChangeSet, EditorState, Extension, Facet,
 use super::super::{Range, TextEdit};
 use super::{
     DocumentWorkspace, Documentation, FeatureError, FeatureRequest, LspError, PositionIndex,
-    RequestDocument, byte_range, documentation, mapped_range, position_request, string_field,
+    PositionLines, RequestDocument, byte_range, documentation, mapped_range, position_request,
+    string_field,
 };
 
 /// Why the host requests completions.
@@ -95,6 +96,7 @@ pub fn completion_request(
         byte_offset,
         "textDocument/completion",
         "completionProvider",
+        PositionLines::Protocol,
         decode_completion,
     )?;
     let file = workspace.file(uri).expect("the request file is open");

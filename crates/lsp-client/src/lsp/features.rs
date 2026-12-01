@@ -80,6 +80,21 @@ impl From<LspError> for FeatureError {
 
 type Decoder<T> = fn(&RequestDocument, &DocumentWorkspace, &Value) -> Result<T, FeatureError>;
 
+#[derive(Clone, Copy)]
+pub(super) enum PositionLines {
+    Protocol,
+    AttachedText,
+}
+
+impl PositionLines {
+    fn index(self, text: &Text) -> PositionIndex<'_> {
+        match self {
+            Self::Protocol => PositionIndex::new(text),
+            Self::AttachedText => PositionIndex::from_logical_lines(text),
+        }
+    }
+}
+
 /// One prepared request. Keep this with its RPC ID until it resolves.
 #[derive(Debug)]
 pub struct FeatureRequest<T> {
@@ -130,6 +145,7 @@ pub(super) struct RequestDocument {
     cursor: usize,
     version: i32,
     text: Text,
+    position_lines: PositionLines,
     completion_word: Option<ByteRange<usize>>,
     completion_validity: Option<completion::ValidityPredicate>,
     pub(super) mapping: WorkspaceMapping,
@@ -178,6 +194,7 @@ pub(super) fn position_request<T>(
     cursor: usize,
     method: &'static str,
     capability: &'static str,
+    position_lines: PositionLines,
     decode: Decoder<T>,
 ) -> Result<FeatureRequest<T>, FeatureError> {
     let file = workspace
@@ -186,7 +203,12 @@ pub(super) fn position_request<T>(
     if file.has_pending_changes() {
         return Err(FeatureError::UnsyncedDocument(uri.into()));
     }
-    let position = PositionIndex::new(file.synced()).position(cursor)?;
+    let position_lines = if file.editor_state().is_some() && file.synced().has_explicit_lines() {
+        position_lines
+    } else {
+        PositionLines::Protocol
+    };
+    let position = position_lines.index(file.synced()).position(cursor)?;
     let params = json!({
         "textDocument": { "uri": uri },
         "position": { "line": position.line, "character": position.character },
@@ -196,6 +218,7 @@ pub(super) fn position_request<T>(
         cursor,
         version: file.version(),
         text: file.synced().clone(),
+        position_lines,
         completion_word: None,
         completion_validity: None,
         mapping: workspace.workspace_mapping(),
@@ -281,10 +304,13 @@ pub fn hover_tooltips(hover_time: Duration) -> HoverTooltip {
     })
 }
 
-/// Prepare a hover request for a synchronized document. A missing or null
-/// hover range anchors the tooltip at the requested position. A non-null reply
-/// is stale after any accepted source edit, even if later edits restore the
-/// same text before sync. Closing the source or disconnecting also invalidates it.
+/// Prepare a hover request for a synchronized document. For attached editors
+/// with explicit text lines, use the stored line boundaries for the request and
+/// reply without changing the synchronized text bytes. Otherwise use protocol
+/// line endings. A missing or null hover range anchors the tooltip at the
+/// requested position. A non-null reply is stale after any accepted source edit,
+/// even if later edits restore the same text before sync. Closing the source or
+/// disconnecting also invalidates it.
 pub fn hover_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -296,6 +322,7 @@ pub fn hover_request(
         byte_offset,
         "textDocument/hover",
         "hoverProvider",
+        PositionLines::AttachedText,
         decode_hover,
     )
 }
@@ -313,7 +340,7 @@ fn decode_hover(
     }
     let range = match result.get("range") {
         None | Some(Value::Null) => doc.cursor..doc.cursor,
-        Some(range) => byte_range(&PositionIndex::new(&doc.text), range.try_into()?)?,
+        Some(range) => byte_range(&doc.position_lines.index(&doc.text), range.try_into()?)?,
     };
     let contents = result
         .get("contents")
@@ -410,6 +437,7 @@ fn navigation_request(
         byte_offset,
         method,
         capability,
+        PositionLines::Protocol,
         decode_navigation,
     )?;
     request.document.targets = workspace

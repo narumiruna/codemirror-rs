@@ -16,8 +16,8 @@ use crate::{Assoc, ChangeDesc, EditorState, MapMode};
 use super::{
     DocumentWorkspace, LspError, Position, PositionIndex, Range,
     features::{
-        FeatureError, FeatureRequest, RequestDocument, byte_range, check_order, position_request,
-        stale, string_field,
+        FeatureError, FeatureRequest, PositionLines, RequestDocument, byte_range, check_order,
+        position_request, stale, string_field,
     },
 };
 
@@ -93,6 +93,7 @@ pub fn references_request(
         byte_offset,
         "textDocument/references",
         "referencesProvider",
+        PositionLines::Protocol,
         decode_references,
     )?;
     request.params["context"] = json!({"includeDeclaration": true});

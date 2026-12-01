@@ -66,8 +66,8 @@ impl Range {
 
 /// An index of one text snapshot for converting between byte and LSP positions.
 ///
-/// LSP lines end at LF, CRLF, or a lone CR. This includes a final empty line
-/// after a line ending. Unlike [`Text`], the index treats a lone CR as an ending.
+/// [`Self::new`] reads protocol text, not the logical lines in [`Text`]. LF,
+/// CRLF, and lone CR end lines. This includes a final empty line after an ending.
 #[derive(Debug)]
 pub struct PositionIndex<'a> {
     source: &'a str,
@@ -90,6 +90,26 @@ impl<'a> PositionIndex<'a> {
         }
         lines.push(start..source.len());
         Self { source, lines }
+    }
+
+    /// Use the editor's recorded boundaries rather than splitting its bytes.
+    pub(super) fn from_logical_lines(text: &'a Text) -> Self {
+        let mut lines = Vec::with_capacity(text.line_count());
+        let mut cursor = text.cursor();
+        let (mut start, mut at) = (0, 0);
+        while let Some(part) = cursor.next() {
+            let end = at + part.len();
+            if cursor.line_break() {
+                lines.push(start..at);
+                start = end;
+            }
+            at = end;
+        }
+        lines.push(start..at);
+        Self {
+            source: text.as_str(),
+            lines,
+        }
     }
 
     /// Return a UTF-8 byte offset. Reject columns past the end of a line or
@@ -119,7 +139,7 @@ impl<'a> PositionIndex<'a> {
         }
     }
 
-    /// Return an LSP position. Reject offsets inside a CRLF or a UTF-8 character.
+    /// Return an LSP position. Reject offsets inside a CRLF ending or a UTF-8 character.
     pub fn position(&self, offset: usize) -> Result<Position, LspError> {
         let number = self.lines.partition_point(|line| line.start <= offset) - 1;
         let line = &self.lines[number];
