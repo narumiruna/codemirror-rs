@@ -17,6 +17,8 @@ cargo test --locked --workspace --all-targets
 prek run --all-files
 ```
 
+The [Checks workflow](.github/workflows/ci.yml) runs the same Rust tests with `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_PROFILE_TEST_INCREMENTAL=false` to reduce the disk space that test builds use.
+
 The Rust tests use fixtures stored in this repository. The [crate guide](crates/codemirror/README.md#codemirror-6-reference) describes how to verify the upstream references.
 
 Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. Changenote updates the version in `crates/codemirror/Cargo.toml`. The private crates are not published separately.
