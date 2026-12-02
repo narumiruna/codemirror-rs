@@ -52,7 +52,10 @@ impl<'a> LeafCursor<'a> {
     }
 
     fn ending_start(&mut self, lf: usize) -> usize {
-        lf - usize::from(lf.checked_sub(1).and_then(|cr| self.byte(cr)) == Some(b'\r'))
+        lf - usize::from(
+            self.chunk_at(lf).is_some_and(|chunk| chunk.joins_cr_at(lf))
+                && lf.checked_sub(1).and_then(|cr| self.byte(cr)) == Some(b'\r'),
+        )
     }
 
     fn next_span(&mut self, range: Range<usize>) -> Option<Span> {
@@ -81,7 +84,7 @@ impl<'a> LeafCursor<'a> {
             return None;
         }
         let end = range.end;
-        let (start, ending) = if self.byte(end) == Some(b'\n') && self.ending_start(end) < end {
+        let (start, ending) = if self.ending_start(end) < end {
             // The range stops between the CR and LF.
             (end - 1, Some(end - 1..end + 1))
         } else {
@@ -258,7 +261,7 @@ impl<'a> TextCursor<'a> {
     fn projectable_bounds(&mut self) -> bool {
         [self.bounds.start, self.bounds.end]
             .into_iter()
-            .all(|at| self.leaf.byte(at) != Some(b'\n') || self.leaf.ending_start(at) == at)
+            .all(|at| self.leaf.ending_start(at) == at)
     }
 
     fn reverse_outer_target(&self, raw: usize, skip: isize) -> usize {
@@ -323,6 +326,7 @@ fn doubled_forward_start(text: &Text, bounds: &Range<usize>) -> Result<usize, Ed
         .flat_map(str::chars)
         .peekable();
     let (mut at, mut remaining) = (0, 0_usize);
+    let mut leaf = LeafCursor::new(text);
     while let Some(ch) = chars.next() {
         if at < bounds.start {
             remaining += ch.len_utf16();
@@ -333,8 +337,11 @@ fn doubled_forward_start(text: &Text, bounds: &Range<usize>) -> Result<usize, Ed
                 .checked_sub(ch.len_utf16())
                 .ok_or(EditError::InvalidRange)?;
         }
-        let crlf = ch == '\r' && chars.next_if_eq(&'\n').is_some();
-        at += ch.len_utf8() + usize::from(crlf);
+        at += ch.len_utf8();
+        if ch == '\r' && chars.peek() == Some(&'\n') && leaf.ending_start(at) + 1 == at {
+            chars.next();
+            at += 1;
+        }
     }
     Ok(at)
 }

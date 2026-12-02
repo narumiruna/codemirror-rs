@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Assoc, EditorState, LanguageData, line_projection::splits_crlf};
+use crate::{Assoc, EditorState, LanguageData};
 
 use super::{CompletionItem, CompletionQuery, ListSource, SourceId, SourceResult};
 
@@ -81,7 +81,7 @@ impl LanguageCompletionSources {
     /// Pass [`Self::source_ids`] to the session after refreshing.
     pub fn refresh(&mut self, state: &EditorState, position: usize) {
         let mut old = std::mem::take(&mut self.registered);
-        if splits_crlf(state.text().as_str(), position) {
+        if state.text().splits_raw_crlf(position) {
             return;
         }
         for value in state
@@ -114,7 +114,7 @@ impl LanguageCompletionSources {
     /// Run a current provider on the immutable request. Return `None` for an
     /// unknown, removed, or canceled provider.
     pub fn complete(&self, query: &CompletionQuery) -> Option<SourceResult> {
-        if query.is_cancelled() || splits_crlf(query.state().text().as_str(), query.position) {
+        if query.is_cancelled() || query.state().text().splits_raw_crlf(query.position) {
             return None;
         }
         let entry = self

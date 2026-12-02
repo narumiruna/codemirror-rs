@@ -121,7 +121,7 @@ impl SupportedDocument {
         let NativeSyntax::Markdown(doc) = &self.syntax else {
             return Some(site);
         };
-        if splits_crlf(doc.text().as_str(), position) {
+        if doc.text().splits_raw_crlf(position) {
             return None;
         }
         // At a widened endpoint, report the fence root, not any of its children.

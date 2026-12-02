@@ -32,11 +32,13 @@ static EDITOR_LINE_EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
                 dependencies.facet(&DEFAULT_EDITOR_LINES);
             },
             |state| {
-                Ok(if uses_default_editor_lines(state)? {
-                    editor_lines(state.text().as_str())
-                } else {
-                    None
-                })
+                Ok(
+                    if uses_default_editor_lines(state)? && !state.text().has_explicit_lines() {
+                        editor_lines(state.text().as_str())
+                    } else {
+                        None
+                    },
+                )
             },
         ),
     ])
@@ -62,7 +64,8 @@ pub fn configured_editor_lines(
 
 /// Get a same-width view of the default editor lines, even without the
 /// preset line extension. Reuse its cached result when it is installed.
-/// Return `None` for an explicit separator or if no lone CR needs projection.
+/// Return `None` for structured text, for an explicit separator, or if no
+/// lone CR needs projection.
 pub fn logical_editor_line_view(
     state: &StateContext<'_>,
 ) -> Result<Option<Text>, ConfigurationError> {
@@ -74,6 +77,7 @@ pub fn logical_editor_line_view(
             .facet(&LINE_SEPARATOR)?
             .as_deref()
             .is_none_or(str::is_empty)
+            && !state.text().has_explicit_lines()
         {
             editor_lines(state.text().as_str())
         } else {
@@ -168,16 +172,27 @@ impl<'a> NormalizedInput<'a> {
         Self::with_lone_cr_breaks(source, true)
     }
 
-    /// Normalize the lines of an editor state. With an explicit separator,
-    /// only native logical LF and CRLF breaks become one LF. CR in a line's
-    /// content remains unchanged.
+    /// Normalize recorded CRLF breaks to LF. For raw text with the default
+    /// editor line policy, also normalize lone CR. Keep all other content.
     pub fn for_state(state: &'a EditorState) -> Self {
         let separator = state
             .context()
             .facet(&LINE_SEPARATOR)
             .expect("valid line separator facet");
-        let lone_cr_breaks = separator.as_ref().as_deref().is_none_or(str::is_empty);
-        Self::with_lone_cr_breaks(state.text().as_str(), lone_cr_breaks)
+        Self::for_text(
+            state.text(),
+            separator.as_ref().as_deref().is_none_or(str::is_empty),
+        )
+    }
+
+    /// Normalize recorded CRLF endings and optionally project lone CR in
+    /// raw text. Explicitly indexed text keeps its line content.
+    pub fn for_text(text: &'a Text, project_raw_cr: bool) -> Self {
+        Self::with_crlf_filter(
+            text.as_str(),
+            project_raw_cr && !text.has_explicit_lines(),
+            |at| text.splits_raw_crlf(at + 1),
+        )
     }
 
     /// Normalize native LF and CRLF breaks. If `lone_cr_breaks` is false,
@@ -254,12 +269,23 @@ impl NormalizedOffsets {
 pub struct EditorOffsets(Box<[(usize, usize)]>);
 
 impl EditorOffsets {
+    /// Index raw text, counting each physical CRLF pair as one unit.
     pub fn new(source: &str) -> Self {
+        Self::with_crlf_check(source, |at| source.as_bytes().get(at + 1) == Some(&b'\n'))
+    }
+
+    /// Use the recorded line boundaries. Count a raw CRLF ending as one
+    /// UTF-16 unit, but count a content CR and LF separately.
+    pub fn for_text(text: &Text) -> Self {
+        Self::with_crlf_check(text.as_str(), |at| text.splits_raw_crlf(at + 1))
+    }
+
+    fn with_crlf_check(source: &str, is_ending: impl Fn(usize) -> bool) -> Self {
         let mut offsets = Vec::new();
         let mut delta = 0;
         for (at, ch) in source.char_indices() {
             let width = ch.len_utf8();
-            let crlf = usize::from(ch == '\r' && source.as_bytes().get(at + 1) == Some(&b'\n'));
+            let crlf = usize::from(ch == '\r' && is_ending(at));
             let removed = width - ch.len_utf16() + crlf;
             if removed > 0 {
                 delta += removed;
@@ -352,6 +378,33 @@ mod tests {
             .unwrap();
         assert_eq!(command_line_projection(&state).unwrap().line_count(), 2);
         assert_eq!(state.text().as_str(), "a\rb");
+    }
+
+    #[test]
+    fn parsed_lines_are_not_reinterpreted_after_reconfiguration_and_raw_splices() {
+        use crate::{Change, Compartment, Transaction};
+        let slot = Compartment::new();
+        let mut state = EditorState::create(
+            "a\rb",
+            None,
+            Extension::group([
+                editor_line_extension(),
+                slot.of(LINE_SEPARATOR.of("||".into())),
+            ]),
+        )
+        .unwrap();
+        let append = ChangeSet::single(Change::new(3..3, "!")).unwrap();
+        state
+            .update(Transaction::new(append).with_effects([slot.reconfigure(Extension::default())]))
+            .unwrap();
+        assert_eq!(state.text().to_lines(), ["a\rb!"]);
+        assert!(command_line_projection(&state).is_none());
+        assert!(
+            logical_editor_line_view(&state.context())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(NormalizedInput::for_state(&state).text, "a\rb!");
     }
 
     #[test]

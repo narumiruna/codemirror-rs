@@ -1,7 +1,7 @@
 //! Replay the zero tab-stop rank from pinned CodeMirror. See `fixtures/snippet_zero_rank.md`.
 
 use codemirror_rs::{
-    EditorState, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorState, Extension, Transaction,
     autocomplete::{
         Snippet, has_next_snippet_field, has_previous_snippet_field, next_snippet_field,
         previous_snippet_field, snippet_state_extension, start_snippet,
@@ -16,7 +16,14 @@ fn replay(name: &str) {
         .find(|row| row["name"] == name)
         .unwrap();
     let template = Snippet::parse(row["template"].as_str().unwrap());
-    let mut state = EditorState::with_extensions("", snippet_state_extension()).unwrap();
+    let mut state = EditorState::with_extensions(
+        "",
+        Extension::group([
+            snippet_state_extension(),
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+        ]),
+    )
+    .unwrap();
     for (index, expected) in row["steps"].as_array().unwrap().iter().enumerate() {
         let action = expected["action"].as_str().unwrap();
         let transaction = match action {

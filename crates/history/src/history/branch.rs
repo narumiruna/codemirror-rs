@@ -1,6 +1,10 @@
 use std::collections::VecDeque;
 
-use crate::{Assoc, ChangeDesc, ChangeSet, EditError, EditorSelection, StateEffect};
+use crate::{
+    Assoc, ChangeDesc, ChangeSet, EditError, EditorSelection, SerializationError, StateEffect,
+};
+
+use super::{geometry::Geometry, mapping::DeferredMapping};
 
 const NATIVE_LIMIT: usize = 100;
 const PRUNE_MARGIN: usize = 20;
@@ -82,7 +86,8 @@ impl<M> Branch<M> {
 
 #[derive(Clone, Debug)]
 pub(super) struct Entry<M> {
-    /// Replay this edit to go from the current document to the other side of the event.
+    /// Replay this edit to go to the other side of the event. Older entries
+    /// under an imported map can use private offsets until mapped to the top.
     pub changes: ChangeSet,
     pub effects: Vec<StateEffect>,
     /// Saved selection in the document after replay.
@@ -95,7 +100,7 @@ pub(super) struct Entry<M> {
     /// Selection changes after this event, in the document before replay.
     pub selections_after: Vec<EditorSelection>,
     /// Deferred mapping for the older events, in the document after replay.
-    pub mapped: Option<ChangeDesc>,
+    pub mapped: Option<DeferredMapping>,
 }
 
 impl<M: Clone> Entry<M> {
@@ -141,15 +146,38 @@ impl<M: Clone> Entry<M> {
         Ok(next)
     }
 
-    pub fn map(&self, mapping: &ChangeDesc) -> Result<Self, EditError> {
+    pub fn map(
+        &self,
+        mapping: &ChangeDesc,
+        source: Result<Geometry, SerializationError>,
+    ) -> Result<(Self, Result<Geometry, SerializationError>), EditError> {
         let changes = self.changes.map(mapping, false)?;
         let after_replay = mapping.map(&self.changes.desc(mapping.length())?, true)?;
         let selection = self.selection.map_desc(&after_replay)?;
-        let mapped = match &self.mapped {
-            Some(previous) => previous.compose(&after_replay)?,
+        let desc = match &self.mapped {
+            Some(previous) => previous.desc.compose(&after_replay)?,
             None => after_replay,
         };
-        Ok(Self {
+        // The composed map starts before any prior map on this event. Keep
+        // that source, not the intermediate text before the newest map.
+        let virtual_offsets = source.as_ref().is_ok_and(|source| source.known().is_none())
+            || self
+                .mapped
+                .as_ref()
+                .is_some_and(DeferredMapping::has_opaque);
+        let older = source.and_then(|source| {
+            let target = source.apply(&self.changes)?;
+            match &self.mapped {
+                Some(previous) => previous.source(&target),
+                None => Ok(target),
+            }
+        });
+        let mapped = DeferredMapping::new(desc, older.as_ref().map_err(|&error| error));
+        if virtual_offsets {
+            // Never lose track of opaque coordinates and treat them as bytes.
+            mapped.check_geometry()?;
+        }
+        let entry = Self {
             changes,
             effects: map_effects(&self.effects, mapping),
             selection,
@@ -162,7 +190,8 @@ impl<M: Clone> Entry<M> {
             after: self.after.clone(),
             selections_after: map_selections(&self.selections_after, mapping)?,
             mapped: Some(mapped),
-        })
+        };
+        Ok((entry, older))
     }
 }
 
@@ -197,10 +226,11 @@ impl<M: Clone> BranchMapping<M> {
         branch: &Branch<M>,
         skip: usize,
         mut mapping: ChangeDesc,
+        mut source: Result<Geometry, SerializationError>,
     ) -> Result<Self, EditError> {
         let mut carried = Vec::new();
         for (removed, entry) in branch.entries.iter().rev().skip(skip).enumerate() {
-            let mut entry = entry.map(&mapping)?;
+            let (mut entry, older) = entry.map(&mapping, source)?;
             entry.selections_after.append(&mut carried);
             if !entry.is_empty() {
                 return Ok(Self {
@@ -213,7 +243,9 @@ impl<M: Clone> BranchMapping<M> {
             mapping = entry
                 .mapped
                 .take()
-                .expect("mapped edit carries a deferred mapping");
+                .expect("mapped edit carries a deferred mapping")
+                .desc;
+            source = older;
             carried = entry.selections_after;
         }
         let mut base = map_selections(

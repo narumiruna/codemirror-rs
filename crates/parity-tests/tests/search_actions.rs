@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, Extension, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, Extension, READ_ONLY,
+    SelectionRange, Transaction,
     search::{
         self, SearchAction, SearchActionResult, SearchOptions, SearchPanelInput, SearchQuery,
     },
@@ -73,7 +74,10 @@ fn document(row: &Value) -> String {
 fn panel_lifecycle_and_action_fallback_match_the_pinned_view() {
     for row in rows("panel") {
         let config = &row["config"];
-        let mut extensions = vec![READ_ONLY.of(config["readOnly"] == true)];
+        let mut extensions = vec![
+            READ_ONLY.of(config["readOnly"] == true),
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+        ];
         if !config["installed"].is_null() {
             extensions.push(search::extension(options(&config["installed"])));
         }
@@ -137,8 +141,14 @@ fn panel_lifecycle_and_action_fallback_match_the_pinned_view() {
 fn query_marks_match_pinned_viewport_scans() {
     for row in rows("highlights") {
         let doc = document(&row);
-        let mut state =
-            EditorState::with_extensions(doc, search::extension(SearchOptions::default())).unwrap();
+        let mut state = EditorState::with_extensions(
+            doc,
+            Extension::group([
+                search::extension(SearchOptions::default()),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
+        )
+        .unwrap();
         if row["op"] != "closed" {
             state
                 .update(search::open_search_panel(&state, SearchPanelInput::Missing).unwrap())

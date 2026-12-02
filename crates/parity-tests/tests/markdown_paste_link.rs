@@ -1,6 +1,6 @@
 use codemirror_rs::{
-    Change, ChangeSet, EditorSelection, EditorState, LINE_SEPARATOR, READ_ONLY, SelectionRange,
-    Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditorSelection, EditorState, Extension,
+    LINE_SEPARATOR, READ_ONLY, SelectionRange, Transaction,
     language::markdown::{MarkdownDialect, MarkdownDocument, paste_url_as_link},
 };
 use serde_json::Value;
@@ -41,14 +41,18 @@ fn clipboard_event_oracle() {
         let source = case["doc"].as_str().unwrap();
         let clipboard = case["clip"].as_str().unwrap_or(URL);
         let main = case["main"].as_u64().unwrap_or(0).try_into().unwrap();
-        let mut state = if case["readOnly"] == true {
-            EditorState::with_extensions(source, READ_ONLY.of(true)).unwrap()
+        let mut extension = if case["readOnly"] == true {
+            READ_ONLY.of(true)
         } else if let Some(separator) = case["separator"].as_str() {
-            EditorState::with_extensions(source, LINE_SEPARATOR.of(separator.to_owned())).unwrap()
+            LINE_SEPARATOR.of(separator.to_owned())
         } else {
-            EditorState::new(source)
+            Extension::default()
         };
         let initial = selection(&case["ranges"], main);
+        if initial.ranges().len() > 1 {
+            extension = Extension::group([extension, ALLOW_MULTIPLE_SELECTIONS.of(true)]);
+        }
+        let mut state = EditorState::with_extensions(source, extension).unwrap();
         let range = initial.main().range();
         select(&mut state, initial.clone());
         let dialect = if case["extended"] == true {

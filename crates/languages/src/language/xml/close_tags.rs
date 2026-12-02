@@ -5,7 +5,8 @@ use std::ops::Range;
 
 use crate::{
     Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, RangeEdit, SelectionRange,
-    Transaction, TransactionCoordinates, language::html::is_void_tag_name,
+    Transaction, TransactionCoordinates,
+    language::{html::is_void_tag_name, tag_input_preview},
 };
 
 use super::{Side, XmlDocument, XmlNode, XmlNodeKind::*};
@@ -48,12 +49,7 @@ pub fn auto_close_tags_in(
     let base = state.replace_selection(typed)?;
     let mut text = state.text().clone();
     base.changes().apply_to(&mut text)?;
-    let mut post = EditorState::from_text(text);
-    post.set_selection(
-        base.selection()
-            .expect("replace_selection sets selection")
-            .clone(),
-    )?;
+    let post = tag_input_preview(state, text, &base)?;
     let end = base.changes().map_pos(scope.end, Assoc::After);
     let doc = XmlDocument::parse(
         post.text()

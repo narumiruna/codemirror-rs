@@ -1,6 +1,7 @@
 //! Text, selections, transactions, and undo history for a native editor.
 //!
-//! All positions are UTF-8 byte offsets. Text retains its original line endings.
+//! The main editor APIs use UTF-8 byte offsets and keep original line endings.
+//! The separate [`utf16`] module supports lossless unit-coordinate edits.
 
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ mod columns;
 mod config_merge;
 #[doc(hidden)]
 pub mod extension;
+mod field_value;
 mod history_annotation;
 mod history_policy;
 mod language_data;
@@ -47,6 +49,8 @@ pub use range_set::{
     SpanIterator,
 };
 pub use selection::{EditorSelection, SelectionRange};
+#[doc(hidden)]
+pub use serialization::LogicalUtf16;
 pub use serialization::{JsonField, SerializationError};
 pub use state_config::{
     ALLOW_MULTIPLE_SELECTIONS, HISTORY_INFER_SELECTION, LINE_SEPARATOR, PHRASES,
@@ -226,7 +230,11 @@ impl EditorState {
         source: impl Into<String>,
         extension: Extension,
     ) -> Result<Self, ConfigurationError> {
-        let mut state = Self::new(source);
+        Self::with_text_extensions(Text::new(source), extension)
+    }
+
+    fn with_text_extensions(text: Text, extension: Extension) -> Result<Self, ConfigurationError> {
+        let mut state = Self::from_text(text);
         state.extensions = Extensions::create(extension, &state.text, &state.selection)?;
         Ok(state)
     }

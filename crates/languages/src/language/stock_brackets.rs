@@ -3,16 +3,16 @@ use crate::{
     language::{
         brackets::{
             BracketDirection, BracketMatch, BracketMatchContext, BracketMatchDecision,
-            BracketMates, bracket_match_provider, bracket_pairs, directional_bracket_near,
+            BracketMates, bracket_match_provider, bracket_pairs, directional_bracket_near_text,
             named_delimiter,
         },
         lezer::{CLOSED_BY, LrPublication, LrSyntaxNode, NodeType, OPENED_BY, match_lr_marked},
-        line_projection::splits_crlf,
         markdown::markdown_snapshot,
+        python::brackets::markdown_bracket_probe,
         wast::WastPublication,
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
-    language_data::{NativeSyntax, attached_language_snapshot},
+    language_data::{NativeLanguage, NativeSyntax, attached_language_snapshot},
 };
 
 pub(crate) fn tracked_bracket_provider() -> Extension {
@@ -70,13 +70,29 @@ pub(crate) fn markdown_bracket_provider() -> Extension {
         if attached_language_snapshot(state).is_some() {
             return BracketMatchDecision::Defer;
         }
-        let Some(markdown) = markdown_snapshot(state).filter(|doc| doc.has_markdown_lr_mounts())
+        let Some(markdown) =
+            markdown_snapshot(state).filter(|doc| doc.has_markdown_bracket_mounts())
         else {
             return BracketMatchDecision::Defer;
         };
-        BracketMatchDecision::Handled(mounted_bracket_near(state, context, head, |at, side| {
-            markdown.markdown_lr_bracket_node(at, side)
-        }))
+        let hit = directional_bracket_near_text(
+            state.text(),
+            head,
+            context.config().after_cursor,
+            |pos, dir| {
+                markdown_bracket_probe(&markdown, context, pos, dir).unwrap_or_else(|| {
+                    mounted_bracket_probe(
+                        state,
+                        context,
+                        pos,
+                        dir,
+                        |at, side| markdown.markdown_lr_bracket_node(at, side),
+                        |at| markdown.language_at(at, Assoc::After) != Some(NativeLanguage::Python),
+                    )
+                })
+            },
+        );
+        BracketMatchDecision::Handled(hit)
     })
 }
 
@@ -91,50 +107,65 @@ pub(in crate::language) fn yaml_frontmatter_bracket_provider() -> Extension {
         let Some(document) = snapshot.as_ref().as_ref() else {
             return BracketMatchDecision::Defer;
         };
+        if let NativeSyntax::Python(python) = document.body() {
+            let body = document.body_range();
+            if !body.is_empty() && (body.start..=body.end).contains(&head) {
+                return BracketMatchDecision::Handled(python.bracket_near_in_body(
+                    state.text(),
+                    body.start,
+                    context,
+                    head,
+                ));
+            }
+        }
         let node_at = |at, side| document.bracket_node(at, side);
         if node_at(head, Assoc::Before).is_none() && node_at(head, Assoc::After).is_none() {
             return BracketMatchDecision::Defer;
         }
-        BracketMatchDecision::Handled(mounted_bracket_near(state, context, head, node_at))
+        BracketMatchDecision::Handled(directional_bracket_near_text(
+            state.text(),
+            head,
+            context.config().after_cursor,
+            |pos, dir| mounted_bracket_probe(state, context, pos, dir, node_at, |_| true),
+        ))
     })
 }
 
-fn mounted_bracket_near<'a>(
+fn mounted_bracket_probe<'a>(
     state: &EditorState,
     context: &BracketMatchContext<'_>,
-    head: usize,
+    pos: usize,
+    dir: BracketDirection,
     node_at: impl Fn(usize, Assoc) -> Option<LrSyntaxNode<'a>>,
+    in_scope: impl Fn(usize) -> bool,
 ) -> Option<BracketMatch> {
-    let source = state.text().as_str();
-    let config = context.config();
-    let pairs = bracket_pairs(config);
-    directional_bracket_near(source, head, config.after_cursor, |pos, dir| {
-        let side = if dir == BracketDirection::Forward {
-            Assoc::After
-        } else {
-            Assoc::Before
-        };
-        let node = node_at(pos, side);
-        if let Some(node) = node
-            && let Some(hit) = match_lr_marked(state.text(), node, pos, dir, pairs)
-        {
-            return Some(hit);
-        }
-        context
-            .scan(pos, dir, |at| {
-                if splits_crlf(source, at) {
-                    return false;
-                }
-                match (node, node_at(at, Assoc::After)) {
-                    (Some(start), Some(next)) => start.same_mounted_bracket_type(next),
-                    (None, None) => true,
-                    _ => false,
-                }
-            })
-            .filter(|hit| {
-                !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end)
-            })
-    })
+    let text = state.text();
+    let pairs = bracket_pairs(context.config());
+    let side = if dir == BracketDirection::Forward {
+        Assoc::After
+    } else {
+        Assoc::Before
+    };
+    let node = node_at(pos, side);
+    if let Some(node) = node
+        && let Some(hit) = match_lr_marked(text, node, pos, dir, pairs)
+    {
+        return Some(hit);
+    }
+    context
+        .scan(pos, dir, |at| {
+            if text.splits_raw_crlf(at) || !in_scope(at) {
+                return false;
+            }
+            match (node, node_at(at, Assoc::After)) {
+                (Some(start), Some(next)) => start.same_mounted_bracket_type(next),
+                (None, None) => true,
+                _ => false,
+            }
+        })
+        .filter(|hit| {
+            !text.splits_raw_crlf(hit.start.start) && !text.splits_raw_crlf(hit.start.end)
+        })
 }
 
 pub(crate) fn node_delimiter<'a>(

@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, LINE_SEPARATOR, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
+    SelectionRange, Transaction,
     autocomplete::{
         insert_completion_text,
         session::{CompletionConfig, CompletionItem, CompletionSession, SourceId, SourceResult},
@@ -24,13 +25,16 @@ fn replay(apply: impl Fn(&EditorState, &Value) -> Transaction) {
             offset(&row["main"]),
         )
         .unwrap();
-        let extension = row["separator"]
-            .as_str()
-            .map_or_else(Extension::default, |separator| {
-                LINE_SEPARATOR.of(separator.into())
-            });
-        let mut state =
-            EditorState::create(row["doc"].as_str().unwrap(), Some(selection), extension).unwrap();
+        let mut extensions = vec![ALLOW_MULTIPLE_SELECTIONS.of(true)];
+        if let Some(separator) = row["separator"].as_str() {
+            extensions.push(LINE_SEPARATOR.of(separator.into()));
+        }
+        let mut state = EditorState::create(
+            row["doc"].as_str().unwrap(),
+            Some(selection),
+            Extension::group(extensions),
+        )
+        .unwrap();
         let transaction = apply(&state, &row);
         let changes: Vec<_> = transaction
             .changes()

@@ -101,10 +101,6 @@ impl<'a> LrIndentContext<'a> {
         Self { node, ..*self }.base_indent()
     }
 
-    pub(in crate::language) fn indent_delimited(&self, closer: &[String]) -> Option<usize> {
-        self.delimited(self.node.children().next()?, closer)
-    }
-
     pub(in crate::language) fn indent_closing(&self, closing: char) -> Option<usize> {
         let lines = self.lines;
         let after = lines.text_after_pos(lines.position(), Assoc::After)?;

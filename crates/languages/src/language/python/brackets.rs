@@ -1,9 +1,16 @@
-use crate::Assoc;
+use std::ops::Range;
+
+use crate::{
+    Assoc, Text,
+    language::markdown::MarkdownSourceMap,
+    language_data::{NativeSyntax, SupportedDocument},
+};
 
 use super::{
     super::brackets::{
-        BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch, bracket_pairs,
-        directional_bracket_near, editor_bracket_index, match_configured_editor_text,
+        BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
+        BracketMatchContext, bracket_pairs, directional_bracket_near,
+        directional_bracket_near_text, editor_bracket_index, match_configured_editor_text,
         match_editor_siblings, match_editor_text, match_named_siblings, named_delimiter,
     },
     PythonDocument, PythonNode, parser,
@@ -40,29 +47,35 @@ impl PythonDocument {
             head,
             config.after_cursor,
             |pos, direction| {
-                let side = if direction == Forward {
-                    Assoc::After
-                } else {
-                    Assoc::Before
-                };
-                let node = self.resolve_bracket_at(pos, side)?;
-                for token in std::iter::successors(Some(node), |node| node.parent()) {
-                    if !token.data().range.is_empty()
-                        && let Some(expected) = matching_name(token.data().term, direction, pairs)
-                    {
-                        return Some(match_named_siblings(
-                            token.range(),
-                            direction,
-                            expected,
-                            token.parent().into_iter().flat_map(PythonNode::children),
-                            |sibling| (sibling.range(), sibling.name()),
-                            |sibling, dir| matching_name(sibling.data().term, dir, pairs).is_some(),
-                        ));
-                    }
-                }
-                match_configured_editor_text(lines, pos, direction, config, |at| {
-                    self.resolve_bracket_at(at, Assoc::After)
-                        .is_some_and(|candidate| candidate.data().term == node.data().term)
+                let node = self.resolve_bracket_at(pos, bracket_side(direction))?;
+                marked_bracket(node, direction, pairs).or_else(|| {
+                    match_configured_editor_text(lines, pos, direction, config, |at| {
+                        self.resolve_bracket_at(at, Assoc::After)
+                            .is_some_and(|candidate| candidate.data().term == node.data().term)
+                    })
+                })
+            },
+        )
+    }
+
+    /// Match in a contiguous Python mount. Marked delimiters use the child
+    /// tree; plain matching uses host line chunks and tests child syntax types.
+    pub(in crate::language) fn bracket_near_in_body(
+        &self,
+        host: &Text,
+        origin: usize,
+        context: &BracketMatchContext<'_>,
+        head: usize,
+    ) -> Option<BracketMatch> {
+        let node_at = |at: usize, side| self.resolve_bracket_at(at.checked_sub(origin)?, side);
+        directional_bracket_near_text(
+            host,
+            head,
+            context.config().after_cursor,
+            |pos, direction| {
+                let node = node_at(pos, bracket_side(direction))?;
+                match_in_host(host, context, pos, direction, node, node_at, |range| {
+                    origin + range.start..origin + range.end
                 })
             },
         )
@@ -88,6 +101,102 @@ impl PythonDocument {
                 .is_some_and(|candidate| candidate.data().term == term)
         })
     }
+}
+
+/// A Python overlay owns the probe only when the side reaches one of its
+/// segments. A probe in unparsed Python text must not fall back to host syntax.
+pub(in crate::language) fn markdown_bracket_probe(
+    markdown: &SupportedDocument,
+    context: &BracketMatchContext<'_>,
+    pos: usize,
+    direction: BracketDirection,
+) -> Option<Option<BracketMatch>> {
+    let side = bracket_side(direction);
+    let (doc, map, local) = python_mount_at(markdown, pos, side)?;
+    Some(doc.resolve_bracket_at(local, side).and_then(|node| {
+        match_in_host(
+            markdown.text(),
+            context,
+            pos,
+            direction,
+            node,
+            |at, side| {
+                let (doc, _, local) = python_mount_at(markdown, at, side)?;
+                doc.resolve_bracket_at(local, side)
+            },
+            |range| {
+                map.source_offset(range.start)
+                    ..map.source_offset_with_side(range.end, Assoc::Before)
+            },
+        )
+    }))
+}
+
+fn python_mount_at(
+    markdown: &SupportedDocument,
+    pos: usize,
+    side: Assoc,
+) -> Option<(&PythonDocument, MarkdownSourceMap<'_>, usize)> {
+    markdown.markdown_mounts().find_map(|mount| {
+        let NativeSyntax::Python(doc) = mount.syntax() else {
+            return None;
+        };
+        let map = mount.source_map();
+        let (segment, start) = map.segment_at(pos, side)?;
+        Some((doc, map, start + (pos - segment.start)))
+    })
+}
+
+fn match_in_host<'a>(
+    host: &Text,
+    context: &BracketMatchContext<'_>,
+    pos: usize,
+    direction: BracketDirection,
+    node: PythonNode<'a>,
+    node_at: impl Fn(usize, Assoc) -> Option<PythonNode<'a>>,
+    to_host: impl Fn(Range<usize>) -> Range<usize>,
+) -> Option<BracketMatch> {
+    if let Some(hit) = marked_bracket(node, direction, bracket_pairs(context.config())) {
+        return Some(BracketMatch {
+            start: to_host(hit.start),
+            end: hit.end.map(to_host),
+            matched: hit.matched,
+        });
+    }
+    context.scan(pos, direction, |at| {
+        !host.splits_raw_crlf(at)
+            && node_at(at, Assoc::After)
+                .is_some_and(|candidate| candidate.data().term == node.data().term)
+    })
+}
+
+fn bracket_side(direction: BracketDirection) -> Assoc {
+    if direction == Forward {
+        Assoc::After
+    } else {
+        Assoc::Before
+    }
+}
+
+fn marked_bracket(
+    node: PythonNode<'_>,
+    direction: BracketDirection,
+    pairs: &str,
+) -> Option<BracketMatch> {
+    std::iter::successors(Some(node), |node| node.parent()).find_map(|token| {
+        if token.data().range.is_empty() {
+            return None;
+        }
+        let expected = matching_name(token.data().term, direction, pairs)?;
+        Some(match_named_siblings(
+            token.range(),
+            direction,
+            expected,
+            token.parent().into_iter().flat_map(PythonNode::children),
+            |sibling| (sibling.range(), sibling.name()),
+            |sibling, dir| matching_name(sibling.data().term, dir, pairs).is_some(),
+        ))
+    })
 }
 
 fn matching_name(term: u16, direction: BracketDirection, pairs: &str) -> Option<Option<&str>> {

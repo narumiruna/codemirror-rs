@@ -1,5 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
+use crate::Text;
+
 use super::{
     super::{
         lezer::{
@@ -131,6 +133,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 }
 
 const MAX_RECOVERY_RETRY_BYTES: usize = 16 * 1024;
+const MAX_STRUCT_REPAIR_BYTES: usize = 128 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Cache {
@@ -162,12 +165,13 @@ fn finish_strict(
 }
 
 pub(super) fn parse(
-    source: &str,
+    text: &Text,
     prefix: Option<(&Cache, usize)>,
     strict: bool,
     lone_cr_breaks: bool,
 ) -> Result<Parsed, ParseError> {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let source = text.as_str();
+    let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let fragment = prefix.map(|(cache, mut end)| {
         // The edit can join or split CRLF at the prefix boundary.
@@ -187,17 +191,23 @@ pub(super) fn parse(
         PARSER.parse_incremental(&input.text, fragment.clone())
     };
     let (tree, recovered) = match finish_strict(&input.text, lr) {
-        Err(ParseError::UnexpectedToken { offset, .. }) if !strict => {
-            let tree = if source.len() <= MAX_RECOVERY_RETRY_BYTES {
-                if let Some(tree) = repair_struct_type_parameters(&input.text, offset) {
-                    // Drop the temporary byte before mapping back to original lines.
-                    let original = |at| byte(at - usize::from(at > offset));
-                    return Ok(Parsed {
-                        nodes: project(&tree, original, Some(offset)),
-                        cache: None,
-                        recovered: true,
-                    });
-                }
+        Err(ParseError::UnexpectedToken { offset, state, .. }) if !strict => {
+            let keep_prefix = source.len() <= MAX_RECOVERY_RETRY_BYTES;
+            if source.len() <= MAX_STRUCT_REPAIR_BYTES
+                // Preserve the small-input retry. For larger inputs, don't
+                // retry at braces where the parser cannot act on a type closer.
+                && (keep_prefix || PARSER.tables().has_action(state, tokens::TYPE_CLOSE).is_some())
+                && let Some(tree) = repair_struct_type_parameters(&input.text, offset)
+            {
+                // Drop the temporary byte before mapping back to original lines.
+                let original = |at| byte(at - usize::from(at > offset));
+                return Ok(Parsed {
+                    nodes: project(&tree, original, Some(offset)),
+                    cache: None,
+                    recovered: true,
+                });
+            }
+            let tree = if keep_prefix {
                 // Repeat strict LR to keep validated checkpoints for a later edit.
                 PARSER.parse_incremental_recovering(&input.text, fragment.as_slice())
             } else {
@@ -289,7 +299,7 @@ mod tests {
     #[test]
     fn glr_parses_an_unparenthesized_if_condition() {
         let source = "fn f() { if left && right { 1 } else { 0 } }";
-        let parsed = super::parse(source, None, false, true).unwrap();
+        let parsed = super::parse(&crate::Text::new(source), None, false, true).unwrap();
         assert!(!parsed.recovered);
         assert!(parsed.cache.is_none());
         let nodes = parsed.nodes;

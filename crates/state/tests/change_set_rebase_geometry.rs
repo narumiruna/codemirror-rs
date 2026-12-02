@@ -6,8 +6,8 @@ use std::sync::{
 };
 
 use codemirror_state::{
-    Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState, MapMode, RangeEdit,
-    SelectionRange, StateEffectType, Text, Transaction, TransactionCoordinates,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState,
+    MapMode, RangeEdit, SelectionRange, StateEffectType, Text, Transaction, TransactionCoordinates,
 };
 use serde_json::{Value, json};
 
@@ -56,7 +56,9 @@ fn replay(
         let row: Value = serde_json::from_str(line).unwrap();
         let id = row["id"].as_str().unwrap();
         let source = Text::new(row["source"].as_str().unwrap());
-        let mut state = EditorState::new(source.as_str());
+        let mut state =
+            EditorState::with_extensions(source.as_str(), ALLOW_MULTIPLE_SELECTIONS.of(true))
+                .unwrap();
         let original = two_cursors(source.len());
         state
             .update(Transaction::default().with_selection(original.clone()))
@@ -108,7 +110,8 @@ fn two_cursors(end: usize) -> EditorSelection {
 fn a_split_scalar_in_the_later_edit_is_rejected_before_mapping_effects() {
     let source = "a💡bc\r\nz";
     let original = two_cursors(source.len());
-    let mut state = EditorState::new(source);
+    let mut state =
+        EditorState::with_extensions(source, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     state
         .update(Transaction::default().with_selection(original.clone()))
         .unwrap();

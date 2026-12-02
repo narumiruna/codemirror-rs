@@ -78,7 +78,8 @@ pub fn rebase_updates_described(
 /// Both lists must start at the same document and use consecutive coordinates.
 ///
 /// Drop accepted submissions from the start of the queue. A full echo must
-/// match edit geometry and inserted bytes. A description checks geometry only.
+/// match edit geometry, inserted bytes, and logical LF boundaries on the wire.
+/// A description checks geometry only.
 /// Splits in unchanged spans and in insertions at the same position are permitted.
 /// A mapped update loses its origin; an unmapped suffix keeps its origins.
 ///

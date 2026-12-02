@@ -8,6 +8,15 @@ pub(super) fn parse(
     expression: bool,
     recover_grammar: bool,
 ) -> Vec<Node> {
+    let parser = parser::configured(options, expression);
+    // An invented closer can settle a grammar ambiguity that is still open
+    // in the source, such as `{name` in an object expression or pattern.
+    // Try bounded recovery on the original input before synthesizing a suffix.
+    // Retry only token errors, not strict parser limits or hook errors.
+    if recover_grammar && let Ok(tree) = parser.parse_recovering(source) {
+        return parser::collect(&tree, source.len());
+    }
+
     let mut nodes = Vec::new();
     let root = if expression {
         "SingleExpression"
@@ -75,7 +84,6 @@ pub(super) fn parse(
         trailing = "_";
     }
     let open_groups = &groups[1..];
-    let parser = parser::configured(options, expression);
     if (trailing != "\n" && !trailing.is_empty() || !open_groups.is_empty())
         && open_groups.len() <= 32
     {
@@ -86,11 +94,6 @@ pub(super) fn parse(
         if let Ok(tree) = tree {
             return parser::collect(&tree, source.len());
         }
-    }
-    // If suffix repair cannot finish, try to keep the grammar's scopes and
-    // groups. Only retry a token error, not a strict parser limit or hook error.
-    if recover_grammar && let Ok(tree) = parser.parse_recovering(source) {
-        return parser::collect(&tree, source.len());
     }
     for (id, _) in open_groups.iter().rev() {
         push(&mut nodes, Some(*id), "⚠", source.len()..source.len());

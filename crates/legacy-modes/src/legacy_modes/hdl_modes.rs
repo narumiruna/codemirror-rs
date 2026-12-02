@@ -1,8 +1,9 @@
 //! Verilog, TL-Verilog, and VHDL streams from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! Token boundaries and alignment columns use Unicode scalars. In TL-Verilog,
-//! fallback at a surrogate boundary can differ from the upstream UTF-16 scan.
+//! Aligned delimiters use tab-expanded UTF-16 columns. Token ranges stay at
+//! UTF-8 scalar boundaries. TL-Verilog fallback at a surrogate boundary can
+//! still differ from the upstream UTF-16 scan.
 
 use super::LegacyMode;
 use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};
@@ -145,7 +146,7 @@ impl Contexts {
         self.stack.push(Context {
             kind,
             indented: self.indented,
-            column: stream.column(),
+            column: stream.column_utf16(),
             align: None,
         });
     }

@@ -1,6 +1,8 @@
 //! Text edit plans based on `@codemirror/lsp-client` 6.3.1.
 //! See `docs/licenses/codemirror-lsp-client.txt`.
 
+use std::ops::Range as ByteRange;
+
 use serde_json::Value;
 
 use crate::{Change, ChangeSet, EditError, Text};
@@ -49,7 +51,16 @@ impl TryFrom<&Value> for TextEdit {
 /// edits. Keep insertions at the same position in input order. If a replacement
 /// starts at that position, it must follow those insertions in the input.
 pub fn text_edits(text: &Text, edits: &[TextEdit]) -> Result<ChangeSet, LspError> {
-    let positions = PositionIndex::new(text);
+    text_edits_with(&PositionIndex::new(text), edits, |range, text| {
+        Change::new(range, text)
+    })
+}
+
+fn text_edits_with(
+    positions: &PositionIndex<'_>,
+    edits: &[TextEdit],
+    insert: impl Fn(ByteRange<usize>, &str) -> Change,
+) -> Result<ChangeSet, LspError> {
     let mut ranges = Vec::with_capacity(edits.len());
     for edit in edits {
         let start = positions.offset(edit.range.start)?;
@@ -69,7 +80,7 @@ pub fn text_edits(text: &Text, edits: &[TextEdit]) -> Result<ChangeSet, LspError
     change_set(
         ranges
             .into_iter()
-            .map(|(range, text)| Change::new(range, text.as_str()))
+            .map(|(range, text)| insert(range, text))
             .collect(),
     )
 }

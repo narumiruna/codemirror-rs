@@ -7,7 +7,7 @@ use crate::{
     language::{
         brackets::{
             BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
-            bracket_pairs, directional_bracket_near, editor_bracket_index,
+            bracket_pairs, directional_bracket_near_text, editor_bracket_index,
             match_configured_editor_text, match_editor_siblings, match_editor_text,
         },
         lezer::{LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
@@ -38,21 +38,21 @@ impl RustDocument {
         head: usize,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        directional_bracket_near(self.text.as_str(), head, config.after_cursor, |pos, dir| {
+        directional_bracket_near_text(self.text(), head, config.after_cursor, |pos, dir| {
             self.match_bracket_at(pos, dir, config)
         })
     }
 
     /// Match from an original UTF-8 byte position in the specified direction.
-    /// `after_cursor` applies only to caret queries. Positions inside CRLF return `None`.
+    /// `after_cursor` applies only to caret queries. Positions inside a raw CRLF ending return `None`.
     pub fn match_bracket_at(
         &self,
         pos: usize,
         direction: BracketDirection,
         config: BracketConfig<'_>,
     ) -> Option<BracketMatch> {
-        let source = self.text.as_str();
-        if !self.text.is_char_boundary(pos) || splits_crlf(source, pos) {
+        let text = self.text();
+        if !text.is_char_boundary(pos) || text.splits_raw_crlf(pos) {
             return None;
         }
         let side = if direction == Forward {
@@ -62,7 +62,7 @@ impl RustDocument {
         };
         let node = self.path(pos, Some(side)).last()?;
         if let Some(hit) = match_lr_marked(
-            &self.text,
+            text,
             LrSyntaxNode::rust(node),
             pos,
             direction,
@@ -75,8 +75,8 @@ impl RustDocument {
         let kind = node.kind();
         let same_fallback_kind = term.is_none() && fallback_kind_can_pair(kind);
         match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
-            !splits_crlf(source, at)
-                && !splits_crlf(source, at + 1)
+            !text.splits_raw_crlf(at)
+                && !text.splits_raw_crlf(at + 1)
                 && self
                     .path(at, Some(Assoc::After))
                     .last()
@@ -88,7 +88,9 @@ impl RustDocument {
                         }
                     })
         })
-        .filter(|hit| !splits_crlf(source, hit.start.start) && !splits_crlf(source, hit.start.end))
+        .filter(|hit| {
+            !text.splits_raw_crlf(hit.start.start) && !text.splits_raw_crlf(hit.start.end)
+        })
     }
 
     fn match_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {

@@ -1,0 +1,6 @@
+{"preset":"bare","explicit":false,"multiple":false,"selection":{"ranges":[{"anchor":3,"head":1}],"main":0}}
+{"preset":"bare","explicit":true,"multiple":true,"selection":{"ranges":[{"anchor":0,"head":0},{"anchor":3,"head":1}],"main":1}}
+{"preset":"minimal","explicit":false,"multiple":false,"selection":{"ranges":[{"anchor":3,"head":1}],"main":0}}
+{"preset":"minimal","explicit":true,"multiple":true,"selection":{"ranges":[{"anchor":0,"head":0},{"anchor":3,"head":1}],"main":1}}
+{"preset":"basic","explicit":false,"multiple":true,"selection":{"ranges":[{"anchor":0,"head":0},{"anchor":3,"head":1}],"main":1}}
+{"preset":"basic","explicit":true,"multiple":true,"selection":{"ranges":[{"anchor":0,"head":0},{"anchor":3,"head":1}],"main":1}}

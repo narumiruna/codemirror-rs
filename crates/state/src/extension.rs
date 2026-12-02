@@ -1,35 +1,24 @@
 //! Typed editor extensions and transaction effects that configure them.
 
 use std::{
-    any::Any,
     fmt,
     marker::PhantomData,
     ops::Deref,
-    sync::{
-        Arc, LazyLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, LazyLock},
 };
 
-use crate::{ChangeDesc, EditorSelection, StateEffect, StateEffectType, Text, Transaction};
+pub use crate::field_value::StateFieldReader;
+use crate::{
+    ChangeDesc, EditorSelection, StateEffect, StateEffectType, Text, Transaction,
+    field_value::{Compare, Key, Value, from_value, next_key, update_value},
+};
 
 mod registry;
 pub use registry::ResolvedValues;
 pub(crate) use registry::{Extensions, InitialConfiguration, Reconfiguration};
 
-type Key = usize;
-type Value = Arc<dyn Any + Send + Sync>;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FacetId(Key);
-
-fn next_key() -> Key {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |key| {
-        key.checked_add(1)
-    })
-    .expect("extension keys exhausted")
-}
 
 /// An invalid configuration. Errors reject state creation or the complete transaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,12 +116,6 @@ pub fn post_resolve(
     POST_RESOLVE.of(Arc::new(resolve))
 }
 
-fn from_value<T: Send + Sync + 'static>(value: Value) -> Result<Arc<T>, ConfigurationError> {
-    value
-        .downcast()
-        .map_err(|_| ConfigurationError::InvalidValueType)
-}
-
 /// Both state snapshots and transaction data for a field update.
 pub struct StateUpdate<'a> {
     start: StateContext<'a>,
@@ -159,7 +142,6 @@ impl StateUpdate<'_> {
 type Initialize = dyn Fn(&StateContext<'_>) -> Result<Value, ConfigurationError> + Send + Sync;
 type Update =
     dyn Fn(Value, &StateUpdate<'_>) -> Result<(Value, bool), ConfigurationError> + Send + Sync;
-type Compare<T> = dyn Fn(&T, &T) -> bool + Send + Sync;
 type Provide<T> = dyn FnOnce(StateFieldReader<T>) -> Extension;
 
 struct FieldDefinition {
@@ -201,20 +183,6 @@ impl<T> StateFieldOptions<T> {
     ) -> Self {
         self.provide = Some(Box::new(provide));
         self
-    }
-}
-
-/// A typed field identity for reading a value without owning its definition.
-pub struct StateFieldReader<T> {
-    key: Key,
-    marker: PhantomData<fn() -> T>,
-}
-
-impl<T> Copy for StateFieldReader<T> {}
-
-impl<T> Clone for StateFieldReader<T> {
-    fn clone(&self) -> Self {
-        *self
     }
 }
 
@@ -287,28 +255,14 @@ impl<T: Send + Sync + 'static> StateField<T> {
         + 'static,
         options: StateFieldOptions<T>,
     ) -> Self {
-        let key = next_key();
-        let reader = StateFieldReader {
-            key,
-            marker: PhantomData,
-        };
+        let reader = StateFieldReader::new();
         let StateFieldOptions { compare, provide } = options;
         Self {
             definition: Arc::new(FieldDefinition {
-                key,
+                key: reader.key,
                 create: Box::new(move |state| Ok(create(state)?)),
                 update: Box::new(move |previous, transaction| {
-                    let previous = from_value::<T>(previous)?;
-                    let next = update(&previous, transaction)?;
-                    let equal = compare.as_ref().map_or_else(
-                        || Arc::ptr_eq(&previous, &next),
-                        |equal| equal(&previous, &next),
-                    );
-                    if equal {
-                        Ok((previous, false))
-                    } else {
-                        Ok((next, true))
-                    }
+                    update_value(previous, |old| update(old, transaction), compare.as_deref())
                 }),
                 provides: provide.map(|provide| provide(reader)),
             }),

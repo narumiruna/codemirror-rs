@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, LINE_SEPARATOR, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, LINE_SEPARATOR, Text,
+    Transaction,
     language::line_projection::editor_line_extension,
     search::{self, RegExpCursor, SearchCursor, SearchOptions, SearchPanelInput, SearchQuery},
     view::{ANNOUNCE, SCROLL_INTO_VIEW, Viewport},
@@ -57,6 +58,7 @@ fn commands_match_the_pinned_logical_line_search() {
             raw.as_str(),
             Extension::group([
                 search::extension(options),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
                 editor_line_extension(),
                 separator,
             ]),

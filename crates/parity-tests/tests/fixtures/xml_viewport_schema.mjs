@@ -36,12 +36,21 @@ try {
         ['comment', '<root><!-- | --></root>', true],
     ].map(([name, marked, explicit]) => [name, prefix + marked, explicit]);
     if (frontmatter) cases.push(['header', prefix.replace('説明', '説|明') + '<root/>', true]);
-    for (const [name, marked, explicit] of cases) for (const separator of [null, '||']) {
+    if (!frontmatter) cases.push(
+        ['caret after content CR', '<root> \r|\n  </root>', true, ['||']],
+        ['stored CR and LF below the cutoff', '<root>\r\n' + ' '.repeat(17) + '|</root>', true, [null]],
+        ['stored CR and LF at the cutoff', '<root>\r\n' + ' '.repeat(18) + '|</root>', true, [null]],
+    );
+    for (const [name, marked, explicit, storedSeparators] of cases) for (const separator of storedSeparators ?? [null, '||']) {
         const at = marked.indexOf('|');
         const source = marked.replace('|', '');
-        const {units, byteAt} = projectedOffsets(source);
-        const offset = projectedOffsets(source.slice(0, at)).units;
-        const doc = separator === null ? source : Text.of(source.split(/\r?\n/));
+        const lines = storedSeparators ? source.split('\n') : undefined;
+        const doc = lines ? Text.of(lines) : separator === null ? source : Text.of(source.split(/\r?\n/));
+        const {units, byteAt} = lines ? {
+            units: doc.length,
+            byteAt: pos => Buffer.byteLength(source.slice(0, pos)),
+        } : projectedOffsets(source);
+        const offset = lines ? at : projectedOffsets(source.slice(0, at)).units;
         const view = {state: EditorState.create({doc, extensions: [support,
             separator === null ? [] : EditorState.lineSeparator.of(separator)]}),
             dispatch(spec) { this.state = this.state.update(spec).state; }};
@@ -51,7 +60,7 @@ try {
         console.log(JSON.stringify({name, source, separator, explicit, at: byteAt(offset), result: result && {
             from: byteAt(result.from), to: result.to == null ? null : byteAt(result.to),
             options: result.options.map(({label, type, boost = 0}) => [label, type, boost]),
-        }}));
+        }, lines}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

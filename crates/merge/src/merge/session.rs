@@ -22,8 +22,8 @@ pub use actions::{
     reject_chunk,
 };
 pub use deleted::{
-    MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, unified_merge_deleted_block,
-    unified_merge_expanded_deleted_block,
+    MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, UnifiedMergeDeletionState,
+    unified_merge_deleted_block, unified_merge_expanded_deleted_block,
 };
 pub use inline::{InlineMergeChunk, InlineMergeDeletion, inline_merge_chunk};
 

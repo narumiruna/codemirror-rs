@@ -5,7 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::{
     CursorOptions, SearchError, SearchLines, SearchMatch, check_range, filter::MatchFilter,
 };
-use crate::{Text, TextCursor, line_projection::splits_crlf};
+use crate::{Text, TextCursor};
 
 #[derive(Clone, Debug)]
 pub(super) struct LiteralPattern {
@@ -29,12 +29,7 @@ impl LiteralPattern {
 
     fn from_normalized(normalized: String, ignore_case: bool, units: usize) -> Self {
         let query: Vec<_> = lower_if(normalized, ignore_case).chars().collect();
-        let mut fallback = vec![0; query.len()];
-        let mut matched = 0;
-        for index in 1..query.len() {
-            matched = advance(&query, &fallback, matched, query[index]);
-            fallback[index] = matched;
-        }
+        let fallback = fallback_table(&query);
         Self {
             data: Arc::new(PatternData { query, fallback }),
             ignore_case,
@@ -60,6 +55,7 @@ type Normalizer<'a> = dyn FnMut(&str) -> String + Send + Sync + 'a;
 /// [`Self::in_range_with_normalizer`] for a custom transform and
 /// [`Self::with_candidate_test`] to accept or reject individual candidates.
 pub struct SearchCursor<'a> {
+    text: &'a Text,
     source: &'a str,
     base: usize,
     chars: CharIndices<'a>,
@@ -75,7 +71,10 @@ pub struct SearchCursor<'a> {
 
 enum FragmentCursor<'a> {
     Native(TextCursor<'a>),
-    Logical(&'a str),
+    Raw {
+        source: &'a str,
+        lone_cr_breaks: bool,
+    },
 }
 
 struct Fragments<'a> {
@@ -93,9 +92,19 @@ impl Fragments<'_> {
                 FragmentCursor::Native(cursor) => {
                     cursor.next().expect("match within scan range").len()
                 }
-                FragmentCursor::Logical(source) => {
+                FragmentCursor::Raw {
+                    source,
+                    lone_cr_breaks,
+                } => {
                     let remaining = &source[start..];
-                    match remaining.find(['\r', '\n']) {
+                    let ending = if *lone_cr_breaks {
+                        remaining.find(['\r', '\n'])
+                    } else {
+                        remaining
+                            .find('\n')
+                            .map(|lf| lf - usize::from(remaining[..lf].ends_with('\r')))
+                    };
+                    match ending {
                         Some(0) => 1 + usize::from(remaining.starts_with("\r\n")),
                         Some(at) => at,
                         None => remaining.len(),
@@ -235,8 +244,13 @@ impl<'a> SearchCursor<'a> {
         let base = range.start;
         let source = text.as_str();
         let fragments = filter.has_whole_word().then(|| Fragments {
-            cursor: if lines.breaks_lone_cr() {
-                FragmentCursor::Logical(&source[..range.end])
+            cursor: if lines.breaks_lone_cr()
+                || (text.has_explicit_lines() && !matches!(lines, SearchLines::Stored))
+            {
+                FragmentCursor::Raw {
+                    source: &source[..range.end],
+                    lone_cr_breaks: lines.breaks_lone_cr(),
+                }
             } else {
                 FragmentCursor::Native(
                     text.cursor_range(base, range.end)
@@ -246,6 +260,7 @@ impl<'a> SearchCursor<'a> {
             current: base..base,
         });
         Self {
+            text,
             source,
             base,
             chars: source[range].char_indices(),
@@ -267,8 +282,8 @@ impl<'a> SearchCursor<'a> {
         lines: SearchLines,
     ) -> Self {
         if lines.normalizes_crlf() {
-            range.start += usize::from(splits_crlf(text.as_str(), range.start));
-            range.end -= usize::from(splits_crlf(text.as_str(), range.end));
+            range.start += usize::from(text.splits_raw_crlf(range.start));
+            range.end -= usize::from(text.splits_raw_crlf(range.end));
             range.end = range.end.max(range.start);
         }
         Self::with_filter(text, range, pattern, MatchFilter::new(false), lines)
@@ -284,7 +299,7 @@ impl<'a> SearchCursor<'a> {
             let mut end = start + source_char.len_utf8();
             if source_char == '\r' && self.lines.normalizes_crlf() {
                 let pair = self.chars.as_str().starts_with('\n')
-                    && self.lines.projects_pair(self.source, start);
+                    && self.lines.projects_pair(self.text, start);
                 if pair {
                     self.chars.next();
                     end += 1;
@@ -383,10 +398,10 @@ impl<'a> SearchCursor<'a> {
         let range = start..range.end;
         if let Some(fragments) = self.fragments.as_mut()
             && !self.filter.matches_literal_word(
-                self.source,
+                self.text,
                 range.clone(),
                 fragments.ending_at(range.end),
-                self.lines.breaks_lone_cr(),
+                self.lines,
             )
         {
             return None;
@@ -417,9 +432,24 @@ impl<'a> Iterator for SearchCursor<'a> {
 
 impl FusedIterator for SearchCursor<'_> {}
 
-fn advance(query: &[char], fallback: &[usize], mut matched: usize, ch: char) -> usize {
-    while matched > 0 && query[matched] != ch {
+pub(super) fn fallback_table<T: Copy + Eq>(query: &[T]) -> Vec<usize> {
+    let mut fallback = vec![0; query.len()];
+    let mut matched = 0;
+    for index in 1..query.len() {
+        matched = advance(query, &fallback, matched, query[index]);
+        fallback[index] = matched;
+    }
+    fallback
+}
+
+pub(super) fn advance<T: Eq>(
+    query: &[T],
+    fallback: &[usize],
+    mut matched: usize,
+    unit: T,
+) -> usize {
+    while matched > 0 && query[matched] != unit {
         matched = fallback[matched - 1];
     }
-    matched + usize::from(query[matched] == ch)
+    matched + usize::from(query[matched] == unit)
 }

@@ -55,20 +55,10 @@ fn create_matches_pinned_defaults_and_explicit_policy() {
         ("empty_separator", "a\r\nb\rc\nd", line("")),
     ] {
         let state = EditorState::create(source, None, extension).unwrap();
-        let mut actual = describe(&state);
-        assert_eq!(actual["multiple"], true, "{case}");
-        actual["multiple"] = json!(false); // The native default retains multiple ranges.
-        assert_eq!(actual, expected[case], "{case}");
+        assert_eq!(describe(&state), expected[case], "{case}");
     }
 
-    let native = EditorState::create("abcdef", Some(selection()), Extension::default()).unwrap();
-    assert_eq!(native.selection(), &selection());
-    let single = EditorState::create(
-        "abcdef",
-        Some(selection()),
-        ALLOW_MULTIPLE_SELECTIONS.of(false),
-    )
-    .unwrap();
+    let single = EditorState::create("abcdef", Some(selection()), Extension::default()).unwrap();
     assert_eq!(describe(&single), expected["default_multiple"]);
     let conflict = EditorState::create(
         "abcdef",
@@ -84,9 +74,7 @@ fn create_matches_pinned_defaults_and_explicit_policy() {
     assert_eq!(describe(&conflict), expected["allow_conflict"]);
 
     let mixed = EditorState::create("a\nb\r\nc", None, line("\r\n")).unwrap();
-    assert_eq!(mixed.text().as_str(), expected["unmatched_lf"]["text"]);
-    assert_eq!(expected["unmatched_lf"]["lines"], json!(["a\nb", "c"]));
-    assert_eq!(mixed.text().to_lines(), ["a", "b", "c"]);
+    assert_eq!(describe(&mixed), expected["unmatched_lf"]);
 }
 
 #[test]

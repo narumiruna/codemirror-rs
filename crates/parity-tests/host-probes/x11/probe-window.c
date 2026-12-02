@@ -36,12 +36,27 @@ static void pause_render(void) {
     struct timespec delay = { .tv_nsec = 500 * 1000 * 1000 };
     nanosleep(&delay, NULL);
 }
-static void sample(Display *d, Window w, int x, int y, const char *label) {
+static unsigned long pixel_at(Display *d, Window w, int x, int y) {
     XImage *image = XGetImage(d, w, x, y, 1, 1, AllPlanes, ZPixmap);
     if (!image) exit(4);
     unsigned long pixel = XGetPixel(image, 0, 0) & 0xffffff;
-    printf("paint=%s value=#%06lx\n", label, pixel);
     XDestroyImage(image);
+    return pixel;
+}
+static void sample(Display *d, Window w, int x, int y, const char *label) {
+    printf("paint=%s value=#%06lx\n", label, pixel_at(d, w, x, y));
+}
+static void wait_for_highlight_frame(Display *d, Window w, size_t phase) {
+    // This patch witnesses presentation of the frame, independent of the
+    // glyph and underline pixels sampled for the actual assertion.
+    const unsigned long marker = 0xc83400 | phase;
+    const struct timespec delay = { .tv_nsec = 25 * 1000 * 1000 };
+    for (int attempt = 0; attempt < 120; attempt++) {
+        if (pixel_at(d, w, 8, 8) == marker) return;
+        nanosleep(&delay, NULL);
+    }
+    fprintf(stderr, "highlight frame f%zu not presented\n", phase);
+    exit(4);
 }
 static int color_distance(unsigned long a, unsigned long b) {
     int distance = 0;
@@ -222,7 +237,7 @@ int main(int argc, char **argv) {
             const char *labels[] = {"f7", "f8", "f9", "f10", "f11"};
             for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
                 tap(d, modes[i]);
-                pause_render();
+                wait_for_highlight_frame(d, w, i + 7);
                 sample_highlighting(d, w, labels[i]);
             }
             tap(d, XK_F1);

@@ -1,0 +1,2 @@
+{"mode":"markdown","lines":["```json","[  \t\r"," ]","```"],"brackets":"\t\r","separator":"||","checks":[[11,[[11,12,true],[12,13,true]]],[12,[[11,12,true],[12,13,true]]],[13,[[11,12,true],[12,13,true]]]]}
+{"mode":"frontmatter","lines":["---","title: true","---","[  \t\r"," ]"],"brackets":"\t\r","separator":"||","checks":[[23,[[23,24,true],[24,25,true]]],[24,[[23,24,true],[24,25,true]]],[25,[[23,24,true],[24,25,true]]]]}

@@ -187,6 +187,14 @@ impl<'a> HighlightStyle<'a> {
         }
     }
 
+    /// Check whether both styles refer to the same nonempty slice of rules.
+    /// This checks storage, not rule values or other style settings. Use a
+    /// named static array when the rule storage must have a unique address.
+    #[must_use]
+    pub fn shares_rule_storage_with(&self, other: &Self) -> bool {
+        !self.rules.is_empty() && std::ptr::eq(self.rules, other.rules)
+    }
+
     /// Restrict this style to a matching caller-supplied scope tag (including
     /// its modifiers). The scope is separate from the span's token tags.
     /// The host supplies the tag for the current syntax region; matching uses

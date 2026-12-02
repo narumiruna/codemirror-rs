@@ -1,0 +1,361 @@
+//! Typed facet definitions and providers for lossless editor states.
+
+use std::{fmt, marker::PhantomData, ops::Deref, sync::Arc};
+
+use crate::{
+    ConfigurationError, StateFieldReader,
+    field_value::{Compare, Key, Value, next_key},
+};
+
+use super::{Extension, StateContext};
+
+type Combine = dyn Fn(&[Value]) -> Result<Value, ConfigurationError> + Send + Sync;
+type Equal = dyn Fn(&Value, &Value) -> bool + Send + Sync;
+type Compute = dyn Fn(&StateContext<'_>) -> Result<Vec<Value>, ConfigurationError> + Send + Sync;
+type Enable<'a, O> = dyn FnOnce(FacetReader<O>) -> Extension + 'a;
+
+/// Options for typed facet comparisons and enabled extensions.
+pub struct FacetOptions<'a, I, O> {
+    input: Option<Box<Compare<I>>>,
+    output: Option<Box<Compare<O>>>,
+    enable: Option<Box<Enable<'a, O>>>,
+}
+
+impl<'a, I, O> FacetOptions<'a, I, O> {
+    /// Treat a new input as equal to its previously cached value.
+    pub fn compare_input(&mut self, compare: impl Fn(&I, &I) -> bool + Send + Sync + 'static) {
+        self.input = Some(Box::new(compare));
+    }
+
+    /// Retain a previous combined output when this callback returns true.
+    pub fn compare(&mut self, compare: impl Fn(&O, &O) -> bool + Send + Sync + 'static) {
+        self.output = Some(Box::new(compare));
+    }
+
+    /// Define an extension that each provider enables at default precedence.
+    pub fn enables(&mut self, build: impl FnOnce(FacetReader<O>) -> Extension + 'a) {
+        self.enable = Some(Box::new(build));
+    }
+}
+
+/// The inputs that invalidate a computed facet provider.
+#[derive(Default)]
+pub struct FacetDependencies(pub(super) Vec<Dependency>);
+
+pub(super) enum Dependency {
+    Document,
+    Selection,
+    Field(Key),
+    Facet(Key, Value),
+    Stock(StockDependency),
+}
+
+pub(super) enum StockDependency {
+    LineSeparator,
+    MultipleSelections,
+    ReadOnly,
+    TabSize,
+    Phrases,
+}
+
+impl FacetDependencies {
+    pub fn document(&mut self) {
+        self.0.push(Dependency::Document);
+    }
+
+    /// Invalidate on a document edit or an explicit selection, even if that
+    /// selection equals the saved ranges.
+    pub fn selection(&mut self) {
+        self.0.push(Dependency::Selection);
+    }
+
+    /// Invalidate when the configured separator changes. An explicit LF
+    /// differs from the default splitting rule, even though both write LF.
+    pub fn line_separator(&mut self) {
+        self.0
+            .push(Dependency::Stock(StockDependency::LineSeparator));
+    }
+
+    pub fn allow_multiple_selections(&mut self) {
+        self.0
+            .push(Dependency::Stock(StockDependency::MultipleSelections));
+    }
+
+    pub fn read_only(&mut self) {
+        self.0.push(Dependency::Stock(StockDependency::ReadOnly));
+    }
+
+    pub fn tab_size(&mut self) {
+        self.0.push(Dependency::Stock(StockDependency::TabSize));
+    }
+
+    /// Invalidate when the ordered translation map identities change.
+    pub fn phrases(&mut self) {
+        self.0.push(Dependency::Stock(StockDependency::Phrases));
+    }
+
+    pub fn field<T>(&mut self, field: &StateFieldReader<T>) {
+        self.0.push(Dependency::Field(field.key));
+    }
+
+    pub fn facet<T: Send + Sync + 'static>(&mut self, facet: &FacetReader<T>) {
+        self.0
+            .push(Dependency::Facet(facet.key, facet.default.clone()));
+    }
+}
+
+/// A typed identity for reading a facet output without owning its providers.
+pub struct FacetReader<T> {
+    pub(super) key: Key,
+    pub(super) default: Arc<T>,
+}
+
+impl<T> Clone for FacetReader<T> {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key,
+            default: self.default.clone(),
+        }
+    }
+}
+
+/// An ordered collection of inputs with a typed combined output.
+pub struct Facet<I, O> {
+    definition: Arc<Definition>,
+    reader: FacetReader<O>,
+    marker: PhantomData<fn() -> I>,
+}
+
+impl<I, O> Clone for Facet<I, O> {
+    fn clone(&self) -> Self {
+        Self {
+            definition: self.definition.clone(),
+            reader: self.reader.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<I, O> Deref for Facet<I, O> {
+    type Target = FacetReader<O>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.reader
+    }
+}
+
+impl<I, O> Facet<I, O> {
+    pub fn reader(&self) -> FacetReader<O> {
+        self.reader.clone()
+    }
+}
+
+impl<I: Clone + Send + Sync + 'static> Facet<I, Vec<I>> {
+    /// Collect inputs in extension order. Reuse the output when the ordered
+    /// input allocations have not changed.
+    pub fn collect() -> Self {
+        Self::collect_with(|_| {})
+    }
+
+    /// Collect inputs with optional comparators and enabled extensions.
+    pub fn collect_with<'a>(configure: impl FnOnce(&mut FacetOptions<'a, I, Vec<I>>)) -> Self {
+        Self::build(
+            |inputs| inputs.iter().map(|input| (*input).clone()).collect(),
+            configure,
+            true,
+        )
+    }
+}
+
+impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
+    pub fn new(combine: impl Fn(&[&I]) -> O + Send + Sync + 'static) -> Self {
+        Self::define(combine, |_| {})
+    }
+
+    /// Define a facet. By default values compare by allocation identity.
+    pub fn define<'a>(
+        combine: impl Fn(&[&I]) -> O + Send + Sync + 'static,
+        configure: impl FnOnce(&mut FacetOptions<'a, I, O>),
+    ) -> Self {
+        Self::build(combine, configure, false)
+    }
+
+    fn build<'a>(
+        combine: impl Fn(&[&I]) -> O + Send + Sync + 'static,
+        configure: impl FnOnce(&mut FacetOptions<'a, I, O>),
+        compare_inputs: bool,
+    ) -> Self {
+        let mut options = FacetOptions {
+            input: None,
+            output: None,
+            enable: None,
+        };
+        configure(&mut options);
+        let reader = FacetReader {
+            key: next_key(),
+            default: Arc::new(combine(&[])),
+        };
+        Self {
+            definition: Arc::new(Definition {
+                key: reader.key,
+                default: reader.default.clone(),
+                combine: Box::new(move |inputs| {
+                    let values = inputs
+                        .iter()
+                        .map(|input| {
+                            input
+                                .downcast_ref::<I>()
+                                .ok_or(ConfigurationError::InvalidValueType)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(Arc::new(combine(&values)))
+                }),
+                compare_input: options.input.map(erase_compare),
+                compare_output: options.output.map(erase_compare),
+                compare_inputs,
+                enables: options.enable.map(|enable| enable(reader.clone())),
+            }),
+            reader,
+            marker: PhantomData,
+        }
+    }
+
+    /// Contribute a static value in extension precedence order.
+    pub fn of(&self, input: I) -> Extension {
+        self.provider(Source::Static(Arc::new(vec![Arc::new(input) as Value])))
+    }
+
+    /// Compute one input when a declared dependency changes. An empty list
+    /// caches the computed value until this provider is removed.
+    pub fn compute(
+        &self,
+        declare: impl FnOnce(&mut FacetDependencies),
+        compute: impl Fn(&StateContext<'_>) -> Result<I, ConfigurationError> + Send + Sync + 'static,
+    ) -> Extension {
+        self.compute_many(declare, move |state| Ok(vec![compute(state)?]))
+    }
+
+    /// Compute zero or more inputs at this provider's position in the facet.
+    pub fn compute_many(
+        &self,
+        declare: impl FnOnce(&mut FacetDependencies),
+        compute: impl Fn(&StateContext<'_>) -> Result<Vec<I>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Extension {
+        let mut deps = FacetDependencies::default();
+        declare(&mut deps);
+        self.provider(Source::Dynamic {
+            deps,
+            compute: Box::new(move |state| {
+                Ok(compute(state)?
+                    .into_iter()
+                    .map(|value| Arc::new(value) as Value)
+                    .collect())
+            }),
+        })
+    }
+
+    /// Compute from one field. The field must be installed whenever this
+    /// provider is active.
+    pub fn from_field<T: Send + Sync + 'static>(
+        &self,
+        field: StateFieldReader<T>,
+        input: impl Fn(&T) -> I + Send + Sync + 'static,
+    ) -> Extension {
+        self.compute(
+            |deps| deps.field(&field),
+            move |state| {
+                let value = state
+                    .field(&field)?
+                    .ok_or(ConfigurationError::MissingField)?;
+                Ok(input(&value))
+            },
+        )
+    }
+
+    fn provider(&self, source: Source) -> Extension {
+        Extension::facet(Arc::new(Provider {
+            key: next_key(),
+            definition: self.definition.clone(),
+            source,
+        }))
+    }
+}
+
+fn erase_compare<T: Send + Sync + 'static>(compare: Box<Compare<T>>) -> Box<Equal> {
+    Box::new(move |a, b| {
+        a.downcast_ref::<T>()
+            .zip(b.downcast_ref::<T>())
+            .is_some_and(|(a, b)| compare(a, b))
+    })
+}
+
+pub(super) enum Source {
+    Static(Arc<Vec<Value>>),
+    Dynamic {
+        deps: FacetDependencies,
+        compute: Box<Compute>,
+    },
+}
+
+pub(super) struct Definition {
+    pub(super) key: Key,
+    pub(super) default: Value,
+    pub(super) combine: Box<Combine>,
+    pub(super) compare_input: Option<Box<Equal>>,
+    pub(super) compare_output: Option<Box<Equal>>,
+    pub(super) compare_inputs: bool,
+    pub(super) enables: Option<Extension>,
+}
+
+pub(super) struct Provider {
+    pub(super) key: Key,
+    pub(super) definition: Arc<Definition>,
+    pub(super) source: Source,
+}
+
+#[derive(Clone)]
+pub(super) struct FacetGroup {
+    pub(super) definition: Arc<Definition>,
+    pub(super) providers: Vec<Arc<Provider>>,
+}
+
+impl FacetGroup {
+    pub(super) fn is_static(&self) -> bool {
+        self.providers
+            .iter()
+            .all(|provider| matches!(&provider.source, Source::Static(_)))
+    }
+}
+
+impl fmt::Debug for FacetGroup {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FacetGroup")
+            .field("key", &self.definition.key)
+            .field(
+                "providers",
+                &self
+                    .providers
+                    .iter()
+                    .map(|provider| provider.key)
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl PartialEq for FacetGroup {
+    fn eq(&self, other: &Self) -> bool {
+        self.definition.key == other.definition.key
+            && self
+                .providers
+                .iter()
+                .map(|provider| provider.key)
+                .eq(other.providers.iter().map(|provider| provider.key))
+    }
+}
+
+impl Eq for FacetGroup {}

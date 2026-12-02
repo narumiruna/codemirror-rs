@@ -56,10 +56,11 @@ fn pinned_diff_timeout() {
     for row in rows().filter(|row| row["raw"].is_array()) {
         let (a, b) = (string(&row["a"]), string(&row["b"]));
         let config = config(&row);
-        for (kind, mode) in [("raw", DiffMode::Raw), ("display", DiffMode::Display)] {
-            let diff = replay(&row, |timeout, now| {
-                config.compute(a, b, mode, timeout, now)
-            });
+        for (kind, mode) in [
+            ("raw", DiffMode::Raw(a, b)),
+            ("display", DiffMode::Display(a, b)),
+        ] {
+            let diff = replay(&row, |timeout, now| config.compute(mode, timeout, now));
             assert_eq!(
                 json!(diff.precise),
                 row["precise"],
@@ -74,14 +75,15 @@ fn pinned_diff_timeout() {
             );
             assert_gaps(a, b, diff.changes);
         }
+        let (doc_a, doc_b) = (Text::new(a), Text::new(b));
         let chunks = replay(&row, |timeout, now| {
             build(
-                a,
-                b,
-                config.compute(a, b, DiffMode::ChunkDisplay, timeout, now),
+                &doc_a,
+                &doc_b,
+                config.compute(DiffMode::ChunkDisplay(&doc_a, &doc_b), timeout, now),
             )
         });
-        assert_chunks(&row, &Text::new(a), &Text::new(b), &chunks);
+        assert_chunks(&row, &doc_a, &doc_b, &chunks);
     }
 }
 
@@ -122,9 +124,7 @@ fn pinned_diff_timeout_restarts_for_each_update_window() {
         let chunks = replay(&row, |timeout, now| {
             Chunk::update_with(&old, (&a, &b), Side::B, previous, &desc, |a, b| {
                 Ok::<_, std::convert::Infallible>(config.compute(
-                    a,
-                    b,
-                    DiffMode::ChunkDisplay,
+                    DiffMode::ChunkDisplay(a, b),
                     timeout,
                     now,
                 ))

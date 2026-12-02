@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, SelectionRange,
+    Transaction,
     language::fold::{fold_effect, fold_service, folded_ranges, toggle_fold, unfold_effect},
     line_projection::editor_line_extension,
     view::ANNOUNCE,
@@ -27,9 +28,15 @@ fn toggle_fold_matches_pinned_logical_line_bounds_and_announcements() {
                     .map(|[_, [start, end]]| *start..*end)
             }
         });
-        let mut state =
-            EditorState::with_extensions(doc, Extension::group([editor_line_extension(), service]))
-                .unwrap();
+        let mut state = EditorState::with_extensions(
+            doc,
+            Extension::group([
+                editor_line_extension(),
+                service,
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
+        )
+        .unwrap();
         let selection = EditorSelection::new(
             heads
                 .into_iter()

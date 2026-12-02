@@ -5,7 +5,8 @@ use crate::{Assoc, CharCategorizer, CharCategory};
 use super::{CloseBracketConfig, Plan, next_char, paired, prev_char, skip, space};
 
 /// Syntax queries used by the quote rules. Node IDs belong to this tree.
-/// Ranges and positions use byte offsets in the current document.
+/// Use byte offsets with the byte API and UTF-16 unit offsets with the
+/// lossless API. In both cases, query the current document.
 pub trait CloseBracketSyntax {
     /// Find the innermost node, including in nested languages. At an edge,
     /// `Before` includes nodes ending here, `After` includes nodes starting

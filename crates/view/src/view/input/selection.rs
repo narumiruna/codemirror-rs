@@ -5,7 +5,7 @@ use std::{ops::Range, time::Duration};
 
 use crate::{EditError, EditorSelection, EditorState, SelectionRange, Transaction};
 
-use super::{super::pointer_selection::avoid_atoms, offsets::legal_position};
+use super::super::pointer_selection::avoid_atoms;
 
 /// A host input that can explain a later selection observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,7 +42,7 @@ pub struct ObservedSelection<'a> {
 /// uses `select.pointer` without requesting a reveal. Other observations use
 /// `select` without a reveal. Compare the endpoints before skipping atoms.
 ///
-/// Reject selection endpoints inside a UTF-8 scalar or CRLF. The host maps
+/// Reject selection endpoints inside a UTF-8 scalar or raw CRLF ending. The host maps
 /// its native selection, reports focus, and dispatches against the same state.
 /// This does not detect input or invoke text input handlers.
 pub fn plan_observed_selection(
@@ -53,7 +53,7 @@ pub fn plan_observed_selection(
         return Ok(None);
     }
     let text = state.text();
-    let boundary = |at| legal_position(text.as_str(), at);
+    let boundary = |at| text.is_char_boundary(at) && !text.splits_raw_crlf(at);
     if !boundary(input.range.anchor()) || !boundary(input.range.head()) {
         return Err(EditError::InvalidSelection);
     }

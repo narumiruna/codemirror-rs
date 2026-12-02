@@ -1,13 +1,12 @@
-use std::{
-    hash::BuildHasher,
-    sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use crate::{
     AnnotationType, ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorState, Extension,
     Facet, HISTORY_INFER_SELECTION, PRESERVE_REPLACEMENTS, ResolvedValues, StateContext,
     StateEffect, StateField, StateFieldOptions, TRANSACTION_DRAFT_SCOPES, TRANSACTION_TIMESTAMPS,
-    Transaction, TransactionValidation, post_resolve,
+    Transaction, TransactionValidation,
+    configuration::{combine, generated_client_id},
+    post_resolve,
 };
 
 use super::{
@@ -114,19 +113,6 @@ fn combine_config(inputs: &[&ConfigInput]) -> Result<Config, ConfigurationError>
     })
 }
 
-fn combine<T>(
-    mut inputs: impl Iterator<Item = T>,
-    equal: impl Fn(&T, &T) -> bool,
-) -> Result<Option<T>, ConfigurationError> {
-    let first = inputs.next();
-    if let Some(first) = &first
-        && !inputs.all(|input| equal(first, &input))
-    {
-        return Err(ConfigurationError::InvalidFieldData);
-    }
-    Ok(first)
-}
-
 struct Acknowledged {
     from: Arc<()>,
     next: Collab,
@@ -216,10 +202,9 @@ static COLLAB_STATE: LazyLock<StateField<Collab>> = LazyLock::new(|| {
 /// in-flight submissions under the old ID before a receipt can relabel them.
 /// Reload from the authority before replacing the session.
 pub fn collab(config: CollabConfig) -> Extension {
-    let random = std::hash::RandomState::new().hash_one(());
     let input = ConfigInput {
         config,
-        generated_id: format!("{random:016x}"),
+        generated_id: generated_client_id(),
     };
     Extension::group([
         COLLAB_STATE.extension(),
@@ -311,13 +296,14 @@ fn validate_receipt(
         .nth(1)
         .is_some()
         || !receipt_changes_match(transaction, &receipt.changes)
-        // Equal geometry pairs each edit with its exact result range. Check
-        // the bytes there without building another copy of the result text.
+        // Equal geometry pairs each edit with its exact result range.
         || !transaction
             .changes()
-            .changes()
+            .text_changes()
             .zip(receipt.changes.changed_ranges())
-            .all(|((_, inserted), (_, result))| receipt.next.optimistic_text.range_eq(result, inserted))
+            .all(|((_, inserted), (_, result))| {
+                receipt.next.optimistic_text.range_matches_text(result, inserted)
+            })
         || (receipt.includes_peer_updates
             && (!transaction.is_remote() || transaction.add_to_history()))
         || reconfiguration.is_some_and(|config| !config.has_facet(&CONFIG))
@@ -331,8 +317,8 @@ fn validate_receipt(
 /// Prepare an authority transaction for this state's collaboration extension.
 /// Dispatch it to the same editor while the extension is still enabled, before
 /// other shared edits or acknowledgements. Dispatch rejects a stale receipt,
-/// changes to the prepared edit's geometry or inserted bytes, multiple receipts
-/// in one transaction, or removal of the extension. These checks run before
+/// changes to the prepared edit's geometry, inserted bytes, or line markers,
+/// multiple receipts in one transaction, or removal of the extension. These checks run before
 /// resolving the result's fields and facets.
 /// The prepared change set is bound to the current editor's byte length,
 /// including pending edits, even when empty. Peer receipts bypass filters and

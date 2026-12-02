@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use codemirror_rs::{
-    Change, ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorSelection, EditorState,
-    Extension, SelectionRange, StateEffect, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeDesc, ChangeSet, ConfigurationError, EditError,
+    EditorSelection, EditorState, Extension, SelectionRange, StateEffect, Transaction,
     language::{
         fold::{
             code_folding, fold_all, fold_code, fold_effect, fold_json, fold_state, folded_ranges,
@@ -264,7 +264,7 @@ fn provider(_: &EditorState, start: usize, end: usize) -> Option<Range<usize>> {
 
 #[test]
 fn fold_code_uses_first_selected_head_and_handles_existing_folds_like_the_provider() {
-    let mut state = EditorState::new(DOC);
+    let mut state = EditorState::with_extensions(DOC, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     select(&mut state, &[0, 5], 1);
     assert!(unfold_code(&state).is_none());
     assert!(unfold_all(&state).is_none());
@@ -323,7 +323,7 @@ fn fold_all_skips_nested_and_terminal_lines_even_with_existing_folds() {
 
 #[test]
 fn toggle_finds_the_nearest_container_and_unfold_keeps_nested_ranges() {
-    let mut state = EditorState::new(DOC);
+    let mut state = EditorState::with_extensions(DOC, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     select(&mut state, &[12], 0);
     let mut calls = Vec::new();
     let transaction = toggle_fold(&state, |state, start, end| {

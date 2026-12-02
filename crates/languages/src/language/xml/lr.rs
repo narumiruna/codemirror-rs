@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::language::line_projection::NormalizedInput;
+use crate::{Text, language::line_projection::NormalizedInput};
 
 use super::{
     super::lezer::{
@@ -87,19 +87,20 @@ pub(super) struct Cache {
     pub(super) reuse: ReuseStats,
 }
 
-pub(super) fn parse_strict(source: &str, lone_cr_breaks: bool) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+pub(super) fn parse_strict(text: &Text, lone_cr_breaks: bool) -> Result<Vec<Node>, ParseError> {
+    let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let tree = parse_raw(&input.text, true).map_err(|error| error.map_offset(byte))?;
     Ok(nodes(&tree, None, byte))
 }
 
 pub(super) fn parse(
-    source: &str,
+    original: &Text,
     prefix: Option<(&Cache, usize)>,
     editor_policy: Option<bool>,
 ) -> (Vec<Node>, Option<Cache>) {
-    let input = editor_policy.map(|policy| NormalizedInput::with_lone_cr_breaks(source, policy));
+    let source = original.as_str();
+    let input = editor_policy.map(|policy| NormalizedInput::for_text(original, policy));
     let text = input.as_ref().map_or(source, |input| input.text.as_ref());
     let byte = |at| input.as_ref().map_or(at, |input| input.original_byte(at));
     let fragment = prefix.map(|(cache, mut end)| {

@@ -76,11 +76,10 @@ impl fmt::Debug for ColorParser {
 }
 
 pub(super) fn parse_incremental(
-    source: &str,
+    input: &Input<'_>,
     mode: Mode,
     prefix: Option<(&Strict, usize)>,
 ) -> Result<(Vec<Node>, Option<Strict>), ParseError> {
-    let input = Input::new(source, false);
     // The color callback only replaces exact hex spellings of these lengths.
     // Include all potential matches; an entry cannot affect a longer hash token.
     let logical = input.text.as_ref();
@@ -114,10 +113,10 @@ pub(super) fn parse_incremental(
         .map_or_else(|| mode.no_colors(), |colors| &colors.parser);
     let fragment = prefix.map(|(strict, end)| input.fragment(&strict.tree, end));
     match parser.parse_incremental(&input.text, fragment) {
-        Ok(tree) => Ok((flatten(&tree, &input), Some(Strict { tree, colors }))),
+        Ok(tree) => Ok((flatten(&tree, input), Some(Strict { tree, colors }))),
         Err(ParseError::Ambiguous { .. }) => parser
             .parse_glr(&input.text)
-            .map(|tree| (flatten(&tree, &input), None)),
+            .map(|tree| (flatten(&tree, input), None)),
         Err(error) => Err(error),
     }
     .map_err(|error| error.map_offset(|at| input.byte(at)))
@@ -133,14 +132,20 @@ pub(super) fn parse_styles(source: &str) -> Result<Vec<Node>, ParseError> {
 }
 
 pub(super) fn recover(source: &str, mode: Mode) -> Result<Vec<Node>, ParseError> {
-    let input = Input::new(source, false);
+    recover_input(&Input::new(source, false), mode)
+}
+
+pub(super) fn recover_input(input: &Input<'_>, mode: Mode) -> Result<Vec<Node>, ParseError> {
     let tree = mode.fragment_parser().parse_recovering(&input.text)?;
-    Ok(flatten(&tree, &input))
+    Ok(flatten(&tree, input))
 }
 
 pub(super) fn accepts_strict(source: &str, mode: Mode) -> bool {
-    let input = Input::new(source, false);
-    parse_strict(mode.fragment_parser(), &input.text).is_ok()
+    accepts_strict_logical(&Input::new(source, false).text, mode)
+}
+
+pub(super) fn accepts_strict_logical(logical: &str, mode: Mode) -> bool {
+    parse_strict(mode.fragment_parser(), logical).is_ok()
 }
 
 fn color_callback() -> Specializer {

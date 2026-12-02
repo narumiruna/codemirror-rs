@@ -5,7 +5,7 @@ use regex::Regex;
 
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, inline, table};
 
-pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
+pub(super) fn parse(source: &str, inline_source: &str, dialect: MarkdownDialect) -> Node {
     let mut parser = Parser::new(source).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &[]);
     let tabs = if source.contains(">\t") {
@@ -25,11 +25,42 @@ pub(super) fn parse(source: &str, dialect: MarkdownDialect) -> Node {
     }
     recovery.marks.sort_unstable();
     recovery.marks.dedup();
-    inline::scan_tree(source, &mut root, dialect, &recovery.marks);
-    for mark in recovery.marks {
-        inject(&mut root, Node::leaf(QuoteMark, mark..mark + 1));
+    inline::scan_tree(source, inline_source, &mut root, dialect, &recovery.marks);
+    if !recovery.marks.is_empty() {
+        for mark in recovery.marks {
+            inject(&mut root, Node::leaf(QuoteMark, mark..mark + 1));
+        }
+        trim_quoted_list_ends(source, &mut root);
     }
     root
+}
+
+// A blank continuation line contributes its quote mark to the list, but
+// the padding after the mark belongs only to the quote. Keep the original
+// ends until after mark injection so the list still owns the mark itself.
+// Return whether a parent list can use this node as its end on that line.
+fn trim_quoted_list_ends(source: &str, node: &mut Node) -> bool {
+    let list = matches!(node.kind, ListItem | OrderedList | BulletList);
+    if !list && !matches!(node.kind, Document | Blockquote) {
+        return node.kind == QuoteMark;
+    }
+    let Some((last, earlier)) = node.children.split_last_mut() else {
+        return false;
+    };
+    for child in earlier {
+        trim_quoted_list_ends(source, child);
+    }
+    let quote_end = trim_quoted_list_ends(source, last);
+    if list
+        && quote_end
+        && source[last.range.end..node.range.end]
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t'))
+    {
+        node.range.end = last.range.end;
+        return true;
+    }
+    false
 }
 
 fn parse_projected(

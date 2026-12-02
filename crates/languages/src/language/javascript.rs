@@ -4,9 +4,10 @@
 //!
 //! The parser uses the pinned tables and tracks newlines for automatic
 //! semicolon insertion. Deterministic LR parses can reuse an unchanged prefix.
-//! GLR and recovery run from scratch. The module provides completion, tag
-//! input, and an adapter for host-supplied ESLint findings. Native ranges use
-//! UTF-8 bytes in the original text.
+//! GLR and recovery run from scratch. On a token error, bounded grammar
+//! recovery runs on the original input before any suffix repair. The module
+//! provides completion, tag input, and an adapter for host-supplied ESLint
+//! findings. Native ranges use UTF-8 bytes in the original text.
 
 use std::{ops::Range, sync::OnceLock};
 

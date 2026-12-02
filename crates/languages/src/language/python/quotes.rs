@@ -17,23 +17,40 @@ struct QuoteSyntax<'a> {
     origin: usize,
 }
 
-impl CloseBracketSyntax for QuoteSyntax<'_> {
+impl CloseBracketSyntax for PythonDocument {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
-        let at = pos.checked_sub(self.origin)?;
-        self.doc.resolve_at(at, side).map(|node| node.id)
+        self.resolve_at(pos, side).map(|node| node.id)
     }
 
     fn range(&self, node: usize) -> Range<usize> {
-        let range = &self.doc.nodes[node].range;
+        self.nodes[node].range.clone()
+    }
+
+    fn parent(&self, node: usize) -> Option<usize> {
+        self.nodes[node].parent
+    }
+
+    fn first_child(&self, node: usize) -> Option<usize> {
+        self.nodes[node].children.first().copied()
+    }
+}
+
+impl CloseBracketSyntax for QuoteSyntax<'_> {
+    fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
+        self.doc.resolve(pos.checked_sub(self.origin)?, side)
+    }
+
+    fn range(&self, node: usize) -> Range<usize> {
+        let range = self.doc.range(node);
         self.origin + range.start..self.origin + range.end
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].parent
+        self.doc.parent(node)
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.doc.nodes[node].children.first().copied()
+        self.doc.first_child(node)
     }
 }
 

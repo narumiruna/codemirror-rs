@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, Extension, LINE_SEPARATOR, Precedence, READ_ONLY,
-    Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
+    Precedence, READ_ONLY, Transaction,
     view::{
         EditorView, TextDrop, TextDropPayload, TextDropTarget, clipboard_input_filter,
         clipboard_output_filter, drag_moves_selection,
@@ -51,7 +51,7 @@ fn filter(log: &Log, side: &'static str, tag: &'static str, empty: bool) -> Exte
 }
 
 fn setup(spec: &Value, log: &Log) -> EditorView<()> {
-    let mut extensions = Vec::new();
+    let mut extensions = vec![ALLOW_MULTIPLE_SELECTIONS.of(true)];
     if let Some(separator) = spec["separator"].as_str() {
         extensions.push(LINE_SEPARATOR.of(separator.to_owned()));
     }

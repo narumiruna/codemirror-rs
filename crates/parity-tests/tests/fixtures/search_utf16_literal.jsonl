@@ -1,0 +1,17 @@
+{"kind":"cursor","name":"high half in full pair","lines":[[55357,56832]],"query":[55357],"range":[0,2],"matches":[[0,2,false]]}
+{"kind":"cursor","name":"low half in full pair","lines":[[55357,56832]],"query":[56832],"range":[0,2],"matches":[[1,2,true]]}
+{"kind":"cursor","name":"clipped high half","lines":[[65,55357,56832,66]],"query":[55357],"range":[1,2],"matches":[[1,2,true]]}
+{"kind":"cursor","name":"clipped low half","lines":[[65,55357,56832,66]],"query":[56832],"range":[2,3],"matches":[[2,3,true]]}
+{"kind":"cursor","name":"pair does not fit the window","lines":[[65,55357,56832,66]],"query":[55357,56832],"range":[1,2],"matches":[]}
+{"kind":"cursor","name":"imprecise match consumes the rest of the pair","lines":[[56832,55357,56832,55357]],"query":[56832,55357],"range":[0,4],"matches":[[0,3,false]]}
+{"kind":"cursor","name":"stored break prevents pairing at the end of a match","lines":[[65,55357],[56832,55357,56832]],"query":[55357],"range":[1,6],"matches":[[1,2,true],[4,6,false]]}
+{"kind":"cursor","name":"stored break matches LF between unpaired halves","lines":[[55357],[56832]],"query":[55357,10,56832],"range":[0,3],"matches":[[0,3,true]]}
+{"kind":"cursor","name":"same LF unit for content and stored break","lines":[[65,10,66,13],[67,13,68]],"query":[10],"range":[0,8],"matches":[[1,2,true],[4,5,true]]}
+{"kind":"cursor","name":"CR is separate from stored LF","lines":[[65,10,66,13],[67,13,68]],"query":[13],"range":[0,8],"matches":[[3,4,true],[6,7,true]]}
+{"kind":"cursor","name":"match a content CR and a stored LF together","lines":[[65,10,66,13],[67,13,68]],"query":[66,13,10,67],"range":[0,8],"matches":[[2,6,true]]}
+{"kind":"cursor","name":"non-overlapping hits after a partial prefix","lines":[[97,97,98,97,98,97,98,97,98,97,98]],"query":[97,98,97,98],"range":[0,11],"matches":[[1,5,true],[5,9,true]]}
+{"kind":"replace","name":"skip imprecise high half","lines":[[55357,56832]],"query":[55357],"insert":[[88]],"wire":[2],"result":[[55357,56832]]}
+{"kind":"replace","name":"low-half replacement leaves lone high half","lines":[[55357,56832]],"query":[56832],"insert":[[88]],"wire":[1,[1,[88]]],"result":[[55357,88]]}
+{"kind":"replace","name":"replace only the unpaired high half","lines":[[55357,56832,32,55357]],"query":[55357],"insert":[[88]],"wire":[3,[1,[88]]],"result":[[55357,56832,32,88]]}
+{"kind":"replace","name":"replace multiple low halves in original coordinates","lines":[[55357,56832,55357,56832]],"query":[56832],"insert":[[88,89]],"wire":[1,[1,[88,89]],1,[1,[88,89]]],"result":[[55357,88,89,55357,88,89]]}
+{"kind":"replace","name":"preserve lone units and stored breaks in replacement","lines":[[65,10,66,13],[56832,68]],"query":[56832],"insert":[[55357,10],[56832]],"wire":[5,[1,[55357,10],[56832]],1],"result":[[65,10,66,13],[55357,10],[56832,68]]}

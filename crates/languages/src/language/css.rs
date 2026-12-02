@@ -12,10 +12,14 @@ use std::{ops::Range, sync::OnceLock};
 
 use crate::{ChangeSet, EditError, Text};
 
-use super::{HighlightSpan, IndentOptions, StreamSettings, lezer::ReuseStats};
+use super::{
+    HighlightSpan, IndentOptions, StreamSettings, lezer::ReuseStats, line_projection::editor_lines,
+};
 
 mod brackets;
 pub(super) mod completion;
+#[cfg(test)]
+mod editor_lines;
 mod highlight;
 mod indent;
 pub(super) mod input;
@@ -156,15 +160,15 @@ impl<'a> CssNode<'a> {
 
 /// One CSS stylesheet or declaration list and its syntax tree.
 ///
-/// On an incomplete declaration, a bounded retry can represent a single missing
-/// binary right operand before `)` or `,` as a zero-width error. The delimiter
-/// stays in the tree, and the retry does not parse the following declaration.
+/// A bounded retry can preserve a single missing binary right operand as a
+/// zero-width error before `)` or `,`, or at the end of a declaration. The
+/// retry keeps the real delimiters and does not parse the next declaration.
 #[derive(Debug)]
 pub struct CssDocument {
     text: Text,
     nodes: Vec<Node>,
-    // Standalone parsing and indentation keep lone CR; standalone bracket
-    // scans still use the default logical line policy.
+    // Standalone parsing and indentation keep lone CR. Standalone bracket
+    // scans use the default logical line policy for raw text.
     lone_cr_breaks: Option<bool>,
     projected_lines: OnceLock<Option<Text>>,
     highlights: Vec<HighlightSpan<'static>>,
@@ -210,7 +214,7 @@ impl CssDocument {
     }
 
     /// Report LR checkpoint reuse, not reuse of the flattened editor tree.
-    /// The resume offset is in logical input bytes (CRLF counts as one byte).
+    /// The resume offset is in logical input bytes (a normalized CRLF counts as one byte).
     /// GLR, recovery, and a new color specialization table report no reuse.
     pub fn reuse_stats(&self) -> ReuseStats {
         self.strict
@@ -224,20 +228,35 @@ impl CssDocument {
         lone_cr_breaks: Option<bool>,
         prefix: Option<(&lr::Strict, usize)>,
     ) -> Self {
+        let stored_lines = lone_cr_breaks.is_some() && text.has_explicit_lines();
         let lines = if lone_cr_breaks == Some(true) {
-            crate::language::line_projection::editor_lines(text.as_str())
+            project_raw_lines(&text)
         } else {
             None
         };
         let source = lines.as_ref().unwrap_or(&text).as_str();
-        let (nodes, strict) = lr::parse_incremental(source, mode, prefix).unwrap_or_else(|error| {
-            let nodes = lines
-                .as_ref()
-                .and_then(|_| recovery::projected_string(text.as_str(), source, mode, error))
-                .unwrap_or_else(|| match mode {
-                    lr::Mode::Sheet => recovery::parse(source),
-                    lr::Mode::Styles => recovery::parse_inline(source),
-                });
+        let input = if stored_lines {
+            input::Input::for_editor_lines(&text)
+        } else {
+            input::Input::new(source, false)
+        };
+        let (nodes, strict) = lr::parse_incremental(&input, mode, prefix).unwrap_or_else(|error| {
+            let split_string = if stored_lines || lines.is_some() {
+                recovery::split_string(
+                    text.as_str(),
+                    lines.as_ref().map(Text::as_str),
+                    &input,
+                    mode,
+                    error,
+                )
+            } else {
+                None
+            };
+            // Local recovery still uses byte slices and its existing fragment rules.
+            let nodes = split_string.unwrap_or_else(|| match mode {
+                lr::Mode::Sheet => recovery::parse(source),
+                lr::Mode::Styles => recovery::parse_inline(source),
+            });
             (nodes, None)
         });
         let highlights = highlight::collect(&nodes);
@@ -258,6 +277,15 @@ impl CssDocument {
 
     pub fn text(&self) -> &Text {
         &self.text
+    }
+
+    // Use stored line geometry when available. Project lone CR only when
+    // the editor or a standalone bracket scan uses the default line policy.
+    fn syntax_lines(&self) -> &Text {
+        self.projected_lines
+            .get_or_init(|| project_raw_lines(&self.text))
+            .as_ref()
+            .unwrap_or(&self.text)
     }
 
     /// The root spans the full document, including skipped whitespace.
@@ -343,5 +371,13 @@ impl CssDocument {
             });
             Some(node)
         })
+    }
+}
+
+fn project_raw_lines(text: &Text) -> Option<Text> {
+    if text.has_explicit_lines() {
+        None
+    } else {
+        editor_lines(text.as_str())
     }
 }

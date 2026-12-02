@@ -1,0 +1,6 @@
+{"name":"create with provided separator","doc":"[\"a\",\"\\ud800\"]","sep":"::","activeSlot":true,"value":9,"order":["field:9","setting"],"calls":[["provide"],["init",3],["audit create"]]}
+{"name":"move shared field and provider to high precedence","doc":"[\"\",\"xa\",\"\\ud800\"]","sep":"::","activeSlot":true,"value":51,"order":["field:51","setting","other"],"calls":[["filter","::"],["high init",3],["field update",50],["audit update"]]}
+{"name":"change a compartment installed by the field","doc":"[\"\",\"xa\",\"\\ud800\"]","sep":"|","activeSlot":true,"value":51,"order":["field:51","setting","other"],"calls":[["filter","::"],["field update",51],["audit update"]]}
+{"name":"remove custom initializer but keep live field and override","doc":"[\"\",\"y\",\"xa\",\"\\ud800\"]","sep":"|","activeSlot":true,"value":52,"order":["setting","field:52"],"calls":[["filter","|"],["audit update"],["field update",51]]}
+{"name":"remove field and provided extensions","doc":"[\"\",\"y\",\"xa\",\"\\ud800\"]","sep":"\n","activeSlot":false,"value":null,"order":["setting"],"calls":[["filter","|"],["audit update"]]}
+{"name":"append field with default initialization","doc":"[\"\",\"y\",\"xa\",\"\\ud800\"]","sep":"::","activeSlot":true,"value":1,"order":["setting","field:1"],"calls":[["create",7],["audit update"],["field update",1]]}

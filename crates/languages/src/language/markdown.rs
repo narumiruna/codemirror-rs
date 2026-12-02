@@ -275,8 +275,8 @@ impl MarkdownDocument {
     }
 
     pub fn parse_with_dialect(text: Text, dialect: MarkdownDialect) -> Self {
-        let lines = editor_lines(text.as_str());
-        let root = parse_root(lines.as_ref().unwrap_or(&text).as_str(), dialect);
+        let lines = raw_editor_lines(&text);
+        let root = parse_root(lines.as_ref().unwrap_or(&text), 0..text.len(), dialect);
         let parsed_bytes = text.len();
         Self::from_root(text, lines, dialect, root, parsed_bytes, 0)
     }
@@ -294,15 +294,22 @@ impl MarkdownDocument {
         let changed = first.start..ranges.last().unwrap_or(first).end;
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
-        let lines = editor_lines(text.as_str());
-        let source = lines.as_ref().unwrap_or(&text).as_str();
+        let lines = raw_editor_lines(&text);
+        let source = lines.as_ref().unwrap_or(&text);
+        // Switching between raw and indexed text can reclassify an untouched CR.
+        let projection_changed = self.text.has_explicit_lines() != text.has_explicit_lines()
+            && (self.editor_lines.is_some() || lines.is_some());
         let (root, parsed_bytes, reused_blocks) =
-            if incremental::changes_line_seam(self.text.as_str(), changes) {
-                (parse_root(source, self.dialect), text.len(), 0)
+            if projection_changed || incremental::changes_line_seam(self.text.as_str(), changes) {
+                (
+                    parse_root(source, 0..text.len(), self.dialect),
+                    text.len(),
+                    0,
+                )
             } else {
                 incremental::reparse(
                     self.root(),
-                    self.syntax_lines().as_str(),
+                    self.syntax_lines(),
                     source,
                     changes,
                     changed,
@@ -356,10 +363,13 @@ impl MarkdownDocument {
         &self.text
     }
 
+    fn editor_offsets(&self) -> &EditorOffsets {
+        self.editor_offsets
+            .get_or_init(|| Arc::new(EditorOffsets::for_text(&self.text)))
+    }
+
     pub(crate) fn wast_sublanguage_position(&self, at: usize, origin: usize) -> usize {
-        let offsets = self
-            .editor_offsets
-            .get_or_init(|| Arc::new(EditorOffsets::new(self.text.as_str())));
+        let offsets = self.editor_offsets();
         // CodeMirror calls top.resolve(pos - top.from, side) on a node whose
         // positions still refer to the host. The subtraction uses UTF-16.
         offsets.source(offsets.editor(at) - offsets.editor(origin))
@@ -377,9 +387,7 @@ impl MarkdownDocument {
         if bounds.start < fence.range.start || bounds.end > fence.range.end {
             return false;
         }
-        let offsets = self
-            .editor_offsets
-            .get_or_init(|| Arc::new(EditorOffsets::new(self.text.as_str())));
+        let offsets = self.editor_offsets();
         let origin = offsets.editor(fence.range.start);
         // At a segment edge, the pinned resolveStack fallback compares the
         // absolute query with the fence-relative overlay range in UTF-16.
@@ -582,14 +590,64 @@ impl MarkdownDocument {
     }
 }
 
-fn parse_root(source: &str, dialect: MarkdownDialect) -> MarkdownNode {
-    // Use one LF per logical break and restore the original CRLF byte offsets.
-    let input = NormalizedInput::new(source);
-    let mut root = parser::parse(&input.text, dialect);
+fn raw_editor_lines(text: &Text) -> Option<Text> {
+    if text.has_explicit_lines() {
+        None
+    } else {
+        editor_lines(text.as_str())
+    }
+}
+
+fn parse_root(text: &Text, range: Range<usize>, dialect: MarkdownDialect) -> MarkdownNode {
+    let source = &text.as_str()[range.clone()];
+    let (input, blocks) = if text.has_explicit_lines() {
+        let input = NormalizedInput::with_crlf_filter(source, false, |at| {
+            text.splits_raw_crlf(range.start + at + 1)
+        });
+        let blocks = project_block_lines(text, range, &input);
+        (input, blocks)
+    } else {
+        // Use one LF per logical break and restore the original CRLF offsets.
+        (NormalizedInput::new(source), None)
+    };
+    let mut root = parser::parse(
+        blocks.as_deref().unwrap_or(&input.text),
+        &input.text,
+        dialect,
+    );
     if input.text.len() != source.len() {
         restore_ranges(&mut root, &input);
     }
     root
+}
+
+// Both pulldown and the block recovery helpers split on newline bytes. Treat
+// CR and LF inside a stored line as horizontal whitespace in that layer only.
+// The inline scanner and mounts still see the original content bytes.
+fn project_block_lines(
+    text: &Text,
+    range: Range<usize>,
+    input: &NormalizedInput<'_>,
+) -> Option<String> {
+    let first = text.line_at(range.start).unwrap();
+    let last = text.line_at(range.end).unwrap().number;
+    let raw = text.as_str().as_bytes();
+    let mut start = first.range.start;
+    let mut projected = None;
+    for line in text.iter_line_range(first.number..last + 1).unwrap() {
+        let end = start + line.len();
+        let from = start.max(range.start);
+        let to = end.min(range.end);
+        if from < to {
+            for (at, _) in line[from - start..to - start].match_indices(['\r', '\n']) {
+                let at = input.normalized_byte(from + at - range.start);
+                projected.get_or_insert_with(|| input.text.as_bytes().to_vec())[at] = b' ';
+            }
+        }
+        // A CR excluded from the line content begins a recorded CRLF ending.
+        start = end + 1 + usize::from(raw.get(end) == Some(&b'\r'));
+    }
+    projected.map(|bytes| String::from_utf8(bytes).expect("only ASCII newline bytes changed"))
 }
 
 fn restore_ranges(node: &mut MarkdownNode, input: &NormalizedInput<'_>) {

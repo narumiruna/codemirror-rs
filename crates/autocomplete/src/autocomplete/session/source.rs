@@ -2,10 +2,7 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use regex::Regex;
 
-use crate::{
-    Assoc, EditorState, LINE_SEPARATOR, Text,
-    line_projection::{logical_editor_line_view, splits_crlf},
-};
+use crate::{Assoc, EditorState, LINE_SEPARATOR, Text, line_projection::logical_editor_line_view};
 
 use super::{CompletionItem, CompletionQuery, SourceResult};
 
@@ -25,7 +22,7 @@ impl CompletionQuery {
         let Some(lone_cr_breaks) = breaks_on_lone_cr(state) else {
             return Ok(None);
         };
-        if splits_crlf(state.text().as_str(), self.position) {
+        if state.text().splits_raw_crlf(self.position) {
             return Ok(None);
         }
         Ok(find_before(
@@ -60,6 +57,7 @@ fn line_prefix(text: &Text, position: usize, lone_cr_breaks: bool) -> Option<(us
     let line = text.line_at(position)?;
     let end = position.min(line.range.end);
     let prefix = line.text.get(..end - line.range.start)?;
+    let lone_cr_breaks = lone_cr_breaks && !text.has_explicit_lines();
     let mut units = 0;
     let start = prefix
         .char_indices()
@@ -102,7 +100,7 @@ impl ListSource {
 
     /// Query a fixed list against a text snapshot without starting a session.
     /// The caller can supply a same-width logical line view. Positions and
-    /// results use UTF-8 bytes. Reject a position that splits a scalar or CRLF.
+    /// results use UTF-8 bytes. Reject a position that splits a scalar or raw CRLF ending.
     pub fn complete_at(
         &self,
         text: &Text,
@@ -119,7 +117,7 @@ impl ListSource {
         explicit: bool,
         lone_cr_breaks: bool,
     ) -> Option<SourceResult> {
-        if !text.is_char_boundary(position) || splits_crlf(text.as_str(), position) {
+        if !text.is_char_boundary(position) || text.splits_raw_crlf(position) {
             return None;
         }
         let (start, line) = line_prefix(text, position, lone_cr_breaks)?;

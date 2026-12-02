@@ -6,40 +6,37 @@ use crate::language::lezer::{ParseError, Parser};
 #[cfg(test)]
 mod tests;
 
-const MAX_DELETION_RECOVERY_BYTES: usize = 16 * 1024;
+const MAX_RETRY_BYTES: usize = 16 * 1024;
 
 /// Accept one deleted semicolon or closing delimiter in a closed group,
 /// or one stray delimiter or unrecognized character in a qualified name.
-pub(super) fn single_deleted_token(
+/// The deletion can follow one missing name after a dot before `FROM` or `*`.
+pub(super) fn bounded_retry(
     parser: &Parser,
     source: &str,
+    original_len: usize,
     strict_error: ParseError,
 ) -> Option<Vec<Node>> {
     let ParseError::UnexpectedToken { offset, term, .. } = strict_error else {
         return None;
     };
-    if source.len() > MAX_DELETION_RECOVERY_BYTES {
+    if original_len > MAX_RETRY_BYTES {
         return None;
     }
-    let ch = source.get(offset..)?.chars().next()?;
-    let deleted = match term {
-        None => None,
-        Some(term) => {
-            let kind = match ch {
-                ';' => Kind::Semicolon,
-                '(' => Kind::OpenParen,
-                ')' => Kind::CloseParen,
-                '{' => Kind::OpenBrace,
-                '}' => Kind::CloseBrace,
-                '[' => Kind::OpenBracket,
-                ']' => Kind::CloseBracket,
-                _ => return None,
-            };
-            if term != kind as u16 {
-                return None;
-            }
-            Some(kind)
+    let tail = source.get(offset..)?;
+    let ch = tail.chars().next()?;
+    let following = match term {
+        Some(term) if term == Kind::Operator as u16 && ch == '*' => Some((Kind::Operator, 1)),
+        Some(term)
+            if term == Kind::Keyword as u16
+                && tail
+                    .get(..4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("from")) =>
+        {
+            Some((Kind::Keyword, 4))
         }
+        Some(term) if delimiter(ch).is_none_or(|kind| term != kind as u16) => return None,
+        _ => None,
     };
     let tree = parser.parse_recovering(source).ok()?;
     let nodes = import_tree(tree.root());
@@ -47,14 +44,32 @@ pub(super) fn single_deleted_token(
         .iter()
         .enumerate()
         .filter(|(_, node)| node.kind == Kind::Error);
+    if let Some((next_kind, width)) = following {
+        let (id, _) = errors.next()?;
+        missing_name_before(&nodes, id, offset, next_kind, width)?;
+    }
     let (error_id, error) = errors.next()?;
-    if error.range != (offset..offset + ch.len_utf8()) || errors.next().is_some() {
+    if errors.next().is_some() || (following.is_none() && error.range.start != offset) {
+        return None;
+    }
+    let mut deleted_text = source.get(error.range.clone())?.chars();
+    let ch = deleted_text.next()?;
+    if deleted_text.next().is_some() {
+        return None;
+    }
+    let deleted = match error.children.as_slice() {
+        [] => None,
+        [id] if nodes[*id].range == error.range && delimiter(ch) == Some(nodes[*id].kind) => {
+            Some(nodes[*id].kind)
+        }
+        _ => return None,
+    };
+    if following.is_none() && deleted.map(|kind| kind as u16) != term {
         return None;
     }
     let parent = &nodes[error.parent?];
     let Some(deleted) = deleted else {
         return (parent.kind == Kind::CompositeIdentifier
-            && error.children.is_empty()
             && matches!(
                 qualified_neighbors(&nodes, parent, error_id),
                 Some(
@@ -63,13 +78,6 @@ pub(super) fn single_deleted_token(
                 )
             ))
         .then_some(nodes);
-    };
-    let [token] = error.children.as_slice() else {
-        return None;
-    };
-    let token = &nodes[*token];
-    if token.kind != deleted || token.range != error.range {
-        return None;
     };
     if parent.kind == Kind::CompositeIdentifier {
         // Keep the table path intact so the following alias can resolve it.
@@ -97,6 +105,47 @@ pub(super) fn single_deleted_token(
         .then_some(nodes)
 }
 
+fn delimiter(ch: char) -> Option<Kind> {
+    Some(match ch {
+        ';' => Kind::Semicolon,
+        '(' => Kind::OpenParen,
+        ')' => Kind::CloseParen,
+        '{' => Kind::OpenBrace,
+        '}' => Kind::CloseBrace,
+        '[' => Kind::OpenBracket,
+        ']' => Kind::CloseBracket,
+        _ => return None,
+    })
+}
+
+fn missing_name_before(
+    nodes: &[Node],
+    error_id: usize,
+    offset: usize,
+    next_kind: Kind,
+    width: usize,
+) -> Option<()> {
+    let error = &nodes[error_id];
+    let composite_id = error.parent?;
+    let composite = &nodes[composite_id];
+    if error.range != (offset..offset)
+        || !error.children.is_empty()
+        || composite.kind != Kind::CompositeIdentifier
+        || composite.children.last() != Some(&error_id)
+        || composite.children.iter().rev().skip(1).find_map(|&id| {
+            let kind = nodes[id].kind;
+            (!kind.is_comment()).then_some(kind)
+        }) != Some(Kind::Dot)
+    {
+        return None;
+    }
+    let mut siblings = nodes[composite.parent?].children.iter();
+    siblings.find(|&&id| id == composite_id)?;
+    let next = &nodes[*siblings.next()?];
+    // The first unexpected token must survive, and `*` must not be part of a larger operator.
+    (next.kind == next_kind && next.range == (offset..offset + width)).then_some(())
+}
+
 fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option<(Kind, Kind)> {
     let mut parts = parent
         .children
@@ -110,8 +159,8 @@ fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option
 
 /// Keep usable syntax when the strict runtime cannot finish. Missing tokens
 /// are empty errors. Unexpected delimiters keep their token under an error.
-pub(super) fn parse(source: &str, config: &LexConfig) -> Vec<Node> {
-    let tokens = tokenizer::lex(source, config);
+pub(super) fn parse(source: &str, config: &LexConfig, comment_breaks_on_cr: bool) -> Vec<Node> {
+    let tokens = tokenizer::lex(source, config, comment_breaks_on_cr);
     let end = source.len();
     let mut tree = Recovery {
         tokens: &tokens,

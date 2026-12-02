@@ -23,7 +23,7 @@ use super::{
         ConfiguredHighlights, LrSyntaxNode, NodeType, NodeTypes, ParseError, ReuseStats,
         SyntaxTree, indent,
     },
-    line_projection::{editor_lines, splits_crlf},
+    line_projection::editor_lines,
 };
 
 pub(super) use lr::move_leading_comments;
@@ -348,7 +348,7 @@ impl YamlDocument {
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
-        let parsed = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+        let parsed = lr::parse_strict(&text, lone_cr_breaks)?;
         Ok(Self::from_parsed(text, 0, parsed, lone_cr_breaks))
     }
 
@@ -398,7 +398,13 @@ impl YamlDocument {
         prefix: Option<(&lr::Cache, Option<usize>)>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let parsed = lr::parse(&text.as_str()[range.clone()], prefix, lone_cr_breaks);
+        let region = text.slice_owned(range.clone()).expect("valid YAML range");
+        // A slice can omit the part of the document with explicit lines.
+        let parsed = lr::parse(
+            &region,
+            prefix,
+            lone_cr_breaks && !text.has_explicit_lines(),
+        );
         Self::from_parsed(text, range.start, parsed, lone_cr_breaks)
     }
 
@@ -442,7 +448,7 @@ impl YamlDocument {
     /// policy treats lone CR as a break. An explicit line separator keeps
     /// lone CR as line content. Byte offsets do not change.
     pub fn syntax_lines(&self) -> &Text {
-        if !self.lone_cr_breaks {
+        if !self.lone_cr_breaks || self.text.has_explicit_lines() {
             return &self.text;
         }
         self.editor_lines
@@ -571,7 +577,7 @@ impl YamlDocument {
     ) -> Option<usize> {
         let cx = IndentContext::new(self.syntax_lines(), position, settings, options)?;
         if self.configured_indent {
-            if splits_crlf(self.text.as_str(), position) {
+            if self.text.splits_raw_crlf(position) {
                 return None;
             }
             return indent::indentation(LrSyntaxNode::yaml(self.service_root()?), state, &cx, None);
@@ -785,7 +791,15 @@ impl YamlFrontmatter {
         if !text.as_str().starts_with("---") {
             return None;
         }
-        let start = source.after_break(3);
+        let after_break = |at| {
+            let end = source.after_break(at);
+            if end - at == 2 && !text.splits_raw_crlf(at + 1) {
+                at + 1
+            } else {
+                end
+            }
+        };
+        let start = after_break(3);
         if start == 3 || start == text.len() {
             return None;
         }
@@ -793,7 +807,7 @@ impl YamlFrontmatter {
         let mut closing = None;
         while end < text.len() {
             let line_end = source.line_end(end);
-            let next = source.after_break(line_end);
+            let next = after_break(line_end);
             if &text.as_str()[end..line_end] == "---" {
                 closing = Some(end..next);
                 break;

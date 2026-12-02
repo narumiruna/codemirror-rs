@@ -9,7 +9,7 @@ use crate::{
     language::{
         HighlightContext, HighlightSpan, cpp::CppDocument, go::GoDocument, java::JavaDocument,
         json::JsonDocument, lezer::ConfiguredHighlights, lezer_grammar::LezerDocument,
-        line_projection::splits_crlf, rust::RustDocument, xml::XmlDocument, yaml::YamlDocument,
+        rust::RustDocument, xml::XmlDocument, yaml::YamlDocument,
     },
     language_data::{NativeLanguage, NativeSyntax, active_lr_viewport},
     view::MarkDecoration,
@@ -357,11 +357,12 @@ impl LrStateExt for EditorState {
         range: &Range<usize>,
     ) -> Option<&LrPublication> {
         let published = self.publication::<LrPublication>()?;
+        let text = self.text();
         (published.output.language() == language
-            && self.text().is_valid_range(range.clone())
-            && !splits_crlf(self.text().as_str(), range.start)
-            && !splits_crlf(self.text().as_str(), range.end)
-            && published.output.covers(range.end, self.text().len()))
+            && text.is_valid_range(range.clone())
+            && !text.splits_raw_crlf(range.start)
+            && !text.splits_raw_crlf(range.end)
+            && published.output.covers(range.end, text.len()))
         .then_some(published)
     }
 }

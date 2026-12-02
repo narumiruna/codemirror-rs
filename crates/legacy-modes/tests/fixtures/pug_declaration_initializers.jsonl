@@ -1,0 +1,28 @@
+{"id":"const","source":"p(data=function(){ const value; } title=label)","attributes":[[2,6]]}
+{"id":"const-initialized","source":"p(data=function(){ const value = 1; } title=label)","attributes":[[2,6],[38,43]]}
+{"id":"const-first","source":"p(data=function(){ const first, last = 1; } title=label)","attributes":[[2,6]]}
+{"id":"const-middle","source":"p(data=function(){ const first = 0, middle, last = 1; } title=label)","attributes":[[2,6]]}
+{"id":"const-last","source":"p(data=function(){ const first = 0, last /* no value */; } title=label)","attributes":[[2,6]]}
+{"id":"const-list","source":"p(data=function(){ const first = 0, last /* init */ = 1; } title=label)","attributes":[[2,6],[59,64]]}
+{"id":"var-let-simple","source":"p(data=function(){ var first; let last; } title=label)","attributes":[[2,6],[42,47]]}
+{"id":"let-object","source":"p(data=function(){ let {key}; } title=label)","attributes":[[2,6]]}
+{"id":"let-object-default","source":"p(data=function(){ let {key = 1}; } title=label)","attributes":[[2,6]]}
+{"id":"let-object-initialized","source":"p(data=function(){ let {key = 1} = obj; } title=label)","attributes":[[2,6],[42,47]]}
+{"id":"var-array","source":"p(data=function(){ var [value]; } title=label)","attributes":[[2,6]]}
+{"id":"var-array-default","source":"p(data=function(){ var [value = 0]; } title=label)","attributes":[[2,6]]}
+{"id":"var-array-initialized","source":"p(data=function(){ var [value = 0] = list, spare; } title=label)","attributes":[[2,6],[52,57]]}
+{"id":"var-list-pattern","source":"p(data=function(){ var first = 0, [last]; } title=label)","attributes":[[2,6]]}
+{"id":"const-empty-pattern","source":"p(data=function(){ const {}; } title=label)","attributes":[[2,6]]}
+{"id":"for-const","source":"p(data=function(){ for (const value; ; ) {} } title=label)","attributes":[[2,6]]}
+{"id":"for-const-initialized","source":"p(data=function(){ for (const value = 1; ; ) {} } title=label)","attributes":[[2,6],[50,55]]}
+{"id":"for-let-pattern","source":"p(data=function(){ for (let [value]; ; ) {} } title=label)","attributes":[[2,6]]}
+{"id":"for-of-const","source":"p(data=function(){ for (const value of values) {} } title=label)","attributes":[[2,6],[52,57]]}
+{"id":"for-of-pattern","source":"p(data=function(){ for (const [value = 0] of values) {} } title=label)","attributes":[[2,6],[58,63]]}
+{"id":"for-in-pattern","source":"p(data=function(){ for (let {key} in values) {} } title=label)","attributes":[[2,6],[50,55]]}
+{"id":"for-await-of-pattern","source":"p(data=(async function(){ for await (const [value] of values) {} }) title=label)","attributes":[[2,6],[68,73]]}
+{"id":"loop-body","source":"p(data=function(){ for (const value of values) { const inner; } } title=label)","attributes":[[2,6]]}
+{"id":"nested-block","source":"p(data=function(){ if (condition) { const value; } } title=label)","attributes":[[2,6]]}
+{"id":"object-method","source":"p(data=function(){ return {get(){ const value; }}; } title=label)","attributes":[[2,6]]}
+{"id":"initializer-property","source":"p(data=function(){ var value = {var: 1, const: 2}; } title=label)","attributes":[[2,6],[53,58]]}
+{"id":"edit-invalid","source":"| prefix 🧪\r\np(data=function(){ const value; }\r\n  title=label)\r\nspan(hidden)","attributes":[[17,21],[71,77]]}
+{"id":"edit-valid","source":"| prefix 🧪\r\np(data=function(){ const value = 1; }\r\n  title=label)\r\nspan(hidden)","attributes":[[17,21],[56,61],[75,81]]}

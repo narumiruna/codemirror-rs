@@ -1,9 +1,8 @@
 use std::ops::Range;
 
 use crate::{
-    Assoc, Extension, Precedence,
+    Assoc, Extension, Precedence, Text,
     autocomplete::brackets::{CloseBracketSyntax, close_bracket_syntax_provider},
-    language::line_projection::splits_crlf,
     language_data::{NativeSyntax, SupportedDocument},
 };
 
@@ -19,7 +18,7 @@ pub(super) fn extension() -> Extension {
 }
 
 struct MountedQuotes<'a> {
-    source: &'a str,
+    source: &'a Text,
     bodies: Vec<Body<'a>>,
 }
 
@@ -37,6 +36,7 @@ impl<'a> MountedQuotes<'a> {
             .filter_map(|mount| {
                 let (doc, node_count): (&dyn CloseBracketSyntax, _) = match mount.syntax() {
                     NativeSyntax::Json(doc) => (doc, doc.nodes().len()),
+                    NativeSyntax::Python(doc) => (doc, doc.nodes().len()),
                     NativeSyntax::LezerGrammar(doc) if mount.source_ranges().len() == 1 => {
                         (doc, doc.nodes().len())
                     }
@@ -52,7 +52,7 @@ impl<'a> MountedQuotes<'a> {
             })
             .collect();
         Self {
-            source: snapshot.text().as_str(),
+            source: snapshot.text(),
             bodies,
         }
     }
@@ -66,7 +66,8 @@ impl<'a> MountedQuotes<'a> {
 
 impl CloseBracketSyntax for MountedQuotes<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
-        if !self.source.is_char_boundary(pos) || splits_crlf(self.source, pos) {
+        // An indexed line may have content CR immediately before its stored LF.
+        if !self.source.is_char_boundary(pos) || self.source.splits_raw_crlf(pos) {
             return None;
         }
         let direction = side.unwrap_or(Assoc::After);

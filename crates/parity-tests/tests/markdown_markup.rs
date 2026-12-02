@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    EditorSelection, EditorState, History, SelectionRange, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, History, SelectionRange,
+    Text, Transaction,
     language::{
         INDENT_UNIT, IndentStyle,
         markdown::{MarkdownDialect, MarkdownDocument, MarkdownMarkupCommand, markdown_keymap},
@@ -37,14 +38,11 @@ fn markdown_markup_transactions_match_the_pinned_multi_caret_commands() {
         )
         .unwrap();
         let source = case["source"].as_str().unwrap();
-        let mut state = match case["unit"].as_str() {
-            Some(unit) => EditorState::with_extensions(
-                source,
-                INDENT_UNIT.of(IndentStyle::parse(unit).unwrap()),
-            )
-            .unwrap(),
-            None => EditorState::new(source),
-        };
+        let mut extensions = vec![ALLOW_MULTIPLE_SELECTIONS.of(true)];
+        if let Some(unit) = case["unit"].as_str() {
+            extensions.push(INDENT_UNIT.of(IndentStyle::parse(unit).unwrap()));
+        }
+        let mut state = EditorState::with_extensions(source, Extension::group(extensions)).unwrap();
         state
             .update(Transaction::default().with_selection(selection.clone()))
             .unwrap();

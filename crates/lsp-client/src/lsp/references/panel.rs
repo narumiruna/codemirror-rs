@@ -9,8 +9,7 @@ use crate::{
 };
 
 use super::{
-    DocumentWorkspace, FeatureError, FeatureRequest, PositionIndex, ReferenceLocation,
-    RequestDocument, stale,
+    DocumentWorkspace, FeatureError, FeatureRequest, ReferenceLocation, RequestDocument, stale,
 };
 
 /// One opening of the references panel. Entries and preview text are fixed
@@ -86,16 +85,17 @@ impl ReferencePanel {
         self.request.changes(workspace)?;
         let location = &self.entries[self.selected];
         let uri = location.uri.as_str();
-        let (version, text) = &self.request.targets[uri];
+        let target = &self.request.targets[uri];
+        let stale_target = || stale(workspace, uri, target.version);
         let changes = self
             .request
             .mapping
             .get_mapping(uri)
-            .ok_or_else(|| stale(workspace, uri, *version))?;
-        let start = PositionIndex::new(text).offset(location.range.start)?;
+            .ok_or_else(stale_target)?;
+        let start = target.index().offset(location.range.start)?;
         let offset = changes
             .map_pos(start, Assoc::After, MapMode::Simple)
-            .ok_or_else(|| stale(workspace, uri, *version))?;
+            .ok_or_else(stale_target)?;
         Ok((
             uri,
             Transaction::default()

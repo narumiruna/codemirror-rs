@@ -7,7 +7,7 @@ use crate::{EditorSelection, EditorState, Transaction};
 
 use super::{
     DefinitionTarget, DocumentWorkspace, FeatureError, FeatureRequest, NavigationKind,
-    PositionIndex, Range, RequestDocument, byte_range, check_navigation_source,
+    PositionLines, Range, RequestDocument, byte_range, check_navigation_source,
     decode_navigation_targets, mapped_range, navigation_request, stale,
 };
 
@@ -18,7 +18,8 @@ type NavigationRequest = FeatureRequest<Vec<DefinitionTarget>>;
 /// the request. Return `None` when the document is not attached or an available
 /// capabilities object does not advertise the feature. If capabilities are not
 /// yet known, the host must still wait for initialization before sending.
-/// Resolve the matching response with [`NavigationRequest::resolve_jump`].
+/// Resolve the matching response with [`NavigationRequest::resolve_jump`] or,
+/// for host-authorized external targets, [`NavigationRequest::resolve_jump_for_display`].
 pub fn jump_to_definition(
     state: &EditorState,
     workspace: &DocumentWorkspace,
@@ -118,6 +119,28 @@ impl NavigationRequest {
         workspace: &DocumentWorkspace,
         result: &Value,
     ) -> Result<Option<NavigationJump>, FeatureError> {
+        self.resolve_jump_inner(workspace, result, false)
+    }
+
+    /// Like [`Self::resolve_jump`], but keep the first target even if it was
+    /// not open at request time. Use this when the host can authorize and
+    /// display other editors. Inspect [`NavigationJump::target_uri`], then
+    /// pass the current state of the authorized editor to
+    /// [`NavigationJump::transaction`]. If display is declined, do not jump.
+    pub fn resolve_jump_for_display(
+        &self,
+        workspace: &DocumentWorkspace,
+        result: &Value,
+    ) -> Result<Option<NavigationJump>, FeatureError> {
+        self.resolve_jump_inner(workspace, result, true)
+    }
+
+    fn resolve_jump_inner(
+        &self,
+        workspace: &DocumentWorkspace,
+        result: &Value,
+        allow_unopened: bool,
+    ) -> Result<Option<NavigationJump>, FeatureError> {
         if result.is_null() {
             return Ok(None);
         }
@@ -125,7 +148,7 @@ impl NavigationRequest {
         Ok(targets
             .into_iter()
             .next()
-            .filter(|target| target.byte_range.is_some())
+            .filter(|target| allow_unopened || target.byte_range.is_some())
             .map(|target| NavigationJump {
                 request: self.document.clone(),
                 uri: target.uri,
@@ -134,8 +157,8 @@ impl NavigationRequest {
     }
 }
 
-/// The first jump target. The host decides whether to display the open
-/// document. This plan has no file, transport, or UI side effects.
+/// The first jump target. The host decides whether to display the document.
+/// This plan has no file, transport, or UI side effects.
 #[derive(Debug)]
 pub struct NavigationJump {
     request: RequestDocument,
@@ -151,10 +174,18 @@ impl NavigationJump {
     }
 
     /// Build a selection-and-scroll transaction for a host-authorized editor.
-    /// `editor_uri` must be that editor's attachment URI. A different URI
-    /// declines the jump. Remap against the latest draft and reject a closed
-    /// or replaced attachment, session, or touched source word or target range.
-    /// Apply immediately to the supplied editor without changing focus.
+    /// `editor_uri` must identify the supplied editor. A different URI declines
+    /// the jump. Require a current source in the original session and reject
+    /// a touched source word.
+    ///
+    /// If the target was open at request time, require its live draft. Remap
+    /// against that draft and reject a closed or replaced target attachment or
+    /// a touched target range.
+    ///
+    /// Otherwise, validate the range against the supplied current editor state
+    /// without remapping. The editor does not have to be attached, but if the
+    /// workspace now tracks the URI, a state that differs from its draft
+    /// declines the jump. Apply the transaction immediately to that editor.
     pub fn transaction(
         &self,
         workspace: &DocumentWorkspace,
@@ -165,21 +196,32 @@ impl NavigationJump {
             return Ok(None);
         }
         check_navigation_source(&self.request, workspace)?;
-        let (version, text) = &self.request.targets[editor_uri];
-        let stale_target = || stale(workspace, editor_uri, *version);
-        let file = workspace.file(editor_uri).ok_or_else(stale_target)?;
-        if file.draft() != state.text() {
-            return Err(stale_target());
-        }
-        let changes = self
-            .request
-            .mapping
-            .get_mapping(editor_uri)
-            .ok_or_else(stale_target)?;
-        let range = byte_range(&PositionIndex::new(text), self.range)?;
-        let offset = mapped_range(&changes, range)
-            .ok_or_else(stale_target)?
-            .start;
+        let file = workspace.file(editor_uri);
+        let offset = if let Some(target) = self.request.targets.get(editor_uri) {
+            let stale_target = || stale(workspace, editor_uri, target.version);
+            if file.ok_or_else(stale_target)?.draft() != state.text() {
+                return Err(stale_target());
+            }
+            let changes = self
+                .request
+                .mapping
+                .get_mapping(editor_uri)
+                .ok_or_else(stale_target)?;
+            let range = byte_range(&target.index(), self.range)?;
+            mapped_range(&changes, range)
+                .ok_or_else(stale_target)?
+                .start
+        } else {
+            if file.is_some_and(|file| file.draft() != state.text()) {
+                return Ok(None);
+            }
+            let lines = if state.text().has_explicit_lines() {
+                PositionLines::AttachedText
+            } else {
+                PositionLines::Protocol
+            };
+            byte_range(&lines.index(state.text()), self.range)?.start
+        };
         Ok(Some(
             Transaction::default()
                 .with_selection(EditorSelection::single(offset, offset))

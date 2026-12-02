@@ -2,13 +2,22 @@ use std::{collections::HashMap, fmt::Write, iter::Peekable, ops::Range, str::Cha
 
 use crate::search::SearchError;
 
-use super::translate::{CaptureNames, capture_name, hex, scoped_modifiers};
+use super::translate::{
+    CaptureNames, canonicalize_property_aliases, capture_name, hex, scoped_modifiers,
+};
 
-const MAX_PATTERN_BYTES: usize = 384;
+pub(in crate::search) const MAX_PATTERN_BYTES: usize = 384;
 const MAX_DEPTH: usize = 12;
 const MAX_REPEAT: u32 = 16;
 const MAX_WORK: u32 = 768;
 const MAX_CAPTURE_WORK: u32 = 96;
+
+// regress 0.12.0 computes complements, unions and case folds at compile time.
+// At match time a class reads one code point and searches a CodePointSet of
+// disjoint, non-adjacent intervals. There are at most (0x110000 / 2) intervals,
+// so slice::binary_search_by needs at most 21 probes (20 halvings and one
+// final probe). Charge one more step for reading the code point and inversion.
+const PROPERTY_WORK: u32 = 22;
 
 type Input<'a> = Peekable<Chars<'a>>;
 
@@ -33,7 +42,7 @@ pub(super) fn compile(
     ignore_case: bool,
     purpose: Purpose,
 ) -> Result<CheckedRegex, SearchError> {
-    let syntax = check(pattern, &[])?;
+    let syntax = check(pattern, &[], false)?;
     let anchors_only = match purpose {
         Purpose::Fallback if syntax.advanced || syntax.modifiers && syntax.word_boundary => false,
         Purpose::Linear { .. } if syntax.needs_repeat_compatibility => false,
@@ -45,20 +54,41 @@ pub(super) fn compile(
     if let Some(source) = &lowered {
         // Check both the user's pattern and the actual program. In the latter,
         // each numbered reference can use the bound for its specific capture.
-        check(source, &syntax.capture_work)?;
+        check(source, &syntax.capture_work, false)?;
     }
-    let regex = regress::Regex::with_flags(
-        lowered.as_deref().unwrap_or(pattern),
-        if ignore_case { "miu" } else { "mu" },
-    )
-    .map_err(|error| SearchError::InvalidRegExp(error.to_string()))?;
+    let regex = compile_source(lowered.as_deref().unwrap_or(pattern), ignore_case)?;
     Ok(CheckedRegex {
         regex,
         anchors_only,
     })
 }
 
-fn check<'a>(pattern: &str, reference_work: &'a [u32]) -> Result<Syntax<'a>, SearchError> {
+// For patterns with `\B`, give the source offsets of the actual anchors.
+pub(in crate::search) fn compile_utf16(
+    pattern: &str,
+    ignore_case: bool,
+) -> Result<(regress::Regex, Option<Vec<usize>>), SearchError> {
+    let syntax = check(pattern, &[], pattern.contains(r"\B"))?;
+    if syntax.max_numbered_ref != 0 || !syntax.named_refs.is_empty() {
+        return Err(SearchError::InvalidRegExp(
+            "UTF-16 search does not support backreferences".into(),
+        ));
+    }
+    let anchors = syntax.anchor_offsets.filter(|_| syntax.non_word_boundary);
+    Ok((compile_source(pattern, ignore_case)?, anchors))
+}
+
+fn compile_source(pattern: &str, ignore_case: bool) -> Result<regress::Regex, SearchError> {
+    let source = canonicalize_property_aliases(pattern);
+    regress::Regex::with_flags(&source, if ignore_case { "miu" } else { "mu" })
+        .map_err(|error| SearchError::InvalidRegExp(error.to_string()))
+}
+
+fn check<'a>(
+    pattern: &str,
+    reference_work: &'a [u32],
+    record_anchors: bool,
+) -> Result<Syntax<'a>, SearchError> {
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err(too_complex());
     }
@@ -66,6 +96,7 @@ fn check<'a>(pattern: &str, reference_work: &'a [u32]) -> Result<Syntax<'a>, Sea
     let mut syntax = Syntax {
         source_len: pattern.len(),
         reference_work,
+        anchor_offsets: record_anchors.then(Vec::new),
         ..Syntax::default()
     };
     branch(&mut rest, 0, false, &mut syntax)?;
@@ -80,7 +111,9 @@ struct Syntax<'a> {
     advanced: bool,
     modifiers: bool,
     word_boundary: bool,
+    non_word_boundary: bool,
     anchor: bool,
+    anchor_offsets: Option<Vec<usize>>,
     capture_work: Vec<u32>,
     needs_repeat_compatibility: bool,
     max_numbered_ref: usize,
@@ -99,10 +132,6 @@ impl Syntax<'_> {
             .copied()
             .filter(|work| *work != 0)
             .ok_or_else(too_complex)
-    }
-
-    fn offset(&self, rest: &Input<'_>) -> usize {
-        self.source_len - rest.clone().map(char::len_utf8).sum::<usize>()
     }
 
     fn lower_duplicate_refs(&self, pattern: &str) -> Option<String> {
@@ -129,6 +158,10 @@ impl Syntax<'_> {
         }
         lowered
     }
+}
+
+fn source_offset(source_len: usize, rest: &Input<'_>) -> usize {
+    source_len - rest.clone().map(char::len_utf8).sum::<usize>()
 }
 
 #[derive(Clone, Copy)]
@@ -283,7 +316,7 @@ fn branch(
                     }
                     size += if ch == '\\' {
                         match rest.next() {
-                            Some('p' | 'P') => ascii_property_work(rest)?,
+                            Some('p' | 'P') => property_work(rest)?,
                             Some('1'..='9') => return Err(invalid()),
                             Some('0') if rest.peek().is_some_and(char::is_ascii_digit) => {
                                 return Err(invalid());
@@ -300,10 +333,10 @@ fn branch(
             '\\' => match rest.next().ok_or_else(invalid)? {
                 ch @ ('k' | '1'..='9') => {
                     let steps = if ch == 'k' {
-                        let start = syntax.offset(rest) - 2; // Include the `\k`.
+                        let start = source_offset(syntax.source_len, rest) - 2; // Include the `\k`.
                         rest.next_if_eq(&'<').ok_or_else(invalid)?;
                         let name = capture_name(rest)?;
-                        let end = syntax.offset(rest);
+                        let end = source_offset(syntax.source_len, rest);
                         let work = if in_capture {
                             let slots = syntax.named_slots.get(&name).ok_or_else(too_complex)?;
                             // Count every possible copy. The lowered program is
@@ -354,10 +387,11 @@ fn branch(
                         .ok_or_else(invalid)?;
                     Work::atom(2)?
                 }
-                'p' | 'P' => Work::atom(ascii_property_work(rest)?)?,
+                'p' | 'P' => Work::atom(property_work(rest)?)?,
                 '0' if rest.peek().is_some_and(char::is_ascii_digit) => return Err(invalid()),
-                'b' | 'B' => {
+                boundary @ ('b' | 'B') => {
                     syntax.word_boundary = true;
+                    syntax.non_word_boundary |= boundary == 'B';
                     assertion = true;
                     Work::zero_width(1)?
                 }
@@ -365,6 +399,9 @@ fn branch(
             },
             '^' | '$' => {
                 syntax.anchor = true;
+                if let Some(offsets) = &mut syntax.anchor_offsets {
+                    offsets.push(source_offset(syntax.source_len, rest) - 1);
+                }
                 assertion = true;
                 Work::zero_width(1)?
             }
@@ -417,19 +454,20 @@ fn branch(
     Ok((work, names))
 }
 
-fn ascii_property_work(rest: &mut Input<'_>) -> Result<u32, SearchError> {
+fn property_work(rest: &mut Input<'_>) -> Result<u32, SearchError> {
     rest.next_if_eq(&'{').ok_or_else(invalid)?;
     let mut name = String::new();
-    while let Some(ch) = rest.next_if(|ch| ch.is_ascii_alphanumeric() || *ch == '_') {
+    while let Some(ch) = rest.next_if(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '=')) {
         name.push(ch);
     }
     rest.next_if_eq(&'}').ok_or_else(invalid)?;
-    match name.as_str() {
-        // Charge for the single-code-point test and all possible ranges,
-        // including the case-folded complement in ECMAScript Unicode mode.
-        "ASCII" | "ASCII_Hex_Digit" | "AHex" => Ok(8),
-        _ => Err(too_complex()),
-    }
+    // Keep the existing charge for the tiny ASCII sets. In all other cases
+    // this charge covers even the whole enclosing class after folding. The
+    // backend validates names and accepts only code point sets in `u` mode.
+    Ok(match name.as_str() {
+        "ASCII" | "ASCII_Hex_Digit" | "AHex" => 8,
+        _ => PROPERTY_WORK,
+    })
 }
 
 fn unicode_atom(rest: &mut Input<'_>) -> Result<Work, SearchError> {

@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use codemirror_rs::{
-    Change, ChangeSet, EditorSelection, EditorState, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditorSelection, EditorState, Extension, Text,
+    Transaction,
     autocomplete::{Snippet, next_snippet_field, snippet_state_extension, start_snippet},
     lsp::{
         DocumentWorkspace, LspError, SyncKind,
@@ -143,7 +144,14 @@ fn pinned_lsp_snippet_expansion_matches_text_and_tab_order() {
             Err(FeatureError::Unsupported("completion snippet expansion")),
             "{name}"
         );
-        let mut editor = EditorState::with_extensions(doc, snippet_state_extension()).unwrap();
+        let mut editor = EditorState::with_extensions(
+            doc,
+            Extension::group([
+                snippet_state_extension(),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
+        )
+        .unwrap();
         editor
             .update(Transaction::default().with_selection(EditorSelection::single(caret, caret)))
             .unwrap();

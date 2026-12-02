@@ -1,0 +1,2 @@
+{"name":"json","lines":["[0,\r","22]"],"tag":"number","separator":"||","checks":[[[0,4],[[1,2]]],[[4,8],[[5,7]]]]}
+{"name":"cpp","lines":["// é🐙\r","// next"],"tag":"lineComment","separator":"||","checks":[[[0,10],[[0,10]]],[[10,18],[[11,18]]]]}

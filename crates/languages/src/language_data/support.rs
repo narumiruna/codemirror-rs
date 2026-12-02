@@ -216,10 +216,10 @@ impl NativeLanguageSupport {
 
     /// Get the root metadata facet for a loaded legacy catalog stream mode.
     /// Each catalog description has its own facet, even if it uses the same
-    /// mode as another description. When this catalog attachment is active,
-    /// data installed with [`LanguageFacet::of`] precedes the stock row, if any.
-    /// A mode without stock data has no default row, but still has a facet.
-    /// This does not change standalone parses or Markdown fence data.
+    /// mode as another description. Data installed with [`LanguageFacet::of`]
+    /// precedes the stock row when the bundle is active or mounted in a
+    /// deferred Markdown fence. A mode without stock data still has a facet.
+    /// Standalone parses and eager Markdown fence resolution do not use it.
     /// Return `None` for other support, including modern catalog entries.
     pub fn stream_data_facet(&self) -> Option<&'static LanguageFacet> {
         let CatalogBundle::Stream(bundle) = self.catalog_bundle? else {
@@ -494,6 +494,9 @@ impl SupportedDocument {
         };
         let site = self.markdown_presence_site(position, side)?;
         let mount = site.markdown_mount?;
+        if let Some(facet) = mount.stream_data_facet() {
+            return Some(facet.read(state));
+        }
         if let Some(wast) = site.wast() {
             let map = mount.source_map();
             return Some(wast.configured_data_in_markdown(
@@ -520,17 +523,17 @@ impl SupportedDocument {
         end: usize,
     ) -> Option<Range<usize>> {
         let source = self.text().as_str();
-        if splits_crlf(source, start) || splits_crlf(source, end) {
-            return None;
-        }
-        self.markdown_mounts
-            .iter()
-            .filter(|mount| mount.has_mounted_folds())
-            .find_map(|mount| {
-                mount
-                    .syntax()
-                    .foldable_in_markdown(state, mount.source_map(), start..end)
-            })
+        let splits_raw = splits_crlf(source, start) || splits_crlf(source, end);
+        self.markdown_mounts.iter().find_map(|mount| {
+            let map = mount.source_map();
+            match mount.syntax() {
+                NativeSyntax::Python(doc) => doc.foldable_in_markdown(self.text(), map, start..end),
+                syntax if !splits_raw && mount.has_mounted_folds() => {
+                    syntax.foldable_in_markdown(state, map, start..end)
+                }
+                _ => None,
+            }
+        })
     }
 
     /// Return the published parser for an exact Markdown code block source range.
@@ -546,7 +549,14 @@ impl SupportedDocument {
         let ranges = markdown.code_block_ranges(block)?;
         self.markdown_mounts.iter().find_map(|mount| {
             let parser = mount.code_parser()?;
-            mount.source_ranges().eq(ranges.clone()).then_some(parser)
+            let ranges = ranges.clone().map(|range| {
+                if parser.language() == NativeLanguage::Python {
+                    markdown.code_mount_range(range, Some(NativeLanguage::Python))
+                } else {
+                    range
+                }
+            });
+            mount.source_ranges().eq(ranges).then_some(parser)
         })
     }
 
@@ -565,11 +575,11 @@ impl SupportedDocument {
         self.markdown_mounts.iter()
     }
 
-    pub(crate) fn has_markdown_lr_mounts(&self) -> bool {
+    pub(crate) fn has_markdown_bracket_mounts(&self) -> bool {
         self.markdown_mounts.iter().any(|mount| {
             matches!(
                 mount.syntax(),
-                NativeSyntax::Json(_) | NativeSyntax::LezerGrammar(_)
+                NativeSyntax::Json(_) | NativeSyntax::LezerGrammar(_) | NativeSyntax::Python(_)
             ) || matches!(
                 mount.code_parser(),
                 Some(
@@ -599,6 +609,24 @@ impl SupportedDocument {
         lines: &IndentContext<'_>,
     ) -> Option<usize> {
         let position = lines.position();
+        if let NativeSyntax::Markdown(markdown) = self.syntax() {
+            for mount in self.markdown_mounts() {
+                let NativeSyntax::Python(python) = mount.syntax() else {
+                    continue;
+                };
+                let map = mount.source_map();
+                let bounds = map.bounds();
+                if !(bounds.start..=bounds.end).contains(&position) {
+                    continue;
+                }
+                // Only a left-biased entry can recover an unfinished node.
+                // At a segment start or inside a gap, use the host's stack fallback.
+                let from_left = map.segment_at(position, Assoc::Before).is_some();
+                if from_left || markdown.indent_overlay_at(position, bounds) {
+                    return python.indentation_in_markdown(state, map, lines, from_left);
+                }
+            }
+        }
         if splits_crlf(self.text().as_str(), position) {
             return None;
         }
@@ -639,6 +667,23 @@ impl SupportedDocument {
                 return run(mount);
             }
         }
+        if let NativeSyntax::Markdown(markdown) = &self.syntax
+            && let Some(mount) = self.markdown_mounts().find(|mount| {
+                if mount.language() != NativeLanguage::Json {
+                    return false;
+                }
+                let map = mount.source_map();
+                let bounds = map.bounds();
+                // The left-biased walk can reach an unfinished JSON node
+                // even at the final segment end. Starting in an overlay gap
+                // instead requires the host's resolveStack fallback.
+                !map.is_contiguous()
+                    && (map.segment_at(position, Assoc::Before).is_some()
+                        || (position < bounds.end && markdown.indent_overlay_at(position, bounds)))
+            })
+        {
+            return mount.code_indentation(state, lines);
+        }
         // Some mounted indentation rules also see the host's blockquote prefix.
         let end = lines.text().line_at(position)?.range.end;
         let mount = at(end, Assoc::Before)?;
@@ -661,12 +706,19 @@ impl SupportedDocument {
     }
 
     /// Typed metadata for the deepest supported language, with sublanguage
-    /// data before the base data. For WAST and native LR roots this returns
-    /// the effective root's defaults only. Positions must be UTF-8 boundaries.
+    /// data before the base data. For WAST, native LR roots, and deferred
+    /// catalog stream mounts, this returns the effective root's defaults only.
+    /// Positions must be UTF-8 boundaries.
     pub fn data_at(&self, position: usize, side: Assoc) -> Vec<Arc<LanguageData>> {
         let Some(site) = self.site(position, side) else {
             return Vec::new();
         };
+        if let Some(facet) = site
+            .markdown_mount
+            .and_then(MarkdownMount::stream_data_facet)
+        {
+            return facet.base().cloned().into_iter().collect();
+        }
         if let Some(row) = site.data_root_type() {
             return row
                 .data_facet()

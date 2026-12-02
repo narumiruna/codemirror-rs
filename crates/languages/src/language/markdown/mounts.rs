@@ -5,7 +5,8 @@ use crate::{
     language::{
         HighlightSpan, StreamSettings,
         html::{HtmlDocument, HtmlOptions},
-        lezer::ParseError,
+        lezer::{LanguageFacet, ParseError},
+        python::PythonDocument,
         wast::{WastDocument, WastLinePolicy},
     },
     language_data::{
@@ -128,9 +129,29 @@ pub enum MarkdownCodeSelection {
 pub type MarkdownCodeSelectionResolver =
     dyn Fn(&str) -> Option<MarkdownCodeSelection> + Send + Sync;
 
-fn loaded_parser(load: &MarkdownCodeLoad) -> Option<MarkdownCodeParser> {
-    load.support()
-        .map(|support| MarkdownCodeParser::Native(support.language()))
+#[derive(Clone)]
+struct MountedCodeParser {
+    parser: MarkdownCodeParser,
+    stream_data: Option<&'static LanguageFacet>,
+}
+
+impl From<MarkdownCodeParser> for MountedCodeParser {
+    fn from(parser: MarkdownCodeParser) -> Self {
+        Self {
+            parser,
+            stream_data: None,
+        }
+    }
+}
+
+impl MountedCodeParser {
+    fn from_load(load: &MarkdownCodeLoad) -> Option<Self> {
+        let support = load.support()?;
+        Some(Self {
+            parser: MarkdownCodeParser::Native(support.language()),
+            stream_data: support.stream_data_facet(),
+        })
+    }
 }
 
 /// Resolve the first word of a fenced code block's info string.
@@ -167,7 +188,9 @@ impl MarkdownParserConfig {
     pub fn code_parser(&self, info: &str) -> Option<MarkdownCodeParser> {
         match self.code_selection(info)? {
             MarkdownCodeSelection::Ready(parser) => Some(parser),
-            MarkdownCodeSelection::Load(load) => loaded_parser(&load),
+            MarkdownCodeSelection::Load(load) => load
+                .support()
+                .map(|support| MarkdownCodeParser::Native(support.language())),
         }
     }
 
@@ -201,11 +224,12 @@ impl MarkdownParserConfig {
 
 /// An embedded parser result and its source map into the Markdown document.
 /// Stock and configured Java and Lezer grammar bodies use the host's editor line policy.
+/// Python bodies retain the host's recorded lines and explicit separator policy.
 #[derive(Clone)]
 pub struct MarkdownMount(Arc<MountedSyntax>);
 
 struct MountedSyntax {
-    code_parser: Option<MarkdownCodeParser>,
+    code: Option<MountedCodeParser>,
     syntax: NativeSyntax,
     segments: Vec<Segment>,
 }
@@ -309,7 +333,7 @@ impl MarkdownDocument {
         self.mounts_with_settings(
             move |info, _| {
                 resolve(info.split_whitespace().next().unwrap_or(""))
-                    .map(MarkdownCodeParser::Native)
+                    .map(|language| MarkdownCodeParser::Native(language).into())
             },
             StreamSettings::default(),
         )
@@ -350,9 +374,9 @@ impl MarkdownDocument {
         let mounts = self
             .mounts_with_settings(
                 |info, ranges| match config.code_selection(info)? {
-                    MarkdownCodeSelection::Ready(parser) => Some(parser),
+                    MarkdownCodeSelection::Ready(parser) => Some(parser.into()),
                     MarkdownCodeSelection::Load(load) => {
-                        let parser = loaded_parser(&load);
+                        let parser = MountedCodeParser::from_load(&load);
                         if parser.is_none() {
                             // Start or join even for an empty body. The handle retains the
                             // attempt; parsing does not poll it.
@@ -396,7 +420,7 @@ impl MarkdownDocument {
             // Fences that share a handle use the same readiness result.
             let parser = support
                 .entry(Arc::as_ptr(&fence.load))
-                .or_insert_with(|| loaded_parser(&fence.load));
+                .or_insert_with(|| MountedCodeParser::from_load(&fence.load));
             if let Some(parser) = parser
                 && let Some(mount) = self
                     .mount_with_settings(Some(parser.clone()), &fence.ranges, settings)
@@ -419,7 +443,7 @@ impl MarkdownDocument {
 
     fn mounts_with_settings<'a>(
         &'a self,
-        mut resolve: impl FnMut(&str, &[Range<usize>]) -> Option<MarkdownCodeParser> + 'a,
+        mut resolve: impl FnMut(&str, &[Range<usize>]) -> Option<MountedCodeParser> + 'a,
         settings: StreamSettings,
     ) -> impl Iterator<Item = Result<MarkdownMount, ParseError>> + 'a {
         self.overlays().filter_map(move |overlay| {
@@ -431,35 +455,49 @@ impl MarkdownDocument {
         })
     }
 
+    pub(crate) fn code_mount_range(
+        &self,
+        mut range: Range<usize>,
+        language: Option<NativeLanguage>,
+    ) -> Range<usize> {
+        // The raw Markdown tree excluded the whole CRLF. With explicit
+        // LF, these child parsers see the CR as part of the mounted line.
+        let host = self.text();
+        if self.mount_line_policy == WastLinePolicy::ExplicitLf
+            && !host.has_explicit_lines()
+            && matches!(
+                language,
+                Some(NativeLanguage::Python | NativeLanguage::Wast)
+            )
+            && host.splits_raw_crlf(range.end + 1)
+        {
+            range.end += 1;
+        }
+        range
+    }
+
     fn mount_with_settings(
         &self,
-        language: Option<MarkdownCodeParser>,
+        code: Option<MountedCodeParser>,
         ranges: &[Range<usize>],
         settings: StreamSettings,
     ) -> Option<Result<MarkdownMount, ParseError>> {
-        let explicit_lf_wast = self.mount_line_policy == WastLinePolicy::ExplicitLf
-            && language
-                .as_ref()
-                .is_some_and(|parser| parser.language() == NativeLanguage::Wast);
-        let mut input = String::new();
+        let host = self.text();
+        let parser = code.as_ref().map(|code| &code.parser);
+        let native = parser.map(MarkdownCodeParser::language);
+        let mut text = Text::default();
         let mut segments = Vec::with_capacity(ranges.len());
-        let raw = self.text().as_str();
-        for mut source in ranges.iter().filter(|range| !range.is_empty()).cloned() {
-            // The Markdown tree excluded the CRLF at a line end. For an LF
-            // WAST mount, only the LF is a break; the preceding CR is content.
-            if explicit_lf_wast && raw.as_bytes().get(source.end..source.end + 2) == Some(b"\r\n") {
-                source.end += 1;
-            }
-            let start = input.len();
-            input.push_str(raw.get(source.clone())?);
+        for range in ranges.iter().filter(|range| !range.is_empty()).cloned() {
+            let source = self.code_mount_range(range, native);
+            let start = text.len();
+            text = text.append_text(&host.slice_owned(source.clone())?).ok()?;
             segments.push(Segment { source, start });
         }
         if segments.is_empty() {
             return None;
         }
-        let text = Text::new(input);
         let lone_cr_breaks = self.mount_line_policy.lone_cr_breaks();
-        let syntax = match &language {
+        let syntax = match parser {
             Some(MarkdownCodeParser::Native(NativeLanguage::Cpp)) => cpp_language()
                 .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
                 .ok()?
@@ -476,6 +514,9 @@ impl MarkdownDocument {
                 .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
                 .ok()?
                 .into_syntax(),
+            Some(MarkdownCodeParser::Native(NativeLanguage::Python)) => NativeSyntax::Python(
+                PythonDocument::parse_with_line_policy(text, self.mount_line_policy),
+            ),
             Some(MarkdownCodeParser::Native(NativeLanguage::Rust)) => rust_language()
                 .parse_for_editor_with_lines(text, settings, lone_cr_breaks)
                 .ok()?
@@ -560,7 +601,7 @@ impl MarkdownDocument {
             )),
         };
         Some(Ok(MarkdownMount(Arc::new(MountedSyntax {
-            code_parser: language,
+            code,
             syntax,
             segments,
         }))))
@@ -569,14 +610,16 @@ impl MarkdownDocument {
 
 impl MarkdownMount {
     pub fn language(&self) -> NativeLanguage {
-        self.0
-            .code_parser
-            .as_ref()
+        self.code_parser()
             .map_or(NativeLanguage::Html, MarkdownCodeParser::language)
     }
 
     pub(crate) fn code_parser(&self) -> Option<&MarkdownCodeParser> {
-        self.0.code_parser.as_ref()
+        self.0.code.as_ref().map(|code| &code.parser)
+    }
+
+    pub(crate) fn stream_data_facet(&self) -> Option<&'static LanguageFacet> {
+        self.0.code.as_ref()?.stream_data
     }
 
     pub(crate) fn uses_parser(&self, expected: &MarkdownCodeParser) -> bool {
@@ -587,7 +630,7 @@ impl MarkdownMount {
         self.wast().is_some()
             || self.language().is_stylesheet()
             || matches!(
-                &self.0.code_parser,
+                self.code_parser(),
                 Some(
                     MarkdownCodeParser::Cpp(_)
                         | MarkdownCodeParser::Go(_)

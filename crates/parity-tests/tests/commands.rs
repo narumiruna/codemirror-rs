@@ -17,13 +17,19 @@
 use std::num::NonZeroUsize;
 
 use codemirror_rs::commands::*;
-use codemirror_rs::{EditorSelection, EditorState, History, SelectionRange, Transaction};
+use codemirror_rs::{
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, History, SelectionRange, Transaction,
+};
 
 type Snapshot<'a> = (&'a str, &'a [(usize, usize)], usize);
 type Command = fn(&EditorState) -> CommandResult;
 
 fn state_from((source, ranges, main): Snapshot<'_>) -> EditorState {
-    let mut state = EditorState::new(source);
+    let mut state = if ranges.len() > 1 {
+        EditorState::with_extensions(source, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap()
+    } else {
+        EditorState::new(source)
+    };
     let ranges = ranges
         .iter()
         .map(|&(a, h)| SelectionRange::new(a, h))
@@ -167,7 +173,8 @@ fn simplify_selection_retains_the_main_ranges_metadata() {
                 }
             })
             .collect();
-        let mut state = EditorState::new(doc);
+        let mut state =
+            EditorState::with_extensions(doc, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
         state
             .update(
                 Transaction::default()

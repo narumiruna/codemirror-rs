@@ -5,7 +5,7 @@ use crate::{
     SelectionRange, Transaction, TransactionCoordinates,
     language::{
         html::{self, html_input_is_active, tag_close_insert},
-        xml,
+        tag_input_preview, xml,
     },
     view::input::InputStep,
 };
@@ -75,12 +75,7 @@ impl NativeLanguageSupport {
         let Some(after) = HtmlProjection::new(&after) else {
             return Ok(None);
         };
-        let mut post = EditorState::from_text(text);
-        post.set_selection(
-            base.selection()
-                .expect("replace_selection sets selection")
-                .clone(),
-        )?;
+        let post = tag_input_preview(state, text, &base)?;
         let main_after = after
             .at(post.selection().main().head() - scope.start, Assoc::Before)
             .map(|(_, head)| (after.document, head));

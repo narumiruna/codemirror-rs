@@ -6,12 +6,35 @@ use crate::{
         CommandResult,
         logical::{ParentQuery, choose_parent, resolve_parent},
     },
-    language::{BidiIsolateOptions, lezer::LrPublication, line_projection::splits_crlf},
+    language::{BidiIsolateOptions, lezer::LrPublication},
     language_data::{NativeSyntax, attached_language_snapshot},
     view::{MarkDecoration, Viewport},
 };
 
 use super::{JsonDocument, JsonNode};
+
+impl JsonDocument {
+    /// Test CodeMirror's 50-unit margin before folding an unfinished node in a
+    /// viewport tree. Only recorded raw CRLF endings count as one unit. A
+    /// literal CR next to a stored LF still counts as content.
+    pub(in crate::language) fn fold_tail_exceeds_window(&self, end: usize) -> bool {
+        let text = self.text();
+        let Some(tail) = text.slice(end..self.root().range().end) else {
+            return false;
+        };
+        let mut units = 0;
+        for (offset, ch) in tail.char_indices() {
+            if ch == '\r' && text.splits_raw_crlf(end + offset + 1) {
+                continue;
+            }
+            units += ch.len_utf16();
+            if units > 50 {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 /// Expand the selection using current JSON syntax. Explicit syntax takes
 /// precedence. A viewport parse can expand inside its published prefix, but
@@ -44,9 +67,8 @@ fn expand(
     doc: &JsonDocument,
     covered: impl Fn(usize) -> bool,
 ) -> CommandResult {
-    let boundary = |at| {
-        covered(at) && state.text().is_char_boundary(at) && !splits_crlf(state.text().as_str(), at)
-    };
+    let text = state.text();
+    let boundary = |at| covered(at) && text.is_char_boundary(at) && !text.splits_raw_crlf(at);
     let valid = |range: &Range<usize>| boundary(range.start) && boundary(range.end);
     let start = state.selection();
     let selection = EditorSelection::new(

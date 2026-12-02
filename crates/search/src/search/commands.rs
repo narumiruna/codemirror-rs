@@ -13,7 +13,7 @@ use crate::{
     view::{ANNOUNCE, SCROLL_INTO_VIEW, ScrollTarget},
 };
 
-use super::{SearchLines, literal_window_bytes, precedes_lf_guard, query_state::stored_query};
+use super::{SearchLines, literal_window_bytes, query_state::stored_query, raw_explicit_lf_pair};
 
 type MatchScroll = Arc<dyn Fn(SelectionRange, &EditorState) -> StateEffect + Send + Sync>;
 
@@ -79,7 +79,8 @@ fn select_match(state: &EditorState, range: Range<usize>) -> Transaction {
 
 /// Replace the selected, precise match and move to the next one. If the
 /// current selection is not a match, select the match without changing text.
-/// A read-only state returns no transaction.
+/// For explicitly indexed text, keep replacements even if the inserted text
+/// and line boundaries match the original. A read-only state returns no transaction.
 pub fn replace_next(state: &EditorState) -> Option<Transaction> {
     if state.read_only() {
         return None;
@@ -100,7 +101,7 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
         let found = bound.find_next(next.range).ok()?;
         let Some(following) = found else {
             return Some(
-                Transaction::new(changes)
+                replacement_transaction(state, changes)
                     .with_user_event("input.replace")
                     .with_effects(effects),
             );
@@ -111,14 +112,15 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
     let selected = EditorSelection::single(next.range.start, next.range.end).map(&changes);
     effects.push(match_scroll_effect(state, selected.main()));
     Some(
-        Transaction::new(changes)
+        replacement_transaction(state, changes)
             .with_selection(selected)
             .with_effects(effects)
             .with_user_event("input.replace"),
     )
 }
 
-/// Replace all precise, non-overlapping matches in one transaction. A
+/// Replace all precise, non-overlapping matches in one transaction. Keep
+/// same-text edits for explicitly indexed text, as in [`replace_next`]. A
 /// read-only state or missing precise matches yield no transaction.
 pub fn replace_all(state: &EditorState) -> Option<Transaction> {
     if state.read_only() {
@@ -133,10 +135,22 @@ pub fn replace_all(state: &EditorState) -> Option<Transaction> {
         return None;
     }
     Some(
-        Transaction::new(changes)
+        replacement_transaction(state, changes)
             .with_effects([replacements_announcement(state, count)])
             .with_user_event("input.replace.all"),
     )
+}
+
+fn replacement_transaction(state: &EditorState, changes: ChangeSet) -> Transaction {
+    // CodeMirror keeps the edit even when capture expansion and separator parsing
+    // reconstruct the same bytes and line boundaries. Keep native raw behavior.
+    let preserve = state.text().has_explicit_lines() && !changes.is_empty();
+    let tx = Transaction::new(changes);
+    if preserve {
+        tx.with_preserved_replacements()
+    } else {
+        tx
+    }
 }
 
 /// Announce a replacement on the line containing `at` in the start state.
@@ -159,48 +173,47 @@ pub fn replacements_announcement(state: &EditorState, count: usize) -> StateEffe
 const MARGIN: usize = 30;
 
 /// Announce a match in the start state, including its bounded line context.
-/// With explicit LF, keep a physical CR before LF as content. In the native
-/// CR-CRLF guard form, emit only the content CR. Raw text with the same bytes
-/// is indistinguishable from that guard form. `range` must use valid bytes.
+/// Keep CR and LF in stored line content. `range` must use valid bytes.
 pub fn match_announcement(state: &EditorState, range: &Range<usize>) -> StateEffect {
-    let explicit_lf = state
-        .context()
-        .facet(&LINE_SEPARATOR)
-        .expect("valid line separator facet")
-        .as_deref()
-        == Some("\n");
+    let raw_lf = !state.text().has_explicit_lines()
+        && state
+            .context()
+            .facet(&LINE_SEPARATOR)
+            .expect("valid line separator facet")
+            .as_deref()
+            == Some("\n");
     let projected = command_line_projection(state);
     let text = projected.as_ref().unwrap_or_else(|| state.text());
     let source = text.as_str();
     let first = text.line_at(range.start).expect("match is in the document");
     let last = text.line_at(range.end).expect("match is in the document");
-    // With explicit LF, CR can be content. Parsed editor strings protect a
-    // content CR with CRLF; in that form native bounds already include it.
     let boundary = last.range.end;
     let line_end = boundary
         + usize::from(
-            explicit_lf
+            raw_lf
                 && source[boundary..].starts_with("\r\n")
-                && !precedes_lf_guard(source, boundary),
+                && !raw_explicit_lf_pair(source, boundary),
         );
     // Keep complete native scalars when upstream's cut splits a pair.
-    let lines = if explicit_lf {
+    let lines = if text.has_explicit_lines() {
+        SearchLines::Stored
+    } else if raw_lf {
         SearchLines::ExplicitLf
     } else {
         SearchLines::Raw
     };
     let start = range.start
-        - literal_window_bytes(source, first.range.start..range.start, MARGIN, lines, true);
+        - literal_window_bytes(text, first.range.start..range.start, MARGIN, lines, true);
     let end = range.end
         + literal_window_bytes(
-            source,
+            text,
             range.end..line_end.max(range.end),
             MARGIN,
             lines,
             false,
         );
-    let rendered = if explicit_lf {
-        SearchLines::ExplicitLf.project(source, start..end).text
+    let rendered = if raw_lf {
+        lines.project(text, start..end).text
     } else {
         Cow::Owned(
             text.slice_with_line_separator(start..end, &state.line_break())

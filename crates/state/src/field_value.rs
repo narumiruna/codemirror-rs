@@ -1,0 +1,73 @@
+//! Type erasure and identity shared by byte and unit-coordinate fields.
+
+use std::{
+    any::Any,
+    marker::PhantomData,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use crate::ConfigurationError;
+
+pub(crate) type Key = usize;
+pub(crate) type Value = Arc<dyn Any + Send + Sync>;
+pub(crate) type Compare<T> = dyn Fn(&T, &T) -> bool + Send + Sync;
+
+pub(crate) fn next_key() -> Key {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |key| {
+        key.checked_add(1)
+    })
+    .expect("extension keys exhausted")
+}
+
+/// A typed field identity for reading a value without owning its definition.
+pub struct StateFieldReader<T> {
+    pub(crate) key: Key,
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> StateFieldReader<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: next_key(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> Copy for StateFieldReader<T> {}
+
+impl<T> Clone for StateFieldReader<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+pub(crate) fn from_value<T: Send + Sync + 'static>(
+    value: Value,
+) -> Result<Arc<T>, ConfigurationError> {
+    value
+        .downcast()
+        .map_err(|_| ConfigurationError::InvalidValueType)
+}
+
+pub(crate) fn update_value<T: Send + Sync + 'static>(
+    previous: Value,
+    update: impl FnOnce(&Arc<T>) -> Result<Arc<T>, ConfigurationError>,
+    compare: Option<&Compare<T>>,
+) -> Result<(Value, bool), ConfigurationError> {
+    let previous = from_value(previous)?;
+    let next = update(&previous)?;
+    let equal = compare.map_or_else(
+        || Arc::ptr_eq(&previous, &next),
+        |equal| equal(&previous, &next),
+    );
+    if equal {
+        Ok((previous, false))
+    } else {
+        Ok((next, true))
+    }
+}

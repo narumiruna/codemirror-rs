@@ -303,6 +303,10 @@ impl JavaDocument {
     fn parse_with_prefix(text: Text, top: JavaTop, prefix: Option<(&SyntaxTree, usize)>) -> Self {
         let parsed = parser::document_nodes(top, text.as_str(), text.len(), prefix);
         let mut doc = Self::from_parse(text, top, stock_node_types().clone(), parsed, None, true);
+        if doc.text.has_explicit_lines() {
+            // The legacy constructor keeps its raw editor projection as well.
+            doc.editor_lines = editor_lines(doc.text.as_str());
+        }
         doc.editor_nodes = doc.editor_lines.as_ref().map(|_| {
             // Lezer's raw line comments stop only at LF. A lone CR can hide
             // following code in the raw tree but not in the editor document.
@@ -330,7 +334,7 @@ impl JavaDocument {
                 None,
             ));
         }
-        let input = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
+        let input = NormalizedInput::for_text(&text, lone_cr_breaks);
         let tree = parse_raw(top, &input.text, true)
             .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
         let mut parsed = parser::Parsed::from_tree(tree, None, false);
@@ -353,7 +357,7 @@ impl JavaDocument {
         prefix: Option<(&SyntaxTree, usize)>,
     ) -> Self {
         let source = text.as_str();
-        let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+        let input = NormalizedInput::for_text(&text, lone_cr_breaks);
         let prefix = prefix.map(|(tree, mut end)| {
             // An edit can join or split CRLF at the prefix boundary.
             if end > 0 && source.as_bytes()[end - 1] == b'\r' {
@@ -383,11 +387,9 @@ impl JavaDocument {
         lone_cr_breaks: bool,
     ) -> Self {
         Self {
-            editor_lines: if lone_cr_breaks {
-                editor_lines(text.as_str())
-            } else {
-                None
-            },
+            editor_lines: (lone_cr_breaks && !text.has_explicit_lines())
+                .then(|| editor_lines(text.as_str()))
+                .flatten(),
             text,
             mode: top,
             lone_cr_breaks,
@@ -516,7 +518,7 @@ impl JavaDocument {
                 // Raw line comments can contain the CR of a CRLF break.
                 if !range.is_empty()
                     && parser::name(node.term) == "LineComment"
-                    && self.text.as_str().as_bytes().get(range.end - 1..=range.end) == Some(b"\r\n")
+                    && self.text.splits_raw_crlf(range.end)
                 {
                     range.end -= 1;
                 }
@@ -599,7 +601,7 @@ impl JavaDocument {
         lines: &super::IndentContext<'_>,
     ) -> Option<usize> {
         let at = lines.position();
-        if super::line_projection::splits_crlf(self.text().as_str(), at) {
+        if self.text.splits_raw_crlf(at) {
             return None;
         }
         use super::lezer::indent as lr;

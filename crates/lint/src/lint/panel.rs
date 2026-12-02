@@ -1,14 +1,41 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    EditorState, Range, StateEffectType, Transaction,
+    EditError, EditorState, Extension, Range, StateEffectType, StateFieldReader, Transaction,
     view::{
         MarkDecoration,
         keymap::{KeyBinding, KeyEvent, KeyModifiers, KeyPlatform},
+        panels::{Panel, PanelId, PanelPlacement, SHOW_PANEL},
     },
 };
 
 use super::{Diagnostic, LintState, enable_lint, next_diagnostic, select_diagnostic};
+
+mod presentation;
+
+pub use presentation::{
+    LintPanelPresentation, LintPanelRow, LintPanelRowContent, LintPanelRowId,
+    lint_panel_presentation, plan_lint_panel_button, plan_lint_panel_row_selection,
+};
+
+/// The stock Diagnostics panel's identity in the view's panel list.
+/// The open panel occupies a bottom slot and follows the view's panel settings.
+pub fn lint_panel_id() -> PanelId {
+    static ID: LazyLock<PanelId> = LazyLock::new(PanelId::new);
+    *ID
+}
+
+pub(super) fn provide(field: StateFieldReader<LintState>) -> Extension {
+    Extension::group([
+        SHOW_PANEL.from_field(field, |lint| {
+            lint.panel_open().then(|| Panel::Custom {
+                id: lint_panel_id(),
+                placement: PanelPlacement::Bottom,
+            })
+        }),
+        presentation::extension(),
+    ])
+}
 
 pub(super) static TOGGLE_PANEL: LazyLock<StateEffectType<bool>> =
     LazyLock::new(StateEffectType::new);
@@ -57,12 +84,35 @@ pub enum LintPanelKeyAction {
     FocusEditor,
     /// Close the panel and return focus to the editor.
     CloseAndFocusEditor(Transaction),
-    /// If the host allows the action, use [`super::run_action`] with the
-    /// current state. It resolves the range only if the diagnostic is active.
+    /// If the host allows the action, call [`Self::plan_action`] to use the
+    /// panel's current marker range.
     RunAction {
         diagnostic: Arc<Diagnostic>,
         index: usize,
     },
+}
+
+impl LintPanelKeyAction {
+    /// Build the access-key action transaction for the selected row of the
+    /// open panel. Unlike button events, access keys are not debounced.
+    /// The action receives the first start and last end in current marker
+    /// layer order, not the full extent returned by [`super::run_action`].
+    /// Other key commands and stale action targets return `None`.
+    pub fn plan_action(&self, state: &EditorState) -> Result<Option<Transaction>, EditError> {
+        let Self::RunAction { diagnostic, index } = self else {
+            return Ok(None);
+        };
+        let is_active = LintState::get(state).is_some_and(|lint| {
+            lint.panel_open()
+                && lint
+                    .selected()
+                    .is_some_and(|selected| Arc::ptr_eq(&selected.diagnostic, diagnostic))
+        });
+        match diagnostic.actions.get(*index).filter(|_| is_active) {
+            Some(action) => action.plan_at_marker_range(state, diagnostic),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Assign the first unused ASCII letter in each action name, ignoring case

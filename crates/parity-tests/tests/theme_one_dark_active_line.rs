@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    Compartment, EditorSelection, EditorState, Extension, Precedence, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Compartment, EditorSelection, EditorState, Extension, Precedence,
+    SelectionRange, Transaction,
     theme_one_dark::{
         Color, ViewColorProperty::Background, ViewColorRole::ActiveLine, active_line_background,
         dark_appearance, one_dark_highlighting, one_dark_theme, override_view_color,
@@ -25,6 +26,7 @@ fn active_line_background_matches_pinned_chromium() {
     let mut state = EditorState::with_extensions(
         doc,
         Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
             theme.of(Extension::default()),
             marks.of(Extension::default()),
         ]),

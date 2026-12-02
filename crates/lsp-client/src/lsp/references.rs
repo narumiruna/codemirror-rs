@@ -11,13 +11,13 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{Assoc, ChangeDesc, EditorState, MapMode};
+use crate::{Assoc, ChangeDesc, EditorState, Line, MapMode, Text};
 
 use super::{
     DocumentWorkspace, LspError, Position, PositionIndex, Range,
     features::{
-        FeatureError, FeatureRequest, RequestDocument, byte_range, check_order, position_request,
-        stale, string_field,
+        FeatureError, FeatureRequest, PositionLines, RequestDocument, byte_range, check_order,
+        position_request, stale, string_field,
     },
 };
 
@@ -71,7 +71,9 @@ pub struct ReferencePreview {
 /// Prepare a reference request at the primary selection head, in UTF-8 bytes.
 /// The host must check `referencesProvider`, synchronize changed documents,
 /// send the sync notifications in order, and match the RPC ID on reply.
-/// As upstream, the request always includes the declaration.
+/// As upstream, the request always includes the declaration. Use stored line
+/// boundaries for attached documents with explicit text lines. Otherwise use
+/// protocol line endings.
 ///
 /// A `null` result resolves to `None`. An empty array resolves to an empty
 /// list. Keep order and duplicates. Locations unknown at request time or
@@ -80,8 +82,9 @@ pub struct ReferencePreview {
 /// Reject malformed locations, replies from a different workspace, replies
 /// after the source closes, and ranges that cannot be mapped to open targets
 /// (for example, if a target was reopened).
-/// Map preview starts after insertions and ends before insertions. Edits
-/// inside a reference appear in its preview.
+/// Read target coordinates in each request-time synced snapshot. Map preview
+/// starts after insertions and ends before insertions. Read preview text and
+/// line bounds from the current draft.
 pub fn references_request(
     workspace: &DocumentWorkspace,
     uri: &str,
@@ -93,14 +96,13 @@ pub fn references_request(
         byte_offset,
         "textDocument/references",
         "referencesProvider",
+        PositionLines::AttachedText,
         decode_references,
     )?;
     request.params["context"] = json!({"includeDeclaration": true});
-    request.document.targets = workspace
-        .files()
-        .iter()
-        .map(|file| (file.uri().into(), (file.version(), file.synced().clone())))
-        .collect();
+    request
+        .document
+        .capture_targets(workspace, PositionLines::AttachedText);
     Ok(request)
 }
 
@@ -117,8 +119,8 @@ fn decode_references(
         .files()
         .iter()
         .filter_map(|file| {
-            let (version, synced) = doc.targets.get(file.uri())?;
-            Some((file.uri(), (*version, synced, file.draft())))
+            let target = doc.targets.get(file.uri())?;
+            Some((file.uri(), (target, file)))
         })
         .collect();
     let prefix = common_directory(items.iter().filter_map(|item| {
@@ -137,25 +139,29 @@ fn decode_references(
                 .ok_or(LspError::InvalidFormat("Location.range"))?
                 .try_into()?;
             check_order(range)?;
-            let preview = if let Some(&(version, synced, draft)) = open_targets.get(uri) {
+            let preview = if let Some(&(snapshot, file)) = open_targets.get(uri) {
+                let rejected = || stale(workspace, uri, snapshot.version);
                 let target = match indices.entry(uri) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
                         // A reopened URI is open, but no longer has its original mapping.
-                        let changes = doc
-                            .mapping
-                            .get_mapping(uri)
-                            .ok_or_else(|| stale(workspace, uri, version))?;
+                        let changes = doc.mapping.get_mapping(uri).ok_or_else(rejected)?;
+                        // An edit can change the draft's line geometry without changing
+                        // the geometry of the coordinates in the reply.
+                        let draft = file.draft();
+                        let draft = if file.editor_state().is_some() && draft.has_explicit_lines() {
+                            PreviewDocument::Stored(draft)
+                        } else {
+                            PreviewDocument::Protocol(PositionIndex::new(draft), draft.as_str())
+                        };
                         entry.insert(Target {
-                            synced: PositionIndex::new(synced),
-                            draft: PositionIndex::new(draft),
-                            draft_text: draft.as_str(),
+                            synced: snapshot.index(),
+                            draft,
                             changes,
                         })
                     }
                 };
                 let bytes = byte_range(&target.synced, range)?;
-                let rejected = || stale(workspace, uri, version);
                 let start = target
                     .changes
                     .map_pos(bytes.start, Assoc::After, MapMode::Simple)
@@ -197,9 +203,39 @@ fn common_directory<'a>(mut uris: impl Iterator<Item = &'a str>) -> usize {
 
 struct Target<'a> {
     synced: PositionIndex<'a>,
-    draft: PositionIndex<'a>,
-    draft_text: &'a str,
+    draft: PreviewDocument<'a>,
     changes: ChangeDesc,
+}
+
+enum PreviewDocument<'a> {
+    Stored(&'a Text),
+    Protocol(PositionIndex<'a>, &'a str),
+}
+
+impl PreviewDocument<'_> {
+    fn line_at(&self, start: usize) -> Result<Line<'_>, LspError> {
+        match self {
+            Self::Stored(doc) => doc
+                .line_at(start)
+                .filter(|line| start <= line.range.end)
+                .ok_or(LspError::InvalidByteOffset(start)),
+            Self::Protocol(index, text) => {
+                let position = index.position(start)?;
+                let from = index.offset(Position {
+                    character: 0,
+                    ..position
+                })?;
+                let to = text[start..]
+                    .find(['\r', '\n'])
+                    .map_or(text.len(), |i| start + i);
+                Ok(Line {
+                    number: position.line as usize + 1,
+                    range: from..to,
+                    text: &text[from..to],
+                })
+            }
+        }
+    }
 }
 
 impl Target<'_> {
@@ -210,29 +246,23 @@ impl Target<'_> {
         file_name: &str,
         starts_file_group: bool,
     ) -> Result<ReferencePreview, LspError> {
-        let position = self.draft.position(start)?;
-        let line_start = self.draft.offset(Position {
-            character: 0,
-            ..position
-        })?;
-        let line_end = self.draft_text[start..]
-            .find(['\r', '\n'])
-            .map_or(self.draft_text.len(), |i| start + i);
-        let leading = &self.draft_text[line_start..start];
-        let matched_end = end.clamp(start, line_end);
-        let matched = &self.draft_text[start..matched_end];
+        let line = self.draft.line_at(start)?;
+        let from = line.range.start;
+        let leading = &line.text[..start - from];
+        let matched_end = end.clamp(start, line.range.end);
+        let matched = &line.text[start - from..matched_end - from];
         // A zero-width range can straddle an insertion after mapping. Keep
         // the independent endpoints for context, but do not highlight a
         // reversed range. Limit context to the first line of the preview.
-        let after_start = end.clamp(line_start, line_end);
-        let trailing = &self.draft_text[after_start..line_end];
+        let after_start = end.clamp(from, line.range.end) - from;
+        let trailing = &line.text[after_start..];
 
         // Use the upstream UTF-16 preview window. If a limit is inside a
         // surrogate pair, omit the partial character to keep valid UTF-8.
-        let before_units = (position.character as usize).min(50);
+        let before_units = leading.encode_utf16().take(50).count();
         let before_size = utf16_window(leading.chars().rev(), before_units);
         let after_limit = 100 - before_units;
-        let after_column = self.draft_text[line_start..after_start]
+        let after_column = line.text[..after_start]
             .encode_utf16()
             .take(after_limit)
             .count();
@@ -241,7 +271,7 @@ impl Target<'_> {
             byte_range: start..end.max(start),
             file_name: file_name.into(),
             starts_file_group,
-            line_number: position.line + 1,
+            line_number: u32::try_from(line.number).map_err(|_| LspError::PositionOverflow)?,
             before: leading[leading.len() - before_size..].into(),
             matched: matched.into(),
             after: trailing[..after_size].into(),

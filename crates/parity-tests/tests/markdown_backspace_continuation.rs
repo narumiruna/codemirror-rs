@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    EditorSelection, EditorState, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, SelectionRange,
+    Transaction,
     language::markdown::{MarkdownConfig, delete_markup_backward, markdown},
 };
 use serde_json::{Value, json};
@@ -38,10 +39,13 @@ fn markdown_backspace_on_continuation_lines_matches_the_pinned_command() {
         .unwrap();
         let mut state = EditorState::with_extensions(
             source,
-            markdown(MarkdownConfig {
-                add_keymap: false,
-                ..MarkdownConfig::default()
-            }),
+            Extension::group([
+                markdown(MarkdownConfig {
+                    add_keymap: false,
+                    ..MarkdownConfig::default()
+                }),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
         )
         .unwrap();
         state

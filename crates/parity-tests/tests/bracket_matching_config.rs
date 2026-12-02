@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    Compartment, ConfigurationError, EditError, EditorSelection, EditorState, Extension, Range,
-    SelectionRange, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Compartment, ConfigurationError, EditError, EditorSelection,
+    EditorState, Extension, Range, SelectionRange, Text, Transaction,
     language::brackets::{BracketMatchingOptions, bracket_match_decorations, bracket_matching},
     setup::basic_setup,
     view::{MarkDecoration, keymap::KeyPlatform},
@@ -62,11 +62,13 @@ fn configured_match_marks_and_options_match_pinned_view() {
             .collect();
         let selection = EditorSelection::new(ranges, 0).unwrap();
         let slot = Compartment::new();
-        let state = EditorState::create_from_text(
-            source.clone(),
-            Some(selection.clone()),
-            slot.of(Extension::group(extensions)),
-        );
+        let mut extension = slot.of(Extension::group(extensions));
+        if selection.ranges().len() > 1 {
+            // The pinned fixture installs basicSetup before setting the initial selection.
+            extension = Extension::group([ALLOW_MULTIPLE_SELECTIONS.of(true), extension]);
+        }
+        let state =
+            EditorState::create_from_text(source.clone(), Some(selection.clone()), extension);
         if case["conflict"] == true {
             assert_eq!(
                 state.unwrap_err(),

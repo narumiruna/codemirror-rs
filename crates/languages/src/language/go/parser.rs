@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::language::line_projection::NormalizedInput;
+use crate::{Text, language::line_projection::NormalizedInput};
 
 use super::{
     super::lezer::{
@@ -105,10 +105,10 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
 }
 
 pub(super) fn parse_editor_strict(
-    source: &str,
+    source: &Text,
     lone_cr_breaks: bool,
 ) -> Result<Vec<Node>, ParseError> {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+    let input = NormalizedInput::for_text(source, lone_cr_breaks);
     let tree = PARSER
         .parse_editor_strict(&input.text)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
@@ -139,11 +139,15 @@ impl Parsed {
     }
 }
 
-pub(super) fn parse(source: &str, prefix: Option<(&Cache, usize)>, lone_cr_breaks: bool) -> Parsed {
-    let input = NormalizedInput::with_lone_cr_breaks(source, lone_cr_breaks);
+pub(super) fn parse(
+    source: &Text,
+    prefix: Option<(&Cache, usize)>,
+    lone_cr_breaks: bool,
+) -> Parsed {
+    let input = NormalizedInput::for_text(source, lone_cr_breaks);
     let fragment = prefix.map(|(cache, mut end)| {
         // Stop before a CR that the edit could join to or split from an LF.
-        if end > 0 && source.as_bytes()[end - 1] == b'\r' {
+        if end > 0 && source.as_str().as_bytes()[end - 1] == b'\r' {
             end -= 1;
         }
         let end = input.normalized_byte(end);

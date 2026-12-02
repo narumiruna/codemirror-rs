@@ -1,9 +1,15 @@
-use std::{borrow::Cow, ops::Range, sync::LazyLock};
+use std::{ops::Range, sync::LazyLock};
+
+use crate::Text;
 
 use super::{
-    super::lezer::{
-        GrammarSpec, ParseError, Parser, ReuseStats, SerializedTables, Specializer, SyntaxTree,
-        TreeFragment,
+    super::{
+        lezer::{
+            GrammarSpec, ParseError, Parser, ReuseStats, SerializedTables, Specializer, SyntaxTree,
+            TreeFragment,
+        },
+        line_projection::NormalizedInput,
+        wast::WastLinePolicy,
     },
     Node, fallback, tables, tokens,
 };
@@ -57,15 +63,35 @@ pub(super) struct Parsed {
     pub(super) strict: Option<Cache>,
 }
 
-pub(super) fn parse(source: &str, prefix: Option<(&Cache, Option<usize>)>) -> Parsed {
+pub(super) fn parse(
+    source: &Text,
+    prefix: Option<(&Cache, Option<usize>)>,
+    line_policy: WastLinePolicy,
+) -> Parsed {
     if source.len() > MAX_PARSE_BYTES {
         return result(None, 0, source.len(), |at| at, true);
     }
-    let input = Input::new(source);
+    // For explicit LF in raw text, even the CR in a physical CRLF is
+    // content. In indexed text, the stored break markers take precedence.
+    // Leave content CR and LF to the grammar; only LF ends a short string.
+    let input = if line_policy == WastLinePolicy::ExplicitLf && !source.has_explicit_lines() {
+        NormalizedInput {
+            text: source.as_str().into(),
+            offsets: Default::default(),
+        }
+    } else {
+        NormalizedInput::for_text(source, line_policy.lone_cr_breaks())
+    };
     let text = &input.text;
     let byte = |at| input.original_byte(at);
     let fragment = prefix.map(|(cache, first_edit)| {
-        let end = first_edit.map_or(text.len(), |at| input.prefix_end(source, at));
+        let end = first_edit.map_or(text.len(), |mut at| {
+            // The edit can form or split a raw CRLF at the prefix boundary.
+            if at > 0 && source.as_str().as_bytes()[at - 1] == b'\r' {
+                at -= 1;
+            }
+            input.normalized_byte(at)
+        });
         TreeFragment {
             tree: &cache.tree,
             old_range: 0..end,
@@ -157,14 +183,19 @@ pub(super) fn parse(source: &str, prefix: Option<(&Cache, Option<usize>)>) -> Pa
     result(None, 0, source.len(), byte, true)
 }
 
-// Publish only a stray tuple closer or a single wrong call closer.
+// Publish only the supported closer repairs, with no errors elsewhere.
 fn is_single_closer_repair(tree: &SyntaxTree, offset: usize, closer: u16) -> bool {
     let mut stack = vec![tree.root()];
     let mut found = false;
     while let Some(parent) = stack.pop() {
-        for node in parent.children() {
+        let mut previous = None;
+        let mut children = parent.children().peekable();
+        while let Some(node) = children.next() {
             if !node.is_error() {
                 stack.push(node);
+                if node.name() != "Comment" {
+                    previous = Some(node.term());
+                }
                 continue;
             }
             let range = offset..offset + 1;
@@ -177,13 +208,21 @@ fn is_single_closer_repair(tree: &SyntaxTree, offset: usize, closer: u16) -> boo
                             .map(|child| (child.term(), child.range()))
                             .eq([(0, offset..offset), (PAREN_R, range)])
                 }
-                BRACKET_R => {
-                    parent.term() == tables::ARG_LIST
-                        && node.range() == range
+                BRACKET_R if parent.term() == tables::ARG_LIST => {
+                    node.range() == range
                         && node
                             .children()
                             .map(|child| (child.term(), child.range()))
                             .eq([(BRACKET_R, range)])
+                }
+                // An empty subscript has one missing index and a real `]`.
+                BRACKET_R if parent.name() == "MemberExpression" => {
+                    previous == Some(tables::BRACKET_L)
+                        && node.range() == (offset..offset)
+                        && node.children().next().is_none()
+                        && children
+                            .peek()
+                            .is_some_and(|next| next.term() == BRACKET_R && next.range() == range)
                 }
                 _ => false,
             };
@@ -334,41 +373,6 @@ fn try_glr(source: &str, error: ParseError) -> Result<SyntaxTree, ParseError> {
     match error {
         ParseError::Ambiguous { .. } => PARSER.parse_glr(source),
         other => Err(other),
-    }
-}
-
-struct Input<'a> {
-    text: Cow<'a, str>,
-    // Starts of CRLF pairs in the original and normalized text.
-    breaks: Vec<(usize, usize)>,
-}
-
-impl<'a> Input<'a> {
-    fn new(source: &'a str) -> Self {
-        let text = if source.contains('\r') {
-            Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
-        } else {
-            Cow::Borrowed(source)
-        };
-        let breaks = source
-            .match_indices("\r\n")
-            .enumerate()
-            .map(|(i, (at, _))| (at, at - i))
-            .collect();
-        Self { text, breaks }
-    }
-
-    fn original_byte(&self, at: usize) -> usize {
-        at + self.breaks.partition_point(|&(_, lf)| lf < at)
-    }
-
-    fn prefix_end(&self, source: &str, mut end: usize) -> usize {
-        // A CR at the edit boundary can join or split a CRLF pair. Do not
-        // include its normalized LF in the prefix that the parser validates.
-        if end > 0 && source.as_bytes()[end - 1] == b'\r' {
-            end -= 1;
-        }
-        end - self.breaks.partition_point(|&(cr, _)| cr < end)
     }
 }
 

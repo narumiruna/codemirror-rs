@@ -1,5 +1,5 @@
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, LINE_SEPARATOR, Transaction,
+    Change, ChangeSet, EditorSelection, EditorState, Extension, LINE_SEPARATOR, Text, Transaction,
     search::{self, CursorOptions, RegExpCursor, SearchOptions, SearchQuery},
     view::{ANNOUNCE, SCROLL_INTO_VIEW},
 };
@@ -79,12 +79,7 @@ fn explicit_separator_cursor_keeps_original_bytes() {
             .unwrap()
             .map(|hit| {
                 assert_eq!(hit.text, &raw[hit.range.clone()], "{id}");
-                let captures: Vec<_> = hit
-                    .captures
-                    .into_iter()
-                    .map(|capture| capture.map(|capture| capture.replace("\r\n", "\n")))
-                    .collect();
-                json!([hit.range.start, hit.range.end, captures])
+                json!([hit.range.start, hit.range.end, hit.captures])
             })
             .collect();
         assert_eq!(json!(matches), row["matches"], "{id}");
@@ -93,8 +88,10 @@ fn explicit_separator_cursor_keeps_original_bytes() {
 
 #[test]
 fn direct_and_split_crlf_cursors_keep_native_input() {
-    let raw = "🦀A\r\r\nβ";
-    let state = EditorState::create("🦀A\r::β", None, LINE_SEPARATOR.of("::".into())).unwrap();
+    let raw = "🦀A\r\nβ";
+    let separator = LINE_SEPARATOR.of("::".into());
+    let parsed = EditorState::create("🦀A\r::β", None, separator.clone()).unwrap();
+    let native = EditorState::create_from_text(Text::new(raw), None, separator).unwrap();
     let query = SearchQuery::new(
         r"\nβ",
         SearchOptions {
@@ -103,26 +100,54 @@ fn direct_and_split_crlf_cursors_keep_native_input() {
         },
     )
     .unwrap();
-    let text = state.text();
-    assert_eq!(text.as_str(), raw);
+    let text = native.text();
+    assert_eq!(parsed.text().as_str(), raw);
     let scan = 0..raw.len();
     let hit = query
-        .in_state(&state)
+        .in_state(&native)
         .cursor(scan.clone())
         .unwrap()
         .next()
         .unwrap();
-    assert_eq!(hit.range, 6..10);
+    assert_eq!(hit.range, 5..9);
     assert_eq!(hit.captures, [Some("\r\nβ")]);
     for hit in [
         RegExpCursor::in_range(text, query.search(), scan.clone(), CursorOptions::default())
             .unwrap()
             .next(),
-        query.cursor(text, scan).unwrap().next(),
-        query.in_state(&state).cursor(7..raw.len()).unwrap().next(), // Start between CR and LF.
+        query.cursor(text, scan.clone()).unwrap().next(),
+        query.in_state(&native).cursor(6..raw.len()).unwrap().next(), // Split raw CRLF.
+        query.in_state(&parsed).cursor(scan).unwrap().next(),
     ] {
         let hit = hit.unwrap();
-        assert_eq!(hit.range, 7..10);
+        assert_eq!(hit.range, 6..9);
         assert_eq!(hit.captures, [Some("\nβ")]);
+    }
+}
+
+#[test]
+fn search_distinguishes_raw_crlf_from_content_cr_next_to_a_stored_break() {
+    let mut state = EditorState::create("A\r::B", None, LINE_SEPARATOR.of("::".into())).unwrap();
+    let end = state.text().len();
+    state
+        .update(Transaction::new(
+            ChangeSet::single(Change::new(end..end, " / A\r\nB")).unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(state.text().as_str(), "A\r\nB / A\r\nB");
+    let options = SearchOptions {
+        regexp: true,
+        ..SearchOptions::default()
+    };
+    for (pattern, range, capture) in [(r"A(\r)\nB", 0..4, "\r"), (r"A(\n)B", 7..11, "\r\n")] {
+        let query = SearchQuery::new(pattern, options).unwrap();
+        let mut matches = query
+            .in_state(&state)
+            .cursor(0..state.text().len())
+            .unwrap();
+        let hit = matches.next().unwrap();
+        assert_eq!(hit.range, range);
+        assert_eq!(hit.captures[1], Some(capture));
+        assert!(matches.next().is_none());
     }
 }

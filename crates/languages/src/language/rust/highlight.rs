@@ -8,7 +8,6 @@ use super::{
     super::{
         HighlightSpan, HighlightTag, TagModifier,
         lezer::{NodePropSource, style_tags},
-        line_projection::splits_crlf,
     },
     Node,
     RustNodeKind::*,
@@ -225,8 +224,8 @@ pub(super) fn ordered_tree(nodes: &[Node], text: &Text) -> bool {
     nodes.iter().all(|node| {
         node.term.is_some()
             && text.slice(node.range.clone()).is_some()
-            && !splits_crlf(text.as_str(), node.range.start)
-            && !splits_crlf(text.as_str(), node.range.end)
+            && !text.splits_raw_crlf(node.range.start)
+            && !text.splits_raw_crlf(node.range.end)
             && {
                 let mut end = node.range.start;
                 node.children.iter().all(|&index| {

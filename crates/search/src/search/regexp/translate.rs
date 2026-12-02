@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fmt::Write, iter::Peekable, mem, str::Chars};
+use std::{borrow::Cow, collections::HashSet, fmt::Write, iter::Peekable, mem, str::Chars};
 
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
 
@@ -15,9 +15,39 @@ pub(super) struct Translation {
     pub(super) line_anchor: bool,
 }
 
+// regress 0.12.0 accepts `space` and `White_Space` but omits the `WSpace`
+// alias. Both matchers use its ECMAScript property-name validation.
+pub(super) fn canonicalize_property_aliases(pattern: &str) -> Cow<'_, str> {
+    if !pattern.contains("{WSpace}") {
+        return Cow::Borrowed(pattern);
+    }
+    let mut output = None;
+    let mut end = 0;
+    let mut chars = pattern.char_indices();
+    while let Some((_, ch)) = chars.next() {
+        if ch == '\\'
+            && let Some((at, 'p' | 'P')) = chars.next()
+            && pattern[at + 1..].starts_with("{WSpace}")
+        {
+            let out = output.get_or_insert_with(|| String::with_capacity(pattern.len()));
+            out.push_str(&pattern[end..at + 1]);
+            out.push_str("{space}");
+            end = at + 1 + "{WSpace}".len();
+        }
+    }
+    match output {
+        Some(mut out) => {
+            out.push_str(&pattern[end..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(pattern),
+    }
+}
+
 // Rewrite ECMAScript atoms for the linear Rust matcher. Do not let Rust-only
 // escape or quantifier syntax through just because that matcher accepts it.
 pub(super) fn translate(pattern: &str, ignore_case: bool) -> Result<Translation, SearchError> {
+    let pattern = canonicalize_property_aliases(pattern);
     let mut rest = pattern.chars().peekable();
     let mut output = String::with_capacity(pattern.len());
     let mut in_class = false;

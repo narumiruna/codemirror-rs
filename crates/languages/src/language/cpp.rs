@@ -8,6 +8,11 @@
 //! fallback can close unfinished nodes, skip one character, or keep a prefix.
 //! C and C++ use the same grammar; no preprocessor runs. All ranges are UTF-8
 //! bytes in the original document.
+//!
+//! Comment folds count a recorded CRLF ending as one UTF-16 unit. A content
+//! CR before a stored LF counts separately. Configured highlights and
+//! published quote input accept the byte boundary between those two stored
+//! characters. Fold endpoints cannot split a UTF-8 scalar.
 
 use std::{
     ops::Range,
@@ -154,13 +159,13 @@ impl<'a> CppNode<'a> {
             let start = range.start + 2;
             let mut end = range.end;
             let mut units = 2usize;
-            let source = self.doc.text().as_str();
+            let text = self.doc.text();
             while units != 0 && end > start {
-                if source[..end].ends_with("\r\n") {
+                if text.splits_raw_crlf(end - 1) {
                     end -= 2;
                     units -= 1;
                 } else {
-                    let ch = source[..end].chars().next_back()?;
+                    let ch = text.as_str()[..end].chars().next_back()?;
                     end -= ch.len_utf8();
                     units = units.checked_sub(ch.len_utf16())?;
                 }
@@ -261,7 +266,7 @@ impl CppDocument {
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
-        let nodes = parser::parse_editor_strict(text.as_str(), lone_cr_breaks)?;
+        let nodes = parser::parse_editor_strict(&text, lone_cr_breaks)?;
         Ok(Self::from_parse(
             text,
             nodes,
@@ -291,7 +296,7 @@ impl CppDocument {
         prefix: Option<(&parser::Cache, usize)>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let (nodes, parse_kind, strict) = parser::parse(text.as_str(), prefix, lone_cr_breaks);
+        let (nodes, parse_kind, strict) = parser::parse(&text, prefix, lone_cr_breaks);
         Self::from_parse(text, nodes, parse_kind, strict, lone_cr_breaks)
     }
 
@@ -303,7 +308,7 @@ impl CppDocument {
         lone_cr_breaks: bool,
     ) -> Self {
         let mut doc = Self {
-            editor_lines: lone_cr_breaks
+            editor_lines: (lone_cr_breaks && !text.has_explicit_lines())
                 .then(|| super::line_projection::editor_lines(text.as_str()))
                 .flatten(),
             lone_cr_breaks,
@@ -348,8 +353,8 @@ impl CppDocument {
         &self.text
     }
 
-    /// Logical editor lines in original byte coordinates. A default policy
-    /// maps lone CR to LF at the same byte offset; an explicit one keeps it.
+    /// Logical editor lines in original byte coordinates. Only raw text with
+    /// the default policy maps lone CR to LF at the same byte offset.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
@@ -461,7 +466,7 @@ impl CppDocument {
         lines: &super::IndentContext<'_>,
     ) -> Option<usize> {
         let at = lines.position();
-        if super::line_projection::splits_crlf(self.text().as_str(), at) {
+        if self.text.splits_raw_crlf(at) {
             return None;
         }
         use super::lezer::indent as lr;

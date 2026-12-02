@@ -10,4 +10,5 @@ mod language {
 }
 
 pub mod commands;
+pub mod utf16;
 pub use commands::*;

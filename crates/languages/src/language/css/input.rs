@@ -1,38 +1,46 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
-use crate::language::lezer::{SyntaxTree, TreeFragment};
+use crate::{
+    Text,
+    language::{
+        lezer::{SyntaxTree, TreeFragment},
+        line_projection::{NormalizedInput, NormalizedOffsets},
+    },
+};
 
 /// The logical input and its mapping to the original UTF-8 byte offsets.
 pub(in crate::language) struct Input<'a> {
     pub(in crate::language) text: Cow<'a, str>,
-    breaks: Vec<(usize, usize)>,
+    offsets: NormalizedOffsets,
     source: &'a str,
 }
 
 impl<'a> Input<'a> {
     pub(in crate::language) fn new(source: &'a str, normalize_lone_cr: bool) -> Self {
-        let breaks: Vec<_> = source
-            .match_indices("\r\n")
-            .enumerate()
-            .map(|(removed, (at, _))| (at, at - removed))
-            .collect();
-        let mut text = if breaks.is_empty() {
-            Cow::Borrowed(source)
-        } else {
-            Cow::Owned(source.replace("\r\n", "\n"))
-        };
-        if normalize_lone_cr && text.contains('\r') {
-            text = Cow::Owned(text.replace('\r', "\n"));
-        }
+        Self::from_normalized(
+            source,
+            NormalizedInput::with_lone_cr_breaks(source, normalize_lone_cr),
+        )
+    }
+
+    pub(super) fn for_editor_lines(lines: &'a Text) -> Self {
+        Self::from_normalized(lines.as_str(), NormalizedInput::for_text(lines, false))
+    }
+
+    fn from_normalized(source: &'a str, input: NormalizedInput<'a>) -> Self {
         Self {
-            text,
-            breaks,
+            text: input.text,
+            offsets: input.offsets,
             source,
         }
     }
 
     pub(in crate::language) fn byte(&self, at: usize) -> usize {
-        at + self.breaks.partition_point(|&(_, logical)| logical < at)
+        self.offsets.original_byte(at)
+    }
+
+    pub(super) fn logical_range(&self, range: Range<usize>) -> Range<usize> {
+        self.offsets.normalized_byte(range.start)..self.offsets.normalized_byte(range.end)
     }
 
     pub(in crate::language) fn fragment<'t>(
@@ -45,7 +53,7 @@ impl<'a> Input<'a> {
         if end > 0 && self.source.as_bytes()[end - 1] == b'\r' {
             end -= 1;
         }
-        let end = end - self.breaks.partition_point(|&(original, _)| original < end);
+        let end = self.offsets.normalized_byte(end);
         TreeFragment {
             tree,
             old_range: 0..end,

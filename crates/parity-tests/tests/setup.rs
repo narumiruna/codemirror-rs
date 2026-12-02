@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use codemirror_rs::{
-    Compartment, EditorSelection, EditorState, Extension, READ_ONLY, Text, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Compartment, EditorSelection, EditorState, Extension, READ_ONLY,
+    SelectionRange, Text, Transaction,
     autocomplete::brackets::{close_brackets, insert_bracket},
     commands::bindings::TabFocusMode,
     language::{HighlightTag, HighlightTheme, highlighting_for},
@@ -9,7 +10,10 @@ use codemirror_rs::{
         cpp_extension, cpp_language, go_language, java_extension, java_language, rust_extension,
     },
     setup::{SetupEditor, basic_setup, minimal_setup},
-    view::keymap::{KeyEvent, KeyModifiers, KeyPlatform},
+    view::{
+        EditorView,
+        keymap::{KeyEvent, KeyModifiers, KeyPlatform},
+    },
 };
 
 fn at(ms: u64) -> Duration {
@@ -35,6 +39,44 @@ fn key<M: Clone>(
         .key_event(KeyEvent::new(name, modifiers), at(now), metadata)
         .unwrap()
         .1
+}
+
+#[test]
+fn selection_policy_matches_pinned_presets_and_explicit_opt_in() {
+    for line in include_str!("fixtures/setup_selection_policy.jsonl").lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let preset = row["preset"].as_str().unwrap();
+        let extension = if row["explicit"] == true {
+            ALLOW_MULTIPLE_SELECTIONS.of(true)
+        } else {
+            Extension::default()
+        };
+        let state = EditorState::with_extensions("abc", extension).unwrap();
+        let selection = EditorSelection::new(
+            vec![SelectionRange::new(0, 0), SelectionRange::new(3, 1)],
+            1,
+        )
+        .unwrap();
+        let check = |view: &mut EditorView<()>| {
+            view.update(Transaction::default().with_selection(selection), (), |_| {
+                (None, ())
+            })
+            .unwrap();
+            let state = view.state();
+            assert_eq!(
+                state.allows_multiple_selections(),
+                row["multiple"],
+                "{preset}"
+            );
+            assert_eq!(state.selection().to_json(), row["selection"], "{preset}");
+        };
+        match preset {
+            "bare" => check(&mut EditorView::new(state)),
+            "minimal" => check(minimal_setup(state, KeyPlatform::Linux).view_mut()),
+            "basic" => check(basic_setup(state, KeyPlatform::Linux).unwrap().view_mut()),
+            _ => unreachable!("{preset}"),
+        }
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::{
 };
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, SelectionRange, Text,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, SelectionRange, Text,
     language::{
         java::JavaTop,
         lezer::select_lr_parent_syntax,
@@ -129,6 +129,7 @@ fn check_parent_selection(viewport: bool) {
                 Some(selection(&scenario["selection"])),
                 Extension::group([
                     extension.clone(),
+                    ALLOW_MULTIPLE_SELECTIONS.of(true),
                     update_listener(move |update| {
                         for step in update.transactions {
                             let tr = &step.transaction;

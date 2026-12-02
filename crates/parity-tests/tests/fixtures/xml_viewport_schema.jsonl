@@ -16,3 +16,6 @@
 {"name":"literal CR whitespace","source":"<root>\r \r\n\t</root>","separator":"||","explicit":true,"at":11,"result":{"from":11,"to":null,"options":[["<child","type",0]]}}
 {"name":"comment","source":"<root><!--  --></root>","separator":null,"explicit":true,"at":11,"result":null}
 {"name":"comment","source":"<root><!--  --></root>","separator":"||","explicit":true,"at":11,"result":null}
+{"name":"caret after content CR","source":"<root> \r\n  </root>","separator":"||","explicit":true,"at":8,"result":{"from":8,"to":null,"options":[["<child","type",0],["yes","text",0]]},"lines":["<root> \r","  </root>"]}
+{"name":"stored CR and LF below the cutoff","source":"<root>\r\n                 </root>","separator":null,"explicit":true,"at":25,"result":{"from":25,"to":null,"options":[["<child","type",0],["yes","text",0]]},"lines":["<root>\r","                 </root>"]}
+{"name":"stored CR and LF at the cutoff","source":"<root>\r\n                  </root>","separator":null,"explicit":true,"at":26,"result":{"from":26,"to":null,"options":[["<child","type",0]]},"lines":["<root>\r","                  </root>"]}

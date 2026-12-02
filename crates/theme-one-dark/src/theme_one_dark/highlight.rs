@@ -50,11 +50,13 @@ pub fn layered_highlight_style(
 
 /// Native rules for `oneDarkHighlightStyle`, without appearance or scope restrictions.
 /// Use [`super::one_dark_highlighting`] to install them as an active highlighter.
-pub const ONE_DARK_HIGHLIGHT_STYLE: StyleDefinition<'static> = StyleDefinition::define(RULES);
+pub const ONE_DARK_HIGHLIGHT_STYLE: StyleDefinition<'static> = StyleDefinition::define(&RULES);
 const EMPTY: HighlightStyle = HighlightStyle::EMPTY;
 
+// Copies of the public constant refer to this allocation. A separate array
+// with equal rules does not identify the stock style.
 #[rustfmt::skip]
-const RULES: &[HighlightRule<'static>] = &[
+static RULES: [HighlightRule<'static>; 16] = [
     HighlightRule::new(&[Tag::new("keyword")], HighlightStyle::color(COLOR.violet)),
     HighlightRule::new(&[
         Tag::new("name"), Tag::new("deleted"), Tag::new("character"), Tag::new("propertyName"), Tag::new("macroName"),

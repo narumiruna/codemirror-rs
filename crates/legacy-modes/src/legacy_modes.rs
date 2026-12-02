@@ -1,8 +1,8 @@
 //! Native stream modes from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt` for the upstream MIT notice.
 //!
-//! This module implements 58 of the 144 concrete mode exports and includes
-//! the CSS keyword table. It does not implement the seven factories.
+//! This module provides native counterparts for all 144 concrete mode exports,
+//! the CSS keyword table, and the seven factory exports.
 //! Token positions use UTF-8 byte offsets and do not split scalars. The TOML
 //! scanner advances through line separators inside strings instead of stalling.
 

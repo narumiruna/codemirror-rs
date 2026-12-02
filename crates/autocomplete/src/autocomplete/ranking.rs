@@ -347,8 +347,9 @@ fn sort_sections(sections: &mut [SectionScore<'_>]) {
 
 /// Replace the source range. For each other selection, use the same relative
 /// UTF-16 offsets in the editor document. Skip ranges that cannot be expressed
-/// as valid UTF-8 byte ranges or that do not contain the same text. With the
-/// default line separator, LF, CRLF, and lone CR compare as the same break.
+/// as valid UTF-8 byte ranges or that do not contain the same text. Structured
+/// ranges compare the state's serialized line text. In raw text with the
+/// default separator, LF, CRLF, and lone CR compare as the same break.
 /// If the source range ends at the start of the main selection, also replace
 /// the selected text at each applicable range. Parse the inserted string with
 /// the state's line separator before mapping carets.
@@ -358,14 +359,17 @@ pub fn insert_completion_text(
     insert: &str,
 ) -> Result<Transaction, EditError> {
     let main = state.selection().main().range();
-    let pattern = state
-        .text()
-        .slice(source.clone())
-        .ok_or(EditError::InvalidRange)?;
+    let text = state.text();
+    let pattern = text.slice(source.clone()).ok_or(EditError::InvalidRange)?;
     let insert = state.to_text(insert);
-    let offsets =
-        (state.selection().ranges().len() > 1).then(|| EditorOffsets::new(state.text().as_str()));
+    let offsets = (state.selection().ranges().len() > 1).then(|| EditorOffsets::for_text(text));
+    let structured_pattern = (offsets.is_some() && text.has_explicit_lines()).then(|| {
+        state
+            .slice_doc(source.clone())
+            .expect("validated source range")
+    });
     let logical_pattern = if offsets.is_some()
+        && !text.has_explicit_lines()
         && pattern.contains(['\r', '\n'])
         && state
             .context()
@@ -404,14 +408,18 @@ pub fn insert_completion_text(
         let Some((start, end)) = target else {
             return Ok(no_edit);
         };
-        let Some(candidate) = state.text().slice(start..end) else {
+        let Some(candidate) = text.slice(start..end) else {
             return Ok(no_edit);
         };
-        if candidate != pattern
-            && !logical_pattern
-                .as_ref()
-                .is_some_and(|query| *query == NormalizedInput::new(candidate).text)
-        {
+        let same_text = if let Some(query) = &structured_pattern {
+            state.slice_doc(start..end).as_ref() == Some(query)
+        } else {
+            candidate == pattern
+                || logical_pattern
+                    .as_ref()
+                    .is_some_and(|query| *query == NormalizedInput::new(candidate).text)
+        };
+        if !same_text {
             return Ok(no_edit);
         }
         let end = if source.end == main.start {
@@ -423,7 +431,7 @@ pub fn insert_completion_text(
             .checked_add(insert.len())
             .ok_or(EditError::InvalidRange)?;
         Ok(RangeEdit {
-            changes: ChangeSet::single(Change::new(start..end, insert.as_str()))?,
+            changes: ChangeSet::single(Change::from_text(start..end, insert.clone()))?,
             selection: SelectionRange::new(cursor, cursor),
             effects: Vec::new(),
         })

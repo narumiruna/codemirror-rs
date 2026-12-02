@@ -1,6 +1,8 @@
 //! Host scroll planning adapted from CodeMirror view 6.44.0.
 //! See `docs/licenses/codemirror-view.txt` for the upstream MIT notice.
 
+pub(super) mod anchor;
+
 use std::sync::{Arc, LazyLock};
 
 use super::bidi::Direction;
@@ -315,28 +317,17 @@ impl ScrollSnapshot {
     ) -> Option<Self> {
         let first = geometry.first_viewport_block;
         let offset = geometry.offset;
-        if !offset.is_finite()
-            || !geometry.padding_top.is_finite()
-            || geometry.padding_top < 0.0
-            || !text.is_valid_range(geometry.viewport_from..geometry.viewport_from)
-            || !first.is_valid(text)
-        {
+        if !offset.is_finite() {
             return None;
         }
-        let height = offset.y + 12.0 - geometry.padding_top;
-        let first_offset = first.top - offset.y;
-        if !height.is_finite() || !first_offset.is_finite() {
-            return None;
-        }
-        let block = line_at_height(height)?;
-        if !block.is_valid(text) {
-            return None;
-        }
-        let block = if block.from >= geometry.viewport_from || first_offset > 200.0 {
-            block
-        } else {
-            first
-        };
+        let block = scroll_anchor_block(
+            text,
+            offset.y,
+            geometry.padding_top,
+            geometry.viewport_from,
+            first,
+            line_at_height,
+        )?;
         let line_offset = block.top - offset.y;
         line_offset.is_finite().then_some(Self {
             anchor: block.from,
@@ -387,6 +378,34 @@ impl ScrollSnapshot {
         };
         offset.is_finite().then_some(offset)
     }
+}
+
+fn scroll_anchor_block(
+    text: &Text,
+    offset_y: f64,
+    padding_top: f64,
+    viewport_from: usize,
+    first: ScrollBlock,
+    line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+) -> Option<ScrollBlock> {
+    if !padding_top.is_finite()
+        || padding_top < 0.0
+        || !text.is_valid_range(viewport_from..viewport_from)
+        || !first.is_valid(text)
+    {
+        return None;
+    }
+    let height = offset_y + 12.0 - padding_top;
+    let first_offset = first.top - offset_y;
+    if !height.is_finite() || !first_offset.is_finite() {
+        return None;
+    }
+    let block = line_at_height(height).filter(|block| block.is_valid(text))?;
+    Some(if block.from >= viewport_from || first_offset > 200.0 {
+        block
+    } else {
+        first
+    })
 }
 
 /// A mapped request to restore a captured scroll position after layout.

@@ -4,7 +4,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, SelectionRange,
+    Transaction,
     language::fold::{
         FoldCommand, code_folding, fold_all, fold_code, fold_effect, fold_service, folded_ranges,
         unfold_all, unfold_code, unfold_effect,
@@ -56,7 +57,11 @@ fn check_case(row: &Value, name: &str, enum_command: bool) {
                 .map(|[_, [start, end]]| *start..*end)
         }
     });
-    let mut extensions = vec![editor_line_extension(), service];
+    let mut extensions = vec![
+        editor_line_extension(),
+        service,
+        ALLOW_MULTIPLE_SELECTIONS.of(true),
+    ];
     if !initial.is_empty() {
         extensions.push(code_folding());
     }

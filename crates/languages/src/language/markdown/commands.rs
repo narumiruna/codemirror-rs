@@ -207,6 +207,8 @@ impl MarkdownDocument {
     }
 
     /// Continue the list item or quote at one cursor, or remove an empty level.
+    /// On a blank quoted line, padding after the last quote mark is outside
+    /// a preceding list. A cursor in that padding can continue or exit the quote.
     /// On a lazy list continuation, indent the new line if the leading
     /// whitespace and marker characters cover the opening marker in UTF-16.
     /// When `non_tight_lists` is true, allow an empty second item to make a list loose.

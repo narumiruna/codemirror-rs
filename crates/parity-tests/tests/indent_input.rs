@@ -1,7 +1,8 @@
 use std::num::NonZeroUsize;
 
 use codemirror_rs::{
-    EditorSelection, EditorState, History, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, History, SelectionRange,
+    Transaction,
     commands::{IndentUnit, Indentation},
     language_data::{LANGUAGES, LanguageDescription, NativeLanguage},
 };
@@ -109,6 +110,11 @@ fn reindent_on_input_matches_pinned_language_transactions() {
             unit,
             ..Indentation::default()
         });
+        let extension = if case["positions"].as_array().unwrap().len() > 1 {
+            Extension::group([extension, ALLOW_MULTIPLE_SELECTIONS.of(true)])
+        } else {
+            extension
+        };
         let mut state = EditorState::with_extensions(source, extension).unwrap();
         let ranges = positions(&case["positions"], source)
             .into_iter()

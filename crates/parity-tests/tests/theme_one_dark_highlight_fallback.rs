@@ -4,22 +4,87 @@ use codemirror_rs::{
     Compartment, EditorSelection, EditorState, Extension, Precedence, Transaction,
     language::{
         HighlightLayer, HighlightProperties, HighlightRule, HighlightSelector, HighlightStyle,
-        HighlightTag,
+        HighlightTag, HighlightTheme, TagModifier,
     },
     theme_one_dark::{
-        Color, ONE_DARK_HIGHLIGHT_STYLE, dark_appearance_enabled, highlight_layer,
+        Color, ONE_DARK_HIGHLIGHT_STYLE, TextDecoration, dark_appearance_enabled, highlight_layer,
         highlighting_for, one_dark, one_dark_highlighting, one_dark_theme,
     },
 };
 use serde_json::{Value, json};
 
+const CUSTOM_COLOR: Color = Color::from_rgba32(0x2468_acff);
+const CUSTOM: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+    &[HighlightSelector::new("keyword")],
+    HighlightProperties {
+        foreground: Some(CUSTOM_COLOR),
+        italic: true,
+        ..HighlightProperties::EMPTY
+    },
+)]);
+
+fn fresh_one_dark_style() -> HighlightStyle<'static> {
+    let stock: Value =
+        serde_json::from_str(include_str!("fixtures/theme_one_dark_chromium.json")).unwrap();
+    let mut rules = Vec::new();
+    for rule in stock["highlightRules"].as_array().unwrap() {
+        let tags = rule["tags"].as_array().unwrap();
+        let mut selectors: Vec<_> = tags
+            .iter()
+            .map(|tag| {
+                let tag = tag.as_str().unwrap();
+                let Some((modifier, name)) = tag.split_once('(') else {
+                    return HighlightSelector::new(tag.to_owned().leak());
+                };
+                let name = name.strip_suffix(')').unwrap();
+                HighlightSelector::new(name.to_owned().leak()).with_modifier(match modifier {
+                    "constant" => TagModifier::Constant,
+                    "definition" => TagModifier::Definition,
+                    "function" => TagModifier::Function,
+                    "special" => TagModifier::Special,
+                    "standard" => TagModifier::Standard,
+                    _ => panic!("unexpected modifier: {modifier}"),
+                })
+            })
+            .collect();
+        // Match the native selector order so this tests identity, not value inequality.
+        if matches!(
+            tags[0].as_str(),
+            Some("function(variableName)" | "definition(name)")
+        ) {
+            selectors.swap(0, 1);
+        }
+        let style = &rule["style"];
+        rules.push(HighlightRule::new(
+            selectors.leak(),
+            HighlightProperties {
+                foreground: style["color"]
+                    .as_str()
+                    .map(|value| Color::from_rgba32(u32::from_str_radix(value, 16).unwrap())),
+                bold: style["fontWeight"] == "700",
+                italic: style["fontStyle"] == "italic",
+                text_decoration: style["textDecorationLine"]
+                    .as_str()
+                    .map(|value| match value {
+                        "line-through" => TextDecoration::LineThrough,
+                        "underline" => TextDecoration::Underline,
+                        _ => panic!("unexpected decoration: {value}"),
+                    }),
+            },
+        ));
+    }
+    let fresh = HighlightStyle::define(rules.leak());
+    assert_eq!(fresh, ONE_DARK_HIGHLIGHT_STYLE);
+    fresh
+}
+
 #[test]
-fn earlier_fallback_registration_changes_paint_only_when_one_dark_is_active() {
+fn earlier_fallback_registration_changes_paint_only_for_active_stock_one_dark() {
     let mut rows = include_str!("fixtures/one_dark_highlight_fallback_browser.jsonl")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());
     let setup = rows.next().unwrap();
-    assert_eq!(rows.clone().count(), 12);
+    assert_eq!(rows.clone().count(), 14);
     let doc = setup["doc"].as_str().unwrap();
     let anchor = usize::try_from(setup["anchor"].as_u64().unwrap()).unwrap();
     let selection = EditorSelection::single(anchor, anchor);
@@ -28,15 +93,10 @@ fn earlier_fallback_registration_changes_paint_only_when_one_dark_is_active() {
     state
         .update(Transaction::default().with_selection(selection.clone()))
         .unwrap();
-    const CUSTOM: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
-        &[HighlightSelector::new("keyword")],
-        HighlightProperties {
-            foreground: Some(Color::from_rgba32(0x2468_acff)),
-            italic: true,
-            ..HighlightProperties::EMPTY
-        },
-    )]);
     let stock_fallback = highlight_layer(HighlightLayer::Fallback(ONE_DARK_HIGHLIGHT_STYLE));
+    let fresh = fresh_one_dark_style();
+    let fresh_active = highlight_layer(HighlightLayer::Active(fresh));
+    let fresh_fallback = highlight_layer(HighlightLayer::Fallback(fresh));
     let other_fallback = highlight_layer(HighlightLayer::Fallback(CUSTOM));
     let custom = highlight_layer(HighlightLayer::Active(CUSTOM));
     let mut mismatches = Vec::new();
@@ -54,6 +114,8 @@ fn earlier_fallback_registration_changes_paint_only_when_one_dark_is_active() {
                     "highlight" => one_dark_highlighting(),
                     "fallback" => stock_fallback.clone(),
                     "fallback:high" => stock_fallback.clone().with_precedence(Precedence::High),
+                    "freshActive" => fresh_active.clone(),
+                    "freshFallback" => fresh_fallback.clone(),
                     "otherFallback" => other_fallback.clone(),
                     "custom" => custom.clone(),
                     label => panic!("unexpected layer: {label}"),
@@ -81,4 +143,24 @@ fn earlier_fallback_registration_changes_paint_only_when_one_dark_is_active() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn different_configuration_does_not_share_the_stock_registration_rank() {
+    let stock = ONE_DARK_HIGHLIGHT_STYLE;
+    let light_only = stock.with_theme(HighlightTheme::Light);
+    for (fallback, active) in [(stock, light_only), (light_only, stock)] {
+        let state = EditorState::with_extensions(
+            "",
+            Extension::group([
+                highlight_layer(HighlightLayer::Fallback(fallback)),
+                highlight_layer(HighlightLayer::Active(CUSTOM)),
+                highlight_layer(HighlightLayer::Active(active)),
+            ]),
+        )
+        .unwrap();
+        let paint = highlighting_for(&state, &[HighlightTag::new("keyword")], None);
+        assert_eq!(paint.foreground, Some(CUSTOM_COLOR));
+        assert!(paint.italic);
+    }
 }

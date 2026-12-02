@@ -5,7 +5,7 @@ use crate::Assoc;
 use super::{
     super::{
         IndentContext, IndentOptions, StreamSettings,
-        lezer::{LrIndentStrategy, indent::indent_units},
+        lezer::{CLOSED_BY, LrIndentStrategy, NodeTypes, indent::indent_units},
     },
     GoDocument, GoNode,
     GoNodeKind::*,
@@ -75,6 +75,7 @@ pub(super) fn indentation(
     position: usize,
     settings: StreamSettings,
     options: IndentOptions<'_>,
+    rows: &NodeTypes,
 ) -> Option<usize> {
     let cx = IndentContext::new(doc.syntax_lines(), position, settings, options)?;
     let after = cx.text_after_pos(position, Assoc::After)?;
@@ -86,19 +87,18 @@ pub(super) fn indentation(
             Some(Rule::Block) => return delimited(doc, node, &cx, trimmed.starts_with('}')),
             Some(rule) => units(rule, after),
             None => {
-                let Some(open) = node.children().next() else {
+                let Some(closers) = node
+                    .children()
+                    .next()
+                    .and_then(|open| rows.get(open.term()))
+                    .and_then(|row| row.prop(&CLOSED_BY))
+                else {
                     continue;
                 };
-                let closer = match open.kind() {
-                    OpenBrace => CloseBrace,
-                    OpenBracket => CloseBracket,
-                    OpenParen => CloseParen,
-                    _ => continue,
-                };
                 let last = node.children().next_back()?;
-                let closed = last.kind() == closer
+                let closed = !cx.at_double_break()
                     && last.data().range.start == position + (after.len() - trimmed.len())
-                    && !(options.simulate_double_break && cx.simulated_break() == Some(position));
+                    && closers.iter().any(|name| name == last.kind().name());
                 return delimited(doc, node, &cx, closed);
             }
         };

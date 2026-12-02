@@ -1,8 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use codemirror_rs::{
-    AnnotationType, Assoc, Change, ChangePermission, ChangeSet, EditError, EditorSelection,
-    EditorState, Extension, LINE_SEPARATOR, MapMode, StateEffectType, StateField, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, AnnotationType, Assoc, Change, ChangePermission, ChangeSet,
+    EditError, EditorSelection, EditorState, Extension, LINE_SEPARATOR, MapMode, StateEffectType,
+    StateField, Transaction,
     TransactionCoordinates::{self, Original, Sequential},
     TransactionExtension, TransactionFilterResult, change_filter, transaction_extender,
     transaction_filter, transaction_spec_filter,
@@ -186,6 +187,7 @@ fn transaction_spec_batches_and_filter_replacements_match_the_pin() {
             Some(EditorSelection::single(5, 5)),
             Extension::group([
                 LINE_SEPARATOR.of("::".into()),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
                 change,
                 outer,
                 inner,

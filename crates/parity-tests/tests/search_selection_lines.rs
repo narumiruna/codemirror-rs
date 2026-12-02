@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    EditorSelection, EditorState, Extension, LINE_SEPARATOR, SelectionRange, Text,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
+    SelectionRange, Text,
     search::{
         SelectionMatchConfig, highlight_selection_matches, select_next_occurrence,
         select_selection_matches, selection_match_extension,
@@ -30,10 +31,11 @@ fn selected_text_matching_uses_code_mirror_line_endings() {
         let separator = case["separator"]
             .as_str()
             .map_or_else(Extension::default, |value| LINE_SEPARATOR.of(value.into()));
+        // The reference installs basicSetup before applying the initial selection.
         let state = EditorState::create_from_text(
             original.clone(),
             Some(selection),
-            Extension::group([options, separator]),
+            Extension::group([options, separator, ALLOW_MULTIPLE_SELECTIONS.of(true)]),
         )
         .unwrap();
         let mut editor = basic_setup::<()>(state, KeyPlatform::Linux).unwrap();

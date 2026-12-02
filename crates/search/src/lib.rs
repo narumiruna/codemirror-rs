@@ -4,4 +4,4 @@ use codemirror_state::*;
 use codemirror_view::view;
 
 pub mod search;
-pub use search::*;
+pub use search::{utf16, *};

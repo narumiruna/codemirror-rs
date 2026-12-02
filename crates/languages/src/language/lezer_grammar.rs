@@ -40,6 +40,7 @@ use crate::{
 use super::{
     BidiIsolateOptions, HighlightSpan, IndentContext, IndentOptions, LanguageData, StreamSettings,
     bidi::IsolateRanges,
+    fold::fold_on_line,
     lezer::{
         ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, NormalizedEdges,
         ParseError, ReuseStats, StyleTags, StyledNode, SyntaxTree, select_tags,
@@ -308,7 +309,7 @@ impl LezerDocument {
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
         if strict {
-            let nodes = lr::parse_strict(text.as_str(), lone_cr_breaks)?;
+            let nodes = lr::parse_strict(&text, lone_cr_breaks)?;
             Ok(Self::from_nodes(text, nodes, None, lone_cr_breaks))
         } else {
             Ok(Self::parse_with_reuse(text, None, lone_cr_breaks))
@@ -320,7 +321,7 @@ impl LezerDocument {
         reuse: Option<NormalizedEdges<'_>>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let (nodes, published) = lr::parse(text.as_str(), reuse, lone_cr_breaks);
+        let (nodes, published) = lr::parse(&text, reuse, lone_cr_breaks);
         Self::from_nodes(text, nodes, published, lone_cr_breaks)
     }
 
@@ -332,7 +333,7 @@ impl LezerDocument {
     ) -> Self {
         let highlights = highlight::collect(&nodes);
         Self {
-            editor_lines: if lone_cr_breaks {
+            editor_lines: if lone_cr_breaks && !text.has_explicit_lines() {
                 editor_lines(text.as_str())
             } else {
                 None
@@ -484,12 +485,17 @@ impl LezerDocument {
             })
     }
 
-    /// Find the outermost fold that starts on this line and continues past it.
+    /// Find a fold that starts within the given line bounds and continues
+    /// past them. Keep an inner fold if an ancestor starts before the query.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
-        self.path(line_end, true)
-            .filter_map(LezerNode::fold_range)
-            .find(|range| (line_start..=line_end).contains(&range.start) && line_end < range.end)
+        let inner = self.path(line_end, true).last()?;
+        fold_on_line(
+            std::iter::successors(Some(inner), |node| node.parent()),
+            line_start..line_end,
+            LezerNode::range,
+            LezerNode::fold_range,
+        )
     }
 
     /// Compute the indentation in columns, using detected braces, brackets,

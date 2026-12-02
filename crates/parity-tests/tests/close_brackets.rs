@@ -40,6 +40,16 @@ fn state(doc: &str, ranges: &[(usize, usize)], main: usize) -> EditorState {
     state
 }
 
+fn multi_selection_state(doc: &str, ranges: &[(usize, usize)], main: usize) -> EditorState {
+    let mut state = EditorState::with_extensions(
+        doc,
+        Extension::group([close_brackets(), ALLOW_MULTIPLE_SELECTIONS.of(true)]),
+    )
+    .unwrap();
+    select(&mut state, ranges, main);
+    state
+}
+
 fn check(state: &EditorState, text: &str, ranges: &[(usize, usize)], main: usize) {
     assert_eq!(state.text().as_str(), text);
     assert_eq!(state.selection(), &selection(ranges, main));
@@ -203,7 +213,7 @@ fn close_tracking_prunes_other_logical_lines_at_selection_updates() {
 
 #[test]
 fn surrounds_a_reversed_utf8_range_and_another_caret() {
-    let mut state = state("é 🙂", &[(2, 0), (7, 7)], 1);
+    let mut state = multi_selection_state("é 🙂", &[(2, 0), (7, 7)], 1);
     apply_input(&mut state, "[");
     check(&state, "[é] 🙂[]", &[(3, 1), (10, 10)], 1);
     select(&mut state, &[(3, 3), (10, 10)], 0);
@@ -213,7 +223,7 @@ fn surrounds_a_reversed_utf8_range_and_another_caret() {
 
 #[test]
 fn adjacent_selection_ranges_map_both_closing_effects() {
-    let mut state = state("ab", &[(0, 1), (1, 2)], 1);
+    let mut state = multi_selection_state("ab", &[(0, 1), (1, 2)], 1);
     apply_input(&mut state, "(");
     check(&state, "(a)(b)", &[(1, 2), (4, 5)], 1);
     for (at, end) in [(2, 3), (5, 6)] {
@@ -225,7 +235,7 @@ fn adjacent_selection_ranges_map_both_closing_effects() {
 
 #[test]
 fn declines_the_entire_operation_when_any_range_cannot_handle_it() {
-    let mut state = state(" a", &[(0, 0), (1, 1)], 0);
+    let mut state = multi_selection_state(" a", &[(0, 0), (1, 1)], 0);
     assert!(insert_bracket(&state, "(").unwrap().is_none());
     check(&state, " a", &[(0, 0), (1, 1)], 0);
     select(&mut state, &[(0, 0)], 0);
@@ -239,7 +249,7 @@ fn declines_the_entire_operation_when_any_range_cannot_handle_it() {
 
 #[test]
 fn only_the_main_asymmetric_close_has_to_be_tracked() {
-    let mut state = state(") ", &[(2, 2)], 0);
+    let mut state = multi_selection_state(") ", &[(2, 2)], 0);
     apply_input(&mut state, "(");
     select(&mut state, &[(0, 0), (3, 3)], 0);
     assert!(insert_bracket(&state, ")").unwrap().is_none());
@@ -274,7 +284,7 @@ fn markers_follow_edits_at_their_edges_and_drop_when_deleted() {
 
 #[test]
 fn selection_updates_prune_old_markers_off_the_main_line_after_mapping() {
-    let mut state = state("\n", &[(0, 0), (1, 1)], 0);
+    let mut state = multi_selection_state("\n", &[(0, 0), (1, 1)], 0);
     apply_input(&mut state, "(");
     check(&state, "()\n()", &[(1, 1), (4, 4)], 0);
     // New markers on other lines are registered after pruning old markers.
@@ -286,7 +296,8 @@ fn selection_updates_prune_old_markers_off_the_main_line_after_mapping() {
 
 #[test]
 fn deletes_existing_pairs_at_multiple_carets_without_the_extension() {
-    let mut state = EditorState::new("{}é''");
+    let mut state =
+        EditorState::with_extensions("{}é''", ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap();
     select(&mut state, &[(1, 1), (5, 5)], 1);
     let transaction = delete_bracket_pair(&state).unwrap().unwrap();
     assert_eq!(transaction.user_event(), Some("delete.backward"));
@@ -456,7 +467,7 @@ fn quote_word_rules_use_the_same_utf16_units_as_the_pinned_command() {
 
 #[test]
 fn unlike_asymmetric_closes_every_quote_caret_has_to_be_tracked() {
-    let mut state = state("\" ", &[(2, 2)], 0);
+    let mut state = multi_selection_state("\" ", &[(2, 2)], 0);
     apply_input(&mut state, "\"");
     select(&mut state, &[(0, 0), (3, 3)], 1);
     assert!(insert_bracket(&state, "\"").unwrap().is_none());

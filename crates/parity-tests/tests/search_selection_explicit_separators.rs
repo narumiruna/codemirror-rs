@@ -1,8 +1,9 @@
 //! Selection-based marks and commands from the pinned Search distribution.
-//! The fixture records native UTF-8 byte ranges without splitting CRLF or scalars.
+//! The fixture records UTF-8 byte ranges in the pinned document's flattened text.
 
 use codemirror_rs::{
-    EditorSelection, EditorState, LINE_SEPARATOR, SelectionRange, Text,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, LINE_SEPARATOR,
+    SelectionRange, Text,
     search::{
         HighlightSelectionOptions, highlight_selection_matches, select_next_occurrence,
         select_selection_matches,
@@ -33,10 +34,21 @@ fn state(row: &Value) -> EditorState {
         })
         .collect();
     let main = serde_json::from_value(row["main"].clone()).unwrap();
+    let lines: Vec<_> = row["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    let text = Text::from_lines(&lines);
+    assert_eq!(text.as_str(), row["source"]);
     EditorState::create_from_text(
-        Text::new(row["source"].as_str().unwrap()),
+        text,
         Some(EditorSelection::new(ranges, main).unwrap()),
-        LINE_SEPARATOR.of(row["separator"].as_str().unwrap().into()),
+        Extension::group([
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+            LINE_SEPARATOR.of(row["separator"].as_str().unwrap().into()),
+        ]),
     )
     .unwrap()
 }
@@ -140,6 +152,27 @@ fn a_selection_that_splits_crlf_keeps_native_matching() {
     .unwrap();
     let ranges: Vec<_> = marks.iter(0).map(|mark| mark.from..mark.to).collect();
     assert_eq!(ranges, vec![7..9]);
+}
+
+#[test]
+fn raw_text_configured_with_lf_keeps_legacy_crlf_matching() {
+    let state = EditorState::create_from_text(
+        Text::new("a\r\r\nb | a\r\r\nb"),
+        Some(EditorSelection::single(0, 5)),
+        LINE_SEPARATOR.of("\n".to_owned()),
+    )
+    .unwrap();
+    let marks = highlight_selection_matches(
+        &state,
+        &Viewport::complete(state.text()),
+        HighlightSelectionOptions {
+            min_selection_length: 4,
+            ..HighlightSelectionOptions::default()
+        },
+    )
+    .unwrap();
+    let ranges: Vec<_> = marks.iter(0).map(|mark| mark.from..mark.to).collect();
+    assert_eq!(ranges, vec![8..13]);
 }
 
 fn matches_reference(row: &Value, key: &str, actual: Value) -> bool {

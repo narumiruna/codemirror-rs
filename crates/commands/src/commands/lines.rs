@@ -275,6 +275,84 @@ impl<'a> LineEditText<'a> {
     }
 }
 
+// The pinned commands concatenate a sliced Text (rendered with LF) and
+// state.lineBreak, then parse that string as an insertion. Splice directly
+// when the parse cannot change the bytes or logical boundaries.
+fn structured_insert(
+    state: &EditorState,
+    content: Range<usize>,
+    direction: Direction,
+) -> Result<Text, EditError> {
+    let content = state
+        .text()
+        .slice_owned(content)
+        .ok_or(EditError::InvalidRange)?;
+    let ending = state.line_break();
+    let mut cursor = content.cursor();
+    let mut unchanged = std::iter::from_fn(|| {
+        cursor.next().map(|chunk| {
+            if cursor.line_break() {
+                chunk == "\n"
+            } else {
+                !chunk.contains(['\r', '\n'])
+            }
+        })
+    });
+    if ending == "\n" && unchanged.all(|same| same) {
+        let ending = Text::from_lines(&["", ""]);
+        return match direction {
+            Backward => ending.append_text(&content),
+            Forward => content.append_text(&ending),
+        };
+    }
+    let content = content
+        .slice_with_line_separator(0..content.len(), "\n")
+        .expect("the entire slice is valid");
+    let insert = match direction {
+        Backward => [ending.as_str(), &content],
+        Forward => [&content, ending.as_str()],
+    };
+    Ok(state.to_text(&insert.concat()))
+}
+
+fn logical_utf16_len(text: &Text, range: Range<usize>) -> usize {
+    let mut cursor = text
+        .cursor_range(range.start, range.end)
+        .expect("line and selection positions are valid");
+    let mut units = 0;
+    while let Some(chunk) = cursor.next() {
+        units += if cursor.line_break() {
+            1
+        } else {
+            chunk.encode_utf16().count()
+        };
+    }
+    units
+}
+
+fn byte_at_logical_utf16(text: &Text, mut units: usize) -> Result<usize, EditError> {
+    let mut cursor = text.cursor();
+    let mut at = 0;
+    while units > 0 {
+        let chunk = cursor.next().ok_or(EditError::InvalidSelection)?;
+        if cursor.line_break() {
+            units -= 1;
+            at += chunk.len();
+        } else {
+            for ch in chunk.chars() {
+                units = units
+                    .checked_sub(ch.len_utf16())
+                    .ok_or(EditError::InvalidSelection)?;
+                at += ch.len_utf8();
+                if units == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(at)
+}
+
 fn move_line(
     state: &EditorState,
     direction: Direction,
@@ -286,31 +364,41 @@ fn move_line(
     let edit_text = LineEditText::new(state.text(), projection)?;
     let text = edit_text.lines;
     let source = edit_text.raw;
+    let structured = !edit_text.projected && text.has_explicit_lines();
     let original = state.selection();
     let mut ranges = Vec::with_capacity(original.ranges().len());
     let mut changes = Vec::new();
+    let mut moved = Vec::new();
+    let mut rewrote_bytes = false;
     for block in selected_blocks(state, text) {
         let lines = block.lines;
-        let (remove, insert_at, insert, moved_start, next_break_len) = match direction {
+        let (remove, insert_at, neighbor, separator, moved_start, next_break_len) = match direction
+        {
             Backward if lines.start > 0 => {
-                let separator = edit_text.break_before(lines.start);
-                let previous = line_at(text, lines.start - separator.len());
+                let separator_start = if structured {
+                    line_at(text, lines.start - 1).range.end
+                } else {
+                    lines.start - edit_text.break_before(lines.start).len()
+                };
+                let previous = line_at(text, separator_start).range;
                 (
-                    previous.range.start..lines.start,
+                    previous.start..lines.start,
                     lines.end,
-                    [separator, &source[previous.range.clone()]],
-                    previous.range.start,
-                    separator.len(),
+                    previous.clone(),
+                    separator_start..lines.start,
+                    previous.start,
+                    lines.start - separator_start,
                 )
             }
             Forward if lines.end < text.len() => {
-                let separator = edit_text.break_after(lines.end);
-                let next = line_at(text, lines.end + separator.len()).range;
+                let separator_end = lines.end + edit_text.break_after(lines.end).len();
+                let next = line_at(text, separator_end).range;
                 (
                     lines.end..next.end,
                     lines.start,
-                    [&source[next.clone()], separator],
-                    lines.start + next.len() + separator.len(),
+                    next.clone(),
+                    lines.end..separator_end,
+                    lines.start + (next.end - lines.end),
                     edit_text.break_after(next.end).len(),
                 )
             }
@@ -318,8 +406,24 @@ fn move_line(
         };
         // Move the neighbor instead of replacing the selected text. Positions
         // in the selected block can then map through ordinary change mapping.
+        let content = &source[neighbor.clone()];
+        let separator = &source[separator];
+        let [left, right] = match direction {
+            Backward => [separator, content],
+            Forward => [content, separator],
+        };
+        let insert = if structured {
+            let insert = structured_insert(state, neighbor, direction)?;
+            rewrote_bytes |= insert.len() != left.len() + right.len()
+                || !insert.range_eq(0..left.len(), left)
+                || !insert.range_eq(left.len()..insert.len(), right);
+            moved.push((block.selections.clone(), content.encode_utf16().count() + 1));
+            Change::from_text(insert_at..insert_at, insert)
+        } else {
+            Change::new(insert_at..insert_at, [left, right].concat())
+        };
         changes.push(Change::new(remove, ""));
-        changes.push(Change::new(insert_at..insert_at, insert.concat()));
+        changes.push(insert);
         let old_break_len = edit_text.break_after(lines.end).len();
         let relocate = |pos: usize| {
             if pos <= lines.end {
@@ -344,6 +448,30 @@ fn move_line(
     if changes.is_empty() || !edit_text.keeps_breaks(&changes) {
         return Ok(None);
     }
+    // A reparse can change the byte width of the moved text. The pin still
+    // shifts each endpoint by the neighbor's *old* UTF-16 width plus one.
+    if rewrote_bytes {
+        let mut after = text.clone();
+        changes.apply_to(&mut after)?;
+        let old_len = logical_utf16_len(text, 0..text.len());
+        ranges.clear();
+        for (selections, shift) in moved {
+            let relocate = |pos| {
+                let units = logical_utf16_len(text, 0..pos);
+                let target = match direction {
+                    Backward => units - shift,
+                    Forward => (units + shift).min(old_len),
+                };
+                byte_at_logical_utf16(&after, target)
+            };
+            for range in &original.ranges()[selections] {
+                ranges.push(SelectionRange::new(
+                    relocate(range.anchor())?,
+                    relocate(range.head())?,
+                ));
+            }
+        }
+    }
     // Keep the upstream primary index when it still exists. Unlike upstream,
     // Rust selections always have a primary range.
     let main = original.main_index().min(ranges.len() - 1);
@@ -359,13 +487,15 @@ fn move_line(
 /// Move selected line blocks up. If a block moves, drop selections in the block
 /// at the start of the document. Keep the primary index if it is still valid;
 /// otherwise, use the last remaining range. Return no edit if no block can move.
+/// For structured text, parse the moved neighbor with the state's line separator.
+/// For raw text, keep the crossed separator bytes.
 pub fn move_line_up(state: &EditorState) -> CommandResult {
     move_line(state, Backward, command_line_projection(state).as_ref())
 }
 
 /// Move selected line blocks down. If a block moves, drop selections in the block
-/// at the end of the document. Use the same primary index rule as [`move_line_up`].
-/// Return no edit if no block can move.
+/// at the end of the document. Use the same primary index and separator rules as
+/// [`move_line_up`]. Return no edit if no block can move.
 pub fn move_line_down(state: &EditorState) -> CommandResult {
     move_line(state, Forward, command_line_projection(state).as_ref())
 }
@@ -393,6 +523,15 @@ fn copy_line(
     let source = edit_text.raw;
     let mut changes = Vec::new();
     for block in selected_blocks(state, text) {
+        if !edit_text.projected && ending.is_none() && text.has_explicit_lines() {
+            let at = match direction {
+                Backward => block.lines.end,
+                Forward => block.lines.start,
+            };
+            let insert = structured_insert(state, block.lines, direction)?;
+            changes.push(Change::from_text(at..at, insert));
+            continue;
+        }
         let content = &source[block.lines.clone()];
         let ending = ending.unwrap_or_else(|| {
             let last = line_at(text, block.lines.end).range;
@@ -430,6 +569,8 @@ fn copy_line(
 }
 
 /// Duplicate selected lines. Keep carets in the top copy and preserve selection metadata.
+/// For structured text, parse the copy with the state's line separator.
+/// For raw text, keep the original line endings and insert the local separator.
 pub fn copy_line_up(state: &EditorState) -> CommandResult {
     copy_line(
         state,
@@ -440,6 +581,7 @@ pub fn copy_line_up(state: &EditorState) -> CommandResult {
 }
 
 /// Duplicate selected lines. Keep carets in the bottom copy and preserve selection metadata.
+/// Use the same separator rules as [`copy_line_up`].
 pub fn copy_line_down(state: &EditorState) -> CommandResult {
     copy_line(
         state,

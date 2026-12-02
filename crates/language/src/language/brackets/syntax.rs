@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use codemirror_state::line_projection::splits_crlf;
+use codemirror_state::{Text, line_projection::splits_crlf};
 
 use super::{
     BracketDirection,
@@ -15,16 +15,48 @@ pub fn directional_bracket_near(
     source: &str,
     head: usize,
     after_cursor: bool,
+    probe: impl FnMut(usize, BracketDirection) -> Option<BracketMatch>,
+) -> Option<BracketMatch> {
+    directional_near(
+        source,
+        head,
+        after_cursor,
+        |at| splits_crlf(source, at),
+        probe,
+    )
+}
+
+/// Probe around a caret without treating content CR and LF as a raw ending.
+pub fn directional_bracket_near_text(
+    text: &Text,
+    head: usize,
+    after_cursor: bool,
+    probe: impl FnMut(usize, BracketDirection) -> Option<BracketMatch>,
+) -> Option<BracketMatch> {
+    directional_near(
+        text.as_str(),
+        head,
+        after_cursor,
+        |at| text.splits_raw_crlf(at),
+        probe,
+    )
+}
+
+fn directional_near(
+    source: &str,
+    head: usize,
+    after_cursor: bool,
+    splits_ending: impl Fn(usize) -> bool,
     mut probe: impl FnMut(usize, BracketDirection) -> Option<BracketMatch>,
 ) -> Option<BracketMatch> {
     let before = source.get(..head)?;
-    if splits_crlf(source, head) {
+    if splits_ending(head) {
         return None;
     }
     let after = &source[head..];
     let previous = || {
         Some(
-            head - if before.ends_with("\r\n") {
+            head - if head > 0 && splits_ending(head - 1) {
                 2
             } else {
                 before.chars().next_back()?.len_utf8()
@@ -33,7 +65,7 @@ pub fn directional_bracket_near(
     };
     let next = || {
         Some(
-            head + if after.starts_with("\r\n") {
+            head + if splits_ending(head + 1) {
                 2
             } else {
                 after.chars().next()?.len_utf8()

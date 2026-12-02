@@ -261,7 +261,7 @@ impl GoDocument {
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
-        let nodes = parser::parse_editor_strict(text.as_str(), lone_cr_breaks)?;
+        let nodes = parser::parse_editor_strict(&text, lone_cr_breaks)?;
         Ok(Self::from_parse(
             text,
             parser::Parsed {
@@ -320,7 +320,7 @@ impl GoDocument {
         prefix: Option<(&parser::Cache, usize)>,
         lone_cr_breaks: bool,
     ) -> Self {
-        let parsed = parser::parse(text.as_str(), prefix, lone_cr_breaks);
+        let parsed = parser::parse(&text, prefix, lone_cr_breaks);
         Self::from_parse(text, parsed, lone_cr_breaks)
     }
 
@@ -332,7 +332,7 @@ impl GoDocument {
             id: 0,
         });
         Self {
-            editor_lines: lone_cr_breaks
+            editor_lines: (lone_cr_breaks && !text.has_explicit_lines())
                 .then(|| super::line_projection::editor_lines(text.as_str()))
                 .flatten(),
             lone_cr_breaks,
@@ -380,8 +380,8 @@ impl GoDocument {
         &self.text
     }
 
-    /// Logical editor lines in original bytes. A default policy maps lone CR
-    /// to LF at the same byte offset; an explicit policy keeps it as content.
+    /// Logical editor lines in original bytes. Only raw text with the default
+    /// policy maps lone CR to LF at the same byte offset.
     pub fn syntax_lines(&self) -> &Text {
         self.editor_lines.as_ref().unwrap_or(&self.text)
     }
@@ -523,7 +523,7 @@ impl GoDocument {
         settings: StreamSettings,
         options: IndentOptions<'_>,
     ) -> Option<usize> {
-        indent::indentation(self, position, settings, options)
+        indent::indentation(self, position, settings, options, stock_node_types())
     }
 
     pub(super) fn indentation_in_state(
@@ -532,18 +532,31 @@ impl GoDocument {
         context: &IndentContext<'_>,
     ) -> Option<usize> {
         let at = context.position();
-        if splits_crlf(self.text.as_str(), at) {
+        if self.text.splits_raw_crlf(at) {
             return None;
         }
-        if self
+        let stock = stock_node_types();
+        let configured = self
             .node_types
             .as_ref()
-            .is_some_and(|rows| super::lezer::indent::changed_indent_rows(rows, stock_node_types()))
-            && let Some(root) = self.service_root()
-        {
-            return super::lezer::indent::indentation(root, Some(state), context, Some(0));
+            .filter(|rows| !rows.same_set(stock) && self.verified_layout());
+        if configured.is_some_and(|rows| super::lezer::indent::changed_indent_rows(rows, stock)) {
+            return super::lezer::indent::indentation(
+                LrSyntaxNode::go(self.root()),
+                Some(state),
+                context,
+                Some(0),
+            );
         }
-        self.indentation(at, context.settings(), context.options())
+        // Default indentation also reads configured closing names. Keep the
+        // Go resolver for this case, including its missing-opener alignment.
+        indent::indentation(
+            self,
+            at,
+            context.settings(),
+            context.options(),
+            configured.unwrap_or(stock),
+        )
     }
 
     /// Candidate indentation gap between adjacent matching syntax tokens.

@@ -6,7 +6,6 @@ use crate::{
         CommandResult,
         logical::{ParentQuery, choose_parent, resolve_parent},
     },
-    language::line_projection::splits_crlf,
     language_data::{NativeLanguage, NativeSyntax, attached_language_snapshot},
 };
 
@@ -70,8 +69,8 @@ fn expand<N: Copy, I: IntoIterator<Item = N>>(
     let valid = |span: &Range<usize>| {
         text.is_valid_range(span.clone())
             && covered(span.end)
-            && !splits_crlf(text.as_str(), span.start)
-            && !splits_crlf(text.as_str(), span.end)
+            && !text.splits_raw_crlf(span.start)
+            && !text.splits_raw_crlf(span.end)
     };
     let start = state.selection();
     let selection = EditorSelection::new(

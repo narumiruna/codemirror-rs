@@ -8,16 +8,21 @@
 //! In a qualified name, it can skip one opening delimiter between a dot
 //! and the next identifier, or one unrecognized character between a dot
 //! and an adjacent identifier on either side. This keeps the path for alias
-//! completion.
-//! Other rejected input uses native recovery, which closes open groups
-//! before a semicolon.
+//! completion. The same retry accepts a verified deletion after one earlier
+//! missing name at a dot before `FROM` or `*`. For example,
+//! `SELECT u. FROM app. _ users u;` can still offer columns from `app.users`
+//! at `u.`. Inputs that fail these checks use native recovery, which closes
+//! open groups before a semicolon.
 //! Ranges use original UTF-8 bytes. Fold endpoints inside a surrogate pair
 //! move back to the start of that scalar. The module supplies keyword and
 //! schema completion sources, an opt-in native schema registration, and
 //! optional bidirectional isolation marks. It does not allow arbitrary parser
 //! properties.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use crate::{Assoc, ChangeSet, EditError, EditorSelection, SelectionRange, Text};
 
@@ -27,6 +32,7 @@ use super::{
         ExternalOptions, ExternalTokenizer, GrammarSpec, ParseError, Parser, ReuseStats,
         SyntaxNode, SyntaxTree, Tokenizer, TreeFragment,
     },
+    line_projection::NormalizedInput,
 };
 
 mod bidi;
@@ -102,7 +108,8 @@ impl SqlNodeKind {
 /// a bundled dialect or [`Self::define`] for a custom one.
 #[derive(Debug)]
 pub struct SqlLanguage {
-    parser: Parser,
+    raw_parser: Parser,
+    explicit_parser: OnceLock<Parser>,
     config: Arc<dialect::LexConfig>,
     case_insensitive_identifiers: bool,
 }
@@ -110,26 +117,9 @@ pub struct SqlLanguage {
 impl SqlLanguage {
     pub fn define(spec: SqlDialectSpec<'_>) -> Self {
         let config = Arc::new(dialect::LexConfig::new(spec));
-        let lex = Arc::clone(&config);
-        let tokens =
-            ExternalTokenizer::new_deterministic(ExternalOptions::default(), move |input, _| {
-                tokenizer::external(input, &lex)
-            });
-        let parser = Parser::deserialize_with_hooks(
-            GrammarSpec {
-                tables: tables::TABLES,
-                node_names: tables::NODE_NAMES,
-                max_term: 38,
-                repeat_node_count: 3,
-                tokenizers: &[Tokenizer::Internal(0), Tokenizer::External(tokens)],
-                top_rule: [0, 25],
-                token_prec: 0,
-            },
-            &[],
-        )
-        .expect("valid pinned SQL grammar tables");
         Self {
-            parser,
+            raw_parser: sql_parser(Arc::clone(&config), true),
+            explicit_parser: OnceLock::new(),
             config,
             case_insensitive_identifiers: spec.case_insensitive_identifiers,
         }
@@ -162,39 +152,63 @@ impl SqlLanguage {
             .changes()
             .next()
             .map_or(text.len(), |(range, _)| range.start);
-        let fragment = previous.strict.as_deref().map(|tree| TreeFragment {
-            tree,
-            old_range: 0..end,
-            new_range: 0..end,
-        });
-        Ok(self.parse_with_fragment(text, fragment))
+        Ok(self.parse_with_fragment(text, previous.strict.as_deref().map(|tree| (tree, end))))
     }
 
-    fn parse_with_fragment(&self, text: Text, fragment: Option<TreeFragment<'_>>) -> SqlDocument {
-        let source = text.as_str();
-        let parsed = self
-            .parser
+    fn parse_with_fragment(&self, text: Text, prefix: Option<(&SyntaxTree, usize)>) -> SqlDocument {
+        let raw = !text.has_explicit_lines();
+        let parser = if raw {
+            &self.raw_parser
+        } else {
+            self.explicit_parser
+                .get_or_init(|| sql_parser(Arc::clone(&self.config), false))
+        };
+        // DocInput presents recorded endings as LF but keeps CR in line content.
+        let input = (!raw).then(|| NormalizedInput::for_text(&text, false));
+        let source = input
+            .as_ref()
+            .map_or_else(|| text.as_str(), |input| input.text.as_ref());
+        let original_byte = |at| input.as_ref().map_or(at, |input| input.original_byte(at));
+        let fragment = prefix.map(|(tree, end)| {
+            // The parser checks both identity and the projected prefix bytes.
+            let end = input
+                .as_ref()
+                .map_or(end, |input| input.normalized_byte(end));
+            TreeFragment {
+                tree,
+                old_range: 0..end,
+                new_range: 0..end,
+            }
+        });
+        let parsed = parser
             .parse_incremental(source, fragment)
             .map(|tree| (tree, true))
             .or_else(|error| match error {
-                ParseError::Ambiguous { .. } => {
-                    self.parser.parse_glr(source).map(|tree| (tree, false))
-                }
+                ParseError::Ambiguous { .. } => parser.parse_glr(source).map(|tree| (tree, false)),
                 _ => Err(error),
             });
-        let (nodes, error, strict) = match parsed {
+        let (mut nodes, error, strict) = match parsed {
             Ok((tree, strict)) => (
                 import_tree(tree.root()),
                 None,
                 strict.then(|| Box::new(tree)),
             ),
             Err(error) => (
-                recovery::single_deleted_token(&self.parser, source, error)
-                    .unwrap_or_else(|| recovery::parse(source, &self.config)),
-                Some(error),
+                recovery::bounded_retry(parser, source, text.len(), error)
+                    .unwrap_or_else(|| recovery::parse(source, &self.config, raw)),
+                Some(error.map_offset(original_byte)),
                 None,
             ),
         };
+        if source.len() != text.len() {
+            for node in &mut nodes {
+                node.range = original_byte(node.range.start)..original_byte(node.range.end);
+            }
+        }
+        let mut reuse = strict
+            .as_deref()
+            .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats);
+        reuse.resumed_at = original_byte(reuse.resumed_at);
         let highlights = highlight::collect(&nodes);
         let isolate_ranges = bidi::isolate_ranges(&nodes);
         SqlDocument {
@@ -204,8 +218,29 @@ impl SqlLanguage {
             isolate_ranges,
             error,
             strict,
+            reuse,
         }
     }
+}
+
+fn sql_parser(config: Arc<dialect::LexConfig>, comment_breaks_on_cr: bool) -> Parser {
+    let tokens =
+        ExternalTokenizer::new_deterministic(ExternalOptions::default(), move |input, _| {
+            tokenizer::external(input, &config, comment_breaks_on_cr)
+        });
+    Parser::deserialize_with_hooks(
+        GrammarSpec {
+            tables: tables::TABLES,
+            node_names: tables::NODE_NAMES,
+            max_term: 38,
+            repeat_node_count: 3,
+            tokenizers: &[Tokenizer::Internal(0), Tokenizer::External(tokens)],
+            top_rule: [0, 25],
+            token_prec: 0,
+        },
+        &[],
+    )
+    .expect("valid pinned SQL grammar tables")
 }
 
 #[derive(Debug)]
@@ -291,6 +326,7 @@ pub struct SqlDocument {
     isolate_ranges: Vec<Range<usize>>,
     error: Option<ParseError>,
     strict: Option<Box<SyntaxTree>>,
+    reuse: ReuseStats,
 }
 
 impl SqlDocument {
@@ -304,9 +340,7 @@ impl SqlDocument {
     }
 
     pub fn reuse_stats(&self) -> ReuseStats {
-        self.strict
-            .as_deref()
-            .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats)
+        self.reuse
     }
 
     /// The strict parse error that caused local recovery, if any.
@@ -406,8 +440,9 @@ impl SqlDocument {
 
     /// Find a statement or block comment fold beginning on this line.
     /// A statement fold starts at the earlier of its first logical line end or
-    /// 100 UTF-16 units from its start. This query uses the default LF, CRLF,
-    /// and lone CR rules. The returned range uses original UTF-8 bytes.
+    /// 100 UTF-16 units from its start. Explicit text uses its stored line
+    /// endings. Raw text also treats lone CR as a break for this query.
+    /// The returned range uses original UTF-8 bytes.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.foldable_with_line_policy(line_start, line_end, true)
     }
@@ -421,6 +456,7 @@ impl SqlDocument {
         if !self.text.is_valid_range(line_start..line_end) {
             return None;
         }
+        let lone_cr_breaks = lone_cr_breaks && !self.text.has_explicit_lines();
         let mut found = None;
         for node in self.resolve(line_end, Bias::Right).ancestors() {
             let span = &node.data().range;

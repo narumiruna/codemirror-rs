@@ -140,7 +140,7 @@ impl PaintProbe {
             self.highlighting = Some(highlighting);
         } else if self
             .highlighting
-            .as_ref()
+            .as_mut()
             .is_some_and(|highlighting| highlighting.update(&key.key, &mut self.setup))
         {
             // Reconfiguration keeps the current document and selection.
@@ -553,6 +553,15 @@ impl Render for PaintProbe {
                 }),
             )
             .child(editor)
+            .children(self.highlighting.as_ref().map(|highlighting| {
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .top(px(4.))
+                    .w(px(8.))
+                    .h(px(8.))
+                    .bg(rgb(highlighting.frame_marker()))
+            }))
             .children(
                 (!self.wrapped
                     && self.find.is_none()

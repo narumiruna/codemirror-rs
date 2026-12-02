@@ -1,6 +1,6 @@
 use codemirror_rs::{
-    Change, ChangeSet, EditorSelection, EditorState, History, HistoryIsolation, Transaction,
-    transaction_filter,
+    Change, ChangeSet, EditorSelection, EditorState, Extension, History, HistoryIsolation, Text,
+    Transaction, transaction_filter,
 };
 
 type TextHistory = History<()>;
@@ -21,6 +21,25 @@ fn apply(history: &mut TextHistory, transaction: Transaction) {
 
 fn source(history: &TextHistory) -> &str {
     history.state().text().as_str()
+}
+
+#[test]
+fn undo_and_redo_keep_changes_that_only_replace_line_markers() {
+    let before = Text::from_lines(&["a", "b\r", "tail"]);
+    let after = Text::from_lines(&["a\nb\r", "tail"]);
+    let state = EditorState::create_from_text(before.clone(), None, Extension::default()).unwrap();
+    let change = Change::from_text(0..before.len(), after.clone());
+    let mut history = History::new(state);
+    apply(
+        &mut history,
+        Transaction::new(ChangeSet::single(change).unwrap()),
+    );
+    assert_eq!(history.state().text(), &after);
+    assert_eq!(source(&history), before.as_str());
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.state().text(), &before);
+    assert_eq!(history.redo(), Some(()));
+    assert_eq!(history.state().text(), &after);
 }
 
 #[test]

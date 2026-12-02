@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Assoc, EditError, EditorSelection, EditorState, Extension,
-    READ_ONLY, SelectionRange, Text,
+    LINE_SEPARATOR, READ_ONLY, SelectionRange, Text,
     view::{
         EditorView, ScrollRequest,
         input::{ObservedSelection, SelectionOrigin, plan_observed_selection},
@@ -39,11 +39,17 @@ fn record(selection: &EditorSelection, text: &Text) -> Vec<Value> {
 #[test]
 fn selection_only_transactions_match_the_pinned_browser() {
     let capture = include_str!("fixtures/view_observed_selection.jsonl");
-    assert_eq!(capture.lines().count(), 17);
+    assert_eq!(capture.lines().count(), 20);
     for line in capture.lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = &row["name"];
-        let text = Text::new(row["doc"].as_str().unwrap());
+        let text = if let Some(lines) = row["lines"].as_array() {
+            let lines: Vec<_> = lines.iter().map(|line| line.as_str().unwrap()).collect();
+            Text::from_lines(&lines)
+        } else {
+            Text::new(row["doc"].as_str().unwrap())
+        };
+        assert_eq!(text.as_str(), row["doc"], "{name}");
         let old = decode(
             &text,
             row["old"].as_array().unwrap(),
@@ -71,6 +77,9 @@ fn selection_only_transactions_match_the_pinned_browser() {
                 Extension::group([
                     ALLOW_MULTIPLE_SELECTIONS.of(true),
                     READ_ONLY.of(row["readOnly"] == true),
+                    row["separator"]
+                        .as_str()
+                        .map_or_else(Extension::default, |sep| LINE_SEPARATOR.of(sep.to_owned())),
                 ]),
             )
             .unwrap(),
@@ -86,7 +95,7 @@ fn selection_only_transactions_match_the_pinned_browser() {
                 atoms: &atoms,
             },
         )
-        .unwrap();
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let actual = result.map(|tr| {
             assert!(tr.changes().is_empty(), "{name}: selection edited text");
             let actual = json!({

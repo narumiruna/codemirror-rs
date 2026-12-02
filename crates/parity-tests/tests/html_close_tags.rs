@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, History, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, History, READ_ONLY,
+    SelectionRange, Transaction,
     language::html::{HtmlOptions, auto_close_tags, auto_close_tags_in},
 };
 
@@ -19,7 +20,12 @@ fn marked(source: &str, main: usize) -> (String, EditorSelection) {
 
 fn state(source: &str, main: usize) -> EditorState {
     let (text, selection) = marked(source, main);
-    with_selection(EditorState::new(text), selection)
+    let state = if selection.ranges().len() > 1 {
+        EditorState::with_extensions(text, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap()
+    } else {
+        EditorState::new(text)
+    };
+    with_selection(state, selection)
 }
 
 fn with_selection(mut state: EditorState, selection: EditorSelection) -> EditorState {
@@ -216,8 +222,11 @@ fn maps_carets_through_all_changes_without_losing_the_main_range() {
 
 #[test]
 fn replaces_secondary_ranges_but_does_not_handle_a_selected_main_range() {
-    let selection = |main| {
-        EditorSelection::new(
+    let make_editor = |main| {
+        let state =
+            EditorState::with_extensions("<div\n<hr?\n<P", ALLOW_MULTIPLE_SELECTIONS.of(true))
+                .unwrap();
+        let selection = EditorSelection::new(
             vec![
                 SelectionRange::new(4, 4),
                 SelectionRange::new(9, 8),
@@ -225,16 +234,17 @@ fn replaces_secondary_ranges_but_does_not_handle_a_selected_main_range() {
             ],
             main,
         )
-        .unwrap()
+        .unwrap();
+        with_selection(state, selection)
     };
-    let mut editor = with_selection(EditorState::new("<div\n<hr?\n<P"), selection(2));
+    let mut editor = make_editor(2);
     let transaction = auto_close_tags(&editor, ">", HtmlOptions::default())
         .unwrap()
         .unwrap();
     editor.update(transaction).unwrap();
     assert_state(&editor, "<div>|</div>\n<hr>|\n<P>|</P>", 2);
 
-    let editor = with_selection(EditorState::new("<div\n<hr?\n<P"), selection(1));
+    let editor = make_editor(1);
     assert!(
         auto_close_tags(&editor, ">", HtmlOptions::default())
             .unwrap()

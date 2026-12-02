@@ -3,7 +3,7 @@ use crate::{ChangeDesc, Text};
 use super::{
     super::{
         lezer::{ParseError, SyntaxTree, rebind_normalized_tail, session::RecoveringSession},
-        line_projection::{NormalizedInput, NormalizedOffsets, splits_crlf},
+        line_projection::{NormalizedInput, NormalizedOffsets},
     },
     WastLinePolicy, WastNodeTypes,
     parser::PARSER,
@@ -67,7 +67,7 @@ impl WastParseJob {
         let NormalizedInput {
             text: normalized,
             offsets,
-        } = policy.input(text.as_str());
+        } = policy.input(&text);
         let start = if strict {
             RecoveringSession::new_wast_strict
         } else {
@@ -118,7 +118,7 @@ impl WastParseJob {
         while !self.text.is_char_boundary(upto) {
             upto += 1;
         }
-        upto + usize::from(splits_crlf(self.text.as_str(), upto))
+        upto + usize::from(self.text.splits_raw_crlf(upto))
     }
 
     /// Parse through `upto` in at most `rounds` live position rounds. Clamp

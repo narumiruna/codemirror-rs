@@ -8,20 +8,58 @@ use std::{
 
 use crate::{Assoc, EditorState, Extension, Facet};
 
-/// Default data attached to a stream mode for the entire document.
+type Value = Arc<dyn Any + Send + Sync>;
+
+/// Named values supplied by a positional provider or a whole-document language.
 #[derive(Clone, Default)]
-pub struct LanguageData(HashMap<String, Arc<dyn Any + Send + Sync>>);
+pub struct LanguageData {
+    names: HashMap<String, Value>,
+    unit_names: HashMap<Vec<u16>, Value>,
+}
 
 impl LanguageData {
     /// Set a named value, replacing the previous value for that name.
-    pub fn with(mut self, name: impl Into<String>, value: impl Any + Send + Sync) -> Self {
-        self.0.insert(name.into(), Arc::new(value));
+    pub fn with(self, name: impl Into<String>, value: impl Any + Send + Sync) -> Self {
+        self.with_shared(name, Arc::new(value))
+    }
+
+    /// Set a name with an existing shared value. Readers of type `T` see
+    /// the same allocation, not a value whose type is `Arc<T>`.
+    pub fn with_shared<T: Any + Send + Sync>(
+        mut self,
+        name: impl Into<String>,
+        value: Arc<T>,
+    ) -> Self {
+        self.names.insert(name.into(), value);
+        self
+    }
+
+    /// Set a name from exact UTF-16 units. If it is valid Unicode, it also
+    /// replaces a value with the same Rust string name.
+    pub fn with_units(mut self, name: &[u16], value: impl Any + Send + Sync) -> Self {
+        if let Ok(name) = String::from_utf16(name) {
+            return self.with(name, value);
+        }
+        self.unit_names.insert(name.to_vec(), Arc::new(value));
         self
     }
 
     /// Get the value if it exists and has the requested type.
     pub fn get<T: Any>(&self, name: &str) -> Option<&T> {
-        self.0.get(name)?.downcast_ref()
+        self.names.get(name)?.downcast_ref()
+    }
+
+    /// Get a typed shared value without cloning its contents.
+    pub fn get_shared<T: Any + Send + Sync>(&self, name: &str) -> Option<Arc<T>> {
+        self.names.get(name)?.clone().downcast().ok()
+    }
+
+    /// Look up an exact UTF-16 name, including unpaired surrogates.
+    pub fn get_units<T: Any>(&self, name: &[u16]) -> Option<&T> {
+        if let Ok(name) = String::from_utf16(name) {
+            return self.get(&name);
+        }
+        self.unit_names.get(name)?.downcast_ref()
     }
 }
 

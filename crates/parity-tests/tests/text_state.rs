@@ -315,7 +315,7 @@ fn native_cursor_checks_utf8_and_keeps_position_at_its_bounds() {
 }
 
 #[test]
-fn native_from_lines_indexes_the_joined_bytes() {
+fn native_from_lines_indexes_only_the_supplied_boundaries() {
     let row = rows("limits").next().unwrap();
     assert_eq!(row["ofEmpty"], "RangeError");
     let empty = Text::from_lines(&[]);
@@ -328,7 +328,12 @@ fn native_from_lines_indexes_the_joined_bytes() {
         row["ofEmbeddedBreak"]["step"],
         json!(["a\nb", false, false])
     );
-    assert_eq!(Text::from_lines(&["a\nb"]).to_lines(), ["a", "b"]);
+    let text = Text::from_lines(&["a\nb"]);
+    assert_eq!(text.to_lines(), ["a\nb"]);
+    let mut cursor = text.cursor();
+    assert_eq!(cursor.next(), Some("a\nb"));
+    assert!(!cursor.line_break());
+    assert_eq!(cursor.next(), None);
 }
 
 #[test]

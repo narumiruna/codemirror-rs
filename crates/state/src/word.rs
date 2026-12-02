@@ -82,12 +82,9 @@ impl CharCategorizer {
     }
 
     pub fn category(&self, cluster: &str) -> CharCategory {
-        if cluster
-            .chars()
-            .all(|ch| (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}')
-        {
+        if cluster.chars().all(is_space) {
             CharCategory::Space
-        } else if cluster.chars().any(|ch| ch.is_alphanumeric() || ch == '_')
+        } else if cluster.chars().any(is_word)
             || self
                 .extra
                 .as_deref()
@@ -98,6 +95,14 @@ impl CharCategorizer {
             CharCategory::Other
         }
     }
+}
+
+pub(crate) fn is_space(ch: char) -> bool {
+    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
+}
+
+pub(crate) fn is_word(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 fn matches_extra(cluster: &str, extra: &str) -> bool {

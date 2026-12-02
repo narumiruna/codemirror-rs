@@ -1,6 +1,7 @@
 //! Stream language, highlighting, and parsing services for native editors.
 //!
-//! Positions are UTF-8 byte offsets. See `LICENSE` for the license notices.
+//! Positions are UTF-8 byte offsets except in [`utf16`]. See `LICENSE` for
+//! the license notices.
 
 pub mod bidi;
 #[doc(hidden)]
@@ -10,6 +11,7 @@ mod language_facet;
 mod language_id;
 pub mod parse_service;
 mod stream;
+pub mod utf16;
 
 pub use bidi::{BidiIsolateOptions, bidi_isolates, configured_bidi_isolates};
 pub use codemirror_state::{LanguageData, language_data_provider};
@@ -27,6 +29,7 @@ pub use parse_service::{
 };
 pub use stream::{
     HighlightSpan, StreamDocument, StreamLanguage, StreamSettings, StreamUpdateError,
+    viewport::{StreamViewport, StreamViewportOutput},
 };
 
 pub mod lezer;

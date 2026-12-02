@@ -1,15 +1,15 @@
 //! Headless completion, snippets, and bracket pairs from `@codemirror/autocomplete` 6.20.4.
 //! See `docs/licenses/codemirror-autocomplete.txt` for the upstream MIT notice.
 //!
-//! All public positions and ranges use UTF-8 byte offsets. The caller runs
-//! the sources and timers, dispatches commands, and draws the completion list.
+//! Positions use UTF-8 byte offsets except in the `utf16` modules. The caller
+//! runs the sources and timers, dispatches commands, and draws the completion list.
 
 mod bindings;
 pub mod brackets;
 mod matcher;
 mod ranking;
 pub mod session;
-mod snippet;
+pub mod snippet;
 mod snippet_state;
 
 pub use bindings::{AutocompleteCommand, close_brackets_keymap, completion_keymap, snippet_keymap};

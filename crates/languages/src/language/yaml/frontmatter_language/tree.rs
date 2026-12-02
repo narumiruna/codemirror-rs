@@ -3,9 +3,12 @@
 
 use std::sync::LazyLock;
 
-use crate::language::{
-    lezer::{GrammarSpec, ParseError, Parser, SerializedTables, SyntaxTree},
-    line_projection::NormalizedInput,
+use crate::{
+    Text,
+    language::{
+        lezer::{GrammarSpec, ParseError, Parser, SerializedTables, SyntaxTree},
+        line_projection::NormalizedInput,
+    },
 };
 
 static PARSER: LazyLock<Parser> = LazyLock::new(|| {
@@ -27,14 +30,14 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     .expect("valid tables for the pinned YAML wrapper grammar")
 });
 
-pub(super) fn parse(source: &str, explicit_lf: bool) -> Result<SyntaxTree, ParseError> {
-    let input = if explicit_lf {
+pub(super) fn parse(source: &Text, explicit_lf: bool) -> Result<SyntaxTree, ParseError> {
+    let input = if explicit_lf && !source.has_explicit_lines() {
         NormalizedInput {
-            text: source.into(),
+            text: source.as_str().into(),
             offsets: Default::default(),
         }
     } else {
-        NormalizedInput::new(source)
+        NormalizedInput::for_text(source, true)
     };
     let mut tree = match PARSER.parse(&input.text) {
         Err(ParseError::Ambiguous { .. } | ParseError::UnexpectedToken { .. }) => {

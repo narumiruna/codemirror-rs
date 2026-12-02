@@ -1,0 +1,10 @@
+{"doc":"[\"banana anana\"]","query":[97,110,97],"reject":[1,7],"extra":[],"from":0,"to":12,"caret":0,"wholeWord":false,"ignoreCase":false,"result":[[3,6,true],[9,12,true]],"seen":[[[97,110,97],1,4,0],[[97,110,97],3,6,0],[[97,110,97],7,10,0],[[97,110,97],9,12,0]]}
+{"doc":"[\"ﬃ ﬀ A fF\"]","query":[102],"reject":[0,2],"ignoreCase":true,"extra":[],"from":0,"to":8,"caret":0,"wholeWord":false,"result":[[6,7,true],[7,8,true]],"seen":[[[64259],0,1,0],[[64259],0,1,0],[[64256],2,3,0],[[64256],2,3,0],[[102],6,7,0],[[70],7,8,0]]}
+{"doc":"[\"é école xé é!\"]","query":[233],"wholeWord":true,"ignoreCase":true,"extra":[],"from":0,"to":15,"caret":0,"result":[[0,1,true],[12,14,true]],"seen":[]}
+{"doc":"[\"😀a / a😀 a x\"]","query":[97],"wholeWord":true,"extra":[55357],"caret":1,"reject":[10],"from":0,"to":13,"ignoreCase":false,"result":[],"seen":[[[97],10,11,1]]}
+{"doc":"[\"😀a / a😀 a x\"]","query":[97],"wholeWord":true,"extra":[55357],"caret":0,"from":0,"to":13,"ignoreCase":false,"result":[[2,3,true],[6,7,true],[10,11,true]],"seen":[]}
+{"doc":"[\"x😀x 😀 \\ude00\"]","query":[56832],"from":2,"to":9,"wholeWord":true,"extra":[56832],"caret":1,"ignoreCase":false,"result":[[6,7,true],[8,9,true]],"seen":[]}
+{"doc":"[\"x\\r\\na a\\r\",\"a b\"]","query":[97,13,10,97],"wholeWord":true,"reject":[],"extra":[],"from":0,"to":11,"caret":0,"ignoreCase":false,"result":[[5,9,true]],"seen":[[[97,13,10,97],5,9,0]]}
+{"doc":"[\"𐐀A 𐐀A A!\"]","query":[65],"from":2,"to":10,"wholeWord":true,"reject":[],"extra":[],"caret":0,"ignoreCase":false,"result":[[8,9,true]],"seen":[[[65],8,9,0]]}
+{"doc":"[\"a‍𐐀‍😃a a\"]","query":[97],"wholeWord":true,"from":0,"to":10,"extra":[],"caret":0,"ignoreCase":false,"result":[[0,1,true],[9,10,true]],"seen":[]}
+{"doc":"[\"abc\"]","query":[],"wholeWord":true,"reject":[],"extra":[],"from":0,"to":3,"caret":0,"ignoreCase":false,"result":[],"seen":[]}

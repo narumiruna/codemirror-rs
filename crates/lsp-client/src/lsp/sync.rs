@@ -64,6 +64,17 @@ pub fn did_change(
     changes: &ChangeSet,
     sync: SyncKind,
 ) -> Result<Option<Value>, LspError> {
+    did_change_with_editor_draft(uri, version, before, changes, sync, None)
+}
+
+pub(super) fn did_change_with_editor_draft(
+    uri: &str,
+    version: i32,
+    before: &Text,
+    changes: &ChangeSet,
+    sync: SyncKind,
+    editor_draft: Option<&Text>,
+) -> Result<Option<Value>, LspError> {
     if sync == SyncKind::None || changes.is_empty() {
         return Ok(None);
     }
@@ -80,10 +91,20 @@ pub fn did_change(
     parts.push(&source[end..]);
 
     let full = || vec![json!({"text": parts.concat()})];
-    let events = if sync == SyncKind::Full || is_small(&parts) {
+    // Size comes from the new draft, but ranges use the last synced snapshot.
+    let small = || match editor_draft.filter(|draft| draft.has_explicit_lines()) {
+        Some(draft) => is_small_logical(draft),
+        None => is_small_protocol(&parts),
+    };
+    let events = if sync == SyncKind::Full || small() {
         full()
     } else {
-        match incremental_events(before, changes) {
+        let positions = if editor_draft.is_some() && before.has_explicit_lines() {
+            PositionIndex::from_logical_lines(before)
+        } else {
+            PositionIndex::new(before)
+        };
+        match incremental_events(&positions, changes) {
             Ok(events) => events,
             Err(LspError::InvalidByteOffset(_)) => full(),
             Err(error) => return Err(error),
@@ -99,8 +120,10 @@ pub fn did_change(
     })))
 }
 
-fn incremental_events(before: &Text, changes: &ChangeSet) -> Result<Vec<Value>, LspError> {
-    let positions = PositionIndex::new(before);
+fn incremental_events(
+    positions: &PositionIndex<'_>,
+    changes: &ChangeSet,
+) -> Result<Vec<Value>, LspError> {
     let mut events = Vec::new();
     let mut changes = changes.changes().peekable();
     while let Some((range, text)) = changes.next() {
@@ -120,8 +143,26 @@ fn incremental_events(before: &Text, changes: &ChangeSet) -> Result<Vec<Value>, 
     Ok(events)
 }
 
-fn is_small(parts: &[&str]) -> bool {
-    // The upstream UTF-16 document length counts CRLF as one line break.
+fn is_small_logical(text: &Text) -> bool {
+    let mut remaining = FULL_SYNC_LIMIT;
+    let mut cursor = text.cursor();
+    while let Some(part) = cursor.next() {
+        // Only a stored line ending counts as one unit. CR and LF in line
+        // content each count, even if flattening the document puts them together.
+        remaining -= if cursor.line_break() {
+            1
+        } else {
+            part.encode_utf16().take(remaining).count()
+        };
+        if remaining == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_small_protocol(parts: &[&str]) -> bool {
+    // In raw protocol text, every CRLF counts as one line break.
     let mut units = 0;
     let mut prev_cr = false;
     for ch in parts.iter().flat_map(|part| part.chars()) {

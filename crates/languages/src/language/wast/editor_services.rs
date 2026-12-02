@@ -6,7 +6,7 @@ use crate::{
         CommandResult,
         logical::{ParentQuery, choose_parent, resolve_parent},
     },
-    language::{BidiIsolateOptions, line_projection::splits_crlf},
+    language::BidiIsolateOptions,
     language_data::{NativeSyntax, attached_language_snapshot},
     view::{MarkDecoration, Viewport},
 };
@@ -51,8 +51,8 @@ fn expand(
     let valid = |span: &Range<usize>| {
         state.text().is_valid_range(span.clone())
             && covered(span.end)
-            && !splits_crlf(state.text().as_str(), span.start)
-            && !splits_crlf(state.text().as_str(), span.end)
+            && !state.text().splits_raw_crlf(span.start)
+            && !state.text().splits_raw_crlf(span.end)
     };
     let start = state.selection();
     let selection = EditorSelection::new(

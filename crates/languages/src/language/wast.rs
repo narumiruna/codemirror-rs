@@ -15,7 +15,7 @@ use crate::{Assoc, ChangeSet, EditError, EditorState, Text};
 use super::{
     HighlightSpan, HighlightTag,
     lezer::{NormalizedEdges, ReuseStats, SyntaxTree},
-    line_projection::{editor_lines, splits_crlf},
+    line_projection::editor_lines,
     markdown::MarkdownSourceMap,
 };
 
@@ -344,15 +344,15 @@ impl WastLinePolicy {
         self == Self::Default
     }
 
-    fn input(self, source: &str) -> super::line_projection::NormalizedInput<'_> {
+    fn input(self, text: &Text) -> super::line_projection::NormalizedInput<'_> {
         use super::line_projection::NormalizedInput;
-        if self == Self::ExplicitLf {
+        if self == Self::ExplicitLf && !text.has_explicit_lines() {
             NormalizedInput {
-                text: source.into(),
+                text: text.as_str().into(),
                 offsets: Default::default(),
             }
         } else {
-            NormalizedInput::with_lone_cr_breaks(source, self.lone_cr_breaks())
+            NormalizedInput::for_text(text, self.lone_cr_breaks())
         }
     }
 }
@@ -424,7 +424,7 @@ impl WastDocument {
         node_types: WastNodeTypes,
         policy: WastLinePolicy,
     ) -> Result<Self, super::lezer::ParseError> {
-        let nodes = parser::parse_strict(text.as_str(), policy)?;
+        let nodes = parser::parse_strict(&text, policy)?;
         Ok(Self::from_nodes(
             text,
             nodes,
@@ -441,7 +441,7 @@ impl WastDocument {
         node_types: WastNodeTypes,
         policy: WastLinePolicy,
     ) -> Self {
-        let (nodes, published, reuse) = parser::parse(text.as_str(), fragments, policy);
+        let (nodes, published, reuse) = parser::parse(&text, fragments, policy);
         Self::from_nodes(text, nodes, node_types, published, reuse, policy)
     }
 
@@ -463,8 +463,7 @@ impl WastDocument {
             })
         });
         Self {
-            editor_lines: policy
-                .lone_cr_breaks()
+            editor_lines: (policy.lone_cr_breaks() && !text.has_explicit_lines())
                 .then(|| editor_lines(text.as_str()))
                 .flatten(),
             line_policy: policy,
@@ -587,7 +586,7 @@ impl WastDocument {
                 (self.text.is_valid_range(local.clone())
                     && [local.start, local.end]
                         .into_iter()
-                        .all(|at| !splits_crlf(self.text.as_str(), at)))
+                        .all(|at| !self.text.splits_raw_crlf(at)))
                 .then_some(local)
             })
             .map(|range| origin + range.start..origin + range.end)
@@ -617,7 +616,7 @@ impl WastDocument {
                 (text.is_valid_range(range.clone())
                     && [range.start, range.end]
                         .into_iter()
-                        .all(|at| map.contains_endpoint(at) && !splits_crlf(text.as_str(), at)))
+                        .all(|at| map.contains_endpoint(at) && !text.splits_raw_crlf(at)))
                 .then_some(range)
             })
     }

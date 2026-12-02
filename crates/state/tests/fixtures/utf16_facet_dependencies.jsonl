@@ -1,0 +1,10 @@
+{"name":"create","value":{"values":[10,0,1,1]},"same":true,"selected":[0],"relay":[4],"setting":10,"calls":["combine","setting","field","doc","combine","selection","relay"]}
+{"name":"empty update","value":{"values":[10,0,1,1]},"same":true,"selected":[0],"relay":[4],"setting":10,"calls":["enabled"]}
+{"name":"explicit same selection","value":{"values":[10,0,1,1]},"same":true,"selected":[0],"relay":[4],"setting":10,"calls":["enabled","selection"]}
+{"name":"edit leaves output equal","value":{"values":[10,0,1,1]},"same":true,"selected":[0],"relay":[4],"setting":10,"calls":["enabled","doc","selection"]}
+{"name":"new logical line changes output","value":{"values":[10,0,0,2]},"same":false,"selected":[0],"relay":[4],"setting":10,"calls":["enabled","field","doc","combine","selection","relay"]}
+{"name":"new static dependency","value":{"values":[2,0,0,2]},"same":false,"selected":[0],"relay":[4],"setting":2,"calls":["enabled","setting","combine","relay"]}
+{"name":"new provider with equal static output","value":{"values":[2,0,0,2]},"same":true,"selected":[0],"relay":[4],"setting":2,"calls":["enabled"]}
+{"name":"different static dependency","value":{"values":[4,0,0,2]},"same":false,"selected":[0],"relay":[4],"setting":4,"calls":["enabled","setting","combine","relay"]}
+{"name":"remove dynamic providers","value":{"values":[]},"same":false,"selected":[],"relay":[],"setting":4,"calls":["enabled"]}
+{"name":"restore providers","value":{"values":[4,0,0,2]},"same":false,"selected":[0],"relay":[4],"setting":4,"calls":["setting","field","doc","combine","selection","relay"]}

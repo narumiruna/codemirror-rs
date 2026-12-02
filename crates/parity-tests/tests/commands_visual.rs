@@ -19,8 +19,8 @@ use std::{
 };
 
 use codemirror_rs::{
-    Assoc, EditError, EditorSelection, EditorState, Extension, PHRASES, READ_ONLY, SelectionRange,
-    Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditError, EditorSelection, EditorState, Extension, PHRASES,
+    READ_ONLY, SelectionRange, Transaction,
     commands::visual::{
         self, PageScrollGeometry, TextDirection, VerticalDistance, VisualCursor, VisualDirection,
         VisualGeometry, VisualSelection, VisualSyntax, add_cursor_above, add_cursor_below,
@@ -227,13 +227,23 @@ fn fixture_state(case: &Value) -> EditorState {
         let chars = Arc::<str>::from(chars);
         extensions.push(word_characters(move |_, _| Some(Arc::clone(&chars))));
     }
+    let before = &case["before"];
+    let adds_cursors = case["steps"].as_array().unwrap().iter().any(|step| {
+        matches!(
+            step["command"].as_str(),
+            Some("addCursorAbove" | "addCursorBelow")
+        )
+    });
+    if before["ranges"].as_array().unwrap().len() > 1 || adds_cursors {
+        extensions.push(ALLOW_MULTIPLE_SELECTIONS.of(true));
+    }
     let mut state = EditorState::with_extensions(
         case["source"].as_str().unwrap(),
         Extension::group(extensions),
     )
     .unwrap();
     state
-        .update(Transaction::default().with_selection(selection(&case["before"])))
+        .update(Transaction::default().with_selection(selection(before)))
         .unwrap();
     state
 }

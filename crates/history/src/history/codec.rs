@@ -8,9 +8,13 @@ use crate::{
 use super::{
     History,
     branch::{Branch, Entry, map_selections},
+    mapping::{DeferredMapping, MISSING_GEOMETRY},
 };
 
 const INVALID: SerializationError = SerializationError::InvalidFormat("history");
+const OPAQUE_BYTES: SerializationError = SerializationError::InvalidFormat(
+    "byte history: deferred UTF-16 mapping has unknown byte geometry",
+);
 
 impl<M: Clone> History<M> {
     /// Encode the two history branches, not the current editor state.
@@ -21,6 +25,7 @@ impl<M: Clone> History<M> {
     /// absent, replay infers the selection the same way CodeMirror does.
     /// Runtime effects, host metadata, and group timing are not stored.
     /// Without a configured history policy, empty selection-only entries are omitted.
+    /// Reject deferred UTF-16 mappings that depend on unknown byte widths.
     pub fn to_json(&self) -> Result<Value, SerializationError> {
         let length = self.state.text().len();
         let keep_empty_base = self.state.configured_history().is_some();
@@ -84,6 +89,13 @@ fn encode<M: Clone>(
 ) -> Result<Vec<Value>, SerializationError> {
     let mut values = Vec::new();
     for entry in branch.entries.iter().rev() {
+        if entry
+            .mapped
+            .as_ref()
+            .is_some_and(DeferredMapping::has_opaque)
+        {
+            return Err(OPAQUE_BYTES);
+        }
         let changes = entry.changes.desc(length)?;
         let mut value = json!({
             "changes": entry.changes.to_json(length)?,
@@ -91,12 +103,12 @@ fn encode<M: Clone>(
             "selectionsAfter": selection_values(&entry.selections_after),
         });
         if let Some(mapping) = &entry.mapped {
-            value["mapped"] = mapping.to_json();
+            value["mapped"] = mapping.desc.to_json();
         }
         if let Some(selection) = &entry.opposite_selection {
             value["oppositeSelection"] = selection.to_json();
         }
-        length = older_length(&changes, entry.mapped.as_ref())?;
+        length = older_length(&changes, entry.mapped.as_ref().map(|mapping| &mapping.desc))?;
         values.push(value);
     }
     if let Some(selections) = &branch.base_selections
@@ -165,7 +177,7 @@ fn decode<M: Clone>(
             before: metadata.clone(),
             after: metadata.clone(),
             selections_after: selections,
-            mapped,
+            mapped: mapped.map(DeferredMapping::byte_only),
         };
 
         // Validate the changes that can actually be replayed. Older events can
@@ -173,8 +185,9 @@ fn decode<M: Clone>(
         // checking their offsets against actual UTF-8 text.
         let mapped_entry = pending
             .as_ref()
-            .map(|mapping| entry.map(mapping))
-            .transpose()?;
+            .map(|mapping| entry.map(mapping, Err(MISSING_GEOMETRY)))
+            .transpose()?
+            .map(|(entry, _)| entry);
         let replay = mapped_entry.as_ref().unwrap_or(&entry);
         for selection in replay
             .selections_after
@@ -185,7 +198,7 @@ fn decode<M: Clone>(
         }
         replay.changes.apply_to(&mut source)?;
         replay.selection.check(|pos| source.is_char_boundary(pos))?;
-        pending = replay.mapped.clone();
+        pending = replay.mapped.as_ref().map(|mapping| mapping.desc.clone());
         branch.entries.push_front(entry);
     }
     Ok(branch)

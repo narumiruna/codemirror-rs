@@ -1,5 +1,6 @@
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, History, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, History, READ_ONLY,
+    SelectionRange, Transaction,
     language::javascript::{JavascriptOptions, auto_close_tags, auto_close_tags_in},
 };
 
@@ -26,6 +27,15 @@ fn marked(source: &str, main: usize) -> (String, EditorSelection) {
     (text, EditorSelection::new(ranges, main).unwrap())
 }
 
+fn input_state(text: impl Into<String>, selection: EditorSelection) -> EditorState {
+    let state = if selection.ranges().len() > 1 {
+        EditorState::with_extensions(text, ALLOW_MULTIPLE_SELECTIONS.of(true)).unwrap()
+    } else {
+        EditorState::new(text)
+    };
+    with_selection(state, selection)
+}
+
 fn with_selection(mut state: EditorState, selection: EditorSelection) -> EditorState {
     state
         .update(Transaction::default().with_selection(selection))
@@ -47,7 +57,7 @@ fn assert_input(
     main: usize,
 ) {
     let (text, selection) = marked(input, main);
-    let mut state = with_selection(EditorState::new(text), selection);
+    let mut state = input_state(text, selection);
     let transaction = auto_close_tags(&state, key, options).unwrap();
     if let Some(expected) = expected {
         let transaction = transaction.unwrap_or_else(|| panic!("not handled: {input:?}"));
@@ -178,18 +188,12 @@ fn maps_all_carets_and_keeps_the_primary_range() {
 fn replaces_secondary_ranges_but_not_a_nonempty_main_range() {
     let text = "const a = <X? </X>; const b = <Y</Y>";
     let ranges = vec![SelectionRange::new(13, 12), SelectionRange::new(32, 32)];
-    let mut state = with_selection(
-        EditorState::new(text),
-        EditorSelection::new(ranges.clone(), 1).unwrap(),
-    );
+    let mut state = input_state(text, EditorSelection::new(ranges.clone(), 1).unwrap());
     let transaction = auto_close_tags(&state, ">", JSX).unwrap().unwrap();
     state.update(transaction).unwrap();
     assert_state(&state, "const a = <X>|</X> </X>; const b = <Y>|</Y>", 1);
 
-    let state = with_selection(
-        EditorState::new(text),
-        EditorSelection::new(ranges, 0).unwrap(),
-    );
+    let state = input_state(text, EditorSelection::new(ranges, 0).unwrap());
     assert!(auto_close_tags(&state, ">", JSX).unwrap().is_none());
 }
 
@@ -199,7 +203,7 @@ fn limits_parsing_to_the_host_range_and_returns_full_document_offsets() {
     let start = prefix.len();
     let end = start + "const el = <X".len();
     let (text, selection) = marked(&format!("{prefix}const el = <X|>\r\n```"), 0);
-    let mut state = with_selection(EditorState::new(text), selection);
+    let mut state = input_state(text, selection);
     assert!(matches!(
         auto_close_tags_in(&state, 1..end, ">", TSX),
         Err(EditError::InvalidRange)
@@ -211,7 +215,7 @@ fn limits_parsing_to_the_host_range_and_returns_full_document_offsets() {
     assert_state(&state, &format!("{prefix}const el = <X>|</X>>\r\n```"), 0);
 
     let (text, selection) = marked(&format!("{prefix}const el = <X|>\r\n```|"), 0);
-    let state = with_selection(EditorState::new(text), selection);
+    let state = input_state(text, selection);
     assert!(
         auto_close_tags_in(&state, start..end, ">", TSX)
             .unwrap()

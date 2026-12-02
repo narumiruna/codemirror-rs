@@ -3,6 +3,8 @@ mod folded_input;
 mod split_input;
 mod translate;
 
+pub(super) use bounded::{MAX_PATTERN_BYTES, compile_utf16};
+
 use std::{borrow::Cow, iter::FusedIterator, ops::Range, sync::Arc};
 
 use regex::{Captures, Regex, RegexBuilder};
@@ -205,9 +207,8 @@ type CandidateTest<'a> = dyn FnMut(&SearchMatch<'a>, &'a str, usize) -> bool + S
 /// Iterate over non-overlapping ECMAScript matches and captures in UTF-8 bytes.
 /// Use [`Self::with_candidate_test`] to accept or reject individual candidates.
 /// Lookaround, backreferences, and word boundaries in mixed case scopes
-/// require a small static work bound. Bounded patterns can use `ASCII` and
-/// `ASCII_Hex_Digit` (`AHex`) property escapes, including complements and
-/// bracket classes. Other Unicode properties still require the linear matcher.
+/// require a small static work bound. Unicode property escapes, including
+/// complements and bracket classes, count toward the same work bound.
 /// Inside a capture, numbered and named
 /// backreferences can refer only to groups whose closing parentheses precede
 /// the reference. For a duplicate name, all of its slots must already be closed.
@@ -238,6 +239,7 @@ type CandidateTest<'a> = dyn FnMut(&SearchMatch<'a>, &'a str, usize) -> bool + S
 /// scopes and bracket classes. Unicode property and case-folding tables still
 /// depend on the native regex backend.
 pub struct RegExpCursor<'a> {
+    text: &'a Text,
     source: &'a str,
     pattern: RegExpPattern,
     limit: usize,
@@ -324,6 +326,7 @@ impl<'a> RegExpCursor<'a> {
         let source = text.as_str();
         let from = range.start;
         let mut cursor = Self {
+            text,
             source,
             pattern,
             limit: range.end,
@@ -341,6 +344,9 @@ impl<'a> RegExpCursor<'a> {
         };
         if cursor.pattern.multiline {
             cursor.set_chunk(FIRST_CHUNK_UNITS);
+        } else if matches!(lines, SearchLines::Stored) {
+            let line = text.line_at(from).expect("valid scan start");
+            cursor.set_line(line.range.start);
         } else {
             let before = &source[..from];
             let last_break = if lines.breaks_lone_cr() {
@@ -414,7 +420,7 @@ impl<'a> RegExpCursor<'a> {
         // Only multiline windows include line breaks. A linewise window
         // always borrows the original bytes without its terminator.
         self.projected = (self.lines.normalizes_crlf() && self.pattern.multiline)
-            .then(|| self.lines.project(self.source, self.input.clone()))
+            .then(|| self.lines.project(self.text, self.input.clone()))
             .filter(|input| matches!(input.text, Cow::Owned(_)));
         if self.set_split_input() {
             return;
@@ -445,6 +451,17 @@ impl<'a> RegExpCursor<'a> {
     }
 
     fn set_line(&mut self, start: usize) {
+        if matches!(self.lines, SearchLines::Stored) {
+            let line = self.text.line_at(start).expect("valid line start");
+            let end = line.range.end.min(self.limit);
+            self.next_line = if end < self.limit {
+                self.text.line(line.number + 1).map(|next| next.range.start)
+            } else {
+                None
+            };
+            self.set_input(start..end);
+            return;
+        }
         let end = self
             .find_break(&self.source[start..self.limit])
             .map_or(self.limit, |offset| start + offset);
@@ -457,20 +474,28 @@ impl<'a> RegExpCursor<'a> {
 
     fn set_chunk(&mut self, units: usize) {
         let start = self.input.start;
-        let source = &self.source[start..self.limit];
         // Use the line end at the UTF-16 cut, or the range end if it comes first.
         let (bytes, _) = take_units(
-            self.source,
+            self.text,
             start..self.limit,
             units.saturating_add(self.left_split_units()),
             self.lines,
             false,
         );
-        let end = self
-            .find_break(&source[bytes..])
-            .map_or(self.limit, |offset| {
-                self.line_end(start, start + bytes + offset)
-            });
+        let cut = start + bytes;
+        let end = if cut == self.limit {
+            self.limit
+        } else if matches!(self.lines, SearchLines::Stored) {
+            self.text
+                .line_at(cut)
+                .expect("valid chunk cut")
+                .range
+                .end
+                .min(self.limit)
+        } else {
+            self.find_break(&self.source[cut..self.limit])
+                .map_or(self.limit, |offset| self.line_end(start, cut + offset))
+        };
         self.set_input(start..end);
     }
 
@@ -619,7 +644,7 @@ impl<'a> Iterator for RegExpCursor<'a> {
             } else if from == to {
                 let rest = &self.source[to..];
                 self.position =
-                    if rest.starts_with("\r\n") && self.lines.projects_pair(self.source, to) {
+                    if rest.starts_with("\r\n") && self.lines.projects_pair(self.text, to) {
                         Some(to + 2)
                     } else {
                         rest.chars().next().map(|ch| to + ch.len_utf8())
@@ -719,7 +744,7 @@ mod tests {
             r"é{17}",
             r"(é?){16}",
             r"([a-z]{1,5})",
-            r"\p{Letter}",
+            r"\p{Letter}{16}\P{Letter}{16}",
         ] {
             let matcher = RegExpPattern::new(pattern, false).unwrap().matcher;
             assert!(matches!(matcher, Matcher::Linear { .. }), "{pattern}");

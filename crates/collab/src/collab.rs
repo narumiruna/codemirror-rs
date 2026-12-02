@@ -100,6 +100,7 @@ use crate::{
 mod authority;
 mod extension;
 mod origin;
+use crate::pending_history::PendingHistory;
 pub use authority::{
     AuthorityUpdate, UpdateDescription, rebase_updates, rebase_updates_described,
     rebase_updates_mixed,
@@ -108,8 +109,8 @@ pub use extension::{
     CollabConfig, collab, collab_state, get_client_id, get_synced_version,
     prepare_text_update_group, receive_updates, sendable_updates,
 };
+use origin::QueueSnapshot;
 pub use origin::{OriginCollabState, TransactionContext};
-use origin::{PendingHistory, QueueSnapshot};
 
 /// Whether a transaction is marked as coming from another source.
 pub fn is_remote(transaction: &Transaction) -> bool {
@@ -306,7 +307,7 @@ pub struct Collab {
     synced_text: Text,
     optimistic_text: Text,
     pending: Arc<Vec<Update>>,
-    pending_history: PendingHistory,
+    pending_history: PendingHistory<Update>,
     share: Option<Arc<SharedEffects>>,
     identity: Arc<()>,
     generation: Arc<()>,
@@ -648,19 +649,11 @@ fn echo_ranges(desc: &ChangeDesc) -> impl Iterator<Item = (Range<usize>, Range<u
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct VersionedChange {
     changes: ChangeSet,
     desc: ChangeDesc,
 }
-
-impl PartialEq for VersionedChange {
-    fn eq(&self, other: &Self) -> bool {
-        self.desc == other.desc && self.changes.changes().eq(other.changes.changes())
-    }
-}
-
-impl Eq for VersionedChange {}
 
 impl VersionedChange {
     fn new(changes: ChangeSet, old_length: usize) -> Result<Self, EditError> {
@@ -690,11 +683,19 @@ impl VersionedChange {
     }
 
     fn matches_echo(&self, echo: &Self) -> bool {
-        fn inserted_bytes(changes: &ChangeSet) -> impl Iterator<Item = u8> + '_ {
-            changes.changes().flat_map(|(_, text)| text.bytes())
+        fn inserted_wire(changes: &ChangeSet) -> impl Iterator<Item = (u8, bool)> + '_ {
+            changes.text_changes().flat_map(|(_, text)| {
+                let mut cursor = text.cursor();
+                std::iter::from_fn(move || cursor.next().map(|chunk| (chunk, cursor.line_break())))
+                    .flat_map(|(chunk, ending)| {
+                        chunk
+                            .bytes()
+                            .map(move |byte| (byte, ending && byte == b'\n'))
+                    })
+            })
         }
         matches_echo_geometry(&self.desc, &echo.desc)
-            && inserted_bytes(&self.changes).eq(inserted_bytes(&echo.changes))
+            && inserted_wire(&self.changes).eq(inserted_wire(&echo.changes))
     }
 }
 

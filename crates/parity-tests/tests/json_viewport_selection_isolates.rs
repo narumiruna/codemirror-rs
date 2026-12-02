@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use codemirror_rs::{
-    EditorSelection, EditorState, RangeValue, SelectionRange,
+    ALLOW_MULTIPLE_SELECTIONS, EditorSelection, EditorState, Extension, RangeValue, SelectionRange,
     language::{
         BidiIsolateOptions,
         json::viewport_bidi_isolate_marks,
@@ -39,7 +39,11 @@ fn setup_expands_selection_from_published_json_without_supplied_visual_syntax() 
             } else {
                 json.extension()
             };
-            let mut state = EditorState::with_extensions(raw, attachment).unwrap();
+            let mut state = EditorState::with_extensions(
+                raw,
+                Extension::group([attachment, ALLOW_MULTIPLE_SELECTIONS.of(true)]),
+            )
+            .unwrap();
             let (spans, main): (Vec<(usize, usize, bool)>, usize) =
                 serde_json::from_value(row["start"].clone()).unwrap();
             let selection = EditorSelection::new(

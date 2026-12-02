@@ -287,7 +287,7 @@ impl YamlFrontmatterDocument {
         }
         if !enters(self.body_range(), at, side)
             || !self.text.is_char_boundary(at)
-            || splits_crlf(self.text.as_str(), at)
+            || self.text.splits_raw_crlf(at)
         {
             return None;
         }
@@ -332,7 +332,7 @@ impl YamlFrontmatterDocument {
     }
 
     pub(crate) fn yaml_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
-        if !self.text.is_char_boundary(position) || splits_crlf(self.text.as_str(), position) {
+        if !self.text.is_char_boundary(position) || self.text.splits_raw_crlf(position) {
             return None;
         }
         self.yaml_facets()
@@ -348,7 +348,7 @@ impl YamlFrontmatterDocument {
 
     pub(crate) fn xml_at(&self, position: usize, side: Assoc, facet: &LrDataFacet) -> bool {
         self.text.is_char_boundary(position)
-            && !splits_crlf(self.text.as_str(), position)
+            && !self.text.splits_raw_crlf(position)
             && self
                 .xml_body_with_facet(facet)
                 .is_some_and(|range| enters(range, position, side))
@@ -357,7 +357,7 @@ impl YamlFrontmatterDocument {
     pub(crate) fn body_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
         (self.content.has_typed_data()
             && self.text.is_char_boundary(position)
-            && !splits_crlf(self.text.as_str(), position)
+            && !self.text.splits_raw_crlf(position)
             && enters(self.body_range(), position, side))
         .then(|| self.body.root_facet_at(position - self.body_start, side))
         .flatten()
@@ -381,7 +381,7 @@ impl YamlFrontmatterDocument {
             && !matches!(self.body(), NativeSyntax::Yaml(_))
         {
             if self.content.has_typed_data() {
-                if splits_crlf(state.text().as_str(), position) {
+                if state.text().splits_raw_crlf(position) {
                     return Vec::new();
                 }
                 if let NativeSyntax::Wast(wast) = self.body() {

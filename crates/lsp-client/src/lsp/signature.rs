@@ -13,8 +13,8 @@ use std::{fmt, ops::Range, sync::Arc};
 use serde_json::{Value, json};
 
 use super::{
-    DocumentWorkspace, LspError, PositionIndex,
-    features::FeatureError,
+    DocumentWorkspace, LspError,
+    features::{FeatureError, PositionLines},
     workspace::{AnchorKind, DraftAnchor},
 };
 
@@ -110,7 +110,8 @@ pub struct SignatureRequest {
 
 /// Prepare a signature help request from a synchronized document. Pass the
 /// currently displayed plan, if any, to send the server its prior response.
-/// The host must check the server capability and match the request to its RPC ID.
+/// Use stored lines for explicitly indexed attached documents. Otherwise use
+/// protocol line endings. The host checks the capability and matches the RPC ID.
 /// The upstream debounce for a `ContentChange` request is 250 milliseconds.
 pub fn signature_request(
     workspace: &DocumentWorkspace,
@@ -128,7 +129,10 @@ pub fn signature_request(
     if let Some(active) = active {
         active.location.check_uri(workspace, uri)?;
     }
-    let position = PositionIndex::new(file.synced()).position(byte_offset)?;
+    let position = PositionLines::AttachedText
+        .for_file(file)
+        .index(file.synced())
+        .position(byte_offset)?;
     let params = json!({
         "textDocument": {"uri": uri},
         "position": {"line": position.line, "character": position.character},

@@ -23,6 +23,22 @@ use crate::{
 /// result to set a single cursor and center it. No dialog or editor state is
 /// changed here.
 pub fn goto_line(text: &Text, head: usize, input: &str) -> Option<usize> {
+    let origin = text.line_at(head)?.number;
+    let (number, column) = target_line(input, origin, text.line_count())?;
+    let line = text.line(number)?;
+    let mut position = line.range.start;
+    let mut remaining = column;
+    for scalar in line.text.chars() {
+        let Some(next) = remaining.checked_sub(scalar.len_utf16()) else {
+            break;
+        };
+        remaining = next;
+        position += scalar.len_utf8();
+    }
+    Some(position)
+}
+
+pub(super) fn target_line(input: &str, origin: usize, lines: usize) -> Option<(usize, usize)> {
     let (sign, input) = match input.as_bytes().first().copied() {
         sign @ Some(b'+' | b'-') => (sign, &input[1..]),
         _ => (None, input),
@@ -34,8 +50,6 @@ pub fn goto_line(text: &Text, head: usize, input: &str) -> Option<usize> {
         None => (input, 0),
     };
 
-    let origin = text.line_at(head)?.number;
-    let lines = text.line_count();
     let number = if line.is_empty() {
         origin
     } else {
@@ -62,17 +76,7 @@ pub fn goto_line(text: &Text, head: usize, input: &str) -> Option<usize> {
         (target as usize).clamp(1, lines)
     };
 
-    let line = text.line(number)?;
-    let mut position = line.range.start;
-    let mut remaining = column;
-    for scalar in line.text.chars() {
-        let Some(next) = remaining.checked_sub(scalar.len_utf16()) else {
-            break;
-        };
-        remaining = next;
-        position += scalar.len_utf8();
-    }
-    Some(position)
+    Some((number, column))
 }
 
 /// Resolve a Go to line submission against the editor snapshot from when

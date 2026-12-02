@@ -14,13 +14,18 @@ const SPACE: &[u8] = b" \t\r\n";
 pub(super) fn external(
     input: &mut TokenInput<'_>,
     config: &LexConfig,
+    comment_breaks_on_cr: bool,
 ) -> Result<Option<ExternalToken>, ParseError> {
-    let term = scan(&mut Input::Lezer(input), config)?;
+    let term = scan(&mut Input::Lezer(input), config, comment_breaks_on_cr)?;
     Ok(term.map(|term| input.token(term)))
 }
 
 /// The same scanner without LR state. Used when strict parsing cannot finish.
-pub(super) fn lex(source: &str, config: &LexConfig) -> Vec<(SqlNodeKind, Range<usize>)> {
+pub(super) fn lex(
+    source: &str,
+    config: &LexConfig,
+    comment_breaks_on_cr: bool,
+) -> Vec<(SqlNodeKind, Range<usize>)> {
     let mut units = Vec::new();
     let mut bytes = Vec::new();
     for (byte, ch) in source.char_indices() {
@@ -34,7 +39,8 @@ pub(super) fn lex(source: &str, config: &LexConfig) -> Vec<(SqlNodeKind, Range<u
     let mut pos = 0;
     while pos < units.len() {
         let mut input = Input::Local { units: &units, pos };
-        let term = scan(&mut input, config).expect("local cursor has no work limit");
+        let term =
+            scan(&mut input, config, comment_breaks_on_cr).expect("local cursor has no work limit");
         let Input::Local { pos: end, .. } = input else {
             unreachable!()
         };
@@ -119,7 +125,11 @@ fn word_char(ch: u16) -> bool {
     ascii(ch, |c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn scan(input: &mut Input<'_, '_>, d: &LexConfig) -> Result<Option<u16>, ParseError> {
+fn scan(
+    input: &mut Input<'_, '_>,
+    d: &LexConfig,
+    comment_breaks_on_cr: bool,
+) -> Result<Option<u16>, ParseError> {
     use SqlNodeKind::*;
     let Some(first) = input.next()? else {
         return Ok(None);
@@ -150,9 +160,11 @@ fn scan(input: &mut Input<'_, '_>, d: &LexConfig) -> Result<Option<u16>, ParseEr
             && input.at(b'-')?
             && (!d.space_after_dashes || input.peek(1)? == Some(u16::from(b' ')))
     {
-        // The pinned editor presents LF for CRLF and bare CR. Stop before
-        // either byte so the native comment excludes the original line break.
-        input.eat_while(|c| c != u16::from(b'\r') && c != u16::from(b'\n'))?;
+        // The pinned tokenizer stops at LF, including LF in line content.
+        // Native raw parsing also stops at CR to exclude the raw break bytes.
+        input.eat_while(|c| {
+            c != u16::from(b'\n') && !(comment_breaks_on_cr && c == u16::from(b'\r'))
+        })?;
         LineComment
     } else if ch == b'/' && input.at(b'*')? {
         input.advance(1)?;

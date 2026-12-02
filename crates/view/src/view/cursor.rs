@@ -1,8 +1,12 @@
 //! Host-neutral cursor movement from CodeMirror view 6.44.0.
 //! See `docs/licenses/codemirror-view.txt` for the upstream MIT notice.
 
+mod coordinates;
 mod line_boundary;
 
+pub use coordinates::{
+    HitTestBlock, HitTestBlockKind, HitTestGeometry, HitTestMetrics, pos_at_coords,
+};
 pub use line_boundary::{
     LineBoundaryBlock, LineBoundaryBlockKind, LineBoundaryGeometry, move_to_line_boundary,
 };
@@ -53,7 +57,8 @@ pub trait VerticalGeometry {
     /// Find a caret at or near the point. `Before` scans up; `After` scans down.
     /// The host resolves wraps, bidi, widgets, and padding, and can estimate
     /// positions outside the measured area. At document edges, report the
-    /// nearest caret. Do not skip atomic ranges here.
+    /// nearest caret. Do not skip atomic ranges here. See [`pos_at_coords`]
+    /// for block selection, padding scans, and offscreen estimates.
     fn hit_test(&self, x: f64, y: f64, scan: Assoc) -> Option<VerticalHit>;
 
     /// Atomic ranges for this snapshot. Only the interior of a range is

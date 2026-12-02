@@ -59,7 +59,8 @@ pub(super) fn indentation(
     options: IndentOptions<'_>,
 ) -> Option<usize> {
     let cx = IndentContext::new(doc.text(), position, settings, options)?;
-    let after = trim_space(cx.text_after_pos(position, Assoc::After)?);
+    let lookahead = cx.text_after_pos(position, Assoc::After)?;
+    let after = trim_space(lookahead);
     let command = trim_space(
         after
             .strip_prefix("{%-")
@@ -70,11 +71,8 @@ pub(super) fn indentation(
     let mut directive = None;
     for node in std::iter::successors(Some(deepest), |node| node.parent()) {
         match node.kind() {
-            Tag | EndTag | Interpolation | RangeExpression => {
-                return delimited(node, &cx, after, options.simulate_double_break);
-            }
-            IfDirective | UnlessDirective | CaseDirective | ForDirective | TableDirective
-            | CaptureDirective => {
+            Tag => return delimited(doc, node, &cx, after.starts_with("%}")),
+            IfDirective | UnlessDirective | CaseDirective | ForDirective | CaptureDirective => {
                 let base = cx.line_indent(node.range().start, Assoc::After)?;
                 if directive_closing(node.kind(), command) {
                     return Some(base);
@@ -82,7 +80,18 @@ pub(super) fn indentation(
                 directive = Some(base.saturating_add(cx.unit()));
                 break;
             }
-            _ => {}
+            // The pinned grammar calls tablerow's node TableDirective, which
+            // does not match the package's TablerowDirective indent rule.
+            _ => {
+                if let Some(closer) = node.children().next().and_then(closed_by) {
+                    let closing = !cx.at_double_break()
+                        && node.children().next_back().is_some_and(|last| {
+                            last.kind() == closer
+                                && last.range().start == position + (lookahead.len() - after.len())
+                        });
+                    return delimited(doc, node, &cx, closing);
+                }
+            }
         }
     }
     if let Some(html) = doc.html()
@@ -112,58 +121,78 @@ fn directive_closing(kind: LiquidNodeKind, after: &str) -> bool {
     }
 }
 
+fn closed_by(open: LiquidNode<'_>) -> Option<LiquidNodeKind> {
+    Some(match open.kind() {
+        TagStart => TagEnd,
+        InterpolationStart => InterpolationEnd,
+        OpenParen => CloseParen,
+        _ => return None,
+    })
+}
+
 fn delimited(
+    doc: &LiquidDocument,
     node: LiquidNode<'_>,
     cx: &IndentContext<'_>,
-    after: &str,
-    double: bool,
+    closing: bool,
 ) -> Option<usize> {
-    let first = node.children().next()?;
-    let last = node.children().next_back()?;
-    let position = cx.position();
-    let closing = if node.kind() == Tag {
-        after.starts_with("%}")
-    } else if double && cx.simulated_break() == Some(position) {
-        false
-    } else {
-        let expected = match first.kind() {
-            TagStart => TagEnd,
-            InterpolationStart => InterpolationEnd,
-            OpenParen => CloseParen,
-            _ => return None,
-        };
-        last.kind() == expected
-            && cx
-                .text_after_pos(position, Assoc::After)
-                .is_some_and(|text| position + text.len() - after.len() == last.range().start)
-    };
-    let start = first.range().start;
-    let end = first.range().end;
-    let line = cx.text().line_at(start)?;
-    let line_end = cx
-        .simulated_break()
-        .filter(|point| *point > line.range.start)
-        .map_or(line.range.end, |point| point.min(line.range.end));
-    let next = node
-        .children()
-        .skip(1)
-        .take(node.children().len().saturating_sub(2))
-        .find(|child| !matches!(child.kind(), InlineComment | Error));
-    if next.is_some_and(|child| child.range().start < line_end) {
-        let space = cx.text().as_str()[end..]
-            .bytes()
-            .take_while(|byte| *byte == b' ')
-            .count();
+    if let Some((start, end)) = alignment(node, cx) {
         return cx
-            .column(if closing { start } else { end + space }, Assoc::Before)
+            .column(if closing { start } else { end }, Assoc::After)
             .map(|column| column.max(0) as usize);
     }
-    let base = cx.line_indent(node.range().start, Assoc::Before)?;
-    Some(if closing {
-        base
-    } else {
-        base.saturating_add(cx.unit())
-    })
+    let base = base_indent(doc, node, cx)?;
+    Some(base.saturating_add(if closing { 0 } else { cx.unit() }))
+}
+
+fn alignment(node: LiquidNode<'_>, cx: &IndentContext<'_>) -> Option<(usize, usize)> {
+    let open = node.children().next()?.range();
+    let line = cx.text().line_at(open.start)?;
+    let line_end = cx
+        .options()
+        .simulate_break
+        .filter(|&point| point > line.range.start)
+        .map_or(line.range.end, |point| point.min(line.range.end));
+    // Skipped comments and errors cannot align a continuation. The real final
+    // child can, including a closing token after an inline comment.
+    let next = node.children().skip(1).find(|child| {
+        child.range().end > open.end && !matches!(child.kind(), InlineComment | Error)
+    })?;
+    if next.range().start >= line_end {
+        return None;
+    }
+    let spaces = cx
+        .text()
+        .slice(open.end..line.range.end)?
+        .bytes()
+        .take_while(|&byte| byte == b' ')
+        .count();
+    Some((open.start, open.end + spaces))
+}
+
+fn base_indent(
+    doc: &LiquidDocument,
+    node: LiquidNode<'_>,
+    cx: &IndentContext<'_>,
+) -> Option<usize> {
+    let start = node.range().start;
+    let mut reference = cx.text().line_at(start)?.range.start;
+    // If an earlier sibling (or cousin) covers the start of the line, follow
+    // it back to its opening line. Resolve only in the Liquid tree.
+    loop {
+        let mut at_break = doc.path(reference, false).last()?;
+        while let Some(parent) = at_break
+            .parent()
+            .filter(|parent| parent.range().start == at_break.range().start)
+        {
+            at_break = parent;
+        }
+        let range = at_break.range();
+        if range.end > start || range.start >= reference {
+            return cx.line_indent(reference, Assoc::After);
+        }
+        reference = cx.text().line_at(range.start)?.range.start;
+    }
 }
 
 fn enter_unfinished(mut node: LiquidNode<'_>, position: usize) -> LiquidNode<'_> {

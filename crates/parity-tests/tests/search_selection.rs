@@ -5,7 +5,8 @@
 use std::ops::Range;
 
 use codemirror_rs::{
-    EditError, EditorSelection, EditorState, READ_ONLY, SelectionRange, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, EditError, EditorSelection, EditorState, Extension, READ_ONLY,
+    SelectionRange, Transaction,
     search::{
         HighlightSelectionOptions, SCROLL_TO_OCCURRENCE, SearchOptions, SearchQuery, extension,
         highlight_selection_matches, select_matches, select_next_occurrence,
@@ -15,7 +16,22 @@ use codemirror_rs::{
 };
 
 fn editor(source: &str, ranges: &[(usize, usize)], main: usize) -> EditorState {
-    let mut editor = EditorState::with_extensions(source, READ_ONLY.of(true)).unwrap();
+    editor_with_extensions(source, ranges, main, Extension::default())
+}
+
+fn multi_selection_editor(source: &str, ranges: &[(usize, usize)], main: usize) -> EditorState {
+    editor_with_extensions(source, ranges, main, ALLOW_MULTIPLE_SELECTIONS.of(true))
+}
+
+fn editor_with_extensions(
+    source: &str,
+    ranges: &[(usize, usize)],
+    main: usize,
+    extension: Extension,
+) -> EditorState {
+    let mut editor =
+        EditorState::with_extensions(source, Extension::group([READ_ONLY.of(true), extension]))
+            .unwrap();
     let ranges = ranges
         .iter()
         .map(|&(anchor, head)| SelectionRange::new(anchor, head))
@@ -64,7 +80,11 @@ fn scroll_target(transaction: &Transaction) -> Option<usize> {
 fn select_query_matches_selects_full_regex_groups_and_marks_the_first_primary() {
     let mut editor = EditorState::with_extensions(
         "🦀 Δ:1 β:23",
-        codemirror_rs::Extension::group([extension(SearchOptions::default()), READ_ONLY.of(true)]),
+        Extension::group([
+            extension(SearchOptions::default()),
+            READ_ONLY.of(true),
+            ALLOW_MULTIPLE_SELECTIONS.of(true),
+        ]),
     )
     .unwrap();
     assert!(select_matches(&editor).is_none());
@@ -90,7 +110,7 @@ fn select_query_matches_includes_empty_and_imprecise_matches() {
         regexp: true,
         ..SearchOptions::default()
     };
-    let mut state = editor("🦀\nx", &[(0, 0)], 0);
+    let mut state = multi_selection_editor("🦀\nx", &[(0, 0)], 0);
     let transaction = SearchQuery::new("^", options)
         .unwrap()
         .select_matches(&state)
@@ -98,7 +118,7 @@ fn select_query_matches_includes_empty_and_imprecise_matches() {
     apply_selection(&mut state, transaction, Some("select.search.matches"));
     assert_selection(&state, &[(0, 0), (5, 5)], 0);
 
-    let mut state = editor("🦀 ﬃ F f", &[(0, 0)], 0);
+    let mut state = multi_selection_editor("🦀 ﬃ F f", &[(0, 0)], 0);
     let transaction = SearchQuery::new("f", SearchOptions::default())
         .unwrap()
         .select_matches(&state)
@@ -149,18 +169,20 @@ fn select_selection_matches_keeps_original_start_as_primary_but_uses_forward_ran
         ("a\t a\\t a\\t", (10, 7), &[(3, 6), (7, 10)][..], 1),
         ("aaa", (3, 1), &[(0, 2)][..], 0),
     ] {
-        let mut state = editor(source, &[selected], 0);
+        let mut state = multi_selection_editor(source, &[selected], 0);
         let transaction = select_selection_matches(&state).unwrap();
         apply_selection(&mut state, transaction, Some("select.search.matches"));
         assert_selection(&state, expected, main);
     }
-    assert!(select_selection_matches(&editor("a a a", &[(0, 1), (2, 3)], 1)).is_none());
+    assert!(
+        select_selection_matches(&multi_selection_editor("a a a", &[(0, 1), (2, 3)], 1)).is_none()
+    );
     assert!(select_selection_matches(&editor("a a a", &[(0, 0)], 0)).is_none());
 }
 
 #[test]
 fn next_occurrence_wraps_skips_substrings_for_whole_words_and_keeps_primary_direction() {
-    let mut state = editor("🦀 cat scatter cat cat", &[(20, 17)], 0);
+    let mut state = multi_selection_editor("🦀 cat scatter cat cat", &[(20, 17)], 0);
     let transaction = select_next_occurrence(&state).unwrap();
     assert_eq!(scroll_target(&transaction), Some(24));
     apply_selection(&mut state, transaction, None);
@@ -175,7 +197,7 @@ fn next_occurrence_wraps_skips_substrings_for_whole_words_and_keeps_primary_dire
 
 #[test]
 fn next_occurrence_starts_after_last_range_and_can_match_partial_words() {
-    let mut state = editor("a a a a", &[(1, 0), (4, 5)], 0);
+    let mut state = multi_selection_editor("a a a a", &[(1, 0), (4, 5)], 0);
     for (expected, scroll) in [
         (&[(1, 0), (4, 5), (6, 7)][..], 7),
         (&[(1, 0), (2, 3), (4, 5), (6, 7)][..], 3),
@@ -187,26 +209,33 @@ fn next_occurrence_starts_after_last_range_and_can_match_partial_words() {
     }
     assert!(select_next_occurrence(&state).is_none());
 
-    let mut state = editor("🦀 é xé é É _é é_", &[(11, 9)], 0);
+    let mut state = multi_selection_editor("🦀 é xé é É _é é_", &[(11, 9)], 0);
     for scroll in [14, 21, 24, 7] {
         let transaction = select_next_occurrence(&state).unwrap();
         assert_eq!(scroll_target(&transaction), Some(scroll));
         apply_selection(&mut state, transaction, None);
     }
     assert_selection(&state, &[(5, 7), (11, 9), (12, 14), (19, 21), (22, 24)], 1);
-    assert!(select_next_occurrence(&editor("Foo foo Foo foo", &[(0, 3), (7, 4)], 1)).is_none());
+    assert!(
+        select_next_occurrence(&multi_selection_editor(
+            "Foo foo Foo foo",
+            &[(0, 3), (7, 4)],
+            1
+        ))
+        .is_none()
+    );
 }
 
 #[test]
 fn next_occurrence_expands_all_heads_if_any_range_is_empty() {
-    let mut state = editor("say βeta and 🦀 = βeta", &[(4, 0), (21, 21)], 1);
+    let mut state = multi_selection_editor("say βeta and 🦀 = βeta", &[(4, 0), (21, 21)], 1);
     let transaction = select_next_occurrence(&state).unwrap();
     assert_eq!(scroll_target(&transaction), None);
     apply_selection(&mut state, transaction, None);
     assert_selection(&state, &[(0, 3), (21, 26)], 1);
     assert!(select_next_occurrence(&state).is_none());
 
-    let mut state = editor("a café a", &[(3, 3), (7, 7), (9, 9)], 1);
+    let mut state = multi_selection_editor("a café a", &[(3, 3), (7, 7), (9, 9)], 1);
     let transaction = select_next_occurrence(&state).unwrap();
     apply_selection(&mut state, transaction, None);
     assert_selection(&state, &[(2, 7), (8, 9)], 0);
@@ -217,7 +246,7 @@ fn next_occurrence_expands_all_heads_if_any_range_is_empty() {
 fn next_occurrence_stops_wrapped_search_one_utf16_unit_before_the_last_range() {
     assert!(select_next_occurrence(&editor("aaaa", &[(4, 2)], 0)).is_none());
     for (source, last) in [("aaxaa", (5, 3)), ("aa🦀aa", (8, 6))] {
-        let mut state = editor(source, &[last], 0);
+        let mut state = multi_selection_editor(source, &[last], 0);
         let transaction = select_next_occurrence(&state).unwrap();
         assert_eq!(scroll_target(&transaction), Some(2));
         apply_selection(&mut state, transaction, None);
@@ -228,7 +257,7 @@ fn next_occurrence_stops_wrapped_search_one_utf16_unit_before_the_last_range() {
 
 #[test]
 fn wrapped_occurrence_can_merge_with_an_earlier_reversed_range() {
-    let mut state = editor("aaa _aa", &[(3, 1), (5, 7)], 0);
+    let mut state = multi_selection_editor("aaa _aa", &[(3, 1), (5, 7)], 0);
     let transaction = select_next_occurrence(&state).unwrap();
     assert_eq!(scroll_target(&transaction), Some(2));
     apply_selection(&mut state, transaction, None);
@@ -238,7 +267,7 @@ fn wrapped_occurrence_can_merge_with_an_earlier_reversed_range() {
 
 #[test]
 fn next_occurrence_uses_word_clusters_and_keeps_crlf_bytes() {
-    let mut state = editor("e\u{301}\r\ne\u{301} xe\u{301}", &[(3, 3)], 0);
+    let mut state = multi_selection_editor("e\u{301}\r\ne\u{301} xe\u{301}", &[(3, 3)], 0);
     let transaction = select_next_occurrence(&state).unwrap();
     apply_selection(&mut state, transaction, None);
     assert_selection(&state, &[(0, 3)], 0);
@@ -337,7 +366,11 @@ fn cursor_word_marks_the_main_match_and_respects_viewport_and_match_cap() {
         },
         &[(5..8, MAIN_MARK), (17..20, MARK), (26..29, MARK)],
     );
-    assert_marks(&editor(source, &[(8, 5), (17, 17)], 0), enabled, &[]);
+    assert_marks(
+        &multi_selection_editor(source, &[(8, 5), (17, 17)], 0),
+        enabled,
+        &[],
+    );
 
     let viewport = Viewport::around(state.text(), [23..31, 17..19, 10..13, 0..8]).unwrap();
     assert_eq!(

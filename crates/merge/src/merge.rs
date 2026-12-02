@@ -3,14 +3,16 @@
 //! Adapted from `@codemirror/merge` 6.13.0. See
 //! `docs/licenses/codemirror-merge.txt` for the upstream MIT notice.
 //!
-//! Offsets are UTF-8 bytes. Chunks preserve LF and CRLF and end at real EOF.
+//! Offsets are UTF-8 bytes. Chunk bounds follow the document's recorded lines,
+//! preserve LF and CRLF endings, and stop at real EOF.
 //! The diff uses a bounded work budget and UTF-16 alignment in its main search.
 //! Merge sessions join adjacent edit sections before adding 1,000 UTF-16 units
-//! of context on each side. CRLF counts as one line break. A session rebuilds
-//! from the full documents if a window would split a scalar or CRLF, or cannot
-//! be grouped on paired lines.
+//! of context on each side. A recorded CRLF counts as one separator. A session
+//! rebuilds from the full documents if a window would split a scalar or CRLF
+//! separator, or cannot be grouped on paired lines.
 //! During a windowed session update, newly built chunks stay separate from
-//! retained chunks, even if they are adjacent. Standalone chunk updates use
+//! retained chunks, even if they are adjacent. A retained chunk keeps its
+//! relative change identity when its bounds move. Standalone chunk updates use
 //! byte margins and line boundaries and can join such chunks. When a pure
 //! insertion or deletion can move past a shared line ending, chunk grouping
 //! uses the shifted change. Grouping also puts a two-sided change after its
@@ -18,15 +20,17 @@
 //! reported span keeps the original start when it is inside that chunk and
 //! does not split CRLF. A changed blank line keeps its LF or
 //! CRLF in the chunk even when upstream reports an empty range. Chunk display
-//! joins gaps of up to two logical UTF-16 units. The built-in chunk diff
-//! searches windows with only CRLF line endings as logical LF text, then maps
-//! the results back to the original bytes. Mixed endings and checked override
-//! input keep their original bytes. Raw-string display diff counts both
-//! characters of CRLF. Chunk grouping and precision can differ from upstream.
+//! joins gaps of up to two logical UTF-16 units. In short windows, the built-in
+//! chunk diff projects recorded CRLF to LF, including in mixed-ending text.
+//! It maps the result back to the original bytes and uses the raw search if
+//! any unchanged gap differs in bytes. Content CRLF counts as two units.
+//! Raw string diffs and checked overrides receive the original bytes.
+//! Chunk grouping and precision can differ from upstream.
 //!
 //! Unified merge exposes control metadata, commands, and plaintext deleted
-//! block plans, not a rendered view. Large deleted blocks have an expansion
-//! control; hosts track its activation and request the expanded plan.
+//! block plans, not a rendered view. Use [`UnifiedMergeDeletionState`] to
+//! track expansion of large deleted blocks per view without a transaction.
+//! Expansion follows retained changes, not a byte position or chunk index.
 //! Navigation sends a reversed scroll range covering the destination chunk.
 //! In side-by-side merge, hosts can plan visible revert controls from viewport
 //! endpoints and aligned block tops. Use [`MergeSpacer::map`] to carry installed
@@ -54,10 +58,10 @@ pub use projection::{CollapseConfig, MergeProjection, ProjectionRow};
 pub use session::{
     InlineMergeChunk, InlineMergeDeletion, MergeChunks, MergeControl, MergeControlKind,
     MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, UnifiedMerge, UnifiedMergeConfig,
-    accept_chunk, get_chunks, get_original_doc, go_to_next_chunk, go_to_previous_chunk,
-    inline_merge_chunk, original_doc_change_effect, reject_chunk, unified_merge_deleted_block,
-    unified_merge_expanded_deleted_block, unified_merge_state, unified_merge_view,
-    unified_merge_view_with_override, unified_merge_view_with_timeout,
+    UnifiedMergeDeletionState, accept_chunk, get_chunks, get_original_doc, go_to_next_chunk,
+    go_to_previous_chunk, inline_merge_chunk, original_doc_change_effect, reject_chunk,
+    unified_merge_deleted_block, unified_merge_expanded_deleted_block, unified_merge_state,
+    unified_merge_view, unified_merge_view_with_override, unified_merge_view_with_timeout,
 };
 pub use side_by_side::{MeasuredRevertControl, MergeView, MergeViewConfig, RevertControl};
 
@@ -92,7 +96,7 @@ impl Side {
 pub struct Chunk {
     a: Range<usize>,
     b: Range<usize>,
-    changes: Vec<DiffChange>,
+    changes: Arc<Vec<DiffChange>>,
     precise: bool,
     // A changed terminal empty line has a start but no bytes of its own.
     terminal_line: Option<Side>,
@@ -144,6 +148,17 @@ impl Chunk {
         &self.changes
     }
 
+    /// Return whether these chunks share the same relative change list.
+    /// An incremental update can retain the list even if the chunk moves or
+    /// changes index. A rebuilt or joined chunk has a different list, even if
+    /// its values compare equal. Cloning a chunk preserves the list.
+    ///
+    /// Use this to carry host state such as deletion-widget expansion across
+    /// updates. Use the current chunk for byte positions and actions.
+    pub fn shares_changes_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.changes, &other.changes)
+    }
+
     /// Changes in document coordinates.
     pub fn absolute_changes(&self) -> impl Iterator<Item = DiffChange> + '_ {
         self.changes.iter().map(|ch| DiffChange {
@@ -158,9 +173,10 @@ impl Chunk {
     }
 
     /// Build display chunks with the default diff settings. The display rules
-    /// count CRLF as one logical UTF-16 unit when measuring a short insertion
-    /// or deletion. Built-in search also projects uniform CRLF windows of
-    /// at most 512 bytes per side. Chunk offsets and input retain both bytes.
+    /// count a recorded CRLF separator as one UTF-16 unit. In windows of at
+    /// most 512 bytes per side, built-in search can project recorded CRLF to LF.
+    /// It maps the result to original byte coordinates and keeps it only if
+    /// the bytes outside the changes still match on both sides.
     pub fn build(a: &Text, b: &Text) -> Vec<Self> {
         Self::build_with_config(a, b, DiffConfig::default())
     }
@@ -171,14 +187,13 @@ impl Chunk {
 
     /// Build chunks as in [`Self::build`] with the advisory time limit of
     /// [`DiffConfig::diff_with_timeout`]. The scan-limit size cutoffs count a
-    /// CRLF in the search window as one UTF-16 unit, without changing the bytes.
+    /// recorded CRLF separator in the search window as one UTF-16 unit.
     pub fn build_with_timeout(
         a: &Text,
         b: &Text,
         config: DiffConfig,
         timeout: Duration,
     ) -> Vec<Self> {
-        let (a, b) = (a.as_str(), b.as_str());
         build(a, b, config.presentable_chunk_diff(a, b, timeout))
     }
 
@@ -189,7 +204,6 @@ impl Chunk {
         b: &Text,
         diff_override: &DiffOverride,
     ) -> Result<Vec<Self>, InvalidDiffOverride> {
-        let (a, b) = (a.as_str(), b.as_str());
         Ok(build(a, b, diff_override.presentable_chunk_diff(a, b)?))
     }
 
@@ -304,20 +318,20 @@ impl Chunk {
         edited: Side,
         previous: Option<&Text>,
         changes: &ChangeDesc,
-        diff: impl Fn(&str, &str) -> Result<Diff, E>,
+        diff: impl Fn(&Text, &Text) -> Result<Diff, E>,
     ) -> Result<Vec<Self>, E> {
         update::update(chunks, docs, edited, previous, changes, &diff).unwrap_or_else(|| {
-            let (a, b) = (docs.0.as_str(), docs.1.as_str());
+            let (a, b) = docs;
             Ok(build(a, b, diff(a, b)?))
         })
     }
 }
 
-fn build(a: &str, b: &str, diff: Diff) -> Vec<Chunk> {
+fn build(a: &Text, b: &Text, diff: Diff) -> Vec<Chunk> {
     build_window(a, b, diff, [true, true])
 }
 
-fn build_window(a: &str, b: &str, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<Chunk> {
+fn build_window(a: &Text, b: &Text, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<Chunk> {
     let Diff {
         mut changes,
         precise,
@@ -326,7 +340,6 @@ fn build_window(a: &str, b: &str, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<Chu
         return Vec::new();
     }
     diff::join_chunk_gaps(&mut changes, a, b);
-    let (mut lines_a, mut lines_b) = (Lines::new(a), Lines::new(b));
     let mut chunks = Vec::new();
     let mut changes = changes.into_iter().peekable();
     while let Some(mut change) = changes.next() {
@@ -335,10 +348,10 @@ fn build_window(a: &str, b: &str, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<Chu
             .map_or((a.len(), b.len()), |next| (next.a.start, next.b.start));
         let unshifted = align_line_change(a, b, &mut change, next);
         let (from_a, from_b) = (
-            lines_a.at(change.a.start).start,
-            lines_b.at(change.b.start).start,
+            a.line_at(change.a.start).unwrap().range.start,
+            b.line_at(change.b.start).unwrap().range.start,
         );
-        let (line_a, line_b) = (lines_a.at(change.a.end), lines_b.at(change.b.end));
+        let (line_a, line_b) = (line_range(a, change.a.end), line_range(b, change.b.end));
         let (to_a, to_b, terminal_line) =
             if line_a.start == change.a.end && line_b.start == change.b.end {
                 (change.a.end, change.b.end, None)
@@ -363,14 +376,16 @@ fn build_window(a: &str, b: &str, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<Chu
             previous.a.end = to_a;
             previous.b.end = to_b;
             previous.terminal_line = terminal_line;
-            previous
-                .changes
-                .push(relative_change(change, previous.a.start, previous.b.start));
+            Arc::make_mut(&mut previous.changes).push(relative_change(
+                change,
+                previous.a.start,
+                previous.b.start,
+            ));
         } else {
             chunks.push(Chunk {
                 a: from_a..to_a,
                 b: from_b..to_b,
-                changes: vec![relative_change(change, from_a, from_b)],
+                changes: Arc::new(vec![relative_change(change, from_a, from_b)]),
                 precise,
                 terminal_line,
             });
@@ -387,15 +402,13 @@ fn relative_change(change: DiffChange, from_a: usize, from_b: usize) -> DiffChan
 }
 
 fn align_line_change(
-    a: &str,
-    b: &str,
+    a: &Text,
+    b: &Text,
     change: &mut DiffChange,
     (next_a, next_b): (usize, usize),
 ) -> Option<DiffChange> {
-    let inside_crlf =
-        |text: &str, pos: usize| pos > 0 && text.as_bytes().get(pos - 1..=pos) == Some(b"\r\n");
     let width = ending_width(a, change.a.start);
-    let shared_lf_tail = inside_crlf(a, change.a.start) && inside_crlf(b, change.b.start);
+    let shared_lf_tail = a.splits_raw_crlf(change.a.start) && b.splits_raw_crlf(change.b.start);
     let prefix = if shared_lf_tail {
         // The byte-based display diff may already leave the CR unchanged.
         1
@@ -404,13 +417,9 @@ fn align_line_change(
     } else {
         return None;
     };
-    let can_rotate_past = |text: &str, end| {
-        if shared_lf_tail {
-            // The matching LF at the far end can also be part of CRLF.
-            text.as_bytes().get(end) == Some(&b'\n')
-        } else {
-            ending_width(text, end) == prefix
-        }
+    let can_rotate_past = |text: &Text, end| {
+        // The matching LF at the far end can also be part of CRLF.
+        ending_width(text, end) == prefix || shared_lf_tail && text.splits_raw_crlf(end)
     };
     if change.a.is_empty()
         && change.b.is_empty()
@@ -445,11 +454,27 @@ fn align_line_change(
     None
 }
 
-fn ending_width(text: &str, at: usize) -> usize {
-    match text.as_bytes().get(at..) {
-        Some([b'\r', b'\n', ..]) => 2,
-        Some([b'\n', ..]) if at == 0 || text.as_bytes()[at - 1] != b'\r' => 1,
-        _ => 0,
+fn ending_width(text: &Text, at: usize) -> usize {
+    if matches!(text.as_str().as_bytes().get(at), Some(b'\r' | b'\n'))
+        && text.line_at(at).is_some_and(|line| line.range.end == at)
+    {
+        line_break_width(text, at)
+    } else {
+        0
+    }
+}
+
+// Unlike Text::line_at, include the ending of the line, if there is one.
+fn line_range(text: &Text, at: usize) -> Range<usize> {
+    let line = text.line_at(at).unwrap().range;
+    line.start..line.end + line_break_width(text, line.end)
+}
+
+fn line_break_width(text: &Text, line_end: usize) -> usize {
+    if line_end == text.len() {
+        0
+    } else {
+        1 + usize::from(text.splits_raw_crlf(line_end + 1))
     }
 }
 
@@ -457,43 +482,13 @@ fn offset(range: &Range<usize>, by: usize) -> Range<usize> {
     range.start + by..range.end + by
 }
 
-fn near(previous: &Chunk, start_a: usize, start_b: usize, docs: (&str, &str)) -> bool {
+fn near(previous: &Chunk, start_a: usize, start_b: usize, docs: (&Text, &Text)) -> bool {
     // A blank line is one separator in upstream Text, even when it takes
     // two bytes in the native document.
-    let within_one_break = |end, start: usize, text: &str| {
+    let within_one_break = |end, start: usize, text: &Text| {
         let gap = start.saturating_sub(end);
-        gap <= 1 || gap == 2 && text.as_bytes().get(end..start) == Some(b"\r\n")
+        gap <= 1 || gap == 2 && text.splits_raw_crlf(end + 1)
     };
     within_one_break(previous.a.end, start_a, docs.0)
         || within_one_break(previous.b.end, start_b, docs.1)
-}
-
-// Diff positions on each side are ordered. Scan each line ending at most once.
-struct Lines<'a> {
-    remaining: std::str::MatchIndices<'a, char>,
-    len: usize,
-    line: Range<usize>,
-    has_ending: bool,
-}
-
-impl<'a> Lines<'a> {
-    fn new(text: &'a str) -> Self {
-        let mut remaining = text.match_indices('\n');
-        let ending = remaining.next();
-        Self {
-            remaining,
-            len: text.len(),
-            line: 0..ending.map_or(text.len(), |(pos, _)| pos + 1),
-            has_ending: ending.is_some(),
-        }
-    }
-
-    fn at(&mut self, pos: usize) -> Range<usize> {
-        while self.has_ending && pos >= self.line.end {
-            let ending = self.remaining.next();
-            self.line = self.line.end..ending.map_or(self.len, |(pos, _)| pos + 1);
-            self.has_ending = ending.is_some();
-        }
-        self.line.clone()
-    }
 }

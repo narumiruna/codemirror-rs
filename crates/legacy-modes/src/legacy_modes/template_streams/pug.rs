@@ -324,6 +324,8 @@ fn valid_binding(value: &str) -> bool {
     let check_label = value.contains(':');
     let check_regexp = value.contains('/');
     let check_optional_chain = value.contains("?.");
+    let check_declaration =
+        value.contains("const") || value.contains("let") || value.contains("var");
     if check_import
         || check_coalescing
         || check_exponentiation
@@ -331,6 +333,7 @@ fn valid_binding(value: &str) -> bool {
         || check_label
         || check_regexp
         || check_optional_chain
+        || check_declaration
         || !remaining_escapes.is_empty()
     {
         let mut nodes = vec![(tree.root(), 0)];
@@ -360,6 +363,12 @@ fn valid_binding(value: &str) -> bool {
             if check_optional_chain && has_invalid_optional_chain(node, &source) {
                 return false;
             }
+            if check_declaration
+                && node.name() == "VariableDeclaration"
+                && declaration_needs_initializer(node)
+            {
+                return false;
+            }
             // The grammar tokenizes regexps without checking flag combinations.
             if check_regexp && node.name() == "RegExp" && !valid_regexp_flags(&source[node.range()])
             {
@@ -384,6 +393,28 @@ fn valid_binding(value: &str) -> bool {
         }
     }
     remaining_escapes.is_empty()
+}
+
+// The grammar permits an omitted initializer for any declarator. JavaScript
+// requires one for each const or destructuring declaration. For-in and for-of
+// headers use separate grammar nodes, so this does not check their bindings.
+fn declaration_needs_initializer(node: SyntaxNode<'_>) -> bool {
+    let mut children = expression_children(node).peekable();
+    let is_const = children
+        .next()
+        .is_some_and(|keyword| keyword.name() == "const");
+    while let Some(child) = children.next() {
+        let requires_value = match child.name() {
+            "ArrayPattern" | "ObjectPattern" => true,
+            "VariableDefinition" => is_const,
+            _ => false,
+        };
+        // An equals sign inside a pattern is a default, not an initializer.
+        if requires_value && !children.peek().is_some_and(|next| next.name() == "Equals") {
+            return true;
+        }
+    }
+    false
 }
 
 fn valid_regexp_flags(literal: &str) -> bool {

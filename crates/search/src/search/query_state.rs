@@ -198,37 +198,34 @@ fn default_query(
     let raw = state.text().slice(range.clone()).expect("valid selection");
     let separator = state.facet(&LINE_SEPARATOR)?;
     let separator = separator.as_deref().filter(|s| !s.is_empty());
-    // Explicit LF splits only on LF in the pin. The native line slice would
-    // otherwise remove a content CR from before that separator.
-    let raw_lines = separator == Some("\n");
-    let within_limit = if raw_lines {
-        super::take_units(
-            state.text().as_str(),
-            range.clone(),
-            100,
-            super::SearchLines::ExplicitLf,
-            false,
-        ) == (range.len(), 0)
+    let text = state.text();
+    let stored = text.has_explicit_lines();
+    // Preserve content CR when a raw snapshot is configured with explicit LF.
+    let raw_lf = !stored && separator == Some("\n");
+    let lines = if stored {
+        super::SearchLines::Stored
+    } else if raw_lf {
+        super::SearchLines::ExplicitLf
     } else {
-        within_selection_limit(raw, true)
+        super::SearchLines::Explicit
     };
+    let within_limit =
+        super::take_units(text, range.clone(), 100, lines, false) == (range.len(), 0);
     if raw.is_empty() || !within_limit {
         return Ok(fallback
             .cloned()
             .unwrap_or_else(|| SearchQuery::from_input("", options)));
     }
-    let mut selected = if raw_lines {
-        super::SearchLines::ExplicitLf
-            .project(state.text().as_str(), range.clone())
-            .text
-            .into_owned()
+    let mut selected = if raw_lf {
+        lines.project(text, range.clone()).text.into_owned()
     } else {
         state
             .text()
             .slice_with_line_separator(range.clone(), separator.unwrap_or("\n"))
             .expect("valid selection")
     };
-    if separator.is_none()
+    if !stored
+        && separator.is_none()
         && selected.contains('\r')
         && !splits_crlf(state.text().as_str(), range.start)
         && !splits_crlf(state.text().as_str(), range.end)
@@ -239,19 +236,4 @@ fn default_query(
         selected = selected.replace('\n', "\\n");
     }
     Ok(SearchQuery::from_input(&selected, options))
-}
-
-fn within_selection_limit(raw: &str, normalize_crlf: bool) -> bool {
-    let mut chars = raw.chars().peekable();
-    let mut units = 0;
-    while let Some(ch) = chars.next() {
-        if normalize_crlf && ch == '\r' {
-            chars.next_if_eq(&'\n');
-        }
-        units += ch.len_utf16();
-        if units > 100 {
-            return false;
-        }
-    }
-    true
 }

@@ -61,13 +61,21 @@ fn restored_fields_see_the_configured_initial_selection() {
 }
 
 #[test]
-fn raw_restore_keeps_bytes_and_uses_the_native_default() {
+fn raw_restore_keeps_bytes_and_requires_opt_in_for_multiple_ranges() {
     let wire = json!({
         "doc": "a|b\r\nc", "selection": {"ranges": [{"anchor": 1, "head": 1}, {"anchor": 5, "head": 5}], "main": 1},
     });
-    let state =
-        EditorState::from_json_with_fields(&wire, LINE_SEPARATOR.compute(|_| Ok("|".into())), &[])
-            .unwrap();
+    let separator = LINE_SEPARATOR.compute(|_| Ok("|".into()));
+    let state = EditorState::from_json_with_fields(&wire, separator.clone(), &[]).unwrap();
+    assert_eq!(state.to_json()["doc"], wire["doc"]);
+    assert_eq!(
+        state.selection().to_json(),
+        json!({"ranges": [{"anchor": 5, "head": 5}], "main": 0})
+    );
+    assert_eq!(state.line_break(), "|");
+
+    let extension = Extension::group([separator, ALLOW_MULTIPLE_SELECTIONS.of(true)]);
+    let state = EditorState::from_json_with_fields(&wire, extension, &[]).unwrap();
     assert_eq!(state.to_json(), wire);
     assert_eq!(state.line_break(), "|");
 }

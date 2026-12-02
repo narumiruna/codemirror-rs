@@ -3,9 +3,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
-use codemirror_collab::{CollabConfig, Update, collab, collab_state, receive_updates};
+use codemirror_collab::{
+    CollabConfig, CollabError, Update, collab, collab_state, receive_updates, sendable_updates,
+};
 use codemirror_state::{
-    Change, ChangeSet, ConfigurationError, EditError, EditorState, Extension, StateField,
+    Change, ChangeSet, ConfigurationError, EditError, EditorState, Extension, StateField, Text,
+    Transaction,
 };
 
 #[test]
@@ -16,6 +19,63 @@ fn changed_replacement_bytes_are_rejected_before_updating_fields() {
 #[test]
 fn changed_split_insertion_bytes_are_rejected_before_reconfiguring_fields() {
     replay("split insert and delete");
+}
+
+#[test]
+fn a_receipt_cannot_change_line_markers_without_changing_bytes() {
+    let updates = Arc::new(AtomicUsize::new(0));
+    let observer = StateField::new(|_| Ok(()), {
+        let updates = updates.clone();
+        move |_, _| {
+            updates.fetch_add(1, Relaxed);
+            Ok(())
+        }
+    });
+    let mut state = EditorState::with_extensions(
+        "",
+        Extension::group([observer.extension(), collab(CollabConfig::new("local", 0))]),
+    )
+    .unwrap();
+    let literal = ChangeSet::single(Change::from_text(0..0, Text::from_lines(&["a\nb"]))).unwrap();
+    let actual = Update::new("peer", literal, 0).unwrap();
+    let receipt = receive_updates(&state, 0, &[actual]).unwrap();
+    let ordinary = ChangeSet::single(Change::new(0..0, "a\nb")).unwrap();
+    assert_eq!(
+        receipt.changes().changes().collect::<Vec<_>>(),
+        ordinary.changes().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        state.update(receipt.clone().with_changes(ordinary)),
+        Err(EditError::Configuration(
+            ConfigurationError::InvalidFieldData
+        ))
+    );
+    assert_eq!(updates.load(Relaxed), 0);
+    assert!(state.text().is_empty());
+
+    state.update(receipt).unwrap();
+    assert_eq!(state.text().to_lines(), ["a\nb"]);
+    assert_eq!(updates.load(Relaxed), 1);
+}
+
+#[test]
+fn a_full_echo_must_match_inserted_line_markers_on_the_wire() {
+    let mut state =
+        EditorState::with_extensions("", collab(CollabConfig::new("local", 0))).unwrap();
+    let literal = ChangeSet::single(Change::from_text(0..0, Text::from_lines(&["a\nb"]))).unwrap();
+    state.update(Transaction::new(literal)).unwrap();
+    let ordinary = ChangeSet::single(Change::new(0..0, "a\nb")).unwrap();
+    let wrong = Update::new("local", ordinary, 0).unwrap();
+    assert!(matches!(
+        receive_updates(&state, 0, &[wrong]),
+        Err(CollabError::MismatchedAcknowledgement)
+    ));
+    let own = sendable_updates(&state).unwrap();
+    state
+        .update(receive_updates(&state, 0, &own).unwrap())
+        .unwrap();
+    assert_eq!(state.text().to_lines(), ["a\nb"]);
+    assert!(sendable_updates(&state).unwrap().is_empty());
 }
 
 fn replay(case: &str) {

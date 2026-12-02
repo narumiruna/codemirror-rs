@@ -4,7 +4,7 @@
 //! The fixture supplies hit-test results and records positions as UTF-8 byte offsets.
 
 use codemirror_rs::{
-    Change, ChangeSet, EditorState, Transaction,
+    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditorState, Extension, Transaction,
     autocomplete::{
         Snippet, has_next_snippet_field, has_previous_snippet_field, next_snippet_field,
         select_snippet_field_at, snippet_state_extension, start_snippet,
@@ -23,7 +23,10 @@ fn snippet_pointer_handler_matches_pinned_state_transitions() {
         let template = Snippet::parse(row["template"].as_str().unwrap());
         let mut state = EditorState::with_extensions(
             row["source"].as_str().unwrap(),
-            snippet_state_extension(),
+            Extension::group([
+                snippet_state_extension(),
+                ALLOW_MULTIPLE_SELECTIONS.of(true),
+            ]),
         )
         .unwrap();
         for step in row["steps"].as_array().unwrap() {

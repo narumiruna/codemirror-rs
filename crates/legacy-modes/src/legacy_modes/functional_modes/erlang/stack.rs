@@ -6,6 +6,7 @@ pub(super) struct Stack(Vec<Token>);
 #[derive(Clone, Debug)]
 struct Token {
     text: Box<str>,
+    // The pinned indenter measures token starts in tab-expanded UTF-16 columns.
     column: usize,
     indent: usize,
     kind: Kind,
@@ -42,7 +43,7 @@ impl Stack {
             }
             stack.push(Token {
                 text: stream.current().into(),
-                column: stream.column(),
+                column: stream.column_utf16(),
                 indent: stream.indentation(),
                 kind,
             });

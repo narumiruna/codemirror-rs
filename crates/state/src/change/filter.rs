@@ -24,7 +24,7 @@ impl ChangeSet {
                 if blockers.peek().is_some_and(|r| r.start < range.start) {
                     denied.push((range, insert.len()));
                 } else {
-                    allowed.push(Change::new(range, insert));
+                    allowed.push(Change::from_text(range, insert));
                 }
                 continue;
             }
@@ -41,7 +41,7 @@ impl ChangeSet {
                 if skip {
                     denied.push((start..next, std::mem::take(&mut insert).len()));
                 } else {
-                    allowed.push(Change::new(start..next, std::mem::take(&mut insert)));
+                    allowed.push(Change::from_text(start..next, std::mem::take(&mut insert)));
                 }
                 start = next;
             }

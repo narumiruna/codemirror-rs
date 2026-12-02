@@ -292,7 +292,7 @@ impl JsonDocument {
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
         let (tree, offsets) = {
-            let input = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
+            let input = NormalizedInput::for_text(&text, lone_cr_breaks);
             let tree = parse_raw(&input.text, true)
                 .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
             (tree, input.offsets)
@@ -375,7 +375,7 @@ impl JsonDocument {
         lone_cr_breaks: bool,
     ) -> Self {
         let (tree, offsets) = {
-            let input = NormalizedInput::with_lone_cr_breaks(text.as_str(), lone_cr_breaks);
+            let input = NormalizedInput::for_text(&text, lone_cr_breaks);
             let fragments = reuse.map_or_else(Vec::new, |edges| {
                 edges.fragments(text.as_str(), input.text.len(), |at| {
                     input.normalized_byte(at)
@@ -492,7 +492,7 @@ impl JsonDocument {
     /// editor attachment uses an explicit separator. [`Self::text`] retains
     /// all source bytes; either line view keeps the original byte offsets.
     pub fn syntax_lines(&self) -> &Text {
-        if !self.lone_cr_breaks {
+        if !self.lone_cr_breaks || self.text.has_explicit_lines() {
             return &self.text;
         }
         self.editor_lines

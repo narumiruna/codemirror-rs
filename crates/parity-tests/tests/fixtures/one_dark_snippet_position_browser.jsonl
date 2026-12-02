@@ -1,0 +1,10 @@
+{"template":"🦀(${1}) = ${2:word} + [${3}]${0}"}
+{"name":"one-dark","fontPx":20,"doc":"🦀() = word + []","anchor":5,"head":5,"positions":[5,17,18],"fields":[[9,13,"ffffff22"]],"style":{"color":"888888ff","width":1.4,"height":23,"margins":[0,-0.7,-14,-0.7]}}
+{"name":"light","fontPx":20,"doc":"🦀() = word + []","anchor":5,"head":5,"positions":[5,17,18],"fields":[[9,13,"00000022"]],"style":{"color":"888888ff","width":1.4,"height":23,"margins":[0,-0.7,-14,-0.7]}}
+{"name":"highlight-only","fontPx":20,"doc":"🦀() = word + []","anchor":5,"head":5,"positions":[5,17,18],"fields":[[9,13,"00000022"]],"style":{"color":"888888ff","width":1.4,"height":23,"margins":[0,-0.7,-14,-0.7]}}
+{"name":"dark-only","fontPx":20,"doc":"🦀() = word + []","anchor":5,"head":5,"positions":[5,17,18],"fields":[[9,13,"ffffff22"]],"style":{"color":"888888ff","width":1.4,"height":23,"margins":[0,-0.7,-14,-0.7]}}
+{"name":"one-dark-large-text","fontPx":40,"doc":"🦀() = word + []","anchor":5,"head":5,"positions":[5,17,18],"fields":[[9,13,"ffffff22"]],"style":{"color":"888888ff","width":1.4,"height":46,"margins":[0,-0.7,-28,-0.7]}}
+{"name":"filled","fontPx":40,"doc":"🦀(é) = word + []","anchor":7,"head":7,"positions":[19,20],"fields":[[5,7,"ffffff22"],[11,15,"ffffff22"]],"style":{"color":"888888ff","width":1.4,"height":46,"margins":[0,-0.7,-28,-0.7]}}
+{"name":"emptied","fontPx":40,"doc":"🦀() = word + []","anchor":5,"head":5,"positions":[5,17,18],"fields":[[9,13,"ffffff22"]],"style":{"color":"888888ff","width":1.4,"height":46,"margins":[0,-0.7,-28,-0.7]}}
+{"name":"next-field","fontPx":20,"doc":"🦀() = word + []","anchor":9,"head":13,"positions":[5,17,18],"fields":[[9,13,"ffffff22"]],"style":{"color":"888888ff","width":1.4,"height":23,"margins":[0,-0.7,-14,-0.7]}}
+{"name":"cleared","fontPx":20,"doc":"🦀() = word + []","anchor":9,"head":13,"positions":[],"fields":[],"style":null}

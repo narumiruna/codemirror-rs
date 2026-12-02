@@ -10,6 +10,7 @@ use super::{
     CssNodeKind,
     CssNodeKind::*,
     Node,
+    input::Input,
     lexer::{self, Kind, Token},
     lr, tokens,
 };
@@ -20,6 +21,7 @@ mod tests;
 const MAX_DEPTH: usize = 128;
 const MAX_ATTRIBUTE_HEADER_BYTES: usize = 4096;
 const MAX_OPERAND_FRAGMENT_BYTES: usize = 4096;
+const MAX_SPLIT_STRING_BYTES: usize = 64 * 1024;
 const DECLARATION_PROPERTY_NAME: u16 = 99;
 const DECLARATION_PREFIX: &str = "--p:";
 
@@ -31,23 +33,29 @@ pub(super) fn parse_inline(source: &str) -> Vec<Node> {
     with_root(source, lr::Mode::Styles)
 }
 
-// Keep grammar recovery for one otherwise valid string split by a projected
-// line break. Leave other malformed inputs on the existing recovery path.
-pub(super) fn projected_string(
+// Keep grammar recovery only for one otherwise valid string. Leave other
+// malformed inputs on the existing recovery path. With no projected source,
+// the parser input comes from stored lines, not raw byte slices.
+pub(super) fn split_string(
     original: &str,
-    projected: &str,
+    projected: Option<&str>,
+    input: &Input<'_>,
     mode: lr::Mode,
     error: ParseError,
 ) -> Option<Vec<Node>> {
-    const MAX_BYTES: usize = 64 * 1024;
     let ParseError::UnexpectedToken { offset, .. } = error else {
         return None;
     };
     let quote = *original.as_bytes().get(offset)?;
-    if original.len() > MAX_BYTES || !matches!(quote, b'\'' | b'"') {
+    if original.len() > MAX_SPLIT_STRING_BYTES
+        || !matches!(quote, b'\'' | b'"')
+        || (projected.is_none() && !input.text.contains("\\\r\n"))
+    {
         return None;
     }
-    let nodes = lr::recover(projected, mode).ok()?;
+    // In stored input the backslash escapes content CR, not the LF after it.
+    // The raw fragment path would join the two into one escaped line break.
+    let nodes = lr::recover_input(input, mode).ok()?;
     let mut errors = nodes.iter().filter(|node| node.kind == Error);
     let opener = errors.next()?;
     let closer = errors.next()?;
@@ -59,17 +67,31 @@ pub(super) fn projected_string(
         || closer.parent != Some(parent)
         || nodes[parent].kind != Declaration
         || original.as_bytes().get(end) != Some(&quote)
-        || !original
-            .as_bytes()
-            .get(offset + 1..end)?
-            .iter()
-            .zip(projected.as_bytes().get(offset + 1..end)?)
-            .any(|(&raw, &line)| raw == b'\r' && line == b'\n')
-        || !lr::accepts_strict(original, mode)
     {
         return None;
     }
-    Some(nodes)
+    let contents = offset + 1..end;
+    let verified = if let Some(projected) = projected {
+        original
+            .as_bytes()
+            .get(contents.clone())?
+            .iter()
+            .zip(projected.as_bytes().get(contents)?)
+            .any(|(&raw, &line)| raw == b'\r' && line == b'\n')
+            && lr::accepts_strict(original, mode)
+    } else {
+        let range = input.logical_range(contents);
+        let value = input.text.get(range.clone())?;
+        if !value.contains("\\\r\n") {
+            return None;
+        }
+        // Check the repair without changing line content outside the quotes.
+        let mut repaired = input.text[..range.start].to_owned();
+        repaired.push_str(&value.replace("\\\r\n", "\\\n"));
+        repaired.push_str(&input.text[range.end..]);
+        lr::accepts_strict_logical(&repaired, mode)
+    };
+    verified.then_some(nodes)
 }
 
 fn with_root(source: &str, mode: lr::Mode) -> Vec<Node> {
@@ -621,7 +643,7 @@ impl Recovery<'_> {
         };
         let parsed = lr::parse_styles(&fragment)
             .ok()
-            .or_else(|| self.recover_operand(&fragment, colon + 1..end, after_colon));
+            .or_else(|| self.recover_operand(fragment, colon + 1..end, after_colon, boundary));
         let parsed = parsed.as_deref().and_then(|nodes| {
             let id = *nodes[0].children.first()?;
             let decl = &nodes[id];
@@ -666,13 +688,14 @@ impl Recovery<'_> {
         }
     }
 
-    // Recover a single missing right operand before a real `)` or `,`.
-    // Retry only this declaration and require the grammar to keep the delimiter.
+    // Recover one missing right operand inside a group or at the end of a
+    // declaration. Retry only the value, preserving the real delimiters.
     fn recover_operand(
         &self,
-        fragment: &str,
+        mut fragment: String,
         indices: Range<usize>,
         after_colon: usize,
+        boundary: usize,
     ) -> Option<Vec<Node>> {
         if fragment.len() > MAX_OPERAND_FRAGMENT_BYTES {
             return None;
@@ -680,19 +703,34 @@ impl Recovery<'_> {
         let significant = self.tokens[indices]
             .iter()
             .filter(|token| token.kind != Kind::Comment);
+        // The final `None` lets a trailing operator use the item boundary.
         let mut gaps = significant
             .clone()
-            .zip(significant.skip(1))
+            .zip(significant.skip(1).map(Some).chain([None]))
             .filter_map(|(op, next)| {
-                (matches!(op.kind, Kind::Symbol(b'+' | b'-' | b'*' | b'/'))
-                    && matches!(next.kind, Kind::Symbol(b')' | b',')))
-                .then_some(next.range.start)
+                if !matches!(op.kind, Kind::Symbol(b'+' | b'-' | b'*' | b'/')) {
+                    return None;
+                }
+                match next {
+                    None => Some((op, boundary, true)),
+                    Some(next) if matches!(next.kind, Kind::Symbol(b')' | b',')) => {
+                        Some((op, next.range.start, false))
+                    }
+                    _ => None,
+                }
             });
-        let at = DECLARATION_PREFIX.len() + (gaps.next()? - after_colon);
-        if gaps.next().is_some() {
+        let (op, offset, terminal) = gaps.next()?;
+        let at = DECLARATION_PREFIX.len() + (offset - after_colon);
+        if gaps.next().is_some() || at > MAX_OPERAND_FRAGMENT_BYTES {
             return None;
         }
-        let nodes = lr::recover(fragment, lr::Mode::Styles).ok()?;
+        if at > fragment.len() {
+            // Before a block close or EOF, keep trailing whitespace so that
+            // the recovered error ends at the real declaration boundary.
+            let end = after_colon + (fragment.len() - DECLARATION_PREFIX.len());
+            fragment.push_str(&self.source[end..boundary]);
+        }
+        let nodes = lr::recover(&fragment, lr::Mode::Styles).ok()?;
         let mut errors = nodes
             .iter()
             .enumerate()
@@ -708,9 +746,31 @@ impl Recovery<'_> {
         {
             return None;
         }
-        let list = &nodes[binary.parent?];
-        (matches!(list.kind, ArgList | ParenthesizedValue)
-            && list.children.windows(2).any(|pair| {
+        let parent = &nodes[binary.parent?];
+        if terminal {
+            let operator = DECLARATION_PREFIX.len() + (op.range.start - after_colon);
+            let keeps_semicolon = at == fragment.len()
+                || nodes[0].children.last().is_some_and(|&id| {
+                    nodes[id].kind == Semicolon && nodes[id].range == (at..at + 1)
+                });
+            return (parent.kind == Declaration
+                && parent.range.end == at
+                && parent.children.last() == Some(&binary_id)
+                && keeps_semicolon
+                && binary
+                    .children
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|&id| &nodes[id])
+                    .find(|node| node.kind != Comment)
+                    .is_some_and(|node| {
+                        node.kind == BinOp && node.range == (operator..operator + 1)
+                    }))
+            .then_some(nodes);
+        }
+        (matches!(parent.kind, ArgList | ParenthesizedValue)
+            && parent.children.windows(2).any(|pair| {
                 let next = &nodes[pair[1]];
                 pair[0] == binary_id
                     && matches!(next.kind, CloseParen | Comma)
