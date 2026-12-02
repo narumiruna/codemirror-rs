@@ -68,6 +68,27 @@ const extraCases = [
         lines: [H + 'x'.repeat(1700) + ' '.repeat(2000), '\t'], ranges: [[1800, 1000]], run: ['trim']},
 ];
 
+const atomCases = [
+    {name: 'forward expands into an atom after a surrogate cluster', lines: ['A😀B'], ranges: [[1, 1]], atoms: [[[1, 4]]]},
+    {name: 'backspace can leave a lone low surrogate at an atomic edge', lines: ['A😀B'], ranges: [[2, 2]], atoms: [[[0, 2]]]},
+    {name: 'atomic edges are not interiors', lines: ['abcdef'], ranges: [[1, 1], [5, 5]], atoms: [[[2, 4]]]},
+    {name: 'ordered deletion does not revisit an earlier range set', lines: ['ab cd ef gh'], ranges: [[0, 0]],
+        atoms: [[[4, 9]], [[1, 6]]], run: ['groupForward']},
+    {name: 'opposite range set order can expand farther', lines: ['ab cd ef gh'], ranges: [[0, 0]],
+        atoms: [[[1, 6]], [[4, 9]]], run: ['groupForward']},
+    {name: 'one set only visits ranges touching the original endpoint', lines: ['ab cd ef gh'], ranges: [[0, 0]],
+        atoms: [[[1, 6], [4, 9]]], run: ['groupForward']},
+    {name: 'a reversed selection expands both ends and announces', lines: ['left middle right'], ranges: [[15, 2]],
+        atoms: [[[0, 4], [12, 17]]], phrase: 'Removed ' + L, run: ['strict', 'groupWindows', 'lineStart', 'lineEnd']},
+    {name: 'an atom can expand a deletion across a stored break without rounding units', lines: ['A\r', '\n😀B'],
+        ranges: [[2, 2]], atoms: [[[1, 5]]], separator: '::', run: ['backward', 'forward', 'lineEnd']},
+    {name: 'selections and carets can expand to overlapping deletions', lines: ['ab [chip] | ef gh'],
+        ranges: [[0, 0], [7, 5], [12, 12]], main: 2, atoms: [[[1, 9]]], run: ['forward', 'groupForward']},
+    {name: 'read-only selections do not expand into atoms', lines: ['abcd'], ranges: [[3, 2]], readOnly: true, atoms: [[[1, 4]]]},
+    {name: 'no backward deletion before an atom starting at the document edge', lines: ['abc'], ranges: [[0, 0]],
+        atoms: [[[0, 3]]], run: ['backward', 'strict', 'lineStart']},
+];
+
 assert.equal(process.argv.length, 3, 'expected a directory of SHA-512-pinned npm archives');
 const scratch = mkdtempSync(join(tmpdir(), 'utf16-character-deletion.'));
 try {
@@ -108,20 +129,15 @@ try {
         return transaction;
     }
 
-    // Host-only check: prove that the target reaches the real atomic path.
-    // The native unit command does not take host atomic ranges.
-    const atomic = RangeSet.of([Decoration.mark({}).range(1, 4)]);
-    const atomState = EditorState.create({doc: 'abcdef', selection: {anchor: 1},
-        extensions: EditorView.atomicRanges.of(view => {
-            assert.equal(view.state, atomState);
-            return atomic;
-        })});
-    assert.deepEqual(run(deleteCharForward, atomState).changes.toJSON(), [1, [3], 2]);
     for (const {name, lines, raw, ranges, main = 0, separator, unit, tabSize, readOnly = false,
-        run: enabled = ['backward', 'strict', 'forward'], phrase, wordBefore} of [...cases, ...extraCases]) {
+        run: enabled = ['backward', 'strict', 'forward'], phrase, wordBefore, atoms} of [...cases, ...extraCases, ...atomCases]) {
         const selection = EditorSelection.create(ranges.map(([anchor, head, assoc, bidi, goal]) =>
             EditorSelection.range(anchor, head, goal, bidi, assoc)), main);
-        const extensions = [EditorState.allowMultipleSelections.of(true), EditorView.atomicRanges.of(() => RangeSet.empty)];
+        const extensions = [EditorState.allowMultipleSelections.of(true)];
+        for (const group of atoms ?? []) {
+            const set = RangeSet.of(group.map(([from, to]) => Decoration.mark({}).range(from, to)));
+            extensions.push(EditorView.atomicRanges.of(() => set));
+        }
         if (separator !== undefined) extensions.push(EditorState.lineSeparator.of(separator));
         if (unit !== undefined) extensions.push(indentUnit.of(unit));
         if (tabSize !== undefined) extensions.push(EditorState.tabSize.of(tabSize));
@@ -141,7 +157,7 @@ try {
         console.log(JSON.stringify({name, lines: lines?.map(units), raw: raw === undefined ? undefined : units(raw),
             separator: separator === undefined ? undefined : units(separator), beforeLines: linesOf(state.doc),
             ranges, main, unit, tabSize, readOnly, phrase: phrase !== undefined ? units(phrase) : undefined,
-            wordBefore: wordBefore && [wordBefore[0], units(wordBefore[1])], steps}));
+            wordBefore: wordBefore && [wordBefore[0], units(wordBefore[1])], atoms, steps}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

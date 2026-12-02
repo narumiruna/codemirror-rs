@@ -53,7 +53,8 @@ pub fn select_line_boundary(
 /// Delete each selection, or delete to the measured wrap or line boundary.
 /// If the measured endpoint does not advance in `direction`, delete one unit
 /// in that direction. Unlike movement, do not repeat the measurement without
-/// wrapping or stop at indentation. Host atomic ranges are not queried.
+/// wrapping or stop at indentation. Expand deletion endpoints inside
+/// configured atomic ranges.
 pub fn delete_line_boundary(
     state: &EditorState,
     direction: Assoc,

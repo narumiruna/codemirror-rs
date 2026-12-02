@@ -6,7 +6,7 @@ use codemirror_state::{
         TransactionPlan, count_column, find_cluster_break,
     },
 };
-use codemirror_view::view::utf16::ANNOUNCE;
+use codemirror_view::view::utf16::{ANNOUNCE, ATOMIC_RANGES};
 
 use crate::Indentation;
 
@@ -33,7 +33,8 @@ pub fn delete_char_backward_with(
 /// Delete each selection, or backspace without using indent stops. At a caret,
 /// use the preceding cluster break without joining extending characters to
 /// their base. A BMP variation selector in the deletion also takes the preceding
-/// cluster on the same line. At line start, delete only the stored break.
+/// cluster on the same line. At line start, target the preceding stored break.
+/// Configured atomic ranges can extend the deletion.
 pub fn delete_char_backward_strict(
     state: &EditorState,
 ) -> Result<Option<TransactionPlan>, EditError> {
@@ -41,17 +42,17 @@ pub fn delete_char_backward_strict(
 }
 
 /// Delete each selection, or delete to the next cluster break from each caret,
-/// including extending characters. At line end, delete only the stored break.
-/// Literal CR and LF are line content. A caret or range endpoint that splits a
-/// surrogate pair stays at that exact offset when choosing the span to delete.
+/// including extending characters. At line end, target the following stored
+/// break. Literal CR and LF are line content. Carets and endpoints can split
+/// a surrogate pair. Configured atomic ranges can extend the deletion.
 pub fn delete_char_forward(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
     delete_character(state, Assoc::After, None)
 }
 
 /// Delete each selection, or delete the next same-category group starting at
 /// each caret. Skip one leading ASCII space before choosing the category.
-/// At a stored line end, delete the stored break instead. This does not use
-/// visual order or host atomic ranges.
+/// At a stored line end, target the stored break instead. The command uses
+/// document order and expands deletion endpoints to atomic span edges.
 pub fn delete_group_forward(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
     delete_group(state, Assoc::After)
 }
@@ -193,6 +194,27 @@ pub(super) fn delete_by(
         return Ok(None);
     }
     let text = state.text();
+    let atoms = state.facet(&ATOMIC_RANGES)?;
+    if atoms.iter().any(|set| set.end() > text.len()) {
+        return Err(EditError::InvalidRange);
+    }
+    let skip_atomic = |mut pos, direction| {
+        // Each set queries only the endpoint it received. A later set may
+        // expand that endpoint, but does not restart the scan.
+        for set in atoms.iter() {
+            set.between(pos, pos, |range| {
+                if range.from < pos && pos < range.to {
+                    pos = if direction == Assoc::Before {
+                        range.from
+                    } else {
+                        range.to
+                    };
+                }
+                true
+            });
+        }
+        pos
+    };
     let mut event = "delete.selection";
     let edit = state.change_by_range(|range| {
         let (from, to) = if range.is_empty() {
@@ -200,12 +222,18 @@ pub(super) fn delete_by(
             let target = target(range)?;
             if target < at {
                 event = "delete.backward";
+                (skip_atomic(target, Assoc::Before), at)
             } else if target > at {
                 event = "delete.forward";
+                (at, skip_atomic(target, Assoc::After))
+            } else {
+                (at, at)
             }
-            (at.min(target), at.max(target))
         } else {
-            (range.from(), range.to())
+            (
+                skip_atomic(range.from(), Assoc::Before),
+                skip_atomic(range.to(), Assoc::After),
+            )
         };
         if from == to {
             return Ok(RangeEdit {
