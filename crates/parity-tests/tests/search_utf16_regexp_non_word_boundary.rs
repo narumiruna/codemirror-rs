@@ -1,4 +1,4 @@
-//! Replay bounded `\B` against pinned Search 6.7.3 and Node's Unicode regex engine.
+//! Replay zero-width matches inside surrogate pairs against pinned Search 6.7.3.
 
 use codemirror_rs::{
     search::SearchError,
@@ -10,7 +10,7 @@ use codemirror_rs::{
 use serde_json::{Value, json};
 
 #[test]
-fn non_word_boundaries_match_pinned_ranges_captures_and_replacement() {
+fn zero_width_matches_keep_pinned_ranges_captures_and_replacement() {
     for line in include_str!("fixtures/search_utf16_regexp_non_word_boundary.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
@@ -67,7 +67,7 @@ fn non_word_boundaries_match_pinned_ranges_captures_and_replacement() {
 }
 
 #[test]
-fn non_word_boundary_does_not_bypass_syntax_or_work_limits() {
+fn pair_interior_matching_does_not_bypass_syntax_or_work_limits() {
     let doc = Text::from_lines(&[&[b'x' as u16, 0xd83d, 0xde00, b'a' as u16]]).unwrap();
     for pattern in [
         r"\B+".into(),
@@ -85,6 +85,7 @@ fn non_word_boundary_does_not_bypass_syntax_or_work_limits() {
         format!(r"\B|{}", "a".repeat(381)),
         // This source's work fits, but there is not enough work left for the new branch.
         format!(r"\B|(?:a{{16}}){{12}}{}", "a".repeat(35)),
+        format!(r"(?!.())|{}", "a".repeat(375)),
     ] {
         let units: Vec<_> = pattern.encode_utf16().collect();
         assert!(
@@ -97,6 +98,9 @@ fn non_word_boundary_does_not_bypass_syntax_or_work_limits() {
     }
 
     // A consuming `\B` pattern with similar work does not need the extra branch.
+    let ordinary_empty: Vec<_> = format!("()|{}", "a".repeat(381)).encode_utf16().collect();
+    assert!(RegExpCursor::new(&doc, &ordinary_empty).is_ok());
+
     let consuming: Vec<_> = format!(r"\B(?:a{{16}}){{12}}{}", "a".repeat(35))
         .encode_utf16()
         .collect();
