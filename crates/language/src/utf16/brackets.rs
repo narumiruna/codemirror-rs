@@ -21,7 +21,11 @@ pub struct BracketConfig<'a> {
 
 impl Default for BracketConfig<'_> {
     fn default() -> Self {
-        Self { brackets: DEFAULT_BRACKETS, max_scan_distance: DEFAULT_DISTANCE, after_cursor: true }
+        Self {
+            brackets: DEFAULT_BRACKETS,
+            max_scan_distance: DEFAULT_DISTANCE,
+            after_cursor: true,
+        }
     }
 }
 
@@ -37,7 +41,12 @@ pub struct BracketMatch {
 /// or immediately before `pos` when moving backward. `None` means no start
 /// bracket or a distance cutoff. An unmatched result with no end means the
 /// scan reached the document edge. This does not use a syntax tree.
-pub fn match_brackets(state: &EditorState, pos: usize, direction: Assoc, config: BracketConfig<'_>) -> Result<Option<BracketMatch>, EditError> {
+pub fn match_brackets(
+    state: &EditorState,
+    pos: usize,
+    direction: Assoc,
+    config: BracketConfig<'_>,
+) -> Result<Option<BracketMatch>, EditError> {
     match_brackets_with(state, pos, direction, config, |_| true)
 }
 
@@ -57,14 +66,31 @@ pub fn match_brackets_with(
         return Ok(None);
     }
     let forward = direction == Assoc::After;
-    let start = if forward { (pos < doc.len()).then_some(pos) } else { pos.checked_sub(1) };
+    let start = if forward {
+        (pos < doc.len()).then_some(pos)
+    } else {
+        pos.checked_sub(1)
+    };
     let Some(start) = start else { return Ok(None) };
-    let brackets = if config.brackets.is_empty() { DEFAULT_BRACKETS } else { config.brackets };
-    let distance_limit = if config.max_scan_distance == 0 { DEFAULT_DISTANCE } else { config.max_scan_distance };
-    let start_range = start..start+1;
+    let brackets = if config.brackets.is_empty() {
+        DEFAULT_BRACKETS
+    } else {
+        config.brackets
+    };
+    let distance_limit = if config.max_scan_distance == 0 {
+        DEFAULT_DISTANCE
+    } else {
+        config.max_scan_distance
+    };
+    let start_range = start..start + 1;
     let start_ch = state.slice_doc(start_range.clone())?;
-    let Some(index) = brackets.windows(start_ch.len()).position(|pair| pair == start_ch) else { return Ok(None) };
-    let is_opening = |idx: usize| (idx % 2 == 0) == forward;
+    let Some(index) = brackets
+        .windows(start_ch.len())
+        .position(|pair| pair == start_ch)
+    else {
+        return Ok(None);
+    };
+    let is_opening = |idx: usize| idx.is_multiple_of(2) == forward;
     if !is_opening(index) {
         return Ok(None);
     }
@@ -76,45 +102,71 @@ pub fn match_brackets_with(
         if distance > distance_limit {
             return Ok(None);
         }
-        let base = if forward { pos + distance } else { pos - distance - chunk.len() };
+        let base = if forward {
+            pos + distance
+        } else {
+            pos - distance - chunk.len()
+        };
         let len = chunk.len();
         let units = chunk.to_units();
         for step in 0..len {
             let local = if forward { step } else { len - 1 - step };
             let at = base + local;
-            let Some(found) = brackets.iter().position(|&candidate| candidate == units[local]) else { continue };
+            let Some(found) = brackets
+                .iter()
+                .position(|&candidate| candidate == units[local])
+            else {
+                continue;
+            };
             if !accept(at) {
                 continue;
             }
             if is_opening(found) {
                 depth += 1;
             } else if depth == 1 {
-                return Ok(Some(BracketMatch { start: start_range, end: Some(at..at+1), matched: found / 2 == index / 2 }));
+                return Ok(Some(BracketMatch {
+                    start: start_range,
+                    end: Some(at..at + 1),
+                    matched: found / 2 == index / 2,
+                }));
             } else {
                 depth -= 1;
             }
         }
         distance += len;
     }
-    Ok(Some(BracketMatch { start: start_range, end: None, matched: false }))
+    Ok(Some(BracketMatch {
+        start: start_range,
+        end: None,
+        matched: false,
+    }))
 }
 
 /// Find the first plain bracket at the selection head. Prefer the two
 /// preceding checks, then the following checks if enabled by the config.
 /// Return a mismatch as soon as a check finds one, just like the view's
 /// bracket highlighter. This query does not create decorations.
-pub fn bracket_near(state: &EditorState, head: usize, config: BracketConfig<'_>) -> Result<Option<BracketMatch>, EditError> {
+pub fn bracket_near(
+    state: &EditorState,
+    head: usize,
+    config: BracketConfig<'_>,
+) -> Result<Option<BracketMatch>, EditError> {
     let positions = [
         (Some(head), Assoc::Before),
         (head.checked_sub(1), Assoc::After),
         (config.after_cursor.then_some(head), Assoc::After),
-        ((config.after_cursor && head < state.text().len()).then(|| head + 1), Assoc::Before),
+        (
+            (config.after_cursor && head < state.text().len()).then(|| head + 1),
+            Assoc::Before,
+        ),
     ];
     if head > state.text().len() {
         return Ok(None);
     }
     for (position, direction) in positions {
-        if let Some(at) = position && let Some(found) = match_brackets(state, at, direction, config)? {
+        if let Some(at) = position
+            && let Some(found) = match_brackets(state, at, direction, config)?
+        {
             return Ok(Some(found));
         }
     }

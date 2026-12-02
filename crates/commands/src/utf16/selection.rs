@@ -92,7 +92,10 @@ pub fn select_matching_bracket(state: &EditorState) -> Result<Option<Transaction
     matching_bracket(state, true)
 }
 
-fn matching_bracket(state: &EditorState, extend: bool) -> Result<Option<TransactionPlan>, EditError> {
+fn matching_bracket(
+    state: &EditorState,
+    extend: bool,
+) -> Result<Option<TransactionPlan>, EditError> {
     let original = state.selection();
     let mut ranges = Vec::new();
     let mut found = false;
@@ -100,16 +103,41 @@ fn matching_bracket(state: &EditorState, extend: bool) -> Result<Option<Transact
         let head = range.head();
         let config = BracketConfig::default();
         let mut matched = match_brackets(state, head, Assoc::Before, config)?;
-        if matched.is_none() { matched = match_brackets(state, head, Assoc::After, config)?; }
-        if matched.is_none() && head > 0 { matched = match_brackets(state, head-1, Assoc::After, config)?; }
-        ranges.push(if let Some(pair) = matched && let Some(end) = pair.end {
-            found = true;
-            let target = if pair.start.start == head { end.end } else { end.start };
-            if extend { SelectionRange::new(range.anchor(), target) } else { EditorSelection::cursor(target, None, None, None) }
-        } else { range });
+        if matched.is_none() {
+            matched = match_brackets(state, head, Assoc::After, config)?;
+        }
+        if matched.is_none() && head > 0 {
+            matched = match_brackets(state, head - 1, Assoc::After, config)?;
+        }
+        ranges.push(
+            if let Some(pair) = matched
+                && let Some(end) = pair.end
+            {
+                found = true;
+                let target = if pair.start.start == head {
+                    end.end
+                } else {
+                    end.start
+                };
+                if extend {
+                    SelectionRange::new(range.anchor(), target)
+                } else {
+                    EditorSelection::cursor(target, None, None, None)
+                }
+            } else {
+                range
+            },
+        );
     }
-    if !found { return Ok(None); }
-    plan(state, EditorSelection::new(ranges, original.main_index())?, true).map(Some)
+    if !found {
+        return Ok(None);
+    }
+    plan(
+        state,
+        EditorSelection::new(ranges, original.main_index())?,
+        true,
+    )
+    .map(Some)
 }
 
 fn cursor_line_edge(

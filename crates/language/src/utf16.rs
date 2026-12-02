@@ -16,8 +16,10 @@ use codemirror_state::{
 
 mod brackets;
 
-pub use brackets::{BracketConfig, BracketMatch, bracket_near, match_brackets, match_brackets_with};
 pub use crate::indent_service::{IndentDecision, IndentStyle};
+pub use brackets::{
+    BracketConfig, BracketMatch, bracket_near, match_brackets, match_brackets_with,
+};
 
 type Provider = Arc<dyn Fn(&IndentContext<'_>, usize) -> IndentDecision + Send + Sync>;
 static SERVICES: LazyLock<Facet<Provider, Vec<Provider>>> = LazyLock::new(Facet::collect);
