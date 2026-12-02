@@ -3,18 +3,19 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
 use codemirror_rs::{
-    Assoc, Transaction,
+    Assoc, EditError, Transaction,
     commands::{IndentUnit, Indentation},
     language::IndentStyle,
     utf16::{
-        EditorSelection, EditorState, PhraseMap, StateConfig, Text, TextInput,
+        Change, ChangeSet, EditorSelection, EditorState, Extension, PhraseMap, RangeSet,
+        StateConfig, Text, TextInput, UnitRange,
         commands::{
             delete_char_backward, delete_char_backward_strict, delete_char_backward_with,
             delete_char_forward, delete_group_backward, delete_group_forward,
             delete_group_forward_win_logical, delete_to_line_end, delete_to_line_start,
             delete_trailing_whitespace,
         },
-        view::ANNOUNCE,
+        view::{ANNOUNCE, ATOMIC_RANGES, AtomicRange},
     },
 };
 use serde_json::{Value, json};
@@ -89,13 +90,22 @@ fn build_state(row: &Value) -> EditorState {
         let map = PhraseMap::from([("Selection deleted".encode_utf16().collect(), phrase)]);
         config = config.with_phrases(Arc::new(map));
     }
+    let atom_sets = row["atoms"].as_array().into_iter().flatten().map(|group| {
+        let ranges: Vec<[usize; 2]> = serde_json::from_value(group.clone()).unwrap();
+        let ranges = ranges
+            .into_iter()
+            .map(|[from, to]| UnitRange::new(from, to, AtomicRange))
+            .collect();
+        ATOMIC_RANGES.of(RangeSet::of(ranges, false).unwrap())
+    });
+    let extensions = Extension::group(std::iter::once(config.into()).chain(atom_sets));
     if row["raw"].is_null() {
         let lines: Vec<Vec<u16>> = serde_json::from_value(row["lines"].clone()).unwrap();
         let text = Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
-        EditorState::new_with_config(TextInput::Text(&text), selection, config).unwrap()
+        EditorState::new_with_extensions(TextInput::Text(&text), selection, extensions).unwrap()
     } else {
         let raw: Vec<u16> = serde_json::from_value(row["raw"].clone()).unwrap();
-        EditorState::new_with_config(TextInput::Units(&raw), selection, config).unwrap()
+        EditorState::new_with_extensions(TextInput::Units(&raw), selection, extensions).unwrap()
     }
 }
 
@@ -193,4 +203,42 @@ fn unit_deletion_and_announcement_matches_pinned_commands() {
             assert_eq!(restored.state, state, "{description}: lossless inverse");
         }
     }
+}
+
+#[test]
+fn deletion_checks_atom_bounds_only_when_editable() {
+    let atoms =
+        ATOMIC_RANGES.of(RangeSet::of(vec![UnitRange::new(0, 3, AtomicRange)], false).unwrap());
+    let state = |read_only| {
+        let config = StateConfig::default().with_read_only(read_only);
+        EditorState::new_with_extensions(
+            TextInput::Units(&[0x0061, 0x0062]),
+            EditorSelection::single(0, 0),
+            Extension::group([config.into(), atoms.clone()]),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        delete_char_forward(&state(false)),
+        Err(EditError::InvalidRange)
+    ));
+    assert!(delete_char_forward(&state(true)).unwrap().is_none());
+}
+
+#[test]
+fn mapped_atom_excludes_insertions_at_either_edge() {
+    let atoms = RangeSet::of(vec![UnitRange::new(1, 3, AtomicRange)], false).unwrap();
+    let insertion = Text::from_lines(&[&[0x0078]]).unwrap();
+    let changes = ChangeSet::of(
+        4,
+        [
+            Change::new(1..1, insertion.clone()),
+            Change::new(3..3, insertion),
+        ],
+    )
+    .unwrap();
+    let mapped = atoms.map(&changes).unwrap();
+    let ranges: Vec<_> = mapped.iter(0).map(|r| r.from..r.to).collect();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0], 2..4);
 }
