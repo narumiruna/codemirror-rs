@@ -43,6 +43,15 @@ try {
         {name: 'a near-edge pair-interior hit survives chunk growth', lines: ['x😀a', 'z'], pattern: interior, pad: 4998},
         {name: 'the oversized multiline window includes a pair beyond the clip', lines: ['x😀a'], pattern: interior, pad: 5000, to: 5001},
         {name: 'Replace All inserts between halves and expands empty and unset captures', lines: ['x😀a𐐀b'], pattern: raw`(?<point>\B)(?!(.))(?<!.)`, replacement: '<$1$2>'},
+        {name: 'negative lookahead finds an interior and the line end', lines: ['x😀a'], pattern: raw`(?!(.))()`},
+        {name: 'linewise negative lookbehind finds the line start and an interior', lines: ['x😀a'], pattern: raw`(?<!(.))()`},
+        {name: 'an ordinary empty match at the lead wins', lines: ['x😀a'], pattern: raw`(?!(a))()`},
+        {name: 'a nested negative assertion can expose an interior', lines: ['x😀a'], pattern: raw`(?=(?!.)())(?!$)`},
+        {name: 'a positive-only assertion never consumes either half', lines: ['x😀a'], pattern: raw`(?=(.))()`},
+        {name: 'a rejected word boundary can expose an interior', lines: ['x😀a'], pattern: raw`(?!\b)()`},
+        {name: 'a clipped right edge exposes a lone high to lookahead', lines: ['x😀a'], pattern: raw`(?!(.))()`, to: 2},
+        {name: 'a true pair at the growing window edge is not two lone units', lines: ['x😀a', 'z'], pattern: raw`(?<point>)(?!([\s\S]))(?<![\s\S])`, pad: 4998},
+        {name: 'Replace All inserts only at paired interiors without B', lines: [high + 'x😀a𐐀b' + low, 'z'], pattern: raw`(?<point>)(?!([\s\S]))(?<![\s\S])`, replacement: '<$1$2>'},
     ]) {
         const doc = Text.of(lines.map((line, i) => i === 0 ? 'x'.repeat(pad) + line : line));
         const end = to ?? doc.length;

@@ -52,11 +52,11 @@ impl std::error::Error for RegExpError {
 /// flags (`mu`, or `miu` for ignore-case). Pass a raw pattern, without slash
 /// delimiters or flags. Valid patterns can be rejected if their work exceeds
 /// the static limits of the bounded compiler. Unbounded repetitions such as
-/// `*`, `+`, and `{n,}` are not supported. Patterns with `\B` can return empty
-/// matches inside a surrogate pair. If a pattern needs this extra check, the
-/// generated program must also fit the same limits. Backreferences remain
-/// unsupported because the backend can let them split pairs in Unicode mode.
-/// Unicode tables and other regex syntax depend on the backend.
+/// `*`, `+`, and `{n,}` are not supported. Patterns with `\B` or negative
+/// lookaround can return empty matches inside a surrogate pair. If a pattern
+/// needs this check, the generated program must fit the same limits.
+/// Backreferences remain unsupported because the backend can let them split
+/// pairs in Unicode mode. Unicode tables and other syntax depend on the backend.
 ///
 /// As in Search 6.7.3, the raw pattern chooses between two kinds of input
 /// windows. Patterns containing `\s`, `\W`, `\D`, `\n`, `\r`, a literal LF or

@@ -63,18 +63,18 @@ pub(super) fn compile(
     })
 }
 
-// For patterns with `\B`, give the source offsets of the actual anchors.
+// Return anchor offsets when an assertion can expose a surrogate-pair interior.
 pub(in crate::search) fn compile_utf16(
     pattern: &str,
     ignore_case: bool,
 ) -> Result<(regress::Regex, Option<Vec<usize>>), SearchError> {
-    let syntax = check(pattern, &[], pattern.contains(r"\B"))?;
+    let syntax = check(pattern, &[], true)?;
     if syntax.max_numbered_ref != 0 || !syntax.named_refs.is_empty() {
         return Err(SearchError::InvalidRegExp(
             "UTF-16 search does not support backreferences".into(),
         ));
     }
-    let anchors = syntax.anchor_offsets.filter(|_| syntax.non_word_boundary);
+    let anchors = syntax.anchor_offsets.filter(|_| syntax.pair_interior);
     Ok((compile_source(pattern, ignore_case)?, anchors))
 }
 
@@ -111,7 +111,7 @@ struct Syntax<'a> {
     advanced: bool,
     modifiers: bool,
     word_boundary: bool,
-    non_word_boundary: bool,
+    pair_interior: bool,
     anchor: bool,
     anchor_offsets: Option<Vec<usize>>,
     capture_work: Vec<u32>,
@@ -268,14 +268,16 @@ fn branch(
                             syntax.modifiers = true;
                             false
                         }
-                        Some('=' | '!') => {
+                        Some(kind @ ('=' | '!')) => {
                             syntax.advanced = true;
+                            syntax.pair_interior |= kind == '!';
                             assertion = true;
                             false
                         }
                         Some('<') => {
-                            if rest.next_if(|ch| matches!(ch, '=' | '!')).is_some() {
+                            if let Some(kind) = rest.next_if(|ch| matches!(ch, '=' | '!')) {
                                 syntax.advanced = true;
+                                syntax.pair_interior |= kind == '!';
                                 assertion = true;
                                 false
                             } else {
@@ -391,7 +393,7 @@ fn branch(
                 '0' if rest.peek().is_some_and(char::is_ascii_digit) => return Err(invalid()),
                 boundary @ ('b' | 'B') => {
                     syntax.word_boundary = true;
-                    syntax.non_word_boundary |= boundary == 'B';
+                    syntax.pair_interior |= boundary == 'B';
                     assertion = true;
                     Work::zero_width(1)?
                 }
