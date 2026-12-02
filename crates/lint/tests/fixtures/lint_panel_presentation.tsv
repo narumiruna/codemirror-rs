@@ -1,0 +1,33 @@
+bare	-	-	-	-	-	-
+open-empty	editor:1	Diagnostics	close	1:No diagnostics	-	-
+clear-empty	editor:1	Diagnostics	close	1:No diagnostics	-	-
+publish-abc	editor:1	Diagnostics	close	2:a,3:b,4:c	2	2
+next-row	editor:1	Diagnostics	close	2:a,3:b,4:c	3	3
+independent-caret	editor:1	Diagnostics	close	2:a,3:b,4:c	3	-
+publish-same	editor:1	Diagnostics	close	2:a,3:b,4:c	2	2
+reverse-rows	editor:1	Diagnostics	close	4:c,5:b,6:a	4	4
+reparent	external:1	Diagnostics	close	4:c,5:b,6:a	4	-
+restore-parent	editor:1	Diagnostics	close	4:c,5:b,6:a	4	-
+translate	editor:1	Problemas	Cerrar	7:c,8:b,9:a	7	7
+same-map	editor:1	Problemas	Cerrar	7:c,8:b,9:a	7	-
+equal-map	editor:1	Problemas	Cerrar	10:c,11:b,12:a	10	10
+clear	editor:1	Problemas	Cerrar	13:Sin problemas	-	-
+keep-localized-empty	editor:1	Problemas	Cerrar	13:Sin problemas	-	-
+restore-language	editor:1	Diagnostics	close	14:No diagnostics	-	-
+close	-	-	-	-	-	-
+publish-closed	-	-	-	-	-	-
+reopen	editor:1	Diagnostics	close	15:a	15	15
+replace-view-state	editor:1	Diagnostics	close	16:a	16	16
+append-row	editor:1	Diagnostics	close	16:a,17:tail	16	-
+select-tail	editor:1	Diagnostics	close	16:a,17:tail	17	17
+remove-active	editor:1	Diagnostics	close	16:a	-	-
+restore-active	editor:1	Diagnostics	close	16:a	16	16
+auto-initial	-	-	-	-	-	-
+auto-filtered	editor:0	Diagnostics	close	18:No diagnostics	-	-
+auto-show	editor:0	Diagnostics	close	19:tail	19	19
+auto-remove-range	-	-	-	-	-	-
+auto-show-again	editor:0	Diagnostics	close	20:a	20	20
+auto-uninstall	-	-	-	-	-	-
+auto-reinstall	-	-	-	-	-	-
+auto-show-reinstalled	editor:0	Diagnostics	close	21:a	21	21
+auto-clear	-	-	-	-	-	-

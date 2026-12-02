@@ -24,6 +24,10 @@ impl ChangeDesc {
         self.0.section_lengths()
     }
 
+    pub(crate) fn offset_description(&self) -> &OffsetDesc {
+        &self.0
+    }
+
     /// Length before the edit, in UTF-16 units.
     pub fn length(&self) -> usize {
         self.0.length()

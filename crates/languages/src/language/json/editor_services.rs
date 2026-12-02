@@ -13,6 +13,29 @@ use crate::{
 
 use super::{JsonDocument, JsonNode};
 
+impl JsonDocument {
+    /// Test CodeMirror's 50-unit margin before folding an unfinished node in a
+    /// viewport tree. Only recorded raw CRLF endings count as one unit. A
+    /// literal CR next to a stored LF still counts as content.
+    pub(in crate::language) fn fold_tail_exceeds_window(&self, end: usize) -> bool {
+        let text = self.text();
+        let Some(tail) = text.slice(end..self.root().range().end) else {
+            return false;
+        };
+        let mut units = 0;
+        for (offset, ch) in tail.char_indices() {
+            if ch == '\r' && text.splits_raw_crlf(end + offset + 1) {
+                continue;
+            }
+            units += ch.len_utf16();
+            if units > 50 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// Expand the selection using current JSON syntax. Explicit syntax takes
 /// precedence. A viewport parse can expand inside its published prefix, but
 /// cannot select an endpoint outside that coverage. This does no parse work.

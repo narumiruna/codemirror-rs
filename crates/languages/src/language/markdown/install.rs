@@ -11,7 +11,10 @@ use crate::{
         indent_service::syntax_indent_fallback, language_data_provider, wast::WastLinePolicy,
     },
     language_data::{NativeLanguage, NativeSyntax, SupportedDocument, SyntaxUpdateError},
-    view::keymap::{KeyBinding, keymap_input},
+    view::{
+        clipboard_paste_handler,
+        keymap::{KeyBinding, keymap_input},
+    },
 };
 
 use super::{
@@ -26,7 +29,8 @@ pub struct MarkdownConfig {
     pub add_keymap: bool,
     /// Register the tag source in Markdown prose, not in mounted HTML.
     pub complete_html_tags: bool,
-    /// Let the host convert a URL paste over selected plain text to a link.
+    /// Convert a URL paste over the main plain-text selection to a link.
+    /// This runs before the clipboard input filters.
     pub paste_url_as_link: bool,
 }
 
@@ -93,9 +97,12 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
                 .is_some_and(|start| Arc::ptr_eq(&start.parser, &next.parser))
                 || previous_policy.lone_cr_breaks() != policy.lone_cr_breaks()
                 || (previous_policy != policy
-                    && previous
-                        .markdown_mounts()
-                        .any(|mount| mount.language() == NativeLanguage::Wast))
+                    && previous.markdown_mounts().any(|mount| {
+                        matches!(
+                            mount.language(),
+                            NativeLanguage::Python | NativeLanguage::Wast
+                        )
+                    }))
             {
                 return parse(update.state(), next).map(Arc::new);
             }
@@ -123,6 +130,7 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
                 crate::language::stock_brackets::markdown_bracket_provider(),
                 super::quotes::extension(),
                 crate::language::stock_folds::markdown_fold_extension(),
+                clipboard_paste_handler(markdown_paste_transaction),
                 syntax_indent_fallback(|state, lines| {
                     let Some(snapshot) = markdown_snapshot(state) else {
                         return IndentDecision::Defer;
@@ -172,7 +180,8 @@ static HTML_TAG_COMPLETION: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
 /// Fold ranges use the original source bytes, including any quote markup in
 /// the range. The first configuration in extension precedence order wins.
 /// Default HTML support supplies one CSS completion source at CSS mounts.
-/// The host routes key events, clipboard input, and completion queries.
+/// The host can pass raw clipboard text to [`crate::view::plan_clipboard_paste`].
+/// An enabled URL paste handler runs before plain-text input filters.
 pub fn markdown(config: MarkdownConfig) -> Extension {
     install(config, Arc::clone(&DEFAULT_PARSER))
 }
@@ -180,11 +189,14 @@ pub fn markdown(config: MarkdownConfig) -> Extension {
 /// Install a selected Markdown dialect and native code parsers.
 /// The editor resolves a named parser before the fallback. It rebuilds the
 /// snapshot when the parser configuration changes. A strict child parse error
-/// rejects state creation or the complete transaction. Mounted WAST under
-/// explicit LF keeps CR before LF as syntax content. Native line queries
-/// still treat CRLF as one break. Mounted JSON and contiguous Lezer grammar
-/// fences supply original-byte quote syntax unless
-/// a higher-precedence provider is installed. This does not install automatic
+/// rejects state creation or the complete transaction. Mounted Python and
+/// WAST under explicit LF keep CR before LF as syntax content. Native line
+/// queries on raw text still treat CRLF as one break. Mounted Python supplies
+/// indentation, bracket matching, and folds in quoted fences. Indentation uses
+/// host columns, including any Markdown prefix for delimiter alignment.
+/// Mounted Python, JSON, and contiguous Lezer grammar fences supply quote syntax
+/// in original bytes unless a higher-precedence provider is installed.
+/// This does not install automatic
 /// bracket input. Named fence selection does not install the selected language's
 /// completion support. For a stylesheet, install
 /// [`NativeLanguage::stylesheet_support_extension`] separately if needed.
@@ -355,21 +367,24 @@ pub fn plan_markdown_markup(state: &EditorState, command: MarkdownMarkupCommand)
     }
 }
 
-/// Try Markdown's paste policy on raw clipboard text. When it declines, the
-/// host can run the normal clipboard planner and its input filters.
+/// Try only Markdown's paste policy on raw clipboard text. Return `None`
+/// when disabled, read-only, or the paste is not eligible. For full routing,
+/// including plain-text fallback, use [`crate::view::plan_clipboard_paste`] instead.
 pub fn plan_markdown_paste(state: &EditorState, clipboard: &str) -> CommandResult {
+    Ok(markdown_paste_transaction(state, clipboard))
+}
+
+fn markdown_paste_transaction(state: &EditorState, clipboard: &str) -> Option<Transaction> {
     if state.read_only() || !config(state).is_some_and(|config| config.paste_url_as_link) {
-        return Ok(None);
+        return None;
     }
-    let Some(snapshot) = markdown_snapshot(state) else {
-        return Ok(None);
-    };
+    let snapshot = markdown_snapshot(state)?;
     if snapshot.language_at(state.selection().main().range().start, Assoc::After)
         != Some(NativeLanguage::Markdown)
     {
-        return Ok(None);
+        return None;
     }
-    Ok(paste_url_as_link(syntax(&snapshot), state, clipboard))
+    paste_url_as_link(syntax(&snapshot), state, clipboard)
 }
 
 /// Query the installed completion source at an original UTF-8 byte offset.

@@ -100,6 +100,7 @@ use crate::{
 mod authority;
 mod extension;
 mod origin;
+use crate::pending_history::PendingHistory;
 pub use authority::{
     AuthorityUpdate, UpdateDescription, rebase_updates, rebase_updates_described,
     rebase_updates_mixed,
@@ -108,8 +109,8 @@ pub use extension::{
     CollabConfig, collab, collab_state, get_client_id, get_synced_version,
     prepare_text_update_group, receive_updates, sendable_updates,
 };
+use origin::QueueSnapshot;
 pub use origin::{OriginCollabState, TransactionContext};
-use origin::{PendingHistory, QueueSnapshot};
 
 /// Whether a transaction is marked as coming from another source.
 pub fn is_remote(transaction: &Transaction) -> bool {
@@ -306,7 +307,7 @@ pub struct Collab {
     synced_text: Text,
     optimistic_text: Text,
     pending: Arc<Vec<Update>>,
-    pending_history: PendingHistory,
+    pending_history: PendingHistory<Update>,
     share: Option<Arc<SharedEffects>>,
     identity: Arc<()>,
     generation: Arc<()>,

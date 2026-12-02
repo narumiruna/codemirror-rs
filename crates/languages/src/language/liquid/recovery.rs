@@ -1,9 +1,12 @@
 //! Recover one tag at a time when the strict Lezer runtime cannot finish.
 
 use super::{
+    super::lezer::SyntaxNode,
     LiquidNodeKind::{self, *},
-    parser::{Arena, parse_tree},
+    parser::{Arena, parse_tree, recover_tree},
 };
+
+const MAX_TAG_RETRY_BYTES: usize = 8192;
 
 pub(super) fn parse(source: &str) -> Arena {
     let mut arena = Arena::default();
@@ -61,8 +64,8 @@ pub(super) fn parse(source: &str) -> Arena {
                     finish(&mut arena, open.pop().unwrap().0, at);
                 }
                 let (id, _) = open.pop().unwrap();
-                part.parse(&mut arena, EndTag, None, id);
-                arena.0[id].range.end = end;
+                at = part.parse(&mut arena, EndTag, None, id);
+                arena.0[id].range.end = at;
             } else {
                 let id = arena.leaf(EndTag, at..start, parent);
                 arena.leaf(TagStart, at..start, id);
@@ -82,14 +85,13 @@ pub(super) fn parse(source: &str) -> Arena {
             let kind = if interpolation { Interpolation } else { Tag };
             let close = opening.map(|(_, close)| close);
             let surrounding = open.last().map(|&(_, word)| word);
-            part.parse(
+            at = part.parse(
                 &mut arena,
                 kind,
                 close.or(surrounding.filter(|_| matches!(word, "elsif" | "else" | "when"))),
                 parent,
             );
         }
-        at = end;
     }
     while let Some((id, _)) = open.pop() {
         finish(&mut arena, id, source.len());
@@ -234,7 +236,15 @@ struct TagRegion<'a> {
 }
 
 impl TagRegion<'_> {
-    fn parse(&self, arena: &mut Arena, kind: LiquidNodeKind, close: Option<&str>, parent: usize) {
+    // Return the next source offset. A recovered missing delimiter can leave
+    // part of this region for the outer text scanner.
+    fn parse(
+        &self,
+        arena: &mut Arena,
+        kind: LiquidNodeKind,
+        close: Option<&str>,
+        parent: usize,
+    ) -> usize {
         let Self {
             at,
             input,
@@ -273,9 +283,9 @@ impl TagRegion<'_> {
         };
         let content = &input[prefix..content_end];
         let trailing = content.trim_end().ends_with(['.', '|', ':', ',', '=']);
-        // At most two parses of one small region. An inserted token marks a
-        // missing operand, property, or filter at its original zero-width range.
-        if input.len() <= 8192 {
+        // At most two strict trials of one small region. An inserted token marks
+        // a missing operand, property, or filter at its original zero-width range.
+        if input.len() <= MAX_TAG_RETRY_BYTES {
             for marker in [Some(""), trailing.then_some(" missing")]
                 .into_iter()
                 .flatten()
@@ -287,24 +297,12 @@ impl TagRegion<'_> {
                 if !closed {
                     parsed.push_str(delimiter);
                 }
-                if let Some(close) = close {
-                    parsed.push_str("{% ");
-                    parsed.push_str(close);
-                    parsed.push_str(" %}");
-                }
+                append_close(&mut parsed, close);
                 let Ok(tree) = parse_tree(&parsed) else {
                     continue;
                 };
                 let start = before.len();
-                let root = tree.root();
-                let matches = |node: &super::super::lezer::SyntaxNode<'_>| {
-                    node.name() == kind.name() && node.range().start == start
-                };
-                let child = root
-                    .children()
-                    .find(matches)
-                    .or_else(|| root.children().next()?.children().find(matches));
-                if let Some(child) = child {
+                if let Some((child, _)) = region_nodes(tree.root(), kind, start) {
                     let edit = start + content_end;
                     let suffix = edit + marker.len();
                     let limit = start + input.len() + marker.len();
@@ -325,8 +323,14 @@ impl TagRegion<'_> {
                         arena.0[id].range.end = end;
                         arena.error(end, id);
                     }
-                    return;
+                    return end;
                 }
+            }
+            if matches!(kind, Interpolation | Tag)
+                && let Some(resume) =
+                    self.recover_expression_prefix(arena, kind, before, close, parent)
+            {
+                return resume;
             }
         }
         let id = arena.leaf(kind, at..end, parent);
@@ -351,7 +355,74 @@ impl TagRegion<'_> {
         if closed {
             arena.leaf(close_kind, at + content_end..end, id);
         }
+        end
     }
+
+    fn recover_expression_prefix(
+        &self,
+        arena: &mut Arena,
+        kind: LiquidNodeKind,
+        before: &str,
+        close: Option<&str>,
+        parent: usize,
+    ) -> Option<usize> {
+        let mut parsed = String::from(before);
+        parsed.push_str(self.input);
+        append_close(&mut parsed, close);
+        let tree = recover_tree(&parsed).ok()?;
+        let start = before.len();
+        let (node, text) = region_nodes(tree.root(), kind, start)?;
+        let text = text?;
+        let end = node.range().end;
+        let mut children = node.children();
+        let error = children.next_back()?;
+        // Accept only a missing closer after a valid expression prefix. The
+        // discarded suffix must be outer Text, not a skipped token in the tag.
+        let prefix_children = if kind == Interpolation { 2 } else { 3 };
+        if end >= start + self.input.len()
+            || !error.is_error()
+            || error.range() != (end..end)
+            || text.name() != Text.name()
+            || text.range().start != end
+            || children.len() < prefix_children
+        {
+            return None;
+        }
+        let mut prefix: Vec<_> = children.collect();
+        while let Some(child) = prefix.pop() {
+            if child.is_error() {
+                return None;
+            }
+            prefix.extend(child.children());
+        }
+        let project = |pos| self.at + (pos - start);
+        arena.copy(node, Some(parent), |range| {
+            Some((project(range.start)..project(range.end), false))
+        });
+        Some(project(end))
+    }
+}
+
+fn append_close(parsed: &mut String, close: Option<&str>) {
+    if let Some(close) = close {
+        parsed.push_str("{% ");
+        parsed.push_str(close);
+        parsed.push_str(" %}");
+    }
+}
+
+fn region_nodes<'a>(
+    root: SyntaxNode<'a>,
+    kind: LiquidNodeKind,
+    start: usize,
+) -> Option<(SyntaxNode<'a>, Option<SyntaxNode<'a>>)> {
+    let find = |container: SyntaxNode<'a>| {
+        let mut children = container.children();
+        let node =
+            children.find(|node| node.name() == kind.name() && node.range().start == start)?;
+        Some((node, children.next()))
+    };
+    find(root).or_else(|| find(root.children().next()?))
 }
 
 fn keyword(word: &str) -> LiquidNodeKind {

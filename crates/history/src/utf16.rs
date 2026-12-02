@@ -1,7 +1,9 @@
 //! Headless undo and redo in UTF-16 code units, including positions between
 //! surrogate halves. Use [`History::update_with_metadata`] for optional timed
-//! grouping. This headless path has no extension hooks, inverted effects,
-//! explicit group API, or custom join callback.
+//! grouping. Set the minimum branch depth, grouping delay, and edit join
+//! predicate on [`History`]. Use [`History::dispatch`] to resolve configured
+//! transaction hooks before recording an edit, and [`History::add_inverter`]
+//! to record effects. This path has no explicit group API.
 //!
 //! Grouping, replay, and deferred mapping follow CodeMirror Commands 6.11.2.
 //! See `docs/licenses/codemirror-commands.txt` for the upstream MIT notice.
@@ -10,16 +12,21 @@ use std::collections::VecDeque;
 
 use codemirror_state::{
     Assoc, EditError,
-    utf16::{ChangeDesc, ChangeSet, EditorSelection, EditorState},
+    utf16::{
+        ChangeDesc, ChangeSet, EditorSelection, EditorState, StateEffect, Transaction,
+        TransactionPlan,
+    },
 };
 
 mod grouping;
+mod replay;
 mod wire;
 
-use grouping::Grouping;
 pub use grouping::UpdateMetadata;
+use grouping::{Config, Grouping};
+pub use replay::HistoryUpdate;
+use replay::Inverters;
 
-const MIN_DEPTH: usize = 100;
 const PRUNE_MARGIN: usize = 20;
 const MAX_SELECTIONS_PER_EVENT: usize = 200;
 
@@ -30,14 +37,16 @@ struct Branch {
 }
 
 impl Branch {
-    fn store(&mut self, entry: Entry, replace: bool) {
+    fn store(&mut self, entry: Entry, replace: bool, min_depth: usize) {
         if replace {
             self.entries.pop_back();
         }
+        // The pinned threshold counts a selection-only base, even if empty.
         let len = self.entries.len() + usize::from(self.base_selections.is_some());
-        if len >= MIN_DEPTH + PRUNE_MARGIN {
+        let excess = len.saturating_sub(min_depth);
+        if excess >= PRUNE_MARGIN {
             let base = usize::from(self.base_selections.take().is_some());
-            self.entries.drain(..len - MIN_DEPTH - 1 - base);
+            self.entries.drain(..excess - 1 - base);
         }
         self.entries.push_back(entry);
     }
@@ -77,15 +86,20 @@ pub struct History {
     undo: Branch,
     redo: Branch,
     grouping: Grouping,
+    config: Config,
+    inverters: Inverters,
 }
 
 impl History {
+    /// Create empty history with the default depth, delay, and adjacency rule.
     pub fn new(state: EditorState) -> Self {
         Self {
             state,
             undo: Branch::default(),
             redo: Branch::default(),
             grouping: Grouping::default(),
+            config: Config::default(),
+            inverters: Inverters::default(),
         }
     }
 
@@ -122,18 +136,43 @@ impl History {
         )
     }
 
+    /// Set the minimum depth per branch. The default is 100. If storing an
+    /// edit event would leave more than `depth + 20` entries, discard the
+    /// oldest entries to keep `depth + 2`. A selection-only base, if present,
+    /// counts toward the limit. This setting does not trim existing history
+    /// until an edit event is stored, and is not stored in history JSON.
+    pub fn set_min_depth(&mut self, depth: usize) {
+        self.config.min_depth = depth;
+    }
+
     /// Set the maximum elapsed time (in milliseconds, exclusive) for a timed
     /// join. The default is 500. This setting is not stored in history JSON.
     pub fn set_new_group_delay(&mut self, milliseconds: u64) {
-        self.grouping.delay = milliseconds;
+        self.config.delay = milliseconds;
     }
 
-    /// Apply an update with caller-supplied grouping metadata. Within the
-    /// delay, eligible edits can join if their changes touch in the shared
-    /// document and no selection steps follow the previous edit. A selection
-    /// step can join if its `select` event name and start-selection shape
-    /// match the previous step. An `input.type.compose` continuation can join
-    /// without either adjacency or the delay check, even after a selection
+    /// Replace the default adjacency rule for eligible timed edit joins.
+    /// The predicate receives the accepted forward changes, bound to the
+    /// starting document's UTF-16 length, the update metadata, and whether
+    /// the changes touch the previous edit. Return `true` to join.
+    ///
+    /// The predicate runs only for a recorded edit with a preceding nonempty
+    /// edit, no intervening selection steps, and matching time and user-event
+    /// checks. A composition continuation can still join if the predicate
+    /// rejects it or is skipped. History JSON does not store the predicate.
+    pub fn set_join_to_event(
+        &mut self,
+        join: impl Fn(&ChangeSet, UpdateMetadata<'_>, bool) -> bool + Send + Sync + 'static,
+    ) {
+        self.config.join_to_event = Some(Box::new(join));
+    }
+
+    /// Apply accepted changes with caller-supplied grouping metadata. Within
+    /// the delay, eligible edits can join under the configured join rule if
+    /// no selection steps follow the previous edit. A selection step can
+    /// join if its `select` event name and start-selection shape match the
+    /// previous step. A timed `input.type.compose` continuation can join
+    /// even when the delay or join rule disallows it, or after a selection
     /// step. Successful replay resets the grouping clock to zero.
     /// An error leaves the state, both branches, and grouping unchanged.
     pub fn update_with_metadata(
@@ -143,30 +182,52 @@ impl History {
         add_to_history: bool,
         metadata: UpdateMetadata<'_>,
     ) -> Result<(), EditError> {
-        let has_selection = selection.is_some();
-        let tr = self.state.update(changes, selection)?;
+        let plan = TransactionPlan {
+            selection,
+            ..TransactionPlan::new(changes.clone())
+        };
+        let tr = plan.clone().apply(&self.state)?;
+        self.record(&plan, &tr, add_to_history, metadata)
+    }
+
+    fn record(
+        &mut self,
+        plan: &TransactionPlan,
+        tr: &Transaction,
+        add_to_history: bool,
+        metadata: UpdateMetadata<'_>,
+    ) -> Result<(), EditError> {
+        let changes = &plan.changes;
         let mut grouping = self.grouping.clone();
         if metadata.isolate_before() {
             grouping.isolate();
         }
         let before = self.state.selection();
         if add_to_history {
-            if !changes.is_empty() {
-                let mut entry = Entry::new(tr.inverse, before.clone());
+            let effects = self.inverters.run(&self.state, plan, tr);
+            if !changes.is_empty() || !effects.is_empty() {
+                let mut entry = Entry::new(tr.inverse.clone(), before.clone(), effects);
                 let mut replace = false;
                 if let Some(previous) = self.undo.entries.back()
-                    && grouping.joins_edit(previous, &entry.changes, metadata)
+                    && grouping.joins_edit(previous, changes, metadata, &self.config)
                 {
                     entry.changes = entry.changes.compose(&previous.changes)?;
+                    entry.effects = StateEffect::map_all(&entry.effects, previous.changes.desc());
+                    entry.effects.extend(previous.effects.iter().cloned());
                     entry.selection.clone_from(&previous.selection);
                     entry.older_mapping.clone_from(&previous.older_mapping);
                     replace = true;
                 }
-                self.undo.store(entry, replace);
+                self.undo.store(entry, replace, self.config.min_depth);
                 self.redo = Branch::default();
                 grouping.record(metadata);
-            } else if has_selection
-                && !grouping.joins_selection(self.undo.selections_after().last(), before, metadata)
+            } else if plan.selection.is_some()
+                && !grouping.joins_selection(
+                    self.undo.selections_after().last(),
+                    before,
+                    metadata,
+                    &self.config,
+                )
             {
                 self.undo.add_selection(before);
                 grouping.record(metadata);
@@ -180,7 +241,7 @@ impl History {
             undo.apply(&mut self.undo);
             redo.apply(&mut self.redo);
         }
-        self.state = tr.state;
+        self.state.clone_from(&tr.state);
         self.grouping = grouping;
         Ok(())
     }
@@ -189,7 +250,7 @@ impl History {
     /// A group whose edits canceled can return an empty change set.
     /// `Ok(None)` means there is no edit to undo.
     pub fn undo(&mut self) -> Result<Option<ChangeSet>, EditError> {
-        self.replay(false)
+        Ok(self.undo_transaction()?.map(|update| update.changes))
     }
 
     /// Redo one edit group and return the applied changes for mapping markers.
@@ -197,7 +258,7 @@ impl History {
     /// before the edit, with association to the right of insertions.
     /// `Ok(None)` means there is no edit to redo.
     pub fn redo(&mut self) -> Result<Option<ChangeSet>, EditError> {
-        self.replay(true)
+        Ok(self.redo_transaction()?.map(|update| update.changes))
     }
 
     /// Whether the top undo event has an undoable selection-only step.
@@ -214,76 +275,25 @@ impl History {
     /// An empty returned change set means that no text changed.
     /// `Ok(None)` means there was no selection or edit to undo.
     pub fn undo_selection(&mut self) -> Result<Option<ChangeSet>, EditError> {
-        self.replay_selection(false)
+        Ok(self
+            .undo_selection_transaction()?
+            .map(|update| update.changes))
     }
 
     /// Redo a selection-only step, or an edit if none is available on top.
     /// An empty returned change set means that no text changed.
     /// `Ok(None)` means there was no selection or edit to redo.
     pub fn redo_selection(&mut self) -> Result<Option<ChangeSet>, EditError> {
-        self.replay_selection(true)
-    }
-
-    fn replay_selection(&mut self, redo: bool) -> Result<Option<ChangeSet>, EditError> {
-        let (source, target) = if redo {
-            (&mut self.redo, &mut self.undo)
-        } else {
-            (&mut self.undo, &mut self.redo)
-        };
-        let Some(selection) = source.selections_after().last() else {
-            return self.replay(redo);
-        };
-        let changes = ChangeSet::of(self.state.text().len(), [])?;
-        let next = self.state.update(&changes, Some(selection.clone()))?;
-        source.selections_after_mut().pop();
-        target.add_selection(self.state.selection());
-        self.state = next.state;
-        self.grouping.reset();
-        Ok(Some(changes))
-    }
-
-    fn replay(&mut self, redo: bool) -> Result<Option<ChangeSet>, EditError> {
-        let (source, target) = if redo {
-            (&mut self.redo, &mut self.undo)
-        } else {
-            (&mut self.undo, &mut self.redo)
-        };
-        let Some(entry) = source.entries.back() else {
-            return Ok(None);
-        };
-        let reverse_selection = entry.reverse_selection()?;
-        let rest = entry
-            .older_mapping
-            .as_ref()
-            .map(|map| BranchMapping::prepare(source, 1, map.clone()))
-            .transpose()?;
-        let tr = self
-            .state
-            .update(&entry.changes, Some(entry.selection.clone()))?;
-        let applied = source
-            .entries
-            .pop_back()
-            .expect("replaying the top entry")
-            .changes;
-        if let Some(rest) = rest {
-            rest.apply(source);
-        }
-        if applied.is_empty() {
-            // A canceled group still replays its start selection. Commands
-            // records that replay as a selection-only step on the other side.
-            target.add_selection(self.state.selection());
-        } else {
-            target.store(Entry::new(tr.inverse, reverse_selection), false);
-        }
-        self.state = tr.state;
-        self.grouping.reset();
-        Ok(Some(applied))
+        Ok(self
+            .redo_selection_transaction()?
+            .map(|update| update.changes))
     }
 }
 
 #[derive(Debug)]
 struct Entry {
     changes: ChangeSet,
+    effects: Vec<StateEffect>,
     /// Selection in the document after replay.
     selection: EditorSelection,
     /// Post-edit selections, including those not used by edit replay.
@@ -294,9 +304,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(changes: ChangeSet, selection: EditorSelection) -> Self {
+    fn new(changes: ChangeSet, selection: EditorSelection, effects: Vec<StateEffect>) -> Self {
         Self {
             changes,
+            effects,
             selection,
             selections_after: Vec::new(),
             older_mapping: None,
@@ -322,6 +333,7 @@ impl Entry {
         };
         Ok(Self {
             changes,
+            effects: StateEffect::map_all(&self.effects, over),
             selection,
             selections_after,
             older_mapping: Some(older_mapping),
@@ -357,7 +369,7 @@ impl BranchMapping {
         let mut carried = Vec::new();
         for (index, entry) in branch.entries.iter().enumerate().rev().skip(skip) {
             let entry = entry.map(&map, carried)?;
-            if !entry.changes.is_empty() {
+            if !entry.changes.is_empty() || !entry.effects.is_empty() {
                 return Ok(Self::Top { index, entry });
             }
             map = entry.older_mapping.expect("mapped entry has an older map");

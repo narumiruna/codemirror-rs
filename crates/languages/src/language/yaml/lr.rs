@@ -50,9 +50,10 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
         let block_fold: LrFoldCallback =
             Arc::new(|node: LrSyntaxNode<'_>, state| node.yaml_block_fold(state));
         let root_indent: LrIndentStrategy = Arc::new(super::service_node::indent_stream);
-        let [map_indent, seq_indent] = ["}", "]"].map(|close| {
-            let closer = [close.into()];
-            let rule: LrIndentStrategy = Arc::new(move |cx| cx.indent_delimited(&closer));
+        // YAML's explicit rules check the text after the query position. The
+        // text can start with a closer inside a scalar or an unfinished flow.
+        let [map_indent, seq_indent] = ['}', ']'].map(|closer| {
+            let rule: LrIndentStrategy = Arc::new(move |cx| cx.indent_closing(closer));
             rule
         });
         NodeTypes::new(

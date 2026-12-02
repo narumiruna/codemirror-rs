@@ -1,7 +1,7 @@
 use std::{fmt, iter::FusedIterator, ops::Range};
 
 use codemirror_state::utf16::Text;
-use regress::{Match, Regex};
+use regress::Match;
 
 use crate::SearchError;
 
@@ -9,6 +9,10 @@ mod pattern;
 
 const FIRST_CHUNK: usize = 5000;
 const CHUNK_MARGIN: usize = 10;
+
+pub(super) fn is_supported(pattern: &[u16], ignore_case: bool) -> bool {
+    pattern::compile(pattern, ignore_case).is_ok()
+}
 
 /// A regex match in document units. Index zero is the full match. An unset
 /// capture is `None`, not an empty vector. Named groups use their numbered
@@ -47,11 +51,12 @@ impl std::error::Error for RegExpError {
 /// of ECMAScript regex syntax. Search always uses Unicode and multiline anchor
 /// flags (`mu`, or `miu` for ignore-case). Pass a raw pattern, without slash
 /// delimiters or flags. Valid patterns can be rejected if their work exceeds
-/// the static limits of the byte matcher's bounded compiler. Unbounded
-/// repetitions such as `*`, `+`, and `{n,}` are
-/// not supported. The backend can miss `\B` matches inside pairs or let a
-/// backreference split a pair in Unicode mode, so this cursor rejects both
-/// constructs. Unicode tables and other regex syntax depend on the backend.
+/// the static limits of the bounded compiler. Unbounded repetitions such as
+/// `*`, `+`, and `{n,}` are not supported. Patterns with `\B` can return empty
+/// matches inside a surrogate pair. If a pattern needs this extra check, the
+/// generated program must also fit the same limits. Backreferences remain
+/// unsupported because the backend can let them split pairs in Unicode mode.
+/// Unicode tables and other regex syntax depend on the backend.
 ///
 /// As in Search 6.7.3, the raw pattern chooses between two kinds of input
 /// windows. Patterns containing `\s`, `\W`, `\D`, `\n`, `\r`, a literal LF or
@@ -69,7 +74,7 @@ impl std::error::Error for RegExpError {
 /// the ranges of matches. No whole-word filtering or candidate test is applied.
 pub struct RegExpCursor<'a> {
     text: &'a Text,
-    regex: Regex,
+    regex: pattern::UnitRegex,
     multiline: bool,
     limit: usize,
     origin: usize,
@@ -105,25 +110,35 @@ impl<'a> RegExpCursor<'a> {
             return Err(RegExpError::InvalidRange);
         }
         let regex = pattern::compile(pattern, ignore_case).map_err(RegExpError::Pattern)?;
-        let multiline = pattern::uses_multiline_window(pattern);
         let mut cursor = Self {
             text,
             regex,
-            multiline,
-            limit: range.end,
-            origin: range.start,
-            position: skip_low_surrogates(text, range.start),
+            multiline: pattern::uses_multiline_window(pattern),
+            limit: 0,
+            origin: 0,
+            position: 0,
             last_end: None,
             input: Vec::new(),
             done: false,
         };
-        if multiline {
-            cursor.grow_chunk(FIRST_CHUNK);
-        } else {
-            let line = text.line_at(range.start).expect("valid scan start");
-            cursor.set_line(line.range);
-        }
+        cursor.restart(range);
         Ok(cursor)
+    }
+
+    // Command windows always use validated endpoints within this document.
+    pub(super) fn restart(&mut self, range: Range<usize>) {
+        self.limit = range.end;
+        self.origin = range.start;
+        self.position = skip_low_surrogates(self.text, range.start);
+        self.last_end = None;
+        self.input.clear();
+        self.done = false;
+        if self.multiline {
+            self.grow_chunk(FIRST_CHUNK);
+        } else {
+            let line = self.text.line_at(range.start).expect("valid scan start");
+            self.set_line(line.range);
+        }
     }
 
     fn input_end(&self) -> usize {
@@ -185,7 +200,7 @@ impl<'a> RegExpCursor<'a> {
         {
             offset -= 1;
         }
-        self.regex.find_from_utf16(&self.input, offset).next()
+        self.regex.find_from(&self.input, offset)
     }
 
     fn result(&self, matched: Match) -> RegExpMatch {
@@ -203,7 +218,10 @@ impl<'a> RegExpCursor<'a> {
         self.position = skip_low_surrogates(self.text, next);
     }
 
-    fn next_linewise(&mut self) -> Option<RegExpMatch> {
+    fn next_linewise(
+        &mut self,
+        accept: &mut impl FnMut(&[u16], usize, Range<usize>) -> bool,
+    ) -> Option<RegExpMatch> {
         let mut offset = self.position.saturating_sub(self.origin);
         while !self.done && self.position <= self.limit {
             if let Some(matched) = self.exec(offset) {
@@ -212,7 +230,8 @@ impl<'a> RegExpCursor<'a> {
                     !matched.range.is_empty() || self.last_end.is_none_or(|end| from > end);
                 self.resume_after(&matched);
                 let at_line_end = matched.start() == self.input.len();
-                let hit = eligible.then(|| self.result(matched));
+                let hit = (eligible && accept(&self.input, self.origin, matched.range.clone()))
+                    .then(|| self.result(matched));
                 if at_line_end && !self.advance_line() {
                     self.done = true;
                 }
@@ -232,9 +251,12 @@ impl<'a> RegExpCursor<'a> {
         None
     }
 
-    fn next_multiline(&mut self) -> Option<RegExpMatch> {
-        let offset = self.position - self.origin;
+    fn next_multiline(
+        &mut self,
+        accept: &mut impl FnMut(&[u16], usize, Range<usize>) -> bool,
+    ) -> Option<RegExpMatch> {
         loop {
+            let offset = self.position - self.origin;
             let mut candidate = self.exec(offset);
             if candidate
                 .as_ref()
@@ -247,7 +269,10 @@ impl<'a> RegExpCursor<'a> {
                 && (end >= self.limit || self.input.len() - matched.end() >= CHUNK_MARGIN)
             {
                 self.resume_after(&matched);
-                return Some(self.result(matched));
+                if accept(&self.input, self.origin, matched.range.clone()) {
+                    return Some(self.result(matched));
+                }
+                continue;
             }
             if end == self.limit {
                 return None;
@@ -255,22 +280,29 @@ impl<'a> RegExpCursor<'a> {
             self.grow_chunk(self.input.len().saturating_mul(2));
         }
     }
+
+    pub(super) fn next_filtered(
+        &mut self,
+        mut accept: impl FnMut(&[u16], usize, Range<usize>) -> bool,
+    ) -> Option<RegExpMatch> {
+        if self.done {
+            return None;
+        }
+        let hit = if self.multiline {
+            self.next_multiline(&mut accept)
+        } else {
+            self.next_linewise(&mut accept)
+        };
+        self.done |= hit.is_none();
+        hit
+    }
 }
 
 impl Iterator for RegExpCursor<'_> {
     type Item = RegExpMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let hit = if self.multiline {
-            self.next_multiline()
-        } else {
-            self.next_linewise()
-        };
-        self.done |= hit.is_none();
-        hit
+        self.next_filtered(|_, _, _| true)
     }
 }
 

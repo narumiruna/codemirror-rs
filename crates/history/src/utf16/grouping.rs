@@ -1,6 +1,8 @@
 //! Runtime-only grouping for the lossless history field.
 
-use codemirror_state::{HistoryIsolation, HistoryPolicy};
+use std::fmt;
+
+use codemirror_state::{HistoryIsolation, HistoryPolicy, Transaction, utf16::TransactionPlan};
 
 use super::{ChangeSet, EditorSelection, Entry};
 
@@ -19,7 +21,19 @@ pub struct UpdateMetadata<'a> {
     pub isolation: Option<HistoryIsolation>,
 }
 
-impl UpdateMetadata<'_> {
+impl<'a> UpdateMetadata<'a> {
+    pub(super) fn from_plan(plan: &'a TransactionPlan) -> Self {
+        Self {
+            time: plan.annotation(Transaction::time_annotation()).copied(),
+            user_event: plan
+                .annotation(Transaction::user_event_annotation())
+                .map(String::as_str),
+            isolation: plan
+                .annotation(Transaction::history_isolation_annotation())
+                .copied(),
+        }
+    }
+
     pub(super) fn isolate_before(self) -> bool {
         matches!(
             self.isolation,
@@ -35,9 +49,56 @@ impl UpdateMetadata<'_> {
     }
 }
 
+type JoinPredicate = dyn Fn(&ChangeSet, UpdateMetadata<'_>, bool) -> bool + Send + Sync;
+
+pub(super) struct Config {
+    pub min_depth: usize,
+    pub delay: u64,
+    pub join_to_event: Option<Box<JoinPredicate>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            min_depth: 100,
+            delay: HistoryPolicy::DEFAULT_DELAY,
+            join_to_event: None,
+        }
+    }
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("min_depth", &self.min_depth)
+            .field("delay", &self.delay)
+            .field("has_join_to_event", &self.join_to_event.is_some())
+            .finish()
+    }
+}
+
+impl Config {
+    fn within_delay(&self, time: u64, previous: u64) -> bool {
+        // Upstream compares signed elapsed time to the delay, strictly.
+        time.checked_sub(previous)
+            .is_none_or(|elapsed| elapsed < self.delay)
+    }
+
+    fn joins(
+        &self,
+        previous: &ChangeSet,
+        changes: &ChangeSet,
+        metadata: UpdateMetadata<'_>,
+    ) -> bool {
+        let adjacent = adjacent(previous, changes);
+        self.join_to_event
+            .as_ref()
+            .map_or(adjacent, |join| join(changes, metadata, adjacent))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Grouping {
-    pub delay: u64,
     time: Option<u64>,
     selection_event: Option<String>,
 }
@@ -45,7 +106,6 @@ pub(super) struct Grouping {
 impl Default for Grouping {
     fn default() -> Self {
         Self {
-            delay: HistoryPolicy::DEFAULT_DELAY,
             time: Some(0),
             selection_event: None,
         }
@@ -75,17 +135,12 @@ impl Grouping {
             .map(str::to_owned);
     }
 
-    fn within_delay(&self, time: u64, previous: u64) -> bool {
-        // Upstream compares signed elapsed time to the delay, strictly.
-        time.checked_sub(previous)
-            .is_none_or(|elapsed| elapsed < self.delay)
-    }
-
     pub fn joins_edit(
         &self,
         previous: &Entry,
-        incoming: &ChangeSet,
+        changes: &ChangeSet,
         metadata: UpdateMetadata<'_>,
+        config: &Config,
     ) -> bool {
         let Some((time, prev_time)) = metadata.time.zip(self.time) else {
             return false;
@@ -94,10 +149,10 @@ impl Grouping {
             && metadata.user_event.is_none_or(|event| {
                 event.is_empty() || in_family(event, "input.type") || in_family(event, "delete")
             })
-            && (metadata.user_event == Some("input.type.compose")
-                || (previous.selections_after.is_empty()
-                    && self.within_delay(time, prev_time)
-                    && adjacent(&previous.changes, incoming)))
+            && ((previous.selections_after.is_empty()
+                && config.within_delay(time, prev_time)
+                && config.joins(&previous.changes, changes, metadata))
+                || metadata.user_event == Some("input.type.compose"))
     }
 
     pub fn joins_selection(
@@ -105,13 +160,14 @@ impl Grouping {
         previous: Option<&EditorSelection>,
         incoming: &EditorSelection,
         metadata: UpdateMetadata<'_>,
+        config: &Config,
     ) -> bool {
         let Some((time, prev_time)) = metadata.time.zip(self.time) else {
             return false;
         };
         self.selection_event.is_some()
             && metadata.user_event == self.selection_event.as_deref()
-            && self.within_delay(time, prev_time)
+            && config.within_delay(time, prev_time)
             && previous.is_some_and(|previous| {
                 previous.ranges().len() == incoming.ranges().len()
                     && previous
@@ -131,10 +187,10 @@ fn in_family(event: &str, family: &str) -> bool {
 }
 
 fn adjacent(previous: &ChangeSet, incoming: &ChangeSet) -> bool {
-    // Both are inverses. Compare the previous inverse's input ranges to the
-    // new inverse's output ranges, in their shared UTF-16 coordinate space.
+    // The previous edit is stored as an inverse. Compare input ranges in
+    // the shared document (after the previous edit and before the new one).
     let mut previous = previous.desc().changed_range_groups().map(|(old, _)| old);
-    let mut incoming = incoming.desc().changed_range_groups().map(|(_, new)| new);
+    let mut incoming = incoming.desc().changed_range_groups().map(|(old, _)| old);
     let (mut a, mut b) = (previous.next(), incoming.next());
     while let (Some(left), Some(right)) = (&a, &b) {
         if left.end < right.start {

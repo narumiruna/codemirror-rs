@@ -308,33 +308,34 @@ pub struct SelectionMatchConfig {
     pub whole_words: Option<bool>,
 }
 
-type MatchOptions = Result<HighlightSelectionOptions, ConfigurationError>;
-static MATCH_OPTIONS: LazyLock<Facet<SelectionMatchConfig, MatchOptions>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&SelectionMatchConfig]| {
-        let mut whole_words = inputs.iter().filter_map(|input| input.whole_words);
-        let first = whole_words.next();
-        if first.is_some_and(|value| whole_words.any(|other| other != value)) {
-            return Err(ConfigurationError::InvalidFieldData);
-        }
-        let defaults = HighlightSelectionOptions::default();
-        Ok(HighlightSelectionOptions {
-            highlight_word_around_cursor: inputs
-                .iter()
-                .any(|input| input.highlight_word_around_cursor == Some(true)),
-            min_selection_length: inputs
-                .iter()
-                .filter_map(|input| input.min_selection_length)
-                .min()
-                .unwrap_or(defaults.min_selection_length),
-            max_matches: inputs
-                .iter()
-                .filter_map(|input| input.max_matches)
-                .min()
-                .unwrap_or(defaults.max_matches),
-            whole_words: first.unwrap_or(defaults.whole_words),
-        })
+pub(super) type MatchOptions = Result<HighlightSelectionOptions, ConfigurationError>;
+static MATCH_OPTIONS: LazyLock<Facet<SelectionMatchConfig, MatchOptions>> =
+    LazyLock::new(|| Facet::new(combine_match_options));
+
+pub(super) fn combine_match_options(inputs: &[&SelectionMatchConfig]) -> MatchOptions {
+    let mut whole_words = inputs.iter().filter_map(|input| input.whole_words);
+    let first = whole_words.next();
+    if first.is_some_and(|value| whole_words.any(|other| other != value)) {
+        return Err(ConfigurationError::InvalidFieldData);
+    }
+    let defaults = HighlightSelectionOptions::default();
+    Ok(HighlightSelectionOptions {
+        highlight_word_around_cursor: inputs
+            .iter()
+            .any(|input| input.highlight_word_around_cursor == Some(true)),
+        min_selection_length: inputs
+            .iter()
+            .filter_map(|input| input.min_selection_length)
+            .min()
+            .unwrap_or(defaults.min_selection_length),
+        max_matches: inputs
+            .iter()
+            .filter_map(|input| input.max_matches)
+            .min()
+            .unwrap_or(defaults.max_matches),
+        whole_words: first.unwrap_or(defaults.whole_words),
     })
-});
+}
 static MATCH_CONFIG: LazyLock<StateField<HighlightSelectionOptions>> = LazyLock::new(|| {
     StateField::new(
         |state| *state.facet(&MATCH_OPTIONS)?,

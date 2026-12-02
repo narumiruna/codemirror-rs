@@ -100,29 +100,36 @@ impl DiffConfig {
 
     pub(super) fn presentable_chunk_diff(self, a: &Text, b: &Text, timeout: Duration) -> Diff {
         const MAX_PROJECTED_BYTES: usize = 512;
+        let deadline = Deadline::new(timeout, &Instant::now);
         let (raw_a, raw_b) = (a.as_str(), b.as_str());
         if a.len().max(b.len()) <= MAX_PROJECTED_BYTES
             && raw_a != raw_b
-            && (raw_a.contains('\r') || raw_b.contains('\r'))
-            && [a, b].into_iter().all(only_recorded_crlf)
+            && (raw_a.contains("\r\n") || raw_b.contains("\r\n"))
         {
-            // Compact short uniform windows before searching. Do not project
-            // content CRLF. Map back before grouping to keep the original bytes.
-            let [a, b] =
-                [raw_a, raw_b].map(|text| NormalizedInput::with_lone_cr_breaks(text, false));
-            let mut diff =
-                self.compute(DiffMode::Display(&a.text, &b.text), timeout, &Instant::now);
-            for change in &mut diff.changes {
-                change.a = a.original_byte(change.a.start)..a.original_byte(change.a.end);
-                change.b = b.original_byte(change.b.start)..b.original_byte(change.b.end);
+            let [a, b] = [a, b].map(|text| NormalizedInput::for_text(text, false));
+            if a.text.len() < raw_a.len() || b.text.len() < raw_b.len() {
+                let mut diff = self
+                    .compute_with_deadline(DiffMode::Display(&a.text, &b.text), deadline.as_ref());
+                for change in &mut diff.changes {
+                    change.a = a.original_byte(change.a.start)..a.original_byte(change.a.end);
+                    change.b = b.original_byte(change.b.start)..b.original_byte(change.b.end);
+                }
+                // A logical match between LF and CRLF can hide an original-byte
+                // edit. Use the raw search if any unchanged gap differs in bytes.
+                if equal_gaps(raw_a, raw_b, &diff.changes) {
+                    return diff;
+                }
             }
-            return diff;
         }
-        self.compute(DiffMode::ChunkDisplay(a, b), timeout, &Instant::now)
+        self.compute_with_deadline(DiffMode::ChunkDisplay(a, b), deadline.as_ref())
     }
 
     fn compute(self, mode: DiffMode<'_>, timeout: Duration, now: &dyn Fn() -> Instant) -> Diff {
         let deadline = Deadline::new(timeout, now);
+        self.compute_with_deadline(mode, deadline.as_ref())
+    }
+
+    fn compute_with_deadline(self, mode: DiffMode<'_>, deadline: Option<&Deadline<'_>>) -> Diff {
         let [(a, doc_a), (b, doc_b)] = mode.inputs();
         if a == b {
             return Diff {
@@ -137,7 +144,7 @@ impl DiffConfig {
                 .saturating_mul(16)
                 .saturating_add(depth.min(1024).pow(2) * 4),
         );
-        let mut result = find_diff(&a, &b, depth, &mut budget, deadline.as_ref());
+        let mut result = find_diff(&a, &b, depth, &mut budget, deadline);
         normalize(&mut result.changes, &a, &b);
         if !matches!(mode, DiffMode::Raw(..)) {
             presentable::make_presentable(&mut result.changes, &a, &b);
@@ -147,13 +154,15 @@ impl DiffConfig {
     }
 }
 
-fn only_recorded_crlf(doc: &Text) -> bool {
-    let text = doc.as_str();
-    text.split("\r\n").all(|line| !line.contains(['\r', '\n']))
-        && (!doc.has_explicit_lines()
-            || text
-                .match_indices("\r\n")
-                .all(|(at, _)| doc.splits_raw_crlf(at + 1)))
+fn equal_gaps(a: &str, b: &str, changes: &[DiffChange]) -> bool {
+    let (mut end_a, mut end_b) = (0, 0);
+    for change in changes {
+        if a[end_a..change.a.start] != b[end_b..change.b.start] {
+            return false;
+        }
+        (end_a, end_b) = (change.a.end, change.b.end);
+    }
+    a[end_a..] == b[end_b..]
 }
 
 /// A custom diff that bypasses the native search and its limits.

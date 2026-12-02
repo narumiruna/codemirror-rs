@@ -6,7 +6,7 @@ use crate::{
     language::{
         LanguageData,
         line_projection::splits_crlf,
-        markdown::markdown_snapshot,
+        markdown::{MarkdownNodeKind, markdown_snapshot},
         xml::{self, NativeXmlSchemaExtension, XmlSchema},
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
@@ -40,7 +40,9 @@ pub fn xml_language_extension() -> Extension {
 /// Create an owned schema source for attached XML, including XML in Markdown
 /// fences, YAML front matter bodies, and published viewport syntax. Register it
 /// on the XML language's `autocomplete` data. Results use original byte
-/// offsets and cannot replace across a fence gap.
+/// offsets and cannot replace across a fence gap. At the end of XML in a
+/// closed Markdown fence, do not suggest top-level tags if the XML syntax
+/// ends before the host fence and the context has left the XML tree.
 /// The text-content whitespace check uses the host's output line separator.
 /// The source does not advance viewport parsing or read private stages.
 /// This source omits predefined entities. It does not install a parser,
@@ -62,15 +64,27 @@ pub fn xml_schema_source(schema: XmlSchema<'_>) -> XmlCompletionSource {
         let Grammar::Native(NativeSyntax::Xml(doc)) = site.grammar else {
             return None;
         };
+        let fence_continues = site.markdown_mount.is_some()
+            && site.position.at == doc.text().len()
+            && matches!(snapshot.syntax(), NativeSyntax::Markdown(markdown)
+                if markdown.node_at(at, false).is_some_and(|node| node.kind() == MarkdownNodeKind::FencedCode));
         let result = schema.with_schema(|schema| {
-            xml::schema_completion_source(doc, site.position.at, explicit, schema, state, |start| {
-                // The pinned text-content check reads the host document. A
-                // Markdown quote marker between the tag and caret is not space.
-                let start = site
-                    .markdown_mount
-                    .map_or(start, |mount| mount.source_map().source_offset(start));
-                start..at
-            })
+            xml::schema_completion_source(
+                doc,
+                site.position.at,
+                explicit,
+                schema,
+                state,
+                fence_continues,
+                |start| {
+                    // The pinned text-content check reads the host document. A
+                    // Markdown quote marker between the tag and caret is not space.
+                    let start = site
+                        .markdown_mount
+                        .map_or(start, |mount| mount.source_map().source_offset(start));
+                    start..at
+                },
+            )
         })?;
         snapshot.project_completion(&site.position, result)
     })
@@ -91,10 +105,15 @@ fn frontmatter_schema_completion(
     if at <= body.start || at > body.end || splits_crlf(state.text().as_str(), at) {
         return None;
     }
-    let mut result =
-        xml::schema_completion_source(doc, at - body.start, explicit, schema, state, |start| {
-            body.start + start..at
-        })?;
+    let mut result = xml::schema_completion_source(
+        doc,
+        at - body.start,
+        explicit,
+        schema,
+        state,
+        false,
+        |start| body.start + start..at,
+    )?;
     result.from += body.start;
     result.to = result.to.map(|to| body.start + to);
     Some(result)

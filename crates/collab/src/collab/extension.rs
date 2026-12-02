@@ -1,13 +1,12 @@
-use std::{
-    hash::BuildHasher,
-    sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use crate::{
     AnnotationType, ChangeDesc, ChangeSet, ConfigurationError, EditError, EditorState, Extension,
     Facet, HISTORY_INFER_SELECTION, PRESERVE_REPLACEMENTS, ResolvedValues, StateContext,
     StateEffect, StateField, StateFieldOptions, TRANSACTION_DRAFT_SCOPES, TRANSACTION_TIMESTAMPS,
-    Transaction, TransactionValidation, post_resolve,
+    Transaction, TransactionValidation,
+    configuration::{combine, generated_client_id},
+    post_resolve,
 };
 
 use super::{
@@ -114,19 +113,6 @@ fn combine_config(inputs: &[&ConfigInput]) -> Result<Config, ConfigurationError>
     })
 }
 
-fn combine<T>(
-    mut inputs: impl Iterator<Item = T>,
-    equal: impl Fn(&T, &T) -> bool,
-) -> Result<Option<T>, ConfigurationError> {
-    let first = inputs.next();
-    if let Some(first) = &first
-        && !inputs.all(|input| equal(first, &input))
-    {
-        return Err(ConfigurationError::InvalidFieldData);
-    }
-    Ok(first)
-}
-
 struct Acknowledged {
     from: Arc<()>,
     next: Collab,
@@ -216,11 +202,9 @@ static COLLAB_STATE: LazyLock<StateField<Collab>> = LazyLock::new(|| {
 /// in-flight submissions under the old ID before a receipt can relabel them.
 /// Reload from the authority before replacing the session.
 pub fn collab(config: CollabConfig) -> Extension {
-    let random = std::hash::RandomState::new().hash_one(());
     let input = ConfigInput {
         config,
-        // The 6.1.1 pin writes a number below one billion in base 36.
-        generated_id: base36(random % 1_000_000_000),
+        generated_id: generated_client_id(),
     };
     Extension::group([
         COLLAB_STATE.extension(),
@@ -230,20 +214,6 @@ pub fn collab(config: CollabConfig) -> Extension {
         TRANSACTION_DRAFT_SCOPES.of(()),
         TRANSACTION_TIMESTAMPS.of(()),
     ])
-}
-
-fn base36(mut value: u64) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut digits = Vec::with_capacity(6);
-    loop {
-        digits.push(DIGITS[(value % 36) as usize]);
-        value /= 36;
-        if value == 0 {
-            break;
-        }
-    }
-    digits.reverse();
-    String::from_utf8(digits).expect("base-36 digits are ASCII")
 }
 
 fn capture_origin_states(
@@ -487,16 +457,4 @@ fn session_receipt(
         changes,
         includes_peer_updates,
     })))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::base36;
-
-    #[test]
-    fn formats_pinned_client_id_edge_values() {
-        for (value, id) in [(0, "0"), (35, "z"), (36, "10"), (999_999_999, "gjdgxr")] {
-            assert_eq!(base36(value), id);
-        }
-    }
 }

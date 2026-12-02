@@ -22,8 +22,9 @@ mod completion;
 mod jump;
 
 pub use completion::{
-    CompletionEditMode, CompletionEditPlan, CompletionItem, CompletionList, CompletionSnippetPlan,
-    CompletionTrigger, InsertTextFormat, completion_request, completion_valid_for,
+    CompletionCommitPlan, CompletionEditMode, CompletionEditPlan, CompletionItem, CompletionList,
+    CompletionSnippetPlan, CompletionTrigger, InsertTextFormat, completion_request,
+    completion_valid_for,
 };
 pub use jump::{
     NavigationJump, jump_to_declaration, jump_to_definition, jump_to_implementation,

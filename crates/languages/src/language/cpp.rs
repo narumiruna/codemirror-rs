@@ -8,6 +8,11 @@
 //! fallback can close unfinished nodes, skip one character, or keep a prefix.
 //! C and C++ use the same grammar; no preprocessor runs. All ranges are UTF-8
 //! bytes in the original document.
+//!
+//! Comment folds count a recorded CRLF ending as one UTF-16 unit. A content
+//! CR before a stored LF counts separately. Configured highlights and
+//! published quote input accept the byte boundary between those two stored
+//! characters. Fold endpoints cannot split a UTF-8 scalar.
 
 use std::{
     ops::Range,
@@ -154,13 +159,13 @@ impl<'a> CppNode<'a> {
             let start = range.start + 2;
             let mut end = range.end;
             let mut units = 2usize;
-            let source = self.doc.text().as_str();
+            let text = self.doc.text();
             while units != 0 && end > start {
-                if source[..end].ends_with("\r\n") {
+                if text.splits_raw_crlf(end - 1) {
                     end -= 2;
                     units -= 1;
                 } else {
-                    let ch = source[..end].chars().next_back()?;
+                    let ch = text.as_str()[..end].chars().next_back()?;
                     end -= ch.len_utf8();
                     units = units.checked_sub(ch.len_utf16())?;
                 }

@@ -277,7 +277,7 @@ impl<'a> Parser<'a> {
             self.pos += space;
             self.consume(attr, Is, 1);
             self.pos += lexer::space_len(self.rest());
-            if let Some(space) = space_before_recovered_final_value(self.rest()) {
+            if let Some(space) = space_before_recovered_value(self.rest()) {
                 self.consume(attr, Error, 1);
                 self.pos += space;
             }
@@ -398,18 +398,68 @@ impl<'a> Parser<'a> {
     }
 }
 
-// Mark the stray token as an error without detaching the value. Only do
-// this when a complete value goes directly before the tag delimiter.
-fn space_before_recovered_final_value(source: &str) -> Option<usize> {
+// Keep a complete value after one unexpected token. If the value is not
+// final, verify the remaining attributes before treating '<' as an error
+// instead of the start of markup. Leave incomplete or ambiguous tails alone.
+fn space_before_recovered_value(source: &str) -> Option<usize> {
     let stray = source.chars().next().filter(|ch| matches!(ch, '<' | '='))?;
     let rest = &source[1..];
     let space = lexer::space_len(rest);
     let value = &rest[space..];
     let len = match value.chars().next() {
-        Some(quote @ ('\'' | '"')) if stray == '=' => value[1..].find(quote)? + 2,
+        Some(quote @ ('\'' | '"')) if stray == '=' => complete_quoted_len(value, quote)?,
         _ => lexer::unquoted_len(value),
     };
+    if len == 0 {
+        return None;
+    }
     let suffix = &value[len..];
     let end = &suffix[lexer::space_len(suffix)..];
-    (len != 0 && (end.starts_with('>') || end.starts_with("/>"))).then_some(space)
+    (at_tag_end(end) || attributes_reach_tag_end(suffix)).then_some(space)
+}
+
+fn at_tag_end(source: &str) -> bool {
+    source.starts_with('>') || source.starts_with("/>")
+}
+
+fn attributes_reach_tag_end(source: &str) -> bool {
+    // Bound extra lookahead for malformed or very long attribute lists.
+    const LOOKAHEAD: usize = 4096;
+    let mut rest = &source[..source.floor_char_boundary(LOOKAHEAD)];
+    loop {
+        rest = &rest[lexer::space_len(rest)..];
+        if at_tag_end(rest) {
+            return true;
+        }
+        let name = lexer::attribute_name_len(rest);
+        if name == 0 {
+            return false;
+        }
+        rest = &rest[name..];
+        rest = &rest[lexer::space_len(rest)..];
+        if let Some(after_equals) = rest.strip_prefix('=') {
+            rest = &after_equals[lexer::space_len(after_equals)..];
+            let len = match rest.chars().next() {
+                Some(quote @ ('\'' | '"')) => complete_quoted_len(rest, quote).unwrap_or(0),
+                _ => lexer::unquoted_len(rest),
+            };
+            if len == 0 {
+                return false;
+            }
+            rest = &rest[len..];
+        }
+    }
+}
+
+fn complete_quoted_len(source: &str, quote: char) -> Option<usize> {
+    let mut pos = 1;
+    let mut references = lexer::References::default();
+    loop {
+        pos += lexer::prefix(&source[pos..], |ch| ch != quote && ch != '&');
+        if source[pos..].starts_with('&') {
+            pos = references.read(source, pos).1;
+        } else {
+            return source[pos..].starts_with(quote).then_some(pos + 1);
+        }
+    }
 }

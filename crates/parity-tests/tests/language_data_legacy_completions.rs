@@ -3,8 +3,9 @@ use std::{
     future::Future,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll, Waker},
-    time::Duration,
+    task::{Context, Poll, Wake, Waker},
+    thread::{self, Thread},
+    time::{Duration, Instant},
 };
 
 use codemirror_rs::{
@@ -23,13 +24,31 @@ use codemirror_rs::{
 use serde_json::{Value, json};
 
 fn load(description: &LanguageDescription) -> Arc<NativeLanguageSupport> {
+    struct Notify(Thread);
+
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Notify(thread::current())));
+    let deadline = Instant::now() + Duration::from_secs(5);
     let mut future = description.catalog_support_load().unwrap().load();
-    let Poll::Ready(Ok(support)) =
-        Pin::new(&mut future).poll(&mut Context::from_waker(Waker::noop()))
-    else {
-        panic!("{} did not finish loading", description.name);
-    };
-    support
+    loop {
+        match Pin::new(&mut future).poll(&mut Context::from_waker(&waker)) {
+            Poll::Ready(result) => return result.unwrap(),
+            Poll::Pending => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !wait.is_zero(),
+                    "{} did not finish loading",
+                    description.name
+                );
+                thread::park_timeout(wait);
+            }
+        }
+    }
 }
 
 fn replay() -> impl Iterator<Item = Value> {

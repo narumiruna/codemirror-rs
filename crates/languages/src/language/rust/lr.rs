@@ -133,6 +133,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 }
 
 const MAX_RECOVERY_RETRY_BYTES: usize = 16 * 1024;
+const MAX_STRUCT_REPAIR_BYTES: usize = 128 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Cache {
@@ -190,17 +191,23 @@ pub(super) fn parse(
         PARSER.parse_incremental(&input.text, fragment.clone())
     };
     let (tree, recovered) = match finish_strict(&input.text, lr) {
-        Err(ParseError::UnexpectedToken { offset, .. }) if !strict => {
-            let tree = if source.len() <= MAX_RECOVERY_RETRY_BYTES {
-                if let Some(tree) = repair_struct_type_parameters(&input.text, offset) {
-                    // Drop the temporary byte before mapping back to original lines.
-                    let original = |at| byte(at - usize::from(at > offset));
-                    return Ok(Parsed {
-                        nodes: project(&tree, original, Some(offset)),
-                        cache: None,
-                        recovered: true,
-                    });
-                }
+        Err(ParseError::UnexpectedToken { offset, state, .. }) if !strict => {
+            let keep_prefix = source.len() <= MAX_RECOVERY_RETRY_BYTES;
+            if source.len() <= MAX_STRUCT_REPAIR_BYTES
+                // Preserve the small-input retry. For larger inputs, don't
+                // retry at braces where the parser cannot act on a type closer.
+                && (keep_prefix || PARSER.tables().has_action(state, tokens::TYPE_CLOSE).is_some())
+                && let Some(tree) = repair_struct_type_parameters(&input.text, offset)
+            {
+                // Drop the temporary byte before mapping back to original lines.
+                let original = |at| byte(at - usize::from(at > offset));
+                return Ok(Parsed {
+                    nodes: project(&tree, original, Some(offset)),
+                    cache: None,
+                    recovered: true,
+                });
+            }
+            let tree = if keep_prefix {
                 // Repeat strict LR to keep validated checkpoints for a later edit.
                 PARSER.parse_incremental_recovering(&input.text, fragment.as_slice())
             } else {

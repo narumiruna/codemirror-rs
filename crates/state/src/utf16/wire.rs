@@ -1,14 +1,15 @@
 //! JSON framing stays borrowed so strings can be read as code units, not scalars.
 
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write, sync::Arc};
 
 use serde_json::value::RawValue;
 
-use crate::SerializationError;
+use crate::{ConfigurationError, EditError, SerializationError};
 
 use super::input::split_lines;
 use super::{
-    ChangeDesc, ChangeSet, EditorSelection, EditorState, SelectionRange, StateConfig, Text,
+    ChangeDesc, ChangeSet, EditorSelection, EditorState, Extension, FieldRegistration,
+    SelectionRange, StateConfig, StateContext, StateField, Text, TextInput,
 };
 
 const TEXT: SerializationError = SerializationError::InvalidFormat("UTF-16 text");
@@ -187,10 +188,67 @@ impl EditorSelection {
     }
 }
 
+type Encoder =
+    dyn Fn(&StateContext<'_>) -> Result<Option<Box<RawValue>>, ConfigurationError> + Send + Sync;
+type Decoder = dyn Fn(Box<RawValue>) -> FieldRegistration + Send + Sync;
+
+/// A property name and a lossless JSON codec for a unit state field.
+pub struct JsonField {
+    name: String,
+    encode: Box<Encoder>,
+    decode: Box<Decoder>,
+}
+
+impl<T: Send + Sync + 'static> StateField<T> {
+    /// Name a field in editor JSON and supply its codecs. Raw JSON keeps
+    /// UTF-16 string escapes intact, including isolated surrogates.
+    pub fn json(
+        &self,
+        name: impl Into<String>,
+        encode: impl Fn(&T, &StateContext<'_>) -> Result<Box<RawValue>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+        decode: impl Fn(&RawValue, &StateContext<'_>) -> Result<T, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> JsonField {
+        let reader = self.reader();
+        let field = self.clone();
+        let decode = Arc::new(decode);
+        JsonField {
+            name: name.into(),
+            encode: Box::new(move |state| {
+                state
+                    .field(&reader)?
+                    .map(|value| encode(&value, state))
+                    .transpose()
+            }),
+            decode: Box::new(move |value| {
+                let decode = decode.clone();
+                field.init(move |state| decode(&value, state))
+            }),
+        }
+    }
+}
+
+fn check_field_names(fields: &[JsonField]) -> Result<(), SerializationError> {
+    let mut names = HashSet::from(["doc", "selection"]);
+    if fields
+        .iter()
+        .any(|field| !names.insert(field.name.as_str()))
+    {
+        return Err(SerializationError::InvalidFormat("unit state field names"));
+    }
+    Ok(())
+}
+
 impl EditorState {
     /// Encode `doc` with the retained separator, or LF by default. Selection
     /// offsets count each stored break as one unit. The JSON does not include
-    /// the config. Use [`Self::from_json_with_config`] to restore with it.
+    /// the config or field values. Use [`Self::from_json_with_config`] to
+    /// restore the config and initialize its fields again.
     pub fn to_json(&self) -> String {
         self.to_json_with_line_separator(self.line_break())
     }
@@ -210,6 +268,25 @@ impl EditorState {
         self.selection().write_json(&mut out);
         out.push('}');
         out
+    }
+
+    /// Also encode each named field registered in this state, in the supplied
+    /// order. Names must be unique and must not be `doc` or `selection`.
+    pub fn to_json_with_fields(&self, fields: &[JsonField]) -> Result<String, SerializationError> {
+        check_field_names(fields)?;
+        let mut out = self.to_json();
+        out.pop();
+        let context = self.context();
+        for field in fields {
+            if let Some(value) = (field.encode)(&context).map_err(EditError::from)? {
+                out.push(',');
+                write_string(&mut out, field.name.encode_utf16());
+                out.push(':');
+                out.push_str(value.get());
+            }
+        }
+        out.push('}');
+        Ok(out)
     }
 
     /// Restore with the default line breaks: CRLF, CR, and LF. Validate all
@@ -235,9 +312,76 @@ impl EditorState {
         json: &str,
         config: StateConfig,
     ) -> Result<Self, SerializationError> {
-        let (text, selection) = read_state(json, config.line_separator())?;
-        Ok(Self::from_text(text, selection, config)?)
+        let configuration = super::Configuration::from_settings(config).map_err(EditError::from)?;
+        let (text, selection) = read_state(json, configuration.settings.line_separator())?;
+        Ok(Self::from_configuration(text, selection, configuration)?)
     }
+
+    /// Restore named fields from the supplied codecs. Present field values
+    /// register before the caller's config and override its initializers.
+    /// Missing fields use their existing configuration, if any. Field
+    /// callbacks see the restored document and normalized selection.
+    pub fn from_json_with_fields(
+        json: &str,
+        config: StateConfig,
+        fields: &[JsonField],
+    ) -> Result<Self, SerializationError> {
+        let (units, selection, mut restored) = read_state_with_fields(json, fields)?;
+        restored.append_config(&config);
+        Ok(Self::new_with_config(
+            TextInput::Units(&units),
+            selection,
+            restored,
+        )?)
+    }
+
+    /// Restore a state with ordered groups and compartments. Named values
+    /// supply initializers in a default-precedence group before `extensions`.
+    /// JSON does not retain the root or its live compartment overrides.
+    pub fn from_json_with_extensions(
+        json: &str,
+        extensions: Extension,
+        fields: &[JsonField],
+    ) -> Result<Self, SerializationError> {
+        let (units, selection, restored) = read_state_with_fields(json, fields)?;
+        let root = Extension::group([restored.into(), extensions]);
+        Ok(Self::new_with_extensions(
+            TextInput::Units(&units),
+            selection,
+            root,
+        )?)
+    }
+}
+
+fn read_state_with_fields(
+    json: &str,
+    fields: &[JsonField],
+) -> Result<(Vec<u16>, EditorSelection, StateConfig), SerializationError> {
+    check_field_names(fields)?;
+    let value = raw(json, STATE)?;
+    let (mut doc, mut selection) = (None, None);
+    let mut restored = vec![None; fields.len()];
+    visit_fields(value, STATE, |key, value| {
+        if key.iter().copied().eq("doc".encode_utf16()) {
+            doc = Some(value);
+        } else if key.iter().copied().eq("selection".encode_utf16()) {
+            selection = Some(value);
+        } else if let Some(index) = fields
+            .iter()
+            .position(|field| key.iter().copied().eq(field.name.encode_utf16()))
+        {
+            restored[index] = Some(value);
+        }
+    })?;
+    let units = read_string(doc.ok_or(STATE)?, STATE)?;
+    let selection = read_selection(selection.ok_or(STATE)?)?;
+    let mut config = StateConfig::default();
+    for (field, value) in fields.iter().zip(restored) {
+        if let Some(value) = value {
+            config = config.with_field((field.decode)(value.to_owned()));
+        }
+    }
+    Ok((units, selection, config))
 }
 
 fn read_state(
@@ -273,30 +417,41 @@ fn fields<'a, const N: usize>(
     names: [&str; N],
     invalid: SerializationError,
 ) -> Result<[Option<&'a RawValue>; N], SerializationError> {
+    let mut result = [None; N];
+    visit_fields(value, invalid, |key, value| {
+        for (slot, name) in result.iter_mut().zip(names) {
+            if key.iter().copied().eq(name.encode_utf16()) {
+                *slot = Some(value);
+                break;
+            }
+        }
+    })?;
+    Ok(result)
+}
+
+fn visit_fields<'a>(
+    value: &'a RawValue,
+    invalid: SerializationError,
+    mut visit: impl FnMut(&[u16], &'a RawValue),
+) -> Result<(), SerializationError> {
     let mut rest = value
         .get()
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
         .ok_or(invalid)?;
-    let mut result = [None; N];
     while !trim_ws(rest).is_empty() {
         let key = read_string(take_raw(&mut rest, invalid)?, invalid)?;
         rest = trim_ws(rest).strip_prefix(':').ok_or(invalid)?;
         let value = take_raw(&mut rest, invalid)?;
-        for (slot, name) in result.iter_mut().zip(names) {
-            if key.iter().copied().eq(name.encode_utf16()) {
-                // Match JSON.parse: the last use of a key wins.
-                *slot = Some(value);
-                break;
-            }
-        }
+        // Visit duplicate keys in order; the last occurrence wins.
+        visit(&key, value);
         rest = trim_ws(rest);
         if rest.is_empty() {
             break;
         }
         rest = rest.strip_prefix(',').ok_or(invalid)?;
     }
-    Ok(result)
+    Ok(())
 }
 
 fn take_raw<'a>(

@@ -190,10 +190,13 @@ pub(in crate::language) fn viewport_fold(
             .next_back()
             .is_some_and(|child| child.is_error() && child.range().end == end);
         !unfinished
-            || state
-                .text()
-                .slice(end..root.range().end)
-                .is_some_and(more_than_fifty_units)
+            || match syntax {
+                NativeSyntax::Json(doc) => doc.fold_tail_exceeds_window(end),
+                _ => state
+                    .text()
+                    .slice(end..root.range().end)
+                    .is_some_and(more_than_fifty_units),
+            }
     })
 }
 

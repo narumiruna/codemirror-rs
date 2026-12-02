@@ -25,7 +25,6 @@ pub(super) enum Purpose {
     Fallback,
     Linear { line_anchor: bool },
     SplitEdge,
-    Utf16,
 }
 
 pub(super) struct CheckedRegex {
@@ -43,48 +42,53 @@ pub(super) fn compile(
     ignore_case: bool,
     purpose: Purpose,
 ) -> Result<CheckedRegex, SearchError> {
-    let syntax = check(pattern, &[])?;
+    let syntax = check(pattern, &[], false)?;
     let anchors_only = match purpose {
         Purpose::Fallback if syntax.advanced || syntax.modifiers && syntax.word_boundary => false,
         Purpose::Linear { .. } if syntax.needs_repeat_compatibility => false,
         Purpose::Linear { line_anchor: true } if syntax.anchor => true,
         Purpose::SplitEdge => false,
-        Purpose::Utf16 => {
-            if syntax.non_word_boundary
-                || syntax.max_numbered_ref != 0
-                || !syntax.named_refs.is_empty()
-            {
-                return Err(SearchError::InvalidRegExp(
-                    "UTF-16 search does not support \\B or backreferences".into(),
-                ));
-            }
-            false
-        }
         _ => return Err(invalid()),
     };
     let lowered = syntax.lower_duplicate_refs(pattern);
     if let Some(source) = &lowered {
         // Check both the user's pattern and the actual program. In the latter,
         // each numbered reference can use the bound for its specific capture.
-        check(source, &syntax.capture_work)?;
+        check(source, &syntax.capture_work, false)?;
     }
-    let source = canonicalize_property_aliases(lowered.as_deref().unwrap_or(pattern));
-    let regex = regress::Regex::with_flags(&source, if ignore_case { "miu" } else { "mu" })
-        .map_err(|error| SearchError::InvalidRegExp(error.to_string()))?;
+    let regex = compile_source(lowered.as_deref().unwrap_or(pattern), ignore_case)?;
     Ok(CheckedRegex {
         regex,
         anchors_only,
     })
 }
 
+// For patterns with `\B`, give the source offsets of the actual anchors.
 pub(in crate::search) fn compile_utf16(
     pattern: &str,
     ignore_case: bool,
-) -> Result<regress::Regex, SearchError> {
-    compile(pattern, ignore_case, Purpose::Utf16).map(|checked| checked.regex)
+) -> Result<(regress::Regex, Option<Vec<usize>>), SearchError> {
+    let syntax = check(pattern, &[], pattern.contains(r"\B"))?;
+    if syntax.max_numbered_ref != 0 || !syntax.named_refs.is_empty() {
+        return Err(SearchError::InvalidRegExp(
+            "UTF-16 search does not support backreferences".into(),
+        ));
+    }
+    let anchors = syntax.anchor_offsets.filter(|_| syntax.non_word_boundary);
+    Ok((compile_source(pattern, ignore_case)?, anchors))
 }
 
-fn check<'a>(pattern: &str, reference_work: &'a [u32]) -> Result<Syntax<'a>, SearchError> {
+fn compile_source(pattern: &str, ignore_case: bool) -> Result<regress::Regex, SearchError> {
+    let source = canonicalize_property_aliases(pattern);
+    regress::Regex::with_flags(&source, if ignore_case { "miu" } else { "mu" })
+        .map_err(|error| SearchError::InvalidRegExp(error.to_string()))
+}
+
+fn check<'a>(
+    pattern: &str,
+    reference_work: &'a [u32],
+    record_anchors: bool,
+) -> Result<Syntax<'a>, SearchError> {
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err(too_complex());
     }
@@ -92,6 +96,7 @@ fn check<'a>(pattern: &str, reference_work: &'a [u32]) -> Result<Syntax<'a>, Sea
     let mut syntax = Syntax {
         source_len: pattern.len(),
         reference_work,
+        anchor_offsets: record_anchors.then(Vec::new),
         ..Syntax::default()
     };
     branch(&mut rest, 0, false, &mut syntax)?;
@@ -108,6 +113,7 @@ struct Syntax<'a> {
     word_boundary: bool,
     non_word_boundary: bool,
     anchor: bool,
+    anchor_offsets: Option<Vec<usize>>,
     capture_work: Vec<u32>,
     needs_repeat_compatibility: bool,
     max_numbered_ref: usize,
@@ -126,10 +132,6 @@ impl Syntax<'_> {
             .copied()
             .filter(|work| *work != 0)
             .ok_or_else(too_complex)
-    }
-
-    fn offset(&self, rest: &Input<'_>) -> usize {
-        self.source_len - rest.clone().map(char::len_utf8).sum::<usize>()
     }
 
     fn lower_duplicate_refs(&self, pattern: &str) -> Option<String> {
@@ -156,6 +158,10 @@ impl Syntax<'_> {
         }
         lowered
     }
+}
+
+fn source_offset(source_len: usize, rest: &Input<'_>) -> usize {
+    source_len - rest.clone().map(char::len_utf8).sum::<usize>()
 }
 
 #[derive(Clone, Copy)]
@@ -327,10 +333,10 @@ fn branch(
             '\\' => match rest.next().ok_or_else(invalid)? {
                 ch @ ('k' | '1'..='9') => {
                     let steps = if ch == 'k' {
-                        let start = syntax.offset(rest) - 2; // Include the `\k`.
+                        let start = source_offset(syntax.source_len, rest) - 2; // Include the `\k`.
                         rest.next_if_eq(&'<').ok_or_else(invalid)?;
                         let name = capture_name(rest)?;
-                        let end = syntax.offset(rest);
+                        let end = source_offset(syntax.source_len, rest);
                         let work = if in_capture {
                             let slots = syntax.named_slots.get(&name).ok_or_else(too_complex)?;
                             // Count every possible copy. The lowered program is
@@ -393,6 +399,9 @@ fn branch(
             },
             '^' | '$' => {
                 syntax.anchor = true;
+                if let Some(offsets) = &mut syntax.anchor_offsets {
+                    offsets.push(source_offset(syntax.source_len, rest) - 1);
+                }
                 assertion = true;
                 Work::zero_width(1)?
             }

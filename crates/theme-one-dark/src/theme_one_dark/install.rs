@@ -251,8 +251,8 @@ pub fn special_char_foreground(state: &EditorState) -> Color {
 /// Light appearance uses translucent black. Dark appearance, including
 /// One Dark, uses translucent white. This is the field's own fill, not
 /// a composite with the editor background or selection.
-/// The host supplies the field ranges. This query does not style the
-/// position marker for an empty field or draw any marks.
+/// The host supplies the field ranges. Use [`super::snippet_field_position_style`]
+/// for an empty field.
 #[must_use]
 pub fn snippet_field_background(state: &EditorState) -> Color {
     Color::from_rgba32(if dark_appearance_enabled(state) {

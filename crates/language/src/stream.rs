@@ -12,10 +12,7 @@ use std::{
     fmt,
     num::NonZeroUsize,
     ops::Range,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 use codemirror_state::{
@@ -23,11 +20,12 @@ use codemirror_state::{
 };
 use codemirror_stream_parser::{StreamParser, StringStream, TokenizeError, read_token};
 
-use crate::{
-    HighlightTag, IndentContext, IndentOptions, TokenTable, highlight::Style, indent::indent_text,
-};
+use crate::{HighlightTag, IndentContext, IndentOptions, TokenTable, highlight::Style};
 
+mod indentation;
 pub mod viewport;
+
+use indentation::{IndentReplay, NO_OVERRIDE_ORIGIN};
 
 type StyleCache<'a> = HashMap<Cow<'a, str>, Option<Arc<Style>>>;
 
@@ -271,8 +269,6 @@ impl<'a> StreamLine<'a> {
 }
 
 const STREAM_CHUNK_SIZE: usize = 512;
-const MAX_INDENT_SCAN_DISTANCE: usize = 10_000;
-const NO_OVERRIDE_ORIGIN: usize = usize::MAX;
 
 // The pin ends each chunk after the first parsing step that reaches
 // 512 UTF-16 units. Save these boundaries for full-document indentation replay.
@@ -408,75 +404,20 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         position: usize,
         options: IndentOptions<'_>,
     ) -> Result<Option<usize>, TokenizeError> {
-        let Some(context) = IndentContext::new(&self.text, position, self.settings, options) else {
-            return Ok(None);
-        };
-        let lines = self.syntax_lines();
-        let context = context.with_lines(lines);
-        let mode = &self.language.mode;
-        let override_indentation = options.override_indentation;
-        let origin = override_indentation.and_then(|_| {
-            let start = self.indented_from.load(Ordering::Relaxed);
-            (start != NO_OVERRIDE_ORIGIN
-                && !indent_distance_exceeds(lines, start, position, MAX_INDENT_SCAN_DISTANCE))
-            .then_some(start)
-        });
-        let before = origin.unwrap_or(position);
-        let scan_start = if before == lines.len() {
-            before
-        } else {
-            self.checkpoint_at(before).chunk.start
-        };
-        // The pin resumes one UTF-16 unit after a saved chunk.
-        if indent_distance_exceeds(
-            lines,
-            scan_start,
-            position,
-            MAX_INDENT_SCAN_DISTANCE + usize::from(scan_start != 0),
-        ) {
-            return Ok(None);
+        IndentReplay {
+            language: self.language,
+            text: &self.text,
+            lines: self.syntax_lines(),
+            settings: self.settings,
+            indented_from: &self.indented_from,
         }
-        let start = if scan_start == 0 || scan_start == lines.len() {
-            scan_start
-        } else {
-            resume_after_chunk(lines, scan_start)
-        };
-        let mut state = mode.copy_state(&self.checkpoint_at(scan_start).state);
-        if start < position {
-            let mut line = lines.line_at(start).unwrap();
-            while line.range.start < position {
-                let from = line.range.start;
-                if line.text.is_empty() {
-                    mode.blank_line(&mut state, self.settings.indent_unit);
-                } else {
-                    let mut stream = StringStream::new(
-                        line.text,
-                        self.settings.tab_size,
-                        self.settings.indent_unit,
-                    );
-                    if let Some(column) = override_indentation.and_then(|get| get(from)) {
-                        stream = stream.with_indentation_override(column);
-                    }
-                    let limit = position.min(line.range.end) - from;
-                    while stream.pos() < limit {
-                        read_token(mode, &mut state, from, &mut stream)?;
-                    }
-                }
-                if position <= line.range.end {
-                    break;
-                }
-                line = lines.line(line.number + 1).unwrap();
-            }
-        }
-        let line = context.line_at(position, Assoc::After).unwrap();
-        if override_indentation.is_some() && origin.is_none() {
-            self.indented_from
-                .store(line.range.start, Ordering::Relaxed);
-        }
-        let text = indent_text(line.text);
-        Ok(match &self.language.indent {
-            Some(indent) => indent(mode, &state, text, &context),
-            None => mode.indent(&state, text, self.settings.indent_unit),
+        .at(position, options, |before| {
+            let scan_start = if before == self.text.len() {
+                before
+            } else {
+                self.checkpoint_at(before).chunk.start
+            };
+            (scan_start, Some(&self.checkpoint_at(scan_start).state))
         })
     }
 
@@ -561,38 +502,6 @@ fn clipped_tokens(
         range: token.range.start.max(range.start)..token.range.end.min(range.end),
         tags: &token.style.tags,
     })
-}
-
-fn indent_distance_exceeds(text: &Text, start: usize, end: usize, mut limit: usize) -> bool {
-    if end.saturating_sub(start) <= limit {
-        return false;
-    }
-    let end = end - usize::from(text.splits_raw_crlf(end));
-    let mut cursor = text.cursor_range(start, end).unwrap();
-    while let Some(segment) = cursor.next() {
-        let units = if cursor.line_break() {
-            1
-        } else {
-            segment.encode_utf16().take(limit + 1).count()
-        };
-        let Some(remaining) = limit.checked_sub(units) else {
-            return true;
-        };
-        limit = remaining;
-    }
-    false
-}
-
-// The pin starts replay one UTF-16 unit after the chunk boundary. If that
-// lands inside a supplementary scalar, all representable probes after the
-// boundary still replay its whole line.
-fn resume_after_chunk(text: &Text, start: usize) -> usize {
-    let line = text.line_at(start).unwrap();
-    match line.text[start - line.range.start..].chars().next() {
-        Some(ch) if ch.len_utf16() == 1 => start + ch.len_utf8(),
-        Some(_) => start,
-        None => text.line(line.number + 1).unwrap().range.start,
-    }
 }
 
 fn project_lines(text: &Text, lone_cr_breaks: bool) -> Option<Text> {

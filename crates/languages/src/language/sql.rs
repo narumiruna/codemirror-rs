@@ -8,9 +8,11 @@
 //! In a qualified name, it can skip one opening delimiter between a dot
 //! and the next identifier, or one unrecognized character between a dot
 //! and an adjacent identifier on either side. This keeps the path for alias
-//! completion.
-//! Other rejected input uses native recovery, which closes open groups
-//! before a semicolon.
+//! completion. The same retry accepts a verified deletion after one earlier
+//! missing name at a dot before `FROM` or `*`. For example,
+//! `SELECT u. FROM app. _ users u;` can still offer columns from `app.users`
+//! at `u.`. Inputs that fail these checks use native recovery, which closes
+//! open groups before a semicolon.
 //! Ranges use original UTF-8 bytes. Fold endpoints inside a surrogate pair
 //! move back to the start of that scalar. The module supplies keyword and
 //! schema completion sources, an opt-in native schema registration, and
@@ -192,7 +194,7 @@ impl SqlLanguage {
                 strict.then(|| Box::new(tree)),
             ),
             Err(error) => (
-                recovery::single_deleted_token(parser, source, text.len(), error)
+                recovery::bounded_retry(parser, source, text.len(), error)
                     .unwrap_or_else(|| recovery::parse(source, &self.config, raw)),
                 Some(error.map_offset(original_byte)),
                 None,

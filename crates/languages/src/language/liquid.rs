@@ -4,7 +4,9 @@
 //!
 //! Liquid and HTML ranges use UTF-8 bytes. The HTML parser receives only the
 //! text and raw text of the template. Its ranges are mapped back to the source.
-//! Strict LR parses can reuse prefix checkpoints.
+//! Strict LR parses can reuse prefix checkpoints. For a small malformed tag or
+//! interpolation, a recovery trial can keep the valid expression before a
+//! missing closer and return the remaining text to the HTML overlay.
 
 use std::ops::Range;
 
@@ -301,6 +303,9 @@ impl LiquidDocument {
         services::foldable(self, line_start, line_end)
     }
 
+    /// Get the indentation column at an original byte position.
+    /// A delimited Liquid node can align to its opener. If it does not align,
+    /// it uses the opener's line or an earlier line when a sibling covers its start.
     pub fn indentation(
         &self,
         position: usize,

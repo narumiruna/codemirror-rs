@@ -1,6 +1,6 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
-use super::{Chunk, Diff, Side, build_window, line_range, near, offset};
+use super::{Chunk, Diff, DiffChange, Side, build_window, line_range, near, offset};
 use crate::{ChangeDesc, Text};
 
 const MARGIN: usize = 1_000;
@@ -295,6 +295,7 @@ fn reuse(
     coalesce: Option<(&Text, &Text)>,
 ) -> Option<()> {
     let shift = |pos: usize| new_base.checked_add(pos.checked_sub(old_base)?);
+    // Only the absolute bounds move. Keep the shared relative change list.
     for mut chunk in chunks.iter().cloned() {
         let range = match side {
             Side::A => &mut chunk.a,
@@ -401,13 +402,12 @@ fn push(chunks: &mut Vec<Chunk>, chunk: Chunk, coalesce: Option<(&Text, &Text)>)
             chunk.a.start - previous.a.start,
             chunk.b.start - previous.b.start,
         );
-        previous
-            .changes
-            .extend(chunk.changes.into_iter().map(|mut change| {
-                change.a = offset(&change.a, off_a);
-                change.b = offset(&change.b, off_b);
-                change
-            }));
+        Arc::make_mut(&mut previous.changes).extend(chunk.changes().iter().map(|change| {
+            DiffChange {
+                a: offset(&change.a, off_a),
+                b: offset(&change.b, off_b),
+            }
+        }));
         previous.a.end = chunk.a.end;
         previous.b.end = chunk.b.end;
         previous.terminal_line = chunk.terminal_line;

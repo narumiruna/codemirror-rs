@@ -7,7 +7,6 @@ use super::{
     super::{
         HighlightSpan, HighlightTag, TokenTable,
         lezer::{ConfiguredHighlights, NodePropSource, style_tags},
-        line_projection::splits_crlf,
     },
     CppDocument, CppNode,
     CppNodeKind::*,
@@ -149,14 +148,15 @@ pub(super) fn configured(doc: &CppDocument) -> Option<ConfiguredHighlights> {
 }
 
 fn ordered_tree(doc: &CppDocument) -> bool {
-    let source = doc.text().as_str();
+    let text = doc.text();
+    let source = text.as_str();
     doc.nodes.iter().all(|node| {
         doc.node_types
             .get(node.term)
             .is_some_and(|row| !row.is_anonymous())
             && source.get(node.range.clone()).is_some()
-            && !splits_crlf(source, node.range.start)
-            && !splits_crlf(source, node.range.end)
+            && !text.splits_raw_crlf(node.range.start)
+            && !text.splits_raw_crlf(node.range.end)
             && {
                 let mut end = node.range.start;
                 node.children.iter().all(|&id| {

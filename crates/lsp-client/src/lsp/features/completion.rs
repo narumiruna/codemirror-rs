@@ -260,6 +260,7 @@ pub struct CompletionList {
 enum PrimaryRange {
     Exact(CompletionEditMode),
     Reused,
+    Commit,
 }
 
 /// Edits for the current draft. Apply the batch only to that same draft.
@@ -279,6 +280,13 @@ pub struct CompletionSnippetPlan {
     pub range: ByteRange<usize>,
     /// A CodeMirror autocomplete snippet template, not raw LSP snippet text.
     pub template: String,
+}
+
+/// The item's edit to apply before the host handles the commit key.
+#[derive(Debug, Eq, PartialEq)]
+pub enum CompletionCommitPlan {
+    Text(CompletionEditPlan),
+    Snippet(CompletionSnippetPlan),
 }
 
 impl CompletionList {
@@ -314,6 +322,9 @@ impl CompletionList {
     /// A touched primary range makes the plan stale. As in the pinned client,
     /// omit additional edits with unusable positions or touched ranges.
     /// The skipped edit counts tell the host when the batch is incomplete.
+    /// For an attached draft with stored line boundaries, parse all insertions
+    /// with the editor's current line separator. Raw drafts and unattached
+    /// documents keep the server's insertion bytes.
     /// Reject overlapping edits; do not execute commands or expand snippets.
     pub fn plan(
         &self,
@@ -384,8 +395,8 @@ impl CompletionList {
     /// edits such as typing or backspace. Include edits at both filter range
     /// boundaries and test the mapped text with [`Self::valid_for`]. The item
     /// must use the shared insert range. An invalid filter, a deleted boundary,
-    /// or an incomplete list is stale. Additional edits still use the original
-    /// snapshot and are skipped if touched, as in [`Self::plan`].
+    /// or an incomplete list is stale. As in [`Self::plan`], skip touched
+    /// additional edits and use the current line policy for insertions.
     ///
     /// The host must confirm that the list is still active for its editor and
     /// apply the plan only to the current draft. This method does not track the
@@ -397,6 +408,52 @@ impl CompletionList {
         item: usize,
     ) -> Result<CompletionEditPlan, FeatureError> {
         self.plan_with_range(workspace, item, PrimaryRange::Reused)
+    }
+
+    /// Plan acceptance of a selected item before the host handles a typed key.
+    /// Return `None` unless the key is one UTF-16 unit and the item or list
+    /// declares it. An item's list replaces the default, even if it is empty.
+    ///
+    /// Only use this for an active selection in a writable editor and a key
+    /// that the host has classified as text input, not a shortcut. Apply
+    /// the result to the same draft, then handle the key as usual. This
+    /// method does not insert or consume the key, change the selection, or
+    /// install snippet state.
+    ///
+    /// The item must use the shared insert range. An untouched range can be
+    /// used immediately, even for an incomplete list. If the range changed,
+    /// require the same checks as [`Self::plan_reused_insert`]. Text edits
+    /// use [`Self::plan`]'s side-edit checks. A snippet returns a template
+    /// as in [`Self::plan_snippet`], without side edits.
+    pub fn plan_commit(
+        &self,
+        workspace: &DocumentWorkspace,
+        item: usize,
+        key: &str,
+    ) -> Result<Option<CompletionCommitPlan>, FeatureError> {
+        let selected = self.item_at(item)?;
+        let characters = selected
+            .commit_characters
+            .as_ref()
+            .or(self.commit_characters.as_ref());
+        if key.encode_utf16().take(2).count() != 1
+            || !characters.is_some_and(|characters| characters.iter().any(|value| value == key))
+        {
+            return Ok(None);
+        }
+        if selected.ranges.insert != self.request_range {
+            return Err(FeatureError::Unsupported(
+                "completion commit without a shared insert range",
+            ));
+        }
+        match selected.insert_text_format {
+            InsertTextFormat::PlainText => self
+                .plan_with_range(workspace, item, PrimaryRange::Commit)
+                .map(|plan| Some(CompletionCommitPlan::Text(plan))),
+            InsertTextFormat::Snippet => self
+                .plan_snippet_with_range(workspace, item, PrimaryRange::Commit)
+                .map(|plan| plan.map(CompletionCommitPlan::Snippet)),
+        }
     }
 
     fn item_at(&self, index: usize) -> Result<&CompletionItem, LspError> {
@@ -414,10 +471,10 @@ impl CompletionList {
         let item = self.item_at(item)?;
         let doc = &self.document;
         let changes = doc.changes(workspace)?;
-        let draft = workspace
+        let file = workspace
             .file(&doc.uri)
-            .ok_or_else(|| doc.stale(workspace))?
-            .draft();
+            .ok_or_else(|| doc.stale(workspace))?;
+        let draft = file.draft();
         let index = doc.position_lines.index(draft);
         let primary = self
             .primary_range(item, &changes, draft, &index, primary)
@@ -448,10 +505,16 @@ impl CompletionList {
         }) {
             return Err(LspError::OverlappingEdits.into());
         }
+        let editor = file
+            .editor_state()
+            .filter(|state| state.text().has_explicit_lines());
         let changes = ChangeSet::new(
             edits
                 .into_iter()
-                .map(|edit| Change::new(edit.range, edit.text))
+                .map(|edit| match editor {
+                    Some(state) => Change::from_text(edit.range, state.to_text(&edit.text)),
+                    None => Change::new(edit.range, edit.text),
+                })
                 .collect(),
         )
         .map_err(|_| LspError::InvalidChangeSet)?;
@@ -478,6 +541,11 @@ impl CompletionList {
         }
         if item.ranges.insert != self.request_range {
             return None;
+        }
+        if matches!(primary, PrimaryRange::Commit)
+            && let Some(range) = map_edit_range(changes, index, self.request_range.clone())
+        {
+            return Some(range);
         }
         let start = changes.map_pos(self.request_range.start, Assoc::Before, MapMode::TrackDel)?;
         let end = changes.map_pos(self.request_range.end, Assoc::After, MapMode::TrackDel)?;

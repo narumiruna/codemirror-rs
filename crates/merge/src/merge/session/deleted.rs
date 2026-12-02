@@ -1,6 +1,9 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
-use crate::{ConfigurationError, EditorState, Text};
+use crate::{ConfigurationError, EditorState, Text, merge::DiffChange};
 
 use super::{Chunk, Side, inline::inline_chunk, unified_merge_state};
 
@@ -38,6 +41,74 @@ pub struct MergeDeletedLine {
     pub changed: Vec<Range<usize>>,
 }
 
+/// Expansion state for the deletion widgets in one unified merge view.
+///
+/// Keep one instance per view. As in the pinned deletion widget, opening a
+/// gap does not dispatch an editor transaction. Expansion stays with the
+/// chunk's relative change list, even if its index or byte positions move.
+/// A rebuild with an equal but distinct list starts collapsed again. This
+/// state does not keep old chunks or their changes alive.
+#[derive(Debug, Default)]
+pub struct UnifiedMergeDeletionState {
+    expanded: Vec<Weak<Vec<DiffChange>>>,
+}
+
+impl UnifiedMergeDeletionState {
+    /// Plan the current widget, using its saved expansion state. The options
+    /// and byte coordinates are the same as in [`unified_merge_deleted_block`].
+    /// For a plan with a gap, save a clone of the chunk at `index` from
+    /// [`super::UnifiedMerge::chunks`] for the call to [`Self::expand`].
+    pub fn plan(
+        &self,
+        state: &EditorState,
+        index: usize,
+        highlight_changes: bool,
+        allow_inline_diffs: bool,
+    ) -> Result<Option<MergeDeletedBlock>, ConfigurationError> {
+        plan(
+            state,
+            index,
+            highlight_changes,
+            allow_inline_diffs,
+            |chunk| self.is_expanded(chunk),
+        )
+    }
+
+    /// Open the gap for the chunk associated with the widget when it was
+    /// planned. Pass that chunk and the current editor state, not a saved index
+    /// or byte position. Return `false` if the chunk was replaced, has no gap,
+    /// or is already expanded. Neither document nor the selection changes.
+    pub fn expand(
+        &mut self,
+        state: &EditorState,
+        chunk: &Chunk,
+    ) -> Result<bool, ConfigurationError> {
+        let Some(merge) = unified_merge_state(state)? else {
+            return Ok(false);
+        };
+        let Some(current) = merge
+            .chunks()
+            .iter()
+            .find(|current| current.shares_changes_with(chunk))
+        else {
+            return Ok(false);
+        };
+        let (first, last) = deleted_line_bounds(merge.original(), state.text(), current)?;
+        if !has_gap(first, last) || self.is_expanded(current) {
+            return Ok(false);
+        }
+        self.expanded.retain(|key| key.strong_count() != 0);
+        self.expanded.push(Arc::downgrade(&current.changes));
+        Ok(true)
+    }
+
+    fn is_expanded(&self, chunk: &Chunk) -> bool {
+        self.expanded
+            .iter()
+            .any(|key| key.as_ptr() == Arc::as_ptr(&chunk.changes))
+    }
+}
+
 /// Plan a plaintext deletion widget for the current unified merge chunk.
 /// Return `None` if there is no unified merge or no chunk at this index.
 /// `highlight_changes` enables fine-grained spans. `allow_inline_diffs`
@@ -46,19 +117,21 @@ pub struct MergeDeletedLine {
 /// [`super::UnifiedMerge::controls`] to get the separate accept and reject controls.
 /// Blocks with more than 2,001 rows show the first and last 1,000 rows and an
 /// expansion control. The gap uses whole original lines even when the block
-/// starts after the beginning of the document. The plan does not render or
-/// apply syntax highlighting.
+/// starts after the beginning of the document. Use [`UnifiedMergeDeletionState`]
+/// to save gap activations. The plan does not render or apply syntax highlighting.
 pub fn unified_merge_deleted_block(
     state: &EditorState,
     index: usize,
     highlight_changes: bool,
     allow_inline_diffs: bool,
 ) -> Result<Option<MergeDeletedBlock>, ConfigurationError> {
-    plan(state, index, highlight_changes, allow_inline_diffs, true)
+    plan(state, index, highlight_changes, allow_inline_diffs, |_| {
+        false
+    })
 }
 
-/// Plan all rows for the current block, without a gap. Use this after the host
-/// activates the expansion control. This query does not change editor state.
+/// Plan all rows for the current block, without a gap or saved state.
+/// This query does not change editor state.
 /// Pass the same options used for the initial block. An inline block still has
 /// no rows. Read a new block after a document or configuration change.
 pub fn unified_merge_expanded_deleted_block(
@@ -67,7 +140,9 @@ pub fn unified_merge_expanded_deleted_block(
     highlight_changes: bool,
     allow_inline_diffs: bool,
 ) -> Result<Option<MergeDeletedBlock>, ConfigurationError> {
-    plan(state, index, highlight_changes, allow_inline_diffs, false)
+    plan(state, index, highlight_changes, allow_inline_diffs, |_| {
+        true
+    })
 }
 
 fn plan(
@@ -75,7 +150,7 @@ fn plan(
     index: usize,
     highlight_changes: bool,
     allow_inline_diffs: bool,
-    collapse: bool,
+    is_expanded: impl FnOnce(&Chunk) -> bool,
 ) -> Result<Option<MergeDeletedBlock>, ConfigurationError> {
     let Some(merge) = unified_merge_state(state)? else {
         return Ok(None);
@@ -98,11 +173,8 @@ fn plan(
     {
         return Ok(Some(block));
     }
-    let invalid = ConfigurationError::InvalidFieldData;
-    let end = chunk.content_end(original, editor, Side::A);
-    let first = original.line_at(range.start).ok_or(invalid)?.number;
-    let last = original.line_at(end).ok_or(invalid)?.number;
-    let visible = if collapse && last - first > EDGE_ROWS * 2 {
+    let (first, last) = deleted_line_bounds(original, editor, chunk)?;
+    let visible = if has_gap(first, last) && !is_expanded(chunk) {
         let hidden = first + EDGE_ROWS..last + 1 - EDGE_ROWS;
         let visible = [first..hidden.start, hidden.end..last + 1];
         let count = (hidden.len() + 1).to_string();
@@ -117,6 +189,25 @@ fn plan(
     };
     block.lines = deleted_lines(original, chunk, highlight_changes, visible)?;
     Ok(Some(block))
+}
+
+fn deleted_line_bounds(
+    original: &Text,
+    editor: &Text,
+    chunk: &Chunk,
+) -> Result<(usize, usize), ConfigurationError> {
+    let invalid = ConfigurationError::InvalidFieldData;
+    let first = original
+        .line_at(chunk.range(Side::A).start)
+        .ok_or(invalid)?;
+    let last = original
+        .line_at(chunk.content_end(original, editor, Side::A))
+        .ok_or(invalid)?;
+    Ok((first.number, last.number))
+}
+
+fn has_gap(first: usize, last: usize) -> bool {
+    last - first > EDGE_ROWS * 2
 }
 
 fn deleted_lines(

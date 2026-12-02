@@ -56,23 +56,20 @@ fn cursor_matches_pinned_unit_ranges_and_capture_values() {
 }
 
 #[test]
-fn constructs_that_disagree_at_pair_interiors_are_rejected() {
+fn a_backreference_that_could_split_a_pair_remains_unsupported() {
     let unsupported: Vec<_> = rows()
         .filter(|row| row.get("unsupported").is_some())
         .collect();
-    assert_eq!(unsupported.len(), 2);
-    for row in unsupported {
-        match row["unsupported"].as_str().unwrap() {
-            "boundary" => assert_eq!(row["matches"], json!([[2, 2, [[], []]]])),
-            "backreference" => assert_eq!(row["matches"], json!([])),
-            tag => panic!("unexpected unsupported pattern: {tag}"),
-        }
-        let (doc, pattern, range, ignore_case) = input(&row);
-        assert!(matches!(
-            RegExpCursor::in_range(&doc, &pattern, range, ignore_case),
-            Err(RegExpError::Pattern(SearchError::InvalidRegExp(_)))
-        ));
-    }
+    let [row] = unsupported.as_slice() else {
+        panic!("expected the unsupported backreference row");
+    };
+    assert_eq!(row["unsupported"], "backreference");
+    assert_eq!(row["matches"], json!([]));
+    let (doc, pattern, range, ignore_case) = input(row);
+    assert!(matches!(
+        RegExpCursor::in_range(&doc, &pattern, range, ignore_case),
+        Err(RegExpError::Pattern(SearchError::InvalidRegExp(_)))
+    ));
 }
 
 #[test]

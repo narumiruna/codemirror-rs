@@ -13,7 +13,10 @@ use gpui::{FontStyle, FontWeight, StrikethroughStyle, TextRun, UnderlineStyle, f
 const SOURCE: &str = "# Head **Bold** *Italic* [Link](https://example.invalid)";
 const TOKENS: [&str; 4] = ["Head", "Bold", "Italic", "Link"];
 
-pub struct HighlightProbe(Compartment);
+pub struct HighlightProbe {
+    appearance: Compartment,
+    phase: u32,
+}
 
 impl HighlightProbe {
     pub fn start() -> (SetupEditor<()>, Self) {
@@ -28,23 +31,34 @@ impl HighlightProbe {
             extension,
         )
         .unwrap();
-        (minimal_setup(state, KeyPlatform::Linux), Self(appearance))
+        (
+            minimal_setup(state, KeyPlatform::Linux),
+            Self {
+                appearance,
+                phase: 7,
+            },
+        )
     }
 
-    pub fn update(&self, key: &str, setup: &mut SetupEditor<()>) -> bool {
-        let theme = match key {
-            "f8" => one_dark_theme(),
-            "f9" => one_dark_highlighting(),
-            "f10" => one_dark(),
-            "f11" => Extension::default(),
+    pub fn update(&mut self, key: &str, setup: &mut SetupEditor<()>) -> bool {
+        let (phase, theme) = match key {
+            "f8" => (8, one_dark_theme()),
+            "f9" => (9, one_dark_highlighting()),
+            "f10" => (10, one_dark()),
+            "f11" => (11, Extension::default()),
             _ => return false,
         };
-        let transaction = Transaction::default().with_effects([self.0.reconfigure(theme)]);
+        let transaction = Transaction::default().with_effects([self.appearance.reconfigure(theme)]);
         setup
             .view_mut()
             .update(transaction, (), |_| (None, ()))
             .unwrap();
+        self.phase = phase;
         true
+    }
+
+    pub fn frame_marker(&self) -> u32 {
+        0xc83400 | self.phase
     }
 
     pub fn report(state: &EditorState, phase: &str, foreground: Color) {

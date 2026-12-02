@@ -237,13 +237,14 @@ fn markdown_install_matches_the_pinned_configuration_trace() {
         let clipboard = row["clipboard"].as_str().unwrap();
         let plan = plan_markdown_paste(&selected, clipboard).unwrap();
         assert_eq!(plan.is_some(), paste["expected"]["handled"], "{mode}");
-        if plan.is_none() {
+        let clipboard_plan =
+            plan_clipboard_paste(&selected, clipboard, &ClipboardLinewiseMemory::default())
+                .unwrap();
+        if plan.is_some() {
+            assert_transaction(selected.clone(), clipboard_plan, &paste["expected"]);
+        } else {
             let mut fallback = selected.clone();
-            let normal =
-                plan_clipboard_paste(&fallback, clipboard, &ClipboardLinewiseMemory::default())
-                    .unwrap()
-                    .unwrap();
-            fallback.update(normal).unwrap();
+            fallback.update(clipboard_plan.unwrap()).unwrap();
             assert_eq!(
                 fallback.text().as_str(),
                 format!("{}{clipboard}{}", &source[..head], &source[anchor..])

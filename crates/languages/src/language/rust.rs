@@ -4,10 +4,11 @@
 //! Strict LR parses of the pinned grammar can reuse a validated prefix
 //! checkpoint. GLR and bounded recovery start from scratch. For syntax errors
 //! in inputs of at most 16 KiB, recovery can keep strict prefix checkpoints for
-//! a later edit. At the same size limit, synchronous recovery can preserve a
-//! struct with one missing `>` before its field list, without keeping
-//! checkpoints. A local token tree serves as the fallback. Recovery can differ
-//! from upstream. Ranges are UTF-8 bytes in the original text.
+//! a later edit. For inputs of at most 128 KiB, synchronous recovery can make
+//! one strict retry for a struct with a missing `>` just before its field list.
+//! Above 16 KiB, the failing parser state must allow a type closer. The retry
+//! does not keep checkpoints. A local token tree serves as the fallback.
+//! Recovery can differ from upstream. Ranges are UTF-8 bytes in the original text.
 
 use std::{
     ops::Range,

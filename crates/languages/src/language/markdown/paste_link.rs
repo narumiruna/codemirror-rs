@@ -9,8 +9,10 @@ use super::{MarkdownDocument, MarkdownNode};
 /// Wrap the main Markdown selection as in CodeMirror's `pasteURLAsLink`.
 ///
 /// Pass the clipboard's plain text and a Markdown parse of the current state.
-/// This only builds a text edit. It does not validate or open the link target.
-/// The caller controls whether paste is enabled, including in read-only views.
+/// A raw CRLF break has no interior position, but a content CR before a
+/// stored LF remains selectable. This only builds a text edit. It does not
+/// validate or open the link target. The caller controls whether paste is
+/// enabled, including in read-only views.
 pub fn paste_url_as_link(
     document: &MarkdownDocument,
     state: &EditorState,
@@ -35,12 +37,9 @@ pub fn paste_url_as_link(
     if document.text() != text || !text.is_valid_range(selection.clone()) {
         return None;
     }
-    let source = text.as_str().as_bytes();
     let Range { start, end } = selection;
-    // Upstream has no position between the CR and LF of a logical break.
-    if [start, end]
-        .into_iter()
-        .any(|at| at > 0 && source.get(at - 1..=at) == Some(b"\r\n"))
+    if text.splits_raw_crlf(start)
+        || text.splits_raw_crlf(end)
         || !plain_selection(document.root(), &selection)
     {
         return None;

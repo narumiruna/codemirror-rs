@@ -39,6 +39,16 @@ impl Indentation {
         }
     }
 
+    /// Use the lossless state's indentation unit and tab stop settings.
+    pub fn for_utf16_state(
+        state: &codemirror_state::utf16::EditorState,
+    ) -> Result<Self, EditError> {
+        Ok(Self {
+            tab_size: state.tab_size(),
+            unit: IndentUnit::Configured(*state.facet(&codemirror_language::utf16::INDENT_UNIT)?),
+        })
+    }
+
     /// Return the number of columns in one indent unit.
     pub fn width(self) -> usize {
         match self.unit {

@@ -1,0 +1,8 @@
+{"kind":"fold","source":"/* header 😀\r\n  猫\r\n*/","stored":false,"at":23,"before":[2,23],"after":[2,18]}
+{"kind":"fold","source":"/* header 😀\r\n  猫\r\n*/","stored":true,"at":23,"before":[2,23],"after":[2,21]}
+{"kind":"fold","source":"/* header 😀\r\n🧪\r\n*/","stored":false,"at":22,"before":[2,22],"after":null}
+{"kind":"fold","source":"/* header 😀\r\n🧪\r\n*/","stored":true,"at":22,"before":[2,22],"after":[2,20]}
+{"kind":"paint","source":"// 🧪 note\r\nint item;\n","stored":false,"at":12,"insert":"猫","before":[[0,12,"keyword"],[18,22,"tagName"]],"after":[[0,15,"keyword"],[21,25,"tagName"]],"reset":[[0,15,"lineComment"]]}
+{"kind":"paint","source":"// 🧪 note\r\nint item;\n","stored":true,"at":13,"insert":"猫","before":[[0,13,"keyword"],[18,22,"tagName"]],"after":[[0,16,"keyword"],[21,25,"tagName"]],"reset":[[0,16,"lineComment"]]}
+{"kind":"quote","source":"auto s = u8R\"tag(🧪\r\n )tag\";\nint item;","stored":false,"cases":[[21,null],[23,null],[40,[[40,40,"\"\""]]]]}
+{"kind":"quote","source":"auto s = u8R\"tag(🧪\r\n )tag\";\nint item;","stored":true,"cases":[[22,null],[23,null],[40,[[40,40,"\"\""]]]]}

@@ -1,5 +1,5 @@
 use codemirror_state::{
-    EditError, SerializationError,
+    EditError, SerializationError, Transaction as ByteTransaction,
     utf16::{
         ChangeSpec, EditorSelection, EditorState, SelectionRange, StateConfig, Text, TextInput,
     },
@@ -114,7 +114,11 @@ fn retained_input_settings_replay_pinned_state() {
             .is_object()
             .then(|| selection(&row["explicit"]));
         let tx = start.update_specs(&specs, explicit.clone()).unwrap();
-        assert_eq!(tx, start.update(&parsed, explicit).unwrap(), "{name}");
+        let direct = start.update(&parsed, explicit).unwrap();
+        assert_eq!(tx.state, direct.state, "{name}");
+        assert_eq!(tx.inverse, direct.inverse, "{name}");
+        assert!(tx.annotation(ByteTransaction::time_annotation()).is_some());
+        assert!(direct.annotations.is_empty());
         check_state(&tx.state, &row["after"], name);
         assert_eq!(tx.state.config(), &config, "{name}");
         assert_eq!(tx.inverse.to_json(), row["inverse"], "{name}");

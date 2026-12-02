@@ -2,63 +2,133 @@
 //!
 //! Use this path when an input can contain lone surrogates or a position can
 //! split a surrogate pair. Do not pass its offsets to the UTF-8 byte APIs.
-//! This state retains input settings for line breaks and multiple selections.
-//! It supports basic transactions, their inverses, and lossless JSON, but does
-//! not implement effects, filters, the extension graph, or history.
+//! This state retains input settings for line breaks, multiple selections, and
+//! transaction hooks. It supports mapped effects, annotations, inverse edits,
+//! lossless JSON, and typed fields. Use [`Extension`] and [`Compartment`] to
+//! group settings by priority and change them through transactions.
 
-use crate::{Assoc, EditError};
+use std::sync::Arc;
+
+use crate::{Assoc, ConfigurationError, EditError};
 
 mod cluster;
+mod columns;
+mod configuration;
 mod cursor;
+mod effects;
+mod facets;
+mod fields;
+mod hooks;
 mod input;
+mod language_data;
+mod phrases;
 mod range_edit;
+mod ranges;
 mod selection;
 mod spec;
 mod text;
 mod wire;
+mod word;
 
-pub use crate::change::utf16_changes::{Change, ChangeDesc, ChangeSet};
+pub use crate::{
+    LanguageData, Precedence, StateFieldReader,
+    change::utf16_changes::{Change, ChangeDesc, ChangeSet},
+};
 pub use cluster::find_cluster_break;
+pub use columns::{count_column, find_column};
+use configuration::Configuration;
+pub use configuration::{Compartment, Extension};
 pub use cursor::{Direction, LineCursor, TextCursor};
+pub use effects::{StateEffect, StateEffectType};
+pub use facets::{Facet, FacetDependencies, FacetOptions, FacetReader};
+use fields::FieldValues;
+pub use fields::{
+    FieldRegistration, ResolvedState, StateContext, StateField, StateFieldOptions, StateUpdate,
+};
+pub use hooks::{TransactionExtension, TransactionFilterResult};
 pub use input::{ChangeSpec, StateConfig, TextInput};
+pub use language_data::language_data_provider;
+pub use phrases::PhraseMap;
 pub use range_edit::{RangeEdit, SelectionEdit};
+pub use ranges::{RangeSet, RangeSetBuilder, UnitRange};
 pub use selection::{EditorSelection, SelectionRange};
-pub use spec::{TransactionChanges, TransactionPlan, TransactionSpec};
+pub use spec::{ChangePermission, TransactionChanges, TransactionPlan, TransactionSpec};
 pub use text::{Line, Text, Units};
+pub use wire::JsonField;
+pub use word::CharCategorizer;
 
 /// A lossless document with a selection, measured in UTF-16 units.
+/// Cloning shares field values. State equality compares them by allocation identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorState {
     text: Text,
     selection: EditorSelection,
-    config: StateConfig,
+    configuration: Configuration,
+    fields: FieldValues,
 }
 
 impl EditorState {
     /// Create one headless state. Like an editor without extensions, retain
     /// only the main selection after validating its bounds.
     pub fn new(text: Text, selection: EditorSelection) -> Result<Self, EditError> {
-        Self::from_text(text, selection, StateConfig::default())
+        Self::from_configuration(
+            text,
+            selection,
+            Configuration::from_settings(StateConfig::default())?,
+        )
     }
 
     /// Create a state and retain `config` for later edits and JSON encoding.
     /// Parse raw units with the configured separator. Preserve the logical
-    /// lines of structured text without parsing them again.
+    /// lines of structured text without parsing them again. Create registered
+    /// fields after validating and normalizing the selection.
     pub fn new_with_config(
         doc: TextInput<'_>,
         selection: EditorSelection,
         config: StateConfig,
     ) -> Result<Self, EditError> {
-        Self::from_text(doc.parse(&config)?, selection, config)
+        let configuration = Configuration::from_settings(config)?;
+        Self::from_configuration(
+            doc.parse(&configuration.settings)?,
+            selection,
+            configuration,
+        )
     }
 
-    fn from_text(
+    /// Create a state from ordered groups, precedence levels, and compartments.
+    /// Resolve static text and selection policies before creating fields.
+    pub fn new_with_extensions(
+        doc: TextInput<'_>,
+        selection: EditorSelection,
+        extensions: Extension,
+    ) -> Result<Self, EditError> {
+        let configuration = Configuration::from_extension(extensions)?;
+        Self::from_configuration(
+            doc.parse(&configuration.settings)?,
+            selection,
+            configuration,
+        )
+    }
+
+    fn from_configuration(
         text: Text,
         selection: EditorSelection,
-        config: StateConfig,
+        configuration: Configuration,
+    ) -> Result<Self, EditError> {
+        let multiple = configuration.settings.allow_multiple_selections();
+        let mut state = Self::with_document(text, selection, configuration, multiple)?;
+        state.fields = FieldValues::create(&state)?;
+        Ok(state)
+    }
+
+    fn with_document(
+        text: Text,
+        selection: EditorSelection,
+        configuration: Configuration,
+        multiple: bool,
     ) -> Result<Self, EditError> {
         selection.check(text.len())?;
-        let selection = if config.allow_multiple_selections() {
+        let selection = if multiple {
             selection
         } else {
             selection.into_single()
@@ -66,12 +136,15 @@ impl EditorState {
         Ok(Self {
             text,
             selection,
-            config,
+            configuration,
+            fields: FieldValues::default(),
         })
     }
 
+    /// The resolved settings. Cloning these settings does not retain the
+    /// original extension groups or live compartment overrides.
     pub fn config(&self) -> &StateConfig {
-        &self.config
+        &self.configuration.settings
     }
 
     pub fn text(&self) -> &Text {
@@ -82,35 +155,139 @@ impl EditorState {
         &self.selection
     }
 
+    pub fn context(&self) -> StateContext<'_> {
+        self.fields.context(self)
+    }
+
+    /// Read a field by definition identity. An unregistered field returns `None`.
+    pub fn field<T: Send + Sync + 'static>(
+        &self,
+        field: &StateFieldReader<T>,
+    ) -> Result<Option<Arc<T>>, ConfigurationError> {
+        self.context().field(field)
+    }
+
+    /// Read the configured output or its default when no provider is active.
+    pub fn facet<T: Send + Sync + 'static>(
+        &self,
+        facet: &FacetReader<T>,
+    ) -> Result<Arc<T>, ConfigurationError> {
+        self.context().facet(facet)
+    }
+
     /// Prepare an edit and its inverse without changing this snapshot. An
     /// explicit selection is measured in the new document. Otherwise map
     /// the saved selection through the changes with the default association.
     /// A `ChangeSet` already contains structured text and is not parsed again.
+    /// This low-level operation updates fields but does not run transaction
+    /// filters or extenders. To run those hooks, use [`Self::update_specs`].
     pub fn update(
         &self,
         changes: &ChangeSet,
         selection: Option<EditorSelection>,
+    ) -> Result<Transaction, EditError> {
+        if self.config().fields.is_empty() && self.config().facets.is_empty() {
+            return self.apply_document(changes, selection, self.configuration.clone());
+        }
+        TransactionPlan {
+            selection,
+            ..TransactionPlan::new(changes.clone())
+        }
+        .apply(self)
+    }
+
+    fn apply_plan(&self, plan: TransactionPlan) -> Result<Transaction, EditError> {
+        let replacement = self.configuration.next(&plan.effects)?;
+        let configuration = replacement.as_ref().unwrap_or(&self.configuration).clone();
+        let mut applied =
+            self.apply_document(&plan.changes, plan.selection.clone(), configuration)?;
+        let reconfigured = replacement
+            .as_ref()
+            .map(|config| FieldValues::reconfigure(self, &config.settings))
+            .transpose()?;
+        let previous = reconfigured.as_ref().unwrap_or(&self.fields);
+        applied.state.fields = previous.update(self, &applied.state, &plan)?;
+        applied.state.fields.notify_update(self, &applied.state)?;
+        applied.effects = plan.effects;
+        applied.annotations = plan.annotations;
+        applied.scroll_into_view = plan.scroll_into_view;
+        Ok(applied)
+    }
+
+    fn apply_document(
+        &self,
+        changes: &ChangeSet,
+        selection: Option<EditorSelection>,
+        configuration: Configuration,
     ) -> Result<Transaction, EditError> {
         let text = changes.apply(&self.text)?;
         let selection = match selection {
             Some(selection) => selection,
             None => self.selection.map(changes, Assoc::Before)?,
         };
-        let state = Self::from_text(text, selection, self.config.clone())?;
+        // State 6.7.6 uses the start policy even when the config changes.
+        let state = Self::with_document(
+            text,
+            selection,
+            configuration,
+            self.config().allow_multiple_selections(),
+        )?;
         Ok(Transaction {
             state,
             inverse: changes.invert(&self.text)?,
+            effects: Vec::new(),
+            annotations: Vec::new(),
+            scroll_into_view: false,
         })
     }
 }
 
-/// A new snapshot and the edit that restores the original text. To restore a
-/// previous selection, supply it when applying the inverse.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A new snapshot and the edit that restores the original text. The inverse
+/// does not restore the selection, configuration, or field values.
+#[derive(Clone, Debug)]
 pub struct Transaction {
     pub state: EditorState,
     pub inverse: ChangeSet,
+    pub effects: Vec<StateEffect>,
+    pub annotations: Vec<crate::Annotation>,
+    pub scroll_into_view: bool,
 }
+
+impl Transaction {
+    /// Read the first annotation for this key.
+    pub fn annotation<T: Send + Sync + 'static>(
+        &self,
+        key: &crate::AnnotationType<T>,
+    ) -> Option<&T> {
+        self.annotations
+            .iter()
+            .find_map(|annotation| annotation.get(key))
+    }
+}
+
+// Type-erased metadata compares by value identity, the same rule used by
+// the state config for callback identity.
+impl PartialEq for Transaction {
+    fn eq(&self, other: &Self) -> bool {
+        self.state == other.state
+            && self.inverse == other.inverse
+            && self.scroll_into_view == other.scroll_into_view
+            && self.effects.len() == other.effects.len()
+            && self
+                .effects
+                .iter()
+                .zip(&other.effects)
+                .all(|(a, b)| a.same_value(b))
+            && self.annotations.len() == other.annotations.len()
+            && self
+                .annotations
+                .iter()
+                .zip(&other.annotations)
+                .all(|(a, b)| a.same_value(b))
+    }
+}
+
+impl Eq for Transaction {}
 
 /// Read at a UTF-16 code unit index. A valid pair returns one supplementary
 /// code point. An unpaired surrogate, or a position on a low surrogate,

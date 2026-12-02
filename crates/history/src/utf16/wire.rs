@@ -14,7 +14,8 @@ type Fields<'a> = BTreeMap<String, &'a RawValue>;
 impl History {
     /// Encode the Commands 6.11.2 `historyField`, not the editor state.
     /// Branches preserve their exact change and mapping sections, including
-    /// inserted line boundaries and isolated surrogates.
+    /// inserted line boundaries and isolated surrogates. This format omits
+    /// runtime inverters and effects.
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\"done\":");
         encode_branch(&mut out, &self.undo);
@@ -29,7 +30,9 @@ impl History {
     /// field contains no document snapshot; only unit lengths can be checked.
     ///
     /// Restore edit events and selection steps. The grouping clock resets to
-    /// zero, and the delay uses its default. Deferred mappings stay lazy.
+    /// zero, and the minimum depth, delay, and join rule use their defaults.
+    /// To restore with custom behavior, apply the settings again before the
+    /// next update or replay. Deferred mappings stay lazy.
     ///
     /// An entry without a `changes` field is allowed only at a branch base.
     /// A present but empty change set replays as a canceled edit group. The
@@ -124,6 +127,7 @@ fn decode_branch(value: &RawValue, mut source: usize) -> Result<Branch, Serializ
         };
         branch.entries.push_front(Entry {
             changes,
+            effects: Vec::new(),
             selection,
             selections_after,
             older_mapping,

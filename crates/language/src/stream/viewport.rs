@@ -1,4 +1,4 @@
-//! Opt-in, caller-driven publication of stream highlight prefixes.
+//! Opt-in, caller-driven publication of stream highlight and indentation prefixes.
 //!
 //! A round reads logical lines through a 512 UTF-16 unit chunk or the
 //! requested cutoff, whichever is closer. It finishes any line it starts.
@@ -9,7 +9,7 @@
 use std::{
     fmt,
     ops::Range,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, atomic::AtomicUsize},
 };
 
 use codemirror_state::{
@@ -20,13 +20,15 @@ use codemirror_view::view::{
     ViewportBinding, ViewportConfig, ViewportJob, ViewportOutput, viewport_worker,
 };
 
+use crate::IndentOptions;
+
 use super::{
-    CachedToken, ChunkProgress, HighlightSpan, StreamLanguage, StreamLine, StreamSettings,
-    clipped_tokens, project_lines,
+    CachedToken, ChunkProgress, HighlightSpan, IndentReplay, NO_OVERRIDE_ORIGIN, StreamLanguage,
+    StreamLine, StreamSettings, clipped_tokens, project_lines,
 };
 
-/// Configure prefix highlighting for a native view. Each round reads up to
-/// 512 UTF-16 units or the requested cutoff, then finishes the current line.
+/// Configure prefix highlighting and indentation for a native view. Each round
+/// reads up to 512 UTF-16 units or the cutoff, then finishes the current line.
 /// Positions in the output are raw UTF-8 bytes. Logical lines and fixed parser
 /// settings work as in [`StreamLanguage::parse`].
 ///
@@ -34,8 +36,8 @@ use super::{
 /// at the last checkpoint at least 25 logical units before the old end.
 /// Unread-tail edits can reuse the same checkpoints only if the original
 /// prefix bytes and logical lines still match. Other edits and parser
-/// replacements restart work. This worker does not skip offscreen text or
-/// publish indentation.
+/// replacements restart work. This worker does not skip offscreen text.
+/// Mode states must be `Send + Sync + 'static` to share checkpoints in editor snapshots.
 pub struct StreamViewport<M: StreamParser> {
     language: Arc<StreamLanguage<M>>,
     settings: StreamSettings,
@@ -48,11 +50,15 @@ impl<M: StreamParser + Send + Sync + 'static> StreamViewport<M> {
 
     /// Install this configuration as the view's viewport worker. The state
     /// does not parse on its own. Read published highlights with
-    /// [`StreamViewportOutput::published`]. To stage coverage, use
+    /// [`StreamViewportOutput::published`] and query indentation with
+    /// [`StreamViewportOutput::indentation`]. To stage coverage, use
     /// [`EditorView::ensure_viewport`](codemirror_view::view::EditorView::ensure_viewport).
     /// To stage and publish it, use
     /// [`EditorView::force_viewport`](codemirror_view::view::EditorView::force_viewport).
-    pub fn extension(self: &Arc<Self>) -> Extension {
+    pub fn extension(self: &Arc<Self>) -> Extension
+    where
+        M::State: Send + Sync + 'static,
+    {
         let attachment: Arc<dyn StreamAttachment> = self.clone();
         Extension::group([ACTIVE.of(attachment), viewport_worker(bind_stream)])
     }
@@ -62,7 +68,10 @@ trait StreamAttachment: Send + Sync {
     fn bind(self: Arc<Self>, binding: ViewportBinding<'_>);
 }
 
-impl<M: StreamParser + Send + Sync + 'static> StreamAttachment for StreamViewport<M> {
+impl<M: StreamParser + Send + Sync + 'static> StreamAttachment for StreamViewport<M>
+where
+    M::State: Send + Sync + 'static,
+{
     fn bind(self: Arc<Self>, binding: ViewportBinding<'_>) {
         binding.bind(self);
     }
@@ -99,7 +108,10 @@ impl StatePublication for StreamViewportPublication {
     }
 }
 
-impl<M: StreamParser + Send + Sync + 'static> ViewportConfig for StreamViewport<M> {
+impl<M: StreamParser + Send + Sync + 'static> ViewportConfig for StreamViewport<M>
+where
+    M::State: Send + Sync + 'static,
+{
     type Job = StreamViewportJob<M>;
     type Publication = StreamViewportPublication;
 
@@ -158,12 +170,13 @@ impl<M: StreamParser + Send + Sync + 'static> ViewportConfig for StreamViewport<
     }
 }
 
-/// A staged or published highlight prefix in original UTF-8 byte offsets.
+/// A staged or published stream prefix in original UTF-8 byte offsets.
 /// Clone the snapshot's `Arc` to keep it across later publications or edits.
 pub struct StreamViewportOutput {
     text: Text,
     end: usize,
     chunks: Vec<TokenChunk>,
+    indent: Box<dyn IndentSnapshot>,
 }
 
 impl StreamViewportOutput {
@@ -173,6 +186,25 @@ impl StreamViewportOutput {
         state
             .publication::<StreamViewportPublication>()
             .map(|publication| &publication.0)
+    }
+
+    /// Query the mode's indentation from the prefix published in `state`.
+    /// Use the saved chunk state and replay on a private copy where necessary.
+    /// This does not start or advance the viewport worker or read private stages.
+    /// Return `None` without replay outside the published prefix, at invalid
+    /// positions (including inside a raw CRLF), or beyond the replay limit.
+    pub fn indentation(
+        state: &EditorState,
+        position: usize,
+        options: IndentOptions<'_>,
+    ) -> Result<Option<usize>, TokenizeError> {
+        let Some(output) = Self::published(state) else {
+            return Ok(None);
+        };
+        if position > output.end || output.text.splits_raw_crlf(position) {
+            return Ok(None);
+        }
+        output.indent.at(&output.text, position, options)
     }
 
     /// Return styled tokens clipped to the byte range. Return `None` for
@@ -216,6 +248,58 @@ impl fmt::Debug for StreamViewportOutput {
     }
 }
 
+trait IndentSnapshot: Send + Sync {
+    fn at(
+        &self,
+        text: &Text,
+        position: usize,
+        options: IndentOptions<'_>,
+    ) -> Result<Option<usize>, TokenizeError>;
+}
+
+struct StreamIndentSnapshot<M: StreamParser> {
+    language: Arc<StreamLanguage<M>>,
+    projected: Option<Text>,
+    settings: StreamSettings,
+    checkpoints: Vec<SavedState<M::State>>,
+    indented_from: AtomicUsize,
+}
+
+impl<M: StreamParser + Send + Sync> IndentSnapshot for StreamIndentSnapshot<M>
+where
+    M::State: Send + Sync,
+{
+    fn at(
+        &self,
+        text: &Text,
+        position: usize,
+        options: IndentOptions<'_>,
+    ) -> Result<Option<usize>, TokenizeError> {
+        IndentReplay {
+            language: &self.language,
+            text,
+            lines: self.projected.as_ref().unwrap_or(text),
+            settings: self.settings,
+            indented_from: &self.indented_from,
+        }
+        .at(position, options, |before| {
+            let index = self
+                .checkpoints
+                .partition_point(|point| point.end <= before);
+            index.checked_sub(1).map_or((0, None), |index| {
+                let point = &self.checkpoints[index];
+                (point.end, Some(point.state.as_ref()))
+            })
+        })
+    }
+}
+
+#[derive(Clone)]
+struct SavedState<S> {
+    end: usize,
+    state: Arc<S>,
+}
+
 #[derive(Clone)]
 struct TokenChunk {
     start: usize,
@@ -232,11 +316,14 @@ pub struct StreamViewportJob<M: StreamParser> {
     position: usize,
     state: M::State,
     chunks: Vec<TokenChunk>,
-    checkpoints: Vec<M::State>,
+    checkpoints: Vec<SavedState<M::State>>,
     open_end: bool,
 }
 
-impl<M: StreamParser> StreamViewportJob<M> {
+impl<M: StreamParser + Send + Sync + 'static> StreamViewportJob<M>
+where
+    M::State: Send + Sync + 'static,
+{
     fn lines(&self) -> &Text {
         self.projected.as_ref().unwrap_or(&self.text)
     }
@@ -248,7 +335,10 @@ impl<M: StreamParser> StreamViewportJob<M> {
                 .is_some_and(|end| end <= self.position)
         });
         if let Some(index) = checkpoint {
-            self.state = self.language.mode.copy_state(&self.checkpoints[index]);
+            self.state = self
+                .language
+                .mode
+                .copy_state(&self.checkpoints[index].state);
             self.position = self.chunks[index].end;
             self.chunks.truncate(index + 1);
             self.checkpoints.truncate(index + 1);
@@ -280,7 +370,10 @@ fn same_lines_through(old: &Text, new: &Text, end: usize) -> bool {
     matched == end
 }
 
-impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
+impl<M: StreamParser + Send + Sync + 'static> ViewportJob for StreamViewportJob<M>
+where
+    M::State: Send + Sync + 'static,
+{
     type Output = StreamViewportOutput;
     type Error = TokenizeError;
 
@@ -350,8 +443,10 @@ impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
                 end: self.position,
                 tokens: tokens.into(),
             });
-            self.checkpoints
-                .push(self.language.mode.copy_state(&self.state));
+            self.checkpoints.push(SavedState {
+                end: self.position,
+                state: Arc::new(self.language.mode.copy_state(&self.state)),
+            });
             used += 1;
         }
         let output = (self.position >= upto).then(|| {
@@ -360,6 +455,13 @@ impl<M: StreamParser> ViewportJob for StreamViewportJob<M> {
                 text: self.text.clone(),
                 end: self.position,
                 chunks: self.chunks.clone(),
+                indent: Box::new(StreamIndentSnapshot {
+                    language: self.language.clone(),
+                    projected: self.projected.clone(),
+                    settings: self.settings,
+                    checkpoints: self.checkpoints.clone(),
+                    indented_from: AtomicUsize::new(NO_OVERRIDE_ORIGIN),
+                }),
             }
         });
         Ok((used, output))

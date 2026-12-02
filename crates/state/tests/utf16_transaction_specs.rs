@@ -141,6 +141,7 @@ fn transaction_specs_match_the_pinned_unit_replay() {
                 selection: input.selection.as_ref(),
                 sequential: input.sequential,
                 scroll_into_view: input.scroll,
+                ..TransactionSpec::default()
             })
             .collect();
         let plan = state.resolve_transaction(&specs).unwrap();
@@ -193,13 +194,13 @@ fn bad_prepared_lengths_and_final_selections_do_not_change_the_state() {
         Err(EditError::MismatchedLength)
     ));
     let outside = EditorSelection::single(state.text().len() + 1, state.text().len() + 1);
-    let bad = state
-        .resolve_transaction(&[TransactionSpec {
+    assert!(matches!(
+        state.resolve_transaction(&[TransactionSpec {
             selection: Some(&outside),
             ..flags
-        }])
-        .unwrap();
-    assert_eq!(bad.apply(&state), Err(EditError::InvalidSelection));
+        }]),
+        Err(EditError::InvalidSelection)
+    ));
     assert_eq!(state.text(), &source);
     assert_eq!(state.selection(), &EditorSelection::single(1, 1));
 }

@@ -1,9 +1,10 @@
 //! Automatic bracket closing from `@codemirror/autocomplete` 6.20.4.
 //! See `docs/licenses/codemirror-autocomplete.txt` for the upstream MIT notice.
 //!
-//! Positions are UTF-8 byte offsets. The host must check edit policies before
-//! dispatch. For typed input, check read-only and call the insertion helper only
-//! for a single character replacing the main selection, outside IME composition.
+//! Positions are UTF-8 byte offsets. For lossless UTF-16 input, see [`utf16`].
+//! The host must check edit policies before dispatch. For typed input, check
+//! read-only and call the insertion helper only for a single character replacing
+//! the main selection, outside IME composition.
 
 use std::{
     ops::Range,
@@ -17,6 +18,7 @@ use crate::{
 
 mod quotes;
 mod tracking;
+pub mod utf16;
 
 pub use quotes::CloseBracketSyntax;
 
@@ -233,18 +235,24 @@ fn delete_bracket_pair_configured<'a>(
 }
 
 fn closing(open: char) -> Option<char> {
-    Some(match open {
-        '(' => ')',
-        '[' => ']',
-        '{' => '}',
-        '<' => '>',
-        '«' => '»',
-        '»' => '«',
-        '［' => '］',
-        '｛' => '｝',
-        ascii if ascii.is_ascii() => ascii,
-        other => char::from_u32(u32::from(other) + 1)?,
-    })
+    char::from_u32(closing_code_point(u32::from(open)))
+}
+
+fn closing_code_point(open: u32) -> u32 {
+    const PAIRS: [(char, char); 8] = [
+        ('(', ')'),
+        ('[', ']'),
+        ('{', '}'),
+        ('<', '>'),
+        ('«', '»'),
+        ('»', '«'),
+        ('［', '］'),
+        ('｛', '｝'),
+    ];
+    PAIRS
+        .iter()
+        .find_map(|&(from, to)| (u32::from(from) == open).then_some(u32::from(to)))
+        .unwrap_or_else(|| if open < 128 { open } else { open + 1 })
 }
 
 fn prev_char(source: &str, pos: usize) -> Option<char> {

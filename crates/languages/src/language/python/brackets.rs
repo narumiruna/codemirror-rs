@@ -1,6 +1,10 @@
 use std::ops::Range;
 
-use crate::{Assoc, Text};
+use crate::{
+    Assoc, Text,
+    language::markdown::MarkdownSourceMap,
+    language_data::{NativeSyntax, SupportedDocument},
+};
 
 use super::{
     super::brackets::{
@@ -63,25 +67,18 @@ impl PythonDocument {
         context: &BracketMatchContext<'_>,
         head: usize,
     ) -> Option<BracketMatch> {
-        let config = context.config();
-        let pairs = bracket_pairs(config);
         let node_at = |at: usize, side| self.resolve_bracket_at(at.checked_sub(origin)?, side);
-        let to_host = |range: Range<usize>| origin + range.start..origin + range.end;
-        directional_bracket_near_text(host, head, config.after_cursor, |pos, direction| {
-            let node = node_at(pos, bracket_side(direction))?;
-            if let Some(hit) = marked_bracket(node, direction, pairs) {
-                return Some(BracketMatch {
-                    start: to_host(hit.start),
-                    end: hit.end.map(to_host),
-                    matched: hit.matched,
-                });
-            }
-            context.scan(pos, direction, |at| {
-                !host.splits_raw_crlf(at)
-                    && node_at(at, Assoc::After)
-                        .is_some_and(|candidate| candidate.data().term == node.data().term)
-            })
-        })
+        directional_bracket_near_text(
+            host,
+            head,
+            context.config().after_cursor,
+            |pos, direction| {
+                let node = node_at(pos, bracket_side(direction))?;
+                match_in_host(host, context, pos, direction, node, node_at, |range| {
+                    origin + range.start..origin + range.end
+                })
+            },
+        )
     }
 
     fn match_bracket(&self, at: usize, index: usize) -> Option<BracketMatch> {
@@ -104,6 +101,73 @@ impl PythonDocument {
                 .is_some_and(|candidate| candidate.data().term == term)
         })
     }
+}
+
+/// A Python overlay owns the probe only when the side reaches one of its
+/// segments. A probe in unparsed Python text must not fall back to host syntax.
+pub(in crate::language) fn markdown_bracket_probe(
+    markdown: &SupportedDocument,
+    context: &BracketMatchContext<'_>,
+    pos: usize,
+    direction: BracketDirection,
+) -> Option<Option<BracketMatch>> {
+    let side = bracket_side(direction);
+    let (doc, map, local) = python_mount_at(markdown, pos, side)?;
+    Some(doc.resolve_bracket_at(local, side).and_then(|node| {
+        match_in_host(
+            markdown.text(),
+            context,
+            pos,
+            direction,
+            node,
+            |at, side| {
+                let (doc, _, local) = python_mount_at(markdown, at, side)?;
+                doc.resolve_bracket_at(local, side)
+            },
+            |range| {
+                map.source_offset(range.start)
+                    ..map.source_offset_with_side(range.end, Assoc::Before)
+            },
+        )
+    }))
+}
+
+fn python_mount_at(
+    markdown: &SupportedDocument,
+    pos: usize,
+    side: Assoc,
+) -> Option<(&PythonDocument, MarkdownSourceMap<'_>, usize)> {
+    markdown.markdown_mounts().find_map(|mount| {
+        let NativeSyntax::Python(doc) = mount.syntax() else {
+            return None;
+        };
+        let map = mount.source_map();
+        let (segment, start) = map.segment_at(pos, side)?;
+        Some((doc, map, start + (pos - segment.start)))
+    })
+}
+
+fn match_in_host<'a>(
+    host: &Text,
+    context: &BracketMatchContext<'_>,
+    pos: usize,
+    direction: BracketDirection,
+    node: PythonNode<'a>,
+    node_at: impl Fn(usize, Assoc) -> Option<PythonNode<'a>>,
+    to_host: impl Fn(Range<usize>) -> Range<usize>,
+) -> Option<BracketMatch> {
+    if let Some(hit) = marked_bracket(node, direction, bracket_pairs(context.config())) {
+        return Some(BracketMatch {
+            start: to_host(hit.start),
+            end: hit.end.map(to_host),
+            matched: hit.matched,
+        });
+    }
+    context.scan(pos, direction, |at| {
+        !host.splits_raw_crlf(at)
+            && node_at(at, Assoc::After)
+                .is_some_and(|candidate| candidate.data().term == node.data().term)
+    })
 }
 
 fn bracket_side(direction: BracketDirection) -> Assoc {

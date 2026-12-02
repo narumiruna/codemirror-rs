@@ -222,6 +222,10 @@ pub struct Annotation {
 }
 
 impl Annotation {
+    pub(crate) fn same_value(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.id, &other.id) && Arc::ptr_eq(&self.value, &other.value)
+    }
+
     pub fn get<T: Send + Sync + 'static>(&self, kind: &AnnotationType<T>) -> Option<&T> {
         if Arc::ptr_eq(&self.id, &kind.id) {
             self.value.downcast_ref()
@@ -366,8 +370,7 @@ impl StateEffect {
 
     /// Check whether both effects share the same type and value allocation.
     pub fn same_value(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.annotation.id, &other.annotation.id)
-            && Arc::ptr_eq(&self.annotation.value, &other.annotation.value)
+        self.annotation.same_value(&other.annotation)
     }
 
     /// Map effects in order and omit those discarded by their mapping rules.

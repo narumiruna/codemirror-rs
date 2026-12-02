@@ -3,7 +3,8 @@
 
 use std::{
     cmp::Ordering as SortOrder,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
+    num::NonZeroUsize,
     ops::Range,
     sync::{
         Arc, LazyLock,
@@ -25,18 +26,22 @@ use super::{
 mod callbacks;
 mod context;
 mod language_sources;
+mod render;
 mod result;
 mod source;
 use callbacks::{ACTIVATION, ActivateOnCompletion, COMPARISON, CompareCompletions};
 pub use callbacks::{activate_on_completion, compare_completion_ties};
 pub use context::{CompletionNode, QueryToken, if_in, if_not_in};
 pub use language_sources::{LanguageCompletionSources, StateCompletionSource};
+use render::window_around;
+pub use render::{CompletionRenderPlan, CompletionRenderRow};
 pub use result::{CompletionItem, SourceResult};
 pub use source::{ListSource, QueryMatch, complete_any_word};
 
 const CANCELLED: u8 = 1;
 const ABORT_ON_CHANGE: u8 = 2;
-const EXPLICIT_DELAY: Duration = Duration::from_millis(50);
+const START_DELAY: Duration = Duration::from_millis(50);
+const COMPOSITION_END_DELAY: Duration = Duration::from_millis(20);
 const MAX_UPDATES: usize = 50;
 const MIN_ABORT_TIME: Duration = Duration::from_secs(1);
 
@@ -101,8 +106,9 @@ impl CompletionQuery {
 pub struct CompletionConfig {
     pub activate_on_typing: bool,
     /// Delay for typing and refreshes of published results, even when explicit.
-    /// An explicit start overrides this delay until a query batch starts from
-    /// the shared timer. A late result that cannot be reused retries immediately.
+    /// An explicit start or composition restart overrides this delay until a
+    /// query batch starts from the shared timer. An invalidated late result
+    /// retries immediately.
     pub typing_delay: Duration,
     pub update_sync_time: Duration,
     pub interaction_delay: Duration,
@@ -298,8 +304,16 @@ fn result_range(result: &SourceResult, state: &EditorState) -> Result<Range<usiz
 
 enum QueryUpdate {
     Edit(Patch),
-    ExplicitStart,
+    Start(bool),
     Close,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Composition {
+    None,
+    Started,
+    Typed,
+    MovedAfterTyping,
 }
 
 struct Running {
@@ -359,6 +373,7 @@ struct Popup {
     disabled: bool,
     options: Vec<DisplayedOption>,
     selected: Option<CompletionOptionId>,
+    render_range: Range<usize>,
 }
 
 /// Read-only render data, including retained rows during a pending refresh.
@@ -388,11 +403,14 @@ pub struct CompletionSession {
     state: EditorState,
     sources: Vec<Source>,
     next_serial: u64,
-    // The shared timer's delay, separate from each provider's explicit flag.
-    explicit_start_queued: bool,
+    // The shared start-command delay, separate from each provider's explicit flag.
+    start_queued: bool,
     query_due: Option<Duration>,
     publish_due: Option<Duration>,
     popup: Option<Popup>,
+    max_rendered_options: NonZeroUsize,
+    composition: Composition,
+    composition_restarts: VecDeque<Duration>,
 }
 
 impl CompletionSession {
@@ -408,10 +426,13 @@ impl CompletionSession {
             state: state.clone(),
             sources: Vec::new(),
             next_serial: 0,
-            explicit_start_queued: false,
+            start_queued: false,
             query_due: None,
             publish_due: None,
             popup: None,
+            max_rendered_options: NonZeroUsize::new(100).unwrap(),
+            composition: Composition::None,
+            composition_restarts: VecDeque::new(),
         };
         session.set_sources(sources, Duration::ZERO);
         session
@@ -435,6 +456,20 @@ impl CompletionSession {
         compare: impl Fn(&CompletionItem, &CompletionItem) -> SortOrder + Send + Sync + 'static,
     ) -> Self {
         self.compare_completions = Some(Box::new(compare));
+        self
+    }
+
+    /// Set the maximum number of options in [`Self::popup_render_plan`]. The
+    /// default is 100. A change resets the render window around the current
+    /// selection. This does not limit ranking or keyboard selection.
+    pub fn with_max_rendered_options(mut self, max: NonZeroUsize) -> Self {
+        if max != self.max_rendered_options {
+            self.max_rendered_options = max;
+            if let Some(popup) = &mut self.popup {
+                popup.render_range =
+                    window_around(popup.options.len(), popup.selected_index(), max);
+            }
+        }
         self
     }
 
@@ -504,7 +539,7 @@ impl CompletionSession {
     /// Start afresh. An explicit start uses a 50 ms delay for the first query batch.
     pub fn start(&mut self, explicit: bool, now: Duration) {
         self.close();
-        self.explicit_start_queued = explicit;
+        self.start_queued = explicit;
         for source in &mut self.sources {
             source.phase = Phase::Pending(explicit);
         }
@@ -517,19 +552,44 @@ impl CompletionSession {
     /// processed, a reply with a result queues an explicit query without the
     /// typing delay. A reply without a result waits for a later update.
     pub fn start_completion(&mut self, now: Duration) -> bool {
+        self.request_start(true, now)
+    }
+
+    /// Begin tracking input-method composition. Continue forwarding accepted
+    /// edits and selection updates through [`Self::update`] or
+    /// [`Self::update_after_apply`]. Ordinary completion rules still apply
+    /// during composition.
+    pub fn composition_start(&mut self) {
+        self.composition = Composition::Started;
+    }
+
+    /// End input-method composition. If an update set the selection separately
+    /// after the last typing update, queue an implicit start after 20 ms, even
+    /// if typing activation is off. Drive this timer and the subsequent 50 ms
+    /// query delay with [`Self::deadline`] and [`Self::take_queries`]. An
+    /// in-flight provider can settle first, as with [`Self::start_completion`].
+    pub fn composition_end(&mut self, now: Duration) {
+        if self.composition == Composition::MovedAfterTyping {
+            self.composition_restarts
+                .push_back(now.saturating_add(COMPOSITION_END_DELAY));
+        }
+        self.composition = Composition::None;
+    }
+
+    fn request_start(&mut self, explicit: bool, now: Duration) -> bool {
         if self.sources.is_empty() {
             return false;
         }
-        self.explicit_start_queued = true;
+        self.start_queued = true;
         for source in &mut self.sources {
             if let Phase::Running(running) = &mut source.phase
                 && !running.past_update_limit(now)
             {
-                running.updates.push(QueryUpdate::ExplicitStart);
-                running.requested = Some(true);
+                running.updates.push(QueryUpdate::Start(explicit));
+                running.requested = Some(explicit);
             } else {
                 source.phase.cancel();
-                source.phase = Phase::Pending(true);
+                source.phase = Phase::Pending(explicit);
             }
         }
         self.schedule(now);
@@ -539,9 +599,9 @@ impl CompletionSession {
 
     /// Dismiss completion and unschedule new requests. A running query keeps
     /// its provider busy until it replies or a later update cancels it. Its
-    /// result cannot reopen the list. If the explicit start timer had not fired,
-    /// the next scheduled batch still uses its 50 ms delay. Return whether the
-    /// command was handled.
+    /// result cannot reopen the list. If a start timer had not fired, the next
+    /// scheduled batch still uses its 50 ms delay. This does not cancel a
+    /// deferred composition restart. Return whether the command was handled.
     pub fn close_completion(&mut self) -> bool {
         if self.status() == CompletionStatus::Inactive {
             return false;
@@ -559,16 +619,19 @@ impl CompletionSession {
         true
     }
 
-    /// Dismiss completion, reset its timers, and immediately cancel all running requests.
+    /// Dismiss completion, reset its timers and composition tracking, and
+    /// immediately cancel all running requests.
     pub fn close(&mut self) {
         for source in &mut self.sources {
             source.phase.cancel();
             source.phase = Phase::Idle;
         }
-        self.explicit_start_queued = false;
+        self.start_queued = false;
         self.query_due = None;
         self.publish_due = None;
         self.popup = None;
+        self.composition = Composition::None;
+        self.composition_restarts.clear();
     }
 
     /// Replay a committed edit. `changes` describes the actual accepted edit,
@@ -769,14 +832,22 @@ impl CompletionSession {
         self.state = state.clone();
         self.schedule(now);
         self.update_popup(now, rebuild);
+        if self.composition != Composition::None {
+            if kind == Interaction::Typing {
+                self.composition = Composition::Typed;
+            } else if self.composition == Composition::Typed && selection_set {
+                self.composition = Composition::MovedAfterTyping;
+            }
+        }
         Ok(reactivate)
     }
 
-    /// The next timer deadline, if pending requests or results need attention.
+    /// The next timer deadline for queries, publication, or composition recovery.
     pub fn deadline(&self) -> Option<Duration> {
         self.query_due
             .into_iter()
             .chain(self.publish_due)
+            .chain(self.composition_restarts.front().copied())
             .chain(self.sources.iter().filter_map(|source| match source.phase {
                 Phase::Retry { due, .. } => Some(due),
                 _ => None,
@@ -794,9 +865,17 @@ impl CompletionSession {
         if self.publish_due.is_some_and(|due| now >= due) {
             self.publish(now);
         }
+        while self
+            .composition_restarts
+            .front()
+            .is_some_and(|&due| now >= due)
+        {
+            self.composition_restarts.pop_front();
+            self.request_start(false, now);
+        }
         let debounce_elapsed = self.query_due.is_some_and(|due| now >= due);
         if debounce_elapsed {
-            self.explicit_start_queued = false;
+            self.start_queued = false;
             self.query_due = None;
         }
         let mut ready = Vec::new();
@@ -898,8 +977,8 @@ impl CompletionSession {
             for update in &running.updates {
                 let patch = match update {
                     QueryUpdate::Edit(patch) => patch,
-                    QueryUpdate::ExplicitStart => {
-                        phase = Phase::Pending(true);
+                    QueryUpdate::Start(explicit) => {
+                        phase = Phase::Pending(*explicit);
                         continue;
                     }
                     QueryUpdate::Close => {
@@ -951,8 +1030,8 @@ impl CompletionSession {
             .iter()
             .any(|item| matches!(item.phase, Phase::Pending(_)))
         {
-            let delay = if self.explicit_start_queued {
-                EXPLICIT_DELAY
+            let delay = if self.start_queued {
+                START_DELAY
             } else {
                 self.config.typing_delay
             };
@@ -988,7 +1067,7 @@ impl CompletionSession {
 
     fn rebuild_popup(&mut self, now: Duration, pending: bool) {
         let options = self.rank_options().unwrap_or_default();
-        if let Some(first) = options.first() {
+        if !options.is_empty() {
             let kept = self.popup.as_ref().and_then(|popup| {
                 let selected = popup.selected?;
                 if self.config.select_on_open && selected == popup.options[0].id {
@@ -996,14 +1075,11 @@ impl CompletionSession {
                 }
                 let previous = popup.options.iter().find(|row| row.id == selected)?;
                 // A fresh reply gets new row IDs even if it reuses the items.
-                options
-                    .iter()
-                    .find(|row| {
-                        row.id.index == previous.id.index
-                            && Arc::ptr_eq(&row.items, &previous.items)
-                    })
-                    .map(|row| row.id)
+                options.iter().position(|row| {
+                    row.id.index == previous.id.index && Arc::ptr_eq(&row.items, &previous.items)
+                })
             });
+            let selected = kept.or(self.config.select_on_open.then_some(0));
             let anchor = self
                 .sources
                 .iter()
@@ -1017,7 +1093,8 @@ impl CompletionSession {
                 anchor,
                 shown_at: self.popup.as_ref().map_or(now, |popup| popup.shown_at),
                 disabled: false,
-                selected: kept.or(self.config.select_on_open.then_some(first.id)),
+                selected: selected.map(|index| options[index].id),
+                render_range: window_around(options.len(), selected, self.max_rendered_options),
                 options,
             });
         } else if let Some(popup) = self.popup.as_mut().filter(|_| pending) {
@@ -1142,10 +1219,10 @@ impl CompletionSession {
         })
     }
 
-    /// Read the popup for paint and hit testing. Unlike [`Self::options`],
-    /// this returns visible stale rows while a refresh disables keyboard input.
-    /// A stale row may no longer have a writable replacement range. Check the
-    /// result from [`Self::accept_pointer`] before applying a pointer pick.
+    /// Read all popup rows, including stale rows while a refresh disables
+    /// keyboard input. Use [`Self::popup_render_plan`] for the bounded render
+    /// window. A stale row may no longer have a writable replacement range.
+    /// Check the result from [`Self::accept_pointer`] before applying a pick.
     pub fn popup(&self) -> Option<CompletionPopup<'_>> {
         let popup = self.popup.as_ref()?;
         Some(CompletionPopup {
@@ -1154,14 +1231,16 @@ impl CompletionSession {
             rows: popup
                 .options
                 .iter()
-                .map(|row| CompletionRow {
-                    id: row.id,
-                    item: &row.items[row.id.index],
-                    selected: popup.selected == Some(row.id),
-                    match_ranges: &row.match_ranges,
-                })
+                .map(|row| row.as_row(popup.selected))
                 .collect(),
         })
+    }
+
+    /// Plan the rows, headers, and continuations to draw. The window stays
+    /// in place while the selection stays inside it or is cleared. If the
+    /// selection leaves the window or the list is rebuilt, recalculate it.
+    pub fn popup_render_plan(&self) -> Option<CompletionRenderPlan<'_>> {
+        self.popup.as_ref().map(Popup::render_plan)
     }
 
     /// Read the ranked options. Matching uses [`EditorState::slice_doc`], so
@@ -1188,12 +1267,7 @@ impl CompletionSession {
 
     /// Read the selected index in the current ranked list.
     pub fn selected_completion_index(&self) -> Result<Option<usize>, EditError> {
-        Ok(self.enabled_popup().and_then(|popup| {
-            popup
-                .options
-                .iter()
-                .position(|option| Some(option.id) == popup.selected)
-        }))
+        Ok(self.enabled_popup().and_then(Popup::selected_index))
     }
 
     /// Select an index in the displayed list without waiting for the keyboard
@@ -1204,19 +1278,7 @@ impl CompletionSession {
         let Some(popup) = &mut self.popup else {
             return Ok(false);
         };
-        let next = if let Some(index) = index {
-            let Some(option) = popup.options.get(index) else {
-                return Ok(false);
-            };
-            Some(option.id)
-        } else {
-            None
-        };
-        if popup.selected == next {
-            return Ok(false);
-        }
-        popup.selected = next;
-        Ok(true)
+        Ok(popup.select(index, self.max_rendered_options))
     }
 
     /// Move the selection after the minimum interaction delay. Option motion
@@ -1231,11 +1293,8 @@ impl CompletionSession {
             return Ok(false);
         }
         let popup = self.popup.as_mut().expect("interactive popup");
-        let list = &popup.options;
-        let last = list.len() - 1;
-        let current = list
-            .iter()
-            .position(|option| Some(option.id) == popup.selected);
+        let last = popup.options.len() - 1;
+        let current = popup.selected_index();
         let next = match (current, forward, step) {
             (None, true, _) => 0,
             (None, false, _) => last,
@@ -1260,7 +1319,7 @@ impl CompletionSession {
                 }
             }
         };
-        popup.selected = Some(list[next].id);
+        popup.select(Some(next), self.max_rendered_options);
         Ok(true)
     }
 

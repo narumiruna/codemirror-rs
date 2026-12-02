@@ -153,9 +153,10 @@ pub(crate) fn published_schema_completion(
     {
         return None;
     }
-    let result = schema_completion_source(doc, position, explicit, schema, state, |start| {
-        start..position
-    })?;
+    let result =
+        schema_completion_source(doc, position, explicit, schema, state, false, |start| {
+            start..position
+        })?;
     result.to.is_none_or(covers).then_some(result)
 }
 
@@ -166,19 +167,27 @@ pub(crate) fn schema_completion_source(
     explicit: bool,
     schema: XmlSchema<'_>,
     state: &EditorState,
+    fence_continues: bool,
     text_since_open: impl FnOnce(usize) -> Range<usize>,
 ) -> Option<SourceResult> {
     doc.text.as_str().get(..position)?;
     let at = doc.path(position, Side::Left).last()?;
-    let completed = doc.complete_schema(position, explicit, schema, at, |open_end| {
-        let range = text_since_open(open_end);
-        // The cutoff is in document coordinates. The whitespace test uses
-        // sliceDoc, whose separator does not affect those coordinates.
-        fits_editor_text_content_window(state.text(), range.clone())
-            && state
-                .slice_doc(range)
-                .is_some_and(|text| trim_js_space(&text).is_empty())
-    })?;
+    let completed = doc.complete_schema(
+        position,
+        explicit,
+        schema,
+        at,
+        fence_continues,
+        |open_end| {
+            let range = text_since_open(open_end);
+            // The cutoff is in document coordinates. The whitespace test uses
+            // sliceDoc, whose separator does not affect those coordinates.
+            fits_editor_text_content_window(state.text(), range.clone())
+                && state
+                    .slice_doc(range)
+                    .is_some_and(|text| trim_js_space(&text).is_empty())
+        },
+    )?;
     completion_source(doc, position, completed)
 }
 
@@ -199,7 +208,7 @@ fn completion_source(
     if matches!(
         validity,
         XmlCompletionValidity::AttributeValue | XmlCompletionValidity::Entity
-    ) || find_location(at, position)
+    ) || find_location(at, position, false)
         .is_some_and(|(location, ..)| matches!(location, Location::CloseTag))
     {
         result.to = Some(completed.range.end);
@@ -232,7 +241,7 @@ impl XmlDocument {
         if let Some(result) = self.complete_entity(prefix, at) {
             return Some(result);
         }
-        self.complete_schema(position, explicit, schema, at, |start| {
+        self.complete_schema(position, explicit, schema, at, false, |start| {
             let range = start..position;
             fits_editor_text_content_window(&self.text, range.clone())
                 && self
@@ -248,9 +257,10 @@ impl XmlDocument {
         explicit: bool,
         schema: XmlSchema<'a>,
         at: XmlNode<'a>,
+        fence_continues: bool,
         allows_text_content: impl FnOnce(usize) -> bool,
     ) -> Option<XmlCompletionResult<'a>> {
-        let (location, from, context) = find_location(at, position)?;
+        let (location, from, context) = find_location(at, position, fence_continues)?;
         let pos = position;
         let text = self.text.as_str();
         let element_name = context.and_then(|node| self.element_name(node));
@@ -531,6 +541,7 @@ fn find_parent_element(node: XmlNode<'_>) -> Option<XmlNode<'_>> {
 fn find_location(
     mut at: XmlNode<'_>,
     pos: usize,
+    fence_continues: bool,
 ) -> Option<(Location, usize, Option<XmlNode<'_>>)> {
     let tag = std::iter::successors(Some(at), |node| node.parent()).find(|node| {
         matches!(
@@ -575,6 +586,9 @@ fn find_location(
         at = parent;
     }
     match at.kind() {
+        // At the end of the code, the pinned walk can leave the XML tree
+        // and stop in the Markdown fence before reaching its closing marker.
+        Document if fence_continues && at.range().end == pos && !at.ends_in_error() => None,
         Element => Some((Location::Tag, pos, Some(at))),
         Text | Document => Some((Location::Tag, pos, find_parent_element(at))),
         _ => None,

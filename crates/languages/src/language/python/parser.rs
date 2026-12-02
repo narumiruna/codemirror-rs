@@ -9,6 +9,7 @@ use super::{
             TreeFragment,
         },
         line_projection::NormalizedInput,
+        wast::WastLinePolicy,
     },
     Node, fallback, tables, tokens,
 };
@@ -62,13 +63,25 @@ pub(super) struct Parsed {
     pub(super) strict: Option<Cache>,
 }
 
-pub(super) fn parse(source: &Text, prefix: Option<(&Cache, Option<usize>)>) -> Parsed {
+pub(super) fn parse(
+    source: &Text,
+    prefix: Option<(&Cache, Option<usize>)>,
+    line_policy: WastLinePolicy,
+) -> Parsed {
     if source.len() > MAX_PARSE_BYTES {
         return result(None, 0, source.len(), |at| at, true);
     }
-    // Normalize recorded CRLF endings and raw lone CR. Leave content CR
-    // and LF to the grammar; for example, only LF ends a short string.
-    let input = NormalizedInput::for_text(source, true);
+    // For explicit LF in raw text, even the CR in a physical CRLF is
+    // content. In indexed text, the stored break markers take precedence.
+    // Leave content CR and LF to the grammar; only LF ends a short string.
+    let input = if line_policy == WastLinePolicy::ExplicitLf && !source.has_explicit_lines() {
+        NormalizedInput {
+            text: source.as_str().into(),
+            offsets: Default::default(),
+        }
+    } else {
+        NormalizedInput::for_text(source, line_policy.lone_cr_breaks())
+    };
     let text = &input.text;
     let byte = |at| input.original_byte(at);
     let fragment = prefix.map(|(cache, first_edit)| {
@@ -170,14 +183,19 @@ pub(super) fn parse(source: &Text, prefix: Option<(&Cache, Option<usize>)>) -> P
     result(None, 0, source.len(), byte, true)
 }
 
-// Publish only a stray tuple closer or a single wrong call closer.
+// Publish only the supported closer repairs, with no errors elsewhere.
 fn is_single_closer_repair(tree: &SyntaxTree, offset: usize, closer: u16) -> bool {
     let mut stack = vec![tree.root()];
     let mut found = false;
     while let Some(parent) = stack.pop() {
-        for node in parent.children() {
+        let mut previous = None;
+        let mut children = parent.children().peekable();
+        while let Some(node) = children.next() {
             if !node.is_error() {
                 stack.push(node);
+                if node.name() != "Comment" {
+                    previous = Some(node.term());
+                }
                 continue;
             }
             let range = offset..offset + 1;
@@ -190,13 +208,21 @@ fn is_single_closer_repair(tree: &SyntaxTree, offset: usize, closer: u16) -> boo
                             .map(|child| (child.term(), child.range()))
                             .eq([(0, offset..offset), (PAREN_R, range)])
                 }
-                BRACKET_R => {
-                    parent.term() == tables::ARG_LIST
-                        && node.range() == range
+                BRACKET_R if parent.term() == tables::ARG_LIST => {
+                    node.range() == range
                         && node
                             .children()
                             .map(|child| (child.term(), child.range()))
                             .eq([(BRACKET_R, range)])
+                }
+                // An empty subscript has one missing index and a real `]`.
+                BRACKET_R if parent.name() == "MemberExpression" => {
+                    previous == Some(tables::BRACKET_L)
+                        && node.range() == (offset..offset)
+                        && node.children().next().is_none()
+                        && children
+                            .peek()
+                            .is_some_and(|next| next.term() == BRACKET_R && next.range() == range)
                 }
                 _ => false,
             };

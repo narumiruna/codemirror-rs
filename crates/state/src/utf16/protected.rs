@@ -19,13 +19,7 @@ impl ChangeSet {
         &self,
         protected: &[Range<usize>],
     ) -> Result<(Self, ChangeDesc), EditError> {
-        let mut previous_end = 0;
-        for range in protected {
-            if range.start < previous_end || range.start > range.end || range.end > self.length() {
-                return Err(EditError::InvalidRange);
-            }
-            previous_end = range.end;
-        }
+        self.check_protected_ranges(protected)?;
         let mut blocked = protected.iter().peekable();
         let mut allowed = Vec::new();
         let mut denied = Vec::new();
@@ -70,5 +64,39 @@ impl ChangeSet {
             denied.into_iter().map(|s| (s.old, s.insert)).collect(),
         )?;
         Ok((Self::from_sections(allowed)?, denied))
+    }
+
+    /// Join multiple protection lists as State 6.7.6 `joinRanges` does.
+    pub(crate) fn join_protected_ranges(
+        &self,
+        lists: Vec<Vec<Range<usize>>>,
+    ) -> Result<Vec<Range<usize>>, EditError> {
+        for ranges in &lists {
+            self.check_protected_ranges(ranges)?;
+        }
+        let mut ranges: Vec<_> = lists.into_iter().flatten().collect();
+        ranges.sort_unstable_by_key(|range| range.start);
+        let mut joined: Vec<Range<usize>> = Vec::new();
+        for range in ranges {
+            if let Some(last) = joined.last_mut()
+                && last.end >= range.start
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                joined.push(range);
+            }
+        }
+        Ok(joined)
+    }
+
+    fn check_protected_ranges(&self, ranges: &[Range<usize>]) -> Result<(), EditError> {
+        let mut previous_end = 0;
+        for range in ranges {
+            if range.start < previous_end || range.start > range.end || range.end > self.length() {
+                return Err(EditError::InvalidRange);
+            }
+            previous_end = range.end;
+        }
+        Ok(())
     }
 }

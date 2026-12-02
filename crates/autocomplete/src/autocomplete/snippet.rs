@@ -1,9 +1,13 @@
+//! Snippet parsing and byte-coordinate insertion. See [`utf16`] for unit edits.
+
 use std::ops::Range;
 
 use crate::{
-    Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, MapMode,
-    SelectionRange, Transaction, line_projection::logical_editor_line_view,
+    Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, LINE_SEPARATOR,
+    MapMode, SelectionRange, Text, Transaction, line_projection::logical_editor_line_view,
 };
+
+pub mod utf16;
 
 /// A parsed template with named, numbered, or anonymous fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -116,8 +120,10 @@ impl Snippet {
     ///
     /// Use the insertion line's indentation on each subsequent line, with
     /// one `indent_unit` for each leading tab. Without a nonempty configured
-    /// separator, a lone CR starts a new logical line. Insert line breaks as
-    /// LF without rewriting the surrounding text.
+    /// separator, a lone CR starts a new logical line in a raw document.
+    /// Insert template breaks as LF without rewriting the surrounding text.
+    /// In documents with stored lines or a nonempty configured separator,
+    /// inherited CR and LF stay line content, even next to a template break.
     pub fn insert(
         &self,
         state: &EditorState,
@@ -128,6 +134,7 @@ impl Snippet {
     }
 
     /// Like [`Self::insert`], but use the specified LF or CRLF line ending.
+    /// The CRLF option uses raw line endings instead of stored breaks.
     pub fn insert_with_line_ending(
         &self,
         state: &EditorState,
@@ -156,16 +163,26 @@ impl Snippet {
             .ok_or(EditError::InvalidRange)?;
         let base =
             &line.text[..line.text.len() - line.text.trim_start_matches(js_whitespace).len()];
+        let store_lines = line_ending == "\n"
+            && self.lines.len() > 1
+            && (text.has_explicit_lines()
+                || state
+                    .context()
+                    .facet(&LINE_SEPARATOR)?
+                    .as_deref()
+                    .is_some_and(|separator| !separator.is_empty()));
         let mut fields = vec![Vec::new(); self.stops];
         let mut sites = Vec::new();
         let mut output = String::new();
+        let mut stored_lines = Vec::new();
         for (index, line) in self.lines.iter().enumerate() {
             if index > 0 {
                 output.push_str(line_ending);
             }
+            let offset = output.len();
             let start = range
                 .start
-                .checked_add(output.len())
+                .checked_add(offset)
                 .ok_or(EditError::InvalidRange)?;
             let (base, tabs) = if index == 0 {
                 ("", 0)
@@ -180,6 +197,9 @@ impl Snippet {
                 output.push_str(indent_unit);
             }
             output.push_str(&line.text[tabs..]);
+            if store_lines {
+                stored_lines.push(offset..output.len());
+            }
             range
                 .start
                 .checked_add(output.len())
@@ -196,7 +216,15 @@ impl Snippet {
                 occurrences.push(position(site.start)..position(site.end));
             }
         }
-        let changes = ChangeSet::single(Change::new(range, output))?;
+        let change = if store_lines {
+            // The template supplies the breaks. Do not parse the indentation
+            // or combine a leading break with a CR before the insertion.
+            let lines: Vec<_> = stored_lines.into_iter().map(|line| &output[line]).collect();
+            Change::from_text(range, Text::from_lines(&lines))
+        } else {
+            Change::new(range, output)
+        };
+        let changes = ChangeSet::single(change)?;
         let length = changes.desc(text.len())?.new_length();
         let mut transaction = Transaction::new(changes).with_scroll_into_view();
         if let Some(first) = fields.first() {

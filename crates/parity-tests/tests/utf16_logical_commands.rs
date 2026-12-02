@@ -1,5 +1,5 @@
 use codemirror_rs::{
-    Assoc,
+    Assoc, Transaction,
     utf16::{
         EditorSelection, EditorState, StateConfig, Text, TextInput,
         commands::{cursor_char_logical, select_char_logical},
@@ -84,7 +84,17 @@ fn logical_char_commands_match_pinned_selection_and_scroll_requests() {
             let result = if let Some(plan) = plan {
                 let changes = plan.changes.to_json();
                 let scroll = plan.scroll_into_view;
-                let accepted = plan.apply(&state).unwrap();
+                let accepted = state
+                    .resolve_transaction(&[plan.as_spec()])
+                    .unwrap()
+                    .apply(&state)
+                    .unwrap();
+                assert_eq!(
+                    accepted
+                        .annotation(Transaction::user_event_annotation())
+                        .map(String::as_str),
+                    Some("select")
+                );
                 assert!(accepted.inverse.is_empty(), "{name}");
                 assert_eq!(accepted.state.text(), &text, "{name}");
                 json!({"selection":show(accepted.state.selection()),"scroll":scroll,"changes":changes})

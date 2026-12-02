@@ -11,6 +11,7 @@ mod columns;
 mod config_merge;
 #[doc(hidden)]
 pub mod extension;
+mod field_value;
 mod history_annotation;
 mod history_policy;
 mod language_data;

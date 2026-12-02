@@ -1,23 +1,96 @@
-//! Search cursors and headless literal search commands for lossless UTF-16 text.
+//! Search cursors and headless search commands for lossless UTF-16 text.
 //!
 //! Literal search defaults to raw case-sensitive matching. Opt in to NFKD and
 //! optional lowercasing with [`SearchCursor::new_normalized`] or
-//! [`replace_all_normalized`]. In both modes, each stored break compares as LF
-//! and content CR stays CR. Replacements take a [`Text`], so their stored
-//! breaks and raw content remain distinct.
+//! [`replace_all_normalized`]. For a custom transform after NFKD, use
+//! [`SearchCursor::in_range_with_normalizer`]. Before normalization, each
+//! stored break is LF and content CR stays CR. The edit-only helpers
+//! [`replace_all`] and [`replace_all_normalized`] take a [`Text`] as the
+//! replacement, so its stored breaks and raw content remain distinct.
 //!
-//! Use [`find_next`] and [`replace_next`] to plan commands for a unit editor
-//! state. Both use normalized matching. The host owns query input, edit
-//! permissions, and dispatch. Find Previous, regex commands, whole-word
-//! checks, custom transforms, match tests, panels, and announcements are not
-//! supported here. For bounded Unicode regex search, see [`RegExpCursor`].
+//! Use [`find_next`], [`find_previous`], [`replace_next`],
+//! [`replace_all_command`], [`select_matches`], and [`select_selection_matches`]
+//! to plan commands with normalized literal matching. To apply whole-word rules
+//! or a custom match test, pass [`LiteralQueryOptions`] to [`StateSearchCursor`]
+//! or to [`find_next_with_options`], [`find_previous_with_options`],
+//! [`replace_next_with_options`], [`replace_all_command_with_options`], or
+//! [`select_matches_with_options`]. Use [`StateSearchCursor::new_with_normalizer`]
+//! to combine custom normalization with these filters in a cursor. The
+//! commands retain their built-in normalization.
+//!
+//! [`replace_all_regexp_command`] and [`select_regexp_matches`] use the bounded
+//! Unicode syntax of [`RegExpCursor`]. Use [`find_next_regexp`],
+//! [`find_previous_regexp`], and [`replace_next_regexp`] to navigate and replace
+//! bounded regex matches. Use [`RegExpQueryOptions`] with the `_with_options`
+//! commands or [`StateRegExpCursor`] for whole-word and custom match tests.
+//! Replace commands honor the state's read-only flag. The host owns query
+//! input, other edit permissions, transaction filtering, and dispatch.
+//!
+//! Literal and bounded regex navigation and replacement add typed [`ANNOUNCE`]
+//! effects. Present these messages after dispatch. A match uses its range and line
+//! number in the starting state, even when a replacement moves the selection.
+//! Its excerpt includes up to 30 UTF-16 units of context on each side, bounded
+//! by the match's first and last lines and trimmed at nearby breaks. Render
+//! stored breaks with the state's output separator; keep raw line content and
+//! lone surrogates. Replace Next announces an edit before the next match, if
+//! any. Replace All announces the number of precise matches replaced.
+//! Configure translations with [`codemirror_state::utf16::StateConfig::with_phrases`].
+//! Bulk selection does not announce. Read-only states can still select matches.
+//! Use [`scroll_to_match`] to replace the default selection reveal with a
+//! [`MATCH_REVEAL`] effect or a host-defined effect.
+//! Install [`extension`] to retain a [`SearchQuery`] and the requested panel
+//! state. Use [`SearchPanelForm`] for the stock form's query synchronization
+//! and Enter actions. Use [`select_next_occurrence`] for selection expansion and matching,
+//! [`selection_match_extension`] for configured marks, and [`goto_line`] for a
+//! centered reveal from the dialog's opening snapshot. The host supplies
+//! controls, focus, scrolling, and rendering.
 
+mod announce;
+mod bulk;
 mod commands;
+mod highlight;
+mod match_scroll;
+mod navigation;
 mod normalized;
+mod panel_form;
+mod query;
+mod query_spec;
+mod query_state;
 mod regexp;
+mod regexp_commands;
+mod regexp_query;
 
-pub use commands::{SearchCommandPlan, find_next, replace_next};
+pub use super::{HighlightSelectionOptions, SearchOptions, SearchPanelInput, SelectionMatchConfig};
+pub use announce::ANNOUNCE;
+pub use bulk::{
+    replace_all_command, replace_all_command_with_options, select_matches,
+    select_matches_with_options, select_selection_matches,
+};
+pub use commands::{
+    SearchCommandPlan, find_next, find_next_with_options, find_previous,
+    find_previous_with_options, replace_next, replace_next_with_options,
+};
+pub use highlight::{
+    SearchHighlight, SelectionMatch, highlight_search_matches, highlight_selection_matches,
+    selection_match_decorations, selection_match_extension, selection_match_options,
+};
+pub use match_scroll::{MATCH_REVEAL, MatchReveal, scroll_to_match};
+pub use navigation::{SEARCH_REVEAL, SearchReveal, goto_line, select_next_occurrence};
+pub use panel_form::{SearchPanelField, SearchPanelFields, SearchPanelForm};
+pub use query::{LiteralMatchTest, LiteralQueryOptions, MatchTest, StateSearchCursor};
+pub use query_spec::{QueryCommand, QueryCommandResult, QueryCursor, QueryMatch, SearchQuery};
+pub use query_state::{
+    SearchConfig, close_search_panel, extension, get_search_query, open_search_panel,
+    search_panel_open, set_search_query,
+};
 pub use regexp::{RegExpCursor, RegExpError, RegExpMatch};
+pub use regexp_commands::{
+    RegExpCommandError, find_next_regexp, find_next_regexp_with_options, find_previous_regexp,
+    find_previous_regexp_with_options, replace_all_regexp_command,
+    replace_all_regexp_command_with_options, replace_next_regexp, replace_next_regexp_with_options,
+    select_regexp_matches, select_regexp_matches_with_options,
+};
+pub use regexp_query::{RegExpQueryOptions, StateRegExpCursor};
 
 use std::{
     borrow::Cow,
@@ -31,7 +104,7 @@ use codemirror_state::{
 };
 
 use super::literal::{advance, fallback_table};
-use normalized::{NormalizedScan, normalize_query};
+use normalized::{NormalizedScan, ScanMode};
 
 /// A match in the original document's UTF-16 code units.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -46,13 +119,13 @@ pub struct SearchMatch {
 
 /// An iterator over non-overlapping literal matches. It scans a shared text
 /// snapshot without copying or transcoding the document window. An empty query
-/// yields no matches.
+/// after normalization yields no matches.
 pub struct SearchCursor<'q> {
     units: Peekable<Units>,
     pos: usize,
     query: Cow<'q, [u16]>,
     fallback: Vec<usize>,
-    normalized: Option<NormalizedScan>,
+    normalized: Option<NormalizedScan<'q>>,
 }
 
 impl<'q> SearchCursor<'q> {
@@ -75,6 +148,55 @@ impl<'q> SearchCursor<'q> {
             query: Cow::Borrowed(query),
             fallback: fallback_table(query),
             normalized: None,
+        })
+    }
+
+    /// Search a range with a transform after NFKD and before optional lowercasing.
+    /// Call `normalize` once on the whole query at construction, then on each
+    /// source code point as the cursor scans it. The callback receives and
+    /// returns UTF-16 units, which can include lone surrogates. A clipped
+    /// surrogate half is passed as a single unit. Empty output contributes no
+    /// matching units, but the cursor still scans when the mapped query is empty.
+    ///
+    /// Matches use original unit ranges. A match can start after an unchanged
+    /// prefix, even between surrogate halves. A match of only an appended
+    /// suffix after an unchanged code point can have an empty, precise range.
+    ///
+    /// # Errors
+    ///
+    /// Return [`EditError::InvalidRange`] before calling `normalize` if the
+    /// range is reversed or out of bounds.
+    pub fn in_range_with_normalizer(
+        text: &Text,
+        query: &[u16],
+        range: Range<usize>,
+        ignore_case: bool,
+        normalize: impl FnMut(&[u16]) -> Vec<u16> + Send + Sync + 'q,
+    ) -> Result<Self, EditError> {
+        Self::in_range_with_scan(
+            text,
+            query,
+            range,
+            NormalizedScan::with_normalizer(ignore_case, Box::new(normalize)),
+        )
+    }
+
+    fn in_range_with_scan(
+        text: &Text,
+        query: &[u16],
+        range: Range<usize>,
+        mut normalized: NormalizedScan<'q>,
+    ) -> Result<Self, EditError> {
+        let pos = range.start;
+        let units = text.iter_units(range)?.peekable();
+        let query = normalized.map_query(query);
+        let fallback = fallback_table(&query);
+        Ok(Self {
+            units,
+            pos,
+            query: Cow::Owned(query),
+            fallback,
+            normalized: Some(normalized),
         })
     }
 }
@@ -100,17 +222,20 @@ impl SearchCursor<'static> {
         range: Range<usize>,
         ignore_case: bool,
     ) -> Result<Self, EditError> {
-        let pos = range.start;
-        let units = text.iter_units(range)?.peekable();
-        let query = normalize_query(query, ignore_case);
-        let fallback = fallback_table(&query);
-        Ok(Self {
-            units,
-            pos,
-            query: Cow::Owned(query),
-            fallback,
-            normalized: Some(NormalizedScan::new(ignore_case)),
-        })
+        Self::in_range_with_scan(text, query, range, NormalizedScan::new(ignore_case))
+    }
+}
+
+impl SearchCursor<'_> {
+    fn next_normalized(&mut self, accept: impl FnMut(&SearchMatch) -> bool) -> Option<SearchMatch> {
+        self.normalized.as_mut()?.scan(
+            &mut self.units,
+            &mut self.pos,
+            &self.query,
+            &self.fallback,
+            ScanMode::First,
+            accept,
+        )
     }
 }
 
@@ -118,16 +243,11 @@ impl Iterator for SearchCursor<'_> {
     type Item = SearchMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.normalized.is_some() {
+            return self.next_normalized(|_| true);
+        }
         if self.query.is_empty() {
             return None;
-        }
-        if let Some(normalized) = &mut self.normalized {
-            return normalized.next_match(
-                &mut self.units,
-                &mut self.pos,
-                &self.query,
-                &self.fallback,
-            );
         }
         let mut matched = 0;
         while let Some(unit) = self.units.next() {

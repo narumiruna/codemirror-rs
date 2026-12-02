@@ -6,6 +6,7 @@ use std::{
 use crate::{EditorSelection, ResolvedValues, StateContext, Text, Transaction};
 
 use super::{Collab, CollabError, Update};
+use crate::pending_history::{PendingHistory, PendingUpdate};
 
 /// The accepted local transaction and its state before and after application.
 #[derive(Debug)]
@@ -159,7 +160,7 @@ pub(super) struct QueueSnapshot {
     client_id: String,
     version: usize,
     synced_text: Text,
-    history: PendingHistory,
+    history: PendingHistory<Update>,
     // A result can show the update that owns it without retaining itself.
     appended: Option<(Update, Weak<TransactionContext>)>,
 }
@@ -167,7 +168,7 @@ pub(super) struct QueueSnapshot {
 impl QueueSnapshot {
     pub(super) fn new(session: &Collab, owner: Option<&Arc<TransactionContext>>) -> Self {
         let (history, appended) = if let Some(owner) = owner {
-            let Some(Entries::Append(prefix, entry)) = session.pending_history.0.as_deref() else {
+            let Some((prefix, entry)) = session.pending_history.last_append() else {
                 unreachable!("capturing the result of a local append");
             };
             let mut entry = entry.clone();
@@ -200,89 +201,16 @@ impl fmt::Debug for QueueSnapshot {
     }
 }
 
-// Appends share the old prefix instead of pinning a copy of the live vector
-// at each origin. A receipt starts a new history from its transformed queue.
-#[derive(Clone, Default)]
-pub(super) struct PendingHistory(Option<Arc<Entries>>);
-
-enum Entries {
-    Base(Arc<Vec<Update>>),
-    Append(PendingHistory, Update),
-}
-
-impl PendingHistory {
-    pub(super) fn base(pending: &Arc<Vec<Update>>) -> Self {
-        Self((!pending.is_empty()).then(|| Arc::new(Entries::Base(pending.clone()))))
-    }
-
-    pub(super) fn append(&mut self, update: Update) {
-        let prefix = Self(self.0.take());
-        self.0 = Some(Arc::new(Entries::Append(prefix, update)));
-    }
-
-    fn updates(&self) -> Vec<Update> {
-        let mut suffix = Vec::new();
-        let mut next = self.0.as_deref();
-        while let Some(entries) = next {
-            match entries {
-                Entries::Append(prefix, update) => {
-                    suffix.push(update.clone());
-                    next = prefix.0.as_deref();
-                }
-                Entries::Base(updates) => {
-                    suffix.extend(updates.iter().rev().cloned());
-                    break;
-                }
-            }
-        }
-        suffix.reverse();
-        suffix
-    }
-}
-
-impl Drop for PendingHistory {
-    fn drop(&mut self) {
-        let Some(entries) = self.0.take().and_then(Arc::into_inner) else {
-            return;
-        };
-        // A retained origin can be the last owner of a long history. Release
-        // unique prefixes and the origins they own without recursing on them.
-        let mut work = Vec::new();
-        release_entries(entries, &mut work);
-        while let Some(entries) = work.pop() {
-            if let Some(entries) = Arc::into_inner(entries) {
-                release_entries(entries, &mut work);
-            }
-        }
-    }
-}
-
-fn release_entries(entries: Entries, work: &mut Vec<Arc<Entries>>) {
-    match entries {
-        Entries::Append(mut prefix, update) => {
-            work.extend(prefix.0.take());
-            release_update(update, work);
-        }
-        Entries::Base(updates) => {
-            if let Some(updates) = Arc::into_inner(updates) {
-                for update in updates {
-                    release_update(update, work);
-                }
-            }
-        }
-    }
-}
-
-fn release_update(mut update: Update, work: &mut Vec<Arc<Entries>>) {
-    if let Some(mut origin) = update.origin.take().and_then(Arc::into_inner)
-        && let Some(states) = origin.states.take()
-    {
-        for mut snapshot in [states.start_collab, states.result_collab]
-            .into_iter()
-            .flatten()
-        {
-            work.extend(snapshot.history.0.take());
-        }
+impl PendingUpdate for Update {
+    fn take_origin_histories(mut self) -> [Option<PendingHistory<Self>>; 2] {
+        self.origin
+            .take()
+            .and_then(Arc::into_inner)
+            .and_then(|mut origin| origin.states.take())
+            .map_or([None, None], |states| {
+                [states.start_collab, states.result_collab]
+                    .map(|snapshot| snapshot.map(|s| s.history))
+            })
     }
 }
 

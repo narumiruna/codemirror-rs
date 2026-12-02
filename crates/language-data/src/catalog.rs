@@ -37,6 +37,8 @@ impl CatalogLanguageExt for LanguageDescription {
 /// Set this as `MarkdownParserConfig::code_languages` to use the same name
 /// matching and shared handles as the stock catalog. The fallback applies
 /// only when no catalog entry matches, not while a matched load is pending.
+/// A published legacy stream mount reads the loaded description's metadata
+/// facet without installing its extension as a root language.
 ///
 /// Parsing starts or joins attempts but does not poll them. The host can find
 /// unfinished attempts with [`CatalogLanguageExt::catalog_support_load`] and

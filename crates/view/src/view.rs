@@ -28,6 +28,7 @@ pub mod selection_layers;
 mod tab_focus;
 pub mod tooltips;
 mod transactions;
+pub mod utf16;
 
 pub use tab_focus::TabFocusMode;
 pub use transactions::TransactionStep;
@@ -65,6 +66,8 @@ pub use plugins::{ViewPluginType, update_listener};
 pub use pointer_selection::{
     PointerClick, PointerHit, PointerSelection, click_adds_selection_range,
 };
+use scroll::anchor::ScrollAnchor;
+pub use scroll::anchor::{ScrollAnchorAdjustment, ScrollAnchorGeometry};
 pub use scroll::{
     CURSOR_SCROLL_MARGIN, CursorScrollMargin, EndScrollPadding, FixedScroller, SCROLL_INTO_VIEW,
     SCROLL_SNAPSHOT, ScrollBlock, ScrollDelta, ScrollOffset, ScrollRect, ScrollSnapshot,
@@ -388,6 +391,7 @@ pub struct EditorView<M> {
     measurements: Option<ViewMeasurements>,
     viewport_worker: ConfiguredViewport,
     scroll_request: Option<ScrollRequest>,
+    scroll_anchor: Option<ScrollAnchor>,
     text_drag: TextDrag,
     tab_focus: TabFocusMode,
     focused: bool,
@@ -421,6 +425,7 @@ impl<M: Clone> EditorView<M> {
             measurements: None,
             viewport_worker,
             scroll_request,
+            scroll_anchor: None,
             text_drag: TextDrag::default(),
             tab_focus: TabFocusMode::default(),
             focused: false,
@@ -442,8 +447,9 @@ impl<M: Clone> EditorView<M> {
     }
 
     /// Replace the state and reset history, viewport and pending scroll. Drop
-    /// the old plugins and construct the new state's configured plugins. The
-    /// host retains focus and must report geometry for the replacement text.
+    /// the old plugins and construct the new state's configured plugins. This
+    /// also discards any automatic scroll anchor. The host retains focus and
+    /// must report geometry for the replacement text.
     /// Tab focus mode and incoming publications are retained, but the old
     /// viewport job, tickets, and text drag source are discarded.
     pub fn set_state(&mut self, state: EditorState) {
@@ -455,6 +461,7 @@ impl<M: Clone> EditorView<M> {
         self.measurements = None;
         self.viewport_worker = ConfiguredViewport::default();
         self.scroll_request = None;
+        self.scroll_anchor = None;
         self.end_text_drag();
         self.revision = self.revision.wrapping_add(1);
         self.history = History::new(state);
@@ -539,6 +546,77 @@ impl<M: Clone> EditorView<M> {
             self.tab_focus.unhandled_key(key, time);
         }
         accepted
+    }
+
+    /// Capture a vertical anchor before a transaction updates the editor's own
+    /// scroller layout. Use measurements for the current document. The lookup receives
+    /// a scaled height relative to the start of the content, without padding.
+    /// Near the bottom, no block lookup is needed. Accepted edits map a block
+    /// anchor with before association. Rejected updates do not map it.
+    ///
+    /// A new sample replaces the old anchor. Invalid or missing geometry and
+    /// a pending reveal or snapshot discard it and return `false`.
+    pub fn capture_scroll_anchor(
+        &mut self,
+        geometry: ScrollAnchorGeometry,
+        line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+    ) -> bool {
+        self.scroll_anchor = if self.scroll_request.is_none() {
+            ScrollAnchor::capture(self.state().text(), geometry, line_at_height)
+        } else {
+            None
+        };
+        self.scroll_anchor.is_some()
+    }
+
+    /// Prepare the anchor before the first round of a measurement pass. Retain
+    /// a captured anchor if the scaled offset moved by at most one unit. If
+    /// there is no anchor, or the offset moved further, sample again using the
+    /// current document and its pre-measurement geometry (which can be estimated).
+    /// This also initializes an anchor in a layout pass without a transaction.
+    /// A pending reveal or snapshot suppresses anchoring. Return `true` if an
+    /// anchor is ready. Replace the previous sample if the scroller changed.
+    pub fn prepare_scroll_anchor(
+        &mut self,
+        geometry: ScrollAnchorGeometry,
+        line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+    ) -> bool {
+        if self.scroll_request.is_some() {
+            self.scroll_anchor = None;
+        } else if !self
+            .scroll_anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.matches_offset(geometry))
+        {
+            self.scroll_anchor =
+                ScrollAnchor::capture(self.state().text(), geometry, line_at_height)
+                    .map(ScrollAnchor::for_measurement);
+        }
+        self.scroll_anchor.is_some()
+    }
+
+    /// Take an automatic adjustment after a stable measurement round with a
+    /// nonzero client height and no pending measurement writes. Pass the new
+    /// vertical scale and scaled document height (before padding or compression).
+    /// The lookup returns the scaled top of the block containing the supplied
+    /// byte position, excluding padding.
+    ///
+    /// Consume the anchor even if there is no adjustment. Movement of at most
+    /// one unscaled unit does not need a correction. Accepted reveals and
+    /// snapshots discard the old anchor. The host applies the result and owns
+    /// measurement, scheduling, and any follow-up round.
+    pub fn take_scroll_anchor_adjustment(
+        &mut self,
+        scale_y: f64,
+        height_map_height: f64,
+        line_top_at: impl FnOnce(usize) -> Option<f64>,
+    ) -> Option<ScrollAnchorAdjustment> {
+        self.scroll_anchor.take()?.plan(
+            self.state().text(),
+            scale_y,
+            height_map_height,
+            line_top_at,
+        )
     }
 
     /// Take the last accepted scroll request at its current document position.
@@ -923,6 +1001,10 @@ impl<M: Clone> EditorView<M> {
         if !changes.is_empty() {
             self.viewport = self.viewport.map(&changes);
             self.text_drag.map(&changes);
+            self.scroll_anchor = self
+                .scroll_anchor
+                .take()
+                .and_then(|anchor| anchor.map(&changes));
             self.revision = self.revision.wrapping_add(1);
         }
         if transactions.is_empty() {
@@ -950,6 +1032,9 @@ impl<M: Clone> EditorView<M> {
                     margin,
                 );
             }
+        }
+        if self.scroll_request.is_some() {
+            self.scroll_anchor = None;
         }
         if let Some(start) = start {
             self.notify_details(

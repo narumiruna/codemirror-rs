@@ -1,4 +1,4 @@
-// node crates/state/tests/fixtures/utf16_range_edits.mjs <archive-root>
+// node crates/state/tests/fixtures/utf16_range_edits.mjs [archive-root]
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -6,10 +6,15 @@ import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules
 
 const root = mkdtempSync(join(tmpdir(), 'codemirror-utf16-range-edits.'));
 try {
-  const {load} = pinnedModules(resolve(process.argv[2]), root);
-  const {EditorSelection, EditorState, Text} = await load('@codemirror/state');
+  const {load} = pinnedModules(resolve(process.argv[2] ?? root), root);
+  const {EditorSelection, EditorState, MapMode, StateEffect, Text} = await load('@codemirror/state');
   const units = str => Array.from({length: str.length}, (_, i) => str.charCodeAt(i));
   const parts = doc => doc.toJSON().map(units);
+  const point = StateEffect.define({map(value, changes) {
+    const [index, at] = value;
+    const mapped = changes.mapPos(at, -1, MapMode.TrackDel);
+    return mapped == null ? undefined : [index, mapped];
+  }});
   const H = '\ud83d', L = '\ude00';
   for (const input of [
     {name:'replace two halves independently', lines:[`a${H}${L}z`], selection:[[2,1],[2,3]], main:1,
@@ -28,13 +33,14 @@ try {
       extensions:[EditorState.allowMultipleSelections.of(multiple),...(separator ? [EditorState.lineSeparator.of(separator)] : [])]});
     let next = 0;
     const spec = insert ? state.replaceSelection(structured ? Text.of(insert) : insert.join('')) : state.changeByRange(() => {
-      const {from,to,insert,range:[a,b]} = edits[next++];
-      return {changes:from == null ? undefined : {from,to,insert:Text.of(insert)}, range:EditorSelection.range(a,b)};
+      const {from,to,insert,range:[a,b]} = edits[next];
+      return {changes:from == null ? undefined : {from,to,insert:Text.of(insert)}, range:EditorSelection.range(a,b),
+        effects: point.of([next++, b])};
     });
     const stateAfter = state.update(spec).state;
     console.log(JSON.stringify({name, lines:lines.map(units), selection, main,multiple, separator:separator && units(separator),
       insert:insert?.map(units), structured, edits:edits?.map(e => ({...e, insert:e.insert?.map(units)})),
-      wire:JSON.stringify(spec.changes.toJSON()), result:parts(stateAfter.doc),
+      wire:JSON.stringify(spec.changes.toJSON()), result:parts(stateAfter.doc), effects:spec.effects.map(e => e.value),
       after:{main:stateAfter.selection.mainIndex, ranges:stateAfter.selection.ranges.map(r => [r.anchor,r.head,r.from,r.to])}}));
   }
 } finally {

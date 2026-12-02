@@ -1,6 +1,6 @@
 # codemirror-language
 
-This crate provides stream language adapters, highlighting, indentation contexts, syntax isolation marks, and a caller-driven parse service. Positions are UTF-8 byte offsets. The crate does not load stock languages or choose a parser.
+This crate provides stream language adapters, highlighting, indentation contexts, syntax isolation marks, and a caller-driven parse service. Positions are UTF-8 byte offsets except in `utf16`. The crate does not load stock languages or choose a parser.
 
 ## Stream language lines
 
@@ -10,9 +10,23 @@ A query before the end of the document returns no indentation if it is more than
 
 An indentation query at the end of the document uses the saved final parse state if there is no indentation override. It does not replay the final line, even if tokenization stopped at the line limit.
 
+## Published stream indentation
+
+For an editor with a `StreamViewport` attachment, call `StreamViewportOutput::indentation(&state, position, options)` to query the mode at a UTF-8 byte position. The query uses only the published prefix in that state, including its end position. It does not start or advance the viewport worker. The host still drives publication.
+
+- Replay starts from the previous saved parse chunk, or from the mode's initial state when there is no saved chunk. Replay uses the original byte positions, recorded lines, and the same 10,000-UTF-16-unit limit as standalone queries.
+- The query returns `None` past published coverage, inside a UTF-8 scalar or a raw CRLF, or past the replay limit. At the coverage end, the indent callback can still inspect the current logical line in the document. Literal CRLF inside a stored line is content, not a raw break.
+- The viewport attachment requires a `Send + Sync + 'static` mode state so editor snapshots can share saved chunks. Queries copy a saved state before replay. Edits, later publications, and detaching the worker do not change saved chunks in retained states.
+
+The [pinned replay](tests/fixtures/stream_viewport_indentation.mjs) checks partial coverage, unread-tail edits, completed coverage, stored lines, simulated breaks, and overrides. The query does not install an editor-wide indent service or implement offscreen skips.
+
 ## Simulated indentation breaks
 
 Like CodeMirror, `IndentContext::simulated_break()` returns no break at byte zero. Line queries still use the break at byte zero. Use `IndentContext::options()` to read the validated break position, including zero.
+
+## Lossless indentation services
+
+For a UTF-16 state, use `utf16::IndentContext` to inspect stored lines, simulate a break, and query columns with overrides. Install `utf16::INDENT_UNIT` for indentation style. Call `utf16::get_indentation` to run configured services in precedence order, or `get_indentation_with` to supply the syntax rule. Use `indent_range` for inclusive range edits. None of these calls advances the parser.
 
 ## Configured bracket pairs
 

@@ -44,7 +44,7 @@ try {
         {name: 'Unicode ignore-case word characters with an optional capture', lines: ['Kſ ' + high + 'X'], pattern: '(\\w{2})(x)?', ignoreCase: true},
         {name: 'named captures keep numbered slots and unset values', lines: [pair + high + '!'], pattern: '(?<lone>\\p{Surrogate})|(?<other>.)'},
         {name: 'a literal backslash followed by B is not a non-word boundary', lines: ['\\B'], pattern: '(\\\\B)'},
-        {name: 'V8 non-word boundary can be inside a full pair', lines: ['x' + pair + 'a'], pattern: '(\\B)', unsupported: 'boundary'},
+        {name: 'V8 non-word boundary can be inside a full pair', lines: ['x' + pair + 'a'], pattern: '(\\B)'},
         {name: 'Unicode backreference cannot copy only the high half of a pair', lines: [high + pair], pattern: '(\\p{Surrogate}|.)\\1', unsupported: 'backreference'},
         {name: 'multiline chunk is observable before a negative lookahead can see a stored break', lines: ['Qaaaaaaaaaaa', 'B'], pattern: '(Q)(?!a{11}\\n)', pad: 4988},
         {name: 'multiline near-edge match retries in the grown chunk', lines: ['Qaaaaaa', 'B'], pattern: '(Q)(?!a{6}\\n)', pad: 4993},

@@ -13,6 +13,7 @@ pub mod fold;
 pub mod go;
 pub mod html;
 mod indent_service;
+pub use codemirror_language::utf16;
 pub mod java;
 pub mod javascript;
 pub mod jinja;

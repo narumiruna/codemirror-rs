@@ -40,6 +40,8 @@ impl GoLanguage {
     /// apply to verified, ordered grammar rows. Isolation uses the configured
     /// directions on verified nodes. State-aware folds and indentation, and
     /// configured bracket matching, also use typed rows on verified trees.
+    /// An opener's `CLOSED_BY` names control default indentation even
+    /// without a change to `INDENT`. An explicit `INDENT` rule takes priority.
     pub fn with_node_props(&self, sources: &[NodePropSource]) -> Self {
         Self(self.0.with_node_props(sources))
     }

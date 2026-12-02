@@ -1,8 +1,8 @@
 use codemirror_state::{
-    EditError,
+    Assoc, EditError, MapMode,
     utf16::{
         Change, ChangeSet, EditorSelection, EditorState, RangeEdit, SelectionRange, StateConfig,
-        Text, TextInput,
+        StateEffectType, Text, TextInput,
     },
 };
 use serde_json::{Value, json};
@@ -39,11 +39,16 @@ fn unit_selection_edits_compose_like_pinned_state() {
         );
         let state =
             EditorState::new_with_config(TextInput::Text(&source), selection, config).unwrap();
+        let point = StateEffectType::with_mapping(|&(index, at), changes| {
+            changes
+                .map_pos(at, Assoc::Before, MapMode::TrackDel)
+                .map(|mapped| (index, mapped))
+        });
         let plan = if let Some(edits) = row["edits"].as_array() {
-            let mut edits = edits.iter();
+            let mut edits = edits.iter().enumerate();
             let plan = state
                 .change_by_range(|_| {
-                    let edit = edits.next().expect("one pinned response per selection");
+                    let (index, edit) = edits.next().expect("one pinned response per selection");
                     let coords: [usize; 2] = serde_json::from_value(edit["range"].clone()).unwrap();
                     let changes = if edit["from"].is_null() {
                         ChangeSet::of(source.len(), [])?
@@ -59,6 +64,7 @@ fn unit_selection_edits_compose_like_pinned_state() {
                     Ok(RangeEdit {
                         changes,
                         selection: SelectionRange::new(coords[0], coords[1]),
+                        effects: vec![point.of((index, coords[1]))],
                     })
                 })
                 .unwrap();
@@ -76,7 +82,13 @@ fn unit_selection_edits_compose_like_pinned_state() {
             row["wire"].as_str().unwrap(),
             "{name}"
         );
-        let applied = state.update(&plan.changes, Some(plan.selection)).unwrap();
+        let applied = plan.into_plan().apply(&state).unwrap();
+        let effects: Vec<_> = applied
+            .effects
+            .iter()
+            .map(|effect| effect.get(&point).unwrap())
+            .collect();
+        assert_eq!(json!(effects), row["effects"], "{name}");
         assert_eq!(applied.state.text(), &text(&row["result"]), "{name}");
         let selection = applied.state.selection();
         let ranges: Vec<_> = selection
@@ -105,6 +117,7 @@ fn range_edits_validate_each_plan_before_returning_an_update() {
         Ok(RangeEdit {
             changes: ChangeSet::of(1, [])?,
             selection,
+            effects: Vec::new(),
         })
     });
     assert!(matches!(plan, Err(EditError::MismatchedLength)));
@@ -112,6 +125,7 @@ fn range_edits_validate_each_plan_before_returning_an_update() {
         Ok(RangeEdit {
             changes: ChangeSet::of(2, [])?,
             selection: SelectionRange::new(0, 3),
+            effects: Vec::new(),
         })
     });
     assert!(matches!(plan, Err(EditError::InvalidSelection)));

@@ -1,0 +1,127 @@
+split-pair-default-refuses-low-unit	-	d83d,de00	0:1-1	type:1:1:0:28		-	d83d,de00	0:1-1	1
+split-pair-default-refuses-low-unit	-	d83d,de00	0:1-1	backspace		-	d83d,de00	0:1-1	1
+literal-wrapping-both-directions	-	dfff,d83d,de00,21	1:1-0,2-4	insert:5b		input.type/1/2/0-0=5b;1-1=5d;2-2=5b;4-4=5d	5b,dfff,5d,d83d,5b,de00,21,5d	1:2-1,5-7	1
+literal-wrapping-both-directions	-	dfff,d83d,de00,21	1:1-0,2-4	move:1:2-2,7-7		/0/0/	5b,dfff,5d,d83d,5b,de00,21,5d	1:2-2,7-7	1
+literal-wrapping-both-directions	-	dfff,d83d,de00,21	1:1-0,2-4	insert:5d		input.type/1/0/2-3=5d;7-8=5d	5b,dfff,5d,d83d,5b,de00,21,5d	1:3-3,8-8	1
+adjacent-range-effects	-	61,62,dfff,21	1:2-0,2-4	insert:5b		input.type/1/2/0-0=5b;2-2=5d,5b;4-4=5d	5b,61,62,5d,5b,dfff,21,5d	1:3-1,5-7	1
+adjacent-range-effects	-	61,62,dfff,21	1:2-0,2-4	move:1:3-3,7-7		/0/0/	5b,61,62,5d,5b,dfff,21,5d	1:3-3,7-7	1
+adjacent-range-effects	-	61,62,dfff,21	1:2-0,2-4	insert:5d		input.type/1/0/3-4=5d;7-8=5d	5b,61,62,5d,5b,dfff,21,5d	1:4-4,8-8	1
+lone-close-and-one-unit-mark	lone	20	0:0-0	type:0:0:0:d800		input.type/1/1/0-0=d800,d801	d800,d801,20	0:1-1	1
+lone-close-and-one-unit-mark	lone	20	0:0-0	insert:d801		input.type/1/0/1-2=d801	d800,d801,20	0:2-2	1
+lone-close-and-one-unit-mark	lone	20	0:0-0	move:0:1-1		/0/0/	d800,d801,20	0:1-1	1
+lone-close-and-one-unit-mark	lone	20	0:0-0	insert:d801		input.type/1/0/1-2=d801	d800,d801,20	0:2-2	1
+lone-close-and-one-unit-mark	lone	20	0:0-0	move:0:1-1		/0/0/	d800,d801,20	0:1-1	1
+lone-close-and-one-unit-mark	lone	20	0:0-0	backspace		delete.backward/1/0/0-2=	20	0:0-0	1
+split-pair-and-backspace	before_low	d83d,de00	0:1-1	insert:28		input.type/1/1/1-1=28,29	d83d,28,29,de00	0:2-2	1
+split-pair-and-backspace	before_low	d83d,de00	0:1-1	backspace		delete.backward/1/0/1-3=	d83d,de00	0:1-1	1
+supplementary-marker-is-one-unit	astral	dfff	0:0-0	type:0:0:0:d83d,de48		input.type/1/1/0-0=d83d,de48,d83d,de49	d83d,de48,d83d,de49,dfff	0:2-2	1
+supplementary-marker-is-one-unit	astral	dfff	0:0-0	insert:d83d,de49		input.type/1/0/2-4=d83d,de49	d83d,de48,d83d,de49,dfff	0:4-4	1
+supplementary-marker-is-one-unit	astral	dfff	0:0-0	move:0:2-2		/0/0/	d83d,de48,d83d,de49,dfff	0:2-2	1
+supplementary-marker-is-one-unit	astral	dfff	0:0-0	insert:d83d,de49		-	d83d,de48,d83d,de49,dfff	0:2-2	1
+supplementary-marker-is-one-unit	astral	dfff	0:0-0	backspace		delete.backward/1/0/0-4=	dfff	0:0-0	1
+bmp-closer-crosses-width-boundary	width	ffff	0:1-1	insert:ffff		input.type/1/1/1-1=ffff,d800,dc00	ffff,ffff,d800,dc00	0:2-2	1
+bmp-closer-crosses-width-boundary	width	ffff	0:1-1	backspace		delete.backward/1/0/1-3=	ffff,dc00	0:1-1	1
+last-code-point-wraps-lead-unit	last		0:0-0	insert:dbff,dfff		input.type/1/1/0-0=dbff,dfff,dc00,dc00	dbff,dfff,dc00,dc00	0:2-2	1
+last-code-point-wraps-lead-unit	last		0:0-0	backspace		-	dbff,dfff,dc00,dc00	0:2-2	1
+ecmascript-space-and-config-fallback	empty_before	feff,85,3e	0:0-0	insert:28		input.type/1/1/0-0=28,29	28,29,feff,85,3e	0:1-1	1
+ecmascript-space-and-config-fallback	empty_before	feff,85,3e	0:0-0	move:0:3-3		/0/0/	28,29,feff,85,3e	0:3-3	1
+ecmascript-space-and-config-fallback	empty_before	feff,85,3e	0:0-0	insert:28		-	28,29,feff,85,3e	0:3-3	1
+ecmascript-space-and-config-fallback	empty_before	feff,85,3e	0:0-0	move:0:4-4		/0/0/	28,29,feff,85,3e	0:4-4	1
+ecmascript-space-and-config-fallback	empty_before	feff,85,3e	0:0-0	insert:28		input.type/1/1/4-4=28,29	28,29,feff,85,28,29,3e	0:5-5	1
+main-only-tracking-per-asymmetric-skip	-	20|29	0:0-0	insert:28		input.type/1/1/0-0=28,29	28,29,20|29	0:1-1	1
+main-only-tracking-per-asymmetric-skip	-	20|29	0:0-0	move:0:1-1,4-4		/0/0/	28,29,20|29	0:1-1,4-4	1
+main-only-tracking-per-asymmetric-skip	-	20|29	0:0-0	insert:29		input.type/1/0/1-2=29;4-5=29	28,29,20|29	0:2-2,5-5	1
+main-only-tracking-per-asymmetric-skip	-	20|29	0:0-0	move:1:1-1,4-4		/0/0/	28,29,20|29	1:1-1,4-4	1
+main-only-tracking-per-asymmetric-skip	-	20|29	0:0-0	insert:29		-	28,29,20|29	1:1-1,4-4	1
+all-or-none-pair-and-delete	-	20,28,78,28,29	0:0-0,2-2	insert:28		-	20,28,78,28,29	0:0-0,2-2	1
+all-or-none-pair-and-delete	-	20,28,78,28,29	0:0-0,2-2	move:0:2-2,4-4		/0/0/	20,28,78,28,29	0:2-2,4-4	1
+all-or-none-pair-and-delete	-	20,28,78,28,29	0:0-0,2-2	backspace		-	20,28,78,28,29	0:2-2,4-4	1
+delete-multiple-untracked-pairs	-	28,20,29|5b,5d	0:1-1,5-5	edit:1:2:		/0/0/1-2=	28,29|5b,5d	0:1-1,4-4	1
+delete-multiple-untracked-pairs	-	28,20,29|5b,5d	0:1-1,5-5	move:0:1-1,4-4		/0/0/	28,29|5b,5d	0:1-1,4-4	1
+delete-multiple-untracked-pairs	-	28,20,29|5b,5d	0:1-1,5-5	backspace		delete.backward/1/0/0-2=;3-5=	|	0:0-0,1-1	1
+token-becomes-a-stored-break	newline		0:0-0	insert:a		input.type/1/1/0-0=||	||	0:1-1	1
+token-becomes-a-stored-break	newline		0:0-0	insert:a		input.type/1/0/1-2=|	||	0:2-2	1
+token-becomes-a-stored-break	newline		0:0-0	move:0:1-1		/0/0/	||	0:1-1	1
+token-becomes-a-stored-break	newline		0:0-0	insert:a		-	||	0:1-1	1
+skip-reparses-identical-content-lf	newline		0:0-0	insert:a		input.type/1/1/0-0=||	||	0:1-1	1
+skip-reparses-identical-content-lf	newline		0:0-0	edit:1:2:a		/0/0/1-2=a	|a	0:1-1	1
+skip-reparses-identical-content-lf	newline		0:0-0	move:0:1-1		/0/0/	|a	0:1-1	1
+skip-reparses-identical-content-lf	newline		0:0-0	insert:a		input.type/1/0/1-2=|	||	0:2-2	1
+symmetric-skip-needs-every-mark	-	20|22	0:0-0	insert:22		input.type/1/1/0-0=22,22	22,22,20|22	0:1-1	1
+symmetric-skip-needs-every-mark	-	20|22	0:0-0	move:0:1-1,4-4		/0/0/	22,22,20|22	0:1-1,4-4	1
+symmetric-skip-needs-every-mark	-	20|22	0:0-0	insert:22		-	22,22,20|22	0:1-1,4-4	1
+clear-outside-main-line	separator	20|20	0:0-0,2-2	insert:28		input.type/1/2/0-0=28,29;2-2=28,29	28,29,20|28,29,20	0:1-1,5-5	1
+clear-outside-main-line	separator	20|20	0:0-0,2-2	move:1:1-1,5-5		/0/0/	28,29,20|28,29,20	1:1-1,5-5	1
+clear-outside-main-line	separator	20|20	0:0-0,2-2	insert:29		input.type/1/0/1-2=29;5-6=29	28,29,20|28,29,20	1:2-2,6-6	1
+clear-outside-main-line	separator	20|20	0:0-0,2-2	move:0:1-1		/0/0/	28,29,20|28,29,20	0:1-1	1
+clear-outside-main-line	separator	20|20	0:0-0,2-2	insert:29		-	28,29,20|28,29,20	0:1-1	1
+content-cr-and-lf-do-not-clear-mark	separator	d,a	0:0-0	insert:28		input.type/1/1/0-0=28,29	28,29,d,a	0:1-1	1
+content-cr-and-lf-do-not-clear-mark	separator	d,a	0:0-0	move:0:4-4		/0/0/	28,29,d,a	0:4-4	1
+content-cr-and-lf-do-not-clear-mark	separator	d,a	0:0-0	move:0:1-1		/0/0/	28,29,d,a	0:1-1	1
+content-cr-and-lf-do-not-clear-mark	separator	d,a	0:0-0	insert:29		input.type/1/0/1-2=29	28,29,d,a	0:2-2	1
+edit-maps-mark-and-unselected-line	-	20|20	0:0-0	insert:28		input.type/1/1/0-0=28,29	28,29,20|20	0:1-1	1
+edit-maps-mark-and-unselected-line	-	20|20	0:0-0	edit:0:0:|d83d,de48		/0/0/0-0=|d83d,de48	|d83d,de48,28,29,20|20	0:4-4	1
+edit-maps-mark-and-unselected-line	-	20|20	0:0-0	move:0:4-4		/0/0/	|d83d,de48,28,29,20|20	0:4-4	1
+edit-maps-mark-and-unselected-line	-	20|20	0:0-0	insert:29		input.type/1/0/4-5=29	|d83d,de48,28,29,20|20	0:5-5	1
+replacement-maps-vs-deletes	-	20	0:0-0	insert:28		input.type/1/1/0-0=28,29	28,29,20	0:1-1	1
+replacement-maps-vs-deletes	-	20	0:0-0	edit:1:2:29		/0/0/1-2=29	28,29,20	0:1-1	1
+replacement-maps-vs-deletes	-	20	0:0-0	move:0:1-1		/0/0/	28,29,20	0:1-1	1
+replacement-maps-vs-deletes	-	20	0:0-0	insert:29		input.type/1/0/1-2=29	28,29,20	0:2-2	1
+replacement-maps-vs-deletes	-	20	0:0-0	edit:1:2:		/0/0/1-2=	28,20	0:1-1	1
+replacement-maps-vs-deletes	-	20	0:0-0	edit:1:1:29		/0/0/1-1=29	28,29,20	0:1-1	1
+replacement-maps-vs-deletes	-	20	0:0-0	move:0:1-1		/0/0/	28,29,20	0:1-1	1
+replacement-maps-vs-deletes	-	20	0:0-0	insert:29		-	28,29,20	0:1-1	1
+read-only-guard-vs-programmatic	readonly	28,29	0:1-1	type:1:1:0:5b		-	28,29	0:1-1	1
+read-only-guard-vs-programmatic	readonly	28,29	0:1-1	backspace		-	28,29	0:1-1	1
+read-only-guard-vs-programmatic	readonly	28,29	0:1-1	insert:5b		input.type/1/1/1-1=5b,5d	28,5b,5d,29	0:2-2	1
+input-guards-vs-programmatic-token	multi	21	0:1-0	type:0:1:0:40,40		-	21	0:1-0	1
+input-guards-vs-programmatic-token	multi	21	0:1-0	type:0:1:0:40,40,40		-	21	0:1-0	1
+input-guards-vs-programmatic-token	multi	21	0:1-0	type:0:1:1:40		-	21	0:1-0	1
+input-guards-vs-programmatic-token	multi	21	0:1-0	type:1:1:0:40		-	21	0:1-0	1
+input-guards-vs-programmatic-token	multi	21	0:1-0	insert:40,40		input.type/1/1/0-0=40,40;1-1=40	40,40,21,40	0:3-2	1
+positional-data-main-head-first-match	position	dfff,2c,d800,2c	0:0-0,2-2	insert:3c		-	dfff,2c,d800,2c	0:0-0,2-2	1
+positional-data-main-head-first-match	position	dfff,2c,d800,2c	0:0-0,2-2	move:1:0-0,2-2		/0/0/	dfff,2c,d800,2c	1:0-0,2-2	1
+positional-data-main-head-first-match	position	dfff,2c,d800,2c	0:0-0,2-2	edit:0:1:		/0/0/0-1=	2c,d800,2c	1:0-0,1-1	1
+positional-data-main-head-first-match	position	dfff,2c,d800,2c	0:0-0,2-2	edit:1:2:		/0/0/1-2=	2c,2c	1:0-0,1-1	1
+positional-data-main-head-first-match	position	dfff,2c,d800,2c	0:0-0,2-2	insert:3c		input.type/1/2/0-0=3c,3e;1-1=3c,3e	3c,3e,2c,3c,3e,2c	1:1-1,4-4	1
+positional-data-main-head-first-match	position	dfff,2c,d800,2c	0:0-0,2-2	insert:3e		input.type/1/0/1-2=3e;4-5=3e	3c,3e,2c,3c,3e,2c	1:2-2,5-5	1
+explicit-empty-opening-list	empty_list	28,29	0:1-1	type:1:1:0:28		-	28,29	0:1-1	1
+explicit-empty-opening-list	empty_list	28,29	0:1-1	backspace		-	28,29	0:1-1	1
+word-rule-at-each-caret	words	d83d,de00,21,d800,21,20	0:0-0,4-4	insert:22		-	d83d,de00,21,d800,21,20	0:0-0,4-4	1
+word-rule-at-each-caret	words	d83d,de00,21,d800,21,20	0:0-0,4-4	move:0:4-4		/0/0/	d83d,de00,21,d800,21,20	0:4-4	1
+word-rule-at-each-caret	words	d83d,de00,21,d800,21,20	0:0-0,4-4	insert:22		-	d83d,de00,21,d800,21,20	0:4-4	1
+word-rule-at-each-caret	words	d83d,de00,21,d800,21,20	0:0-0,4-4	move:0:2-2		/0/0/	d83d,de00,21,d800,21,20	0:2-2	1
+word-rule-at-each-caret	words	d83d,de00,21,d800,21,20	0:0-0,4-4	insert:22		input.type/1/1/2-2=22,22	d83d,de00,22,22,21,d800,21,20	0:3-3	1
+supplementary-alphabetic-and-previous-unit	-	d801,dc00,20,d801,dc00	0:0-0	insert:22		-	d801,dc00,20,d801,dc00	0:0-0	1
+supplementary-alphabetic-and-previous-unit	-	d801,dc00,20,d801,dc00	0:0-0	move:0:2-2		/0/0/	d801,dc00,20,d801,dc00	0:2-2	1
+supplementary-alphabetic-and-previous-unit	-	d801,dc00,20,d801,dc00	0:0-0	insert:22		input.type/1/1/2-2=22,22	d801,dc00,22,22,20,d801,dc00	0:3-3	1
+prefix-with-lossless-unit	prefix	d800,72,20	0:2-2	insert:22		input.type/1/1/2-2=22,22	d800,72,22,22,20	0:3-3	1
+prefix-reads-configured-separator	prefix_separator	|72,20	0:2-2	insert:22		input.type/1/1/2-2=22,22	|72,22,22,20	0:3-3	1
+prefix-does-not-count-expanded-separator-as-offsets	expanded_separator	77,6f,72,64|72,20	0:6-6	insert:22		-	77,6f,72,64|72,20	0:6-6	1
+filter-rejects-changes-before-mark-update	filtered	20,29	0:0-0	insert:28		input.type/1/0/	20,29	0:0-0	1
+filter-rejects-changes-before-mark-update	filtered	20,29	0:0-0	move:0:1-1		/0/0/	20,29	0:1-1	1
+filter-rejects-changes-before-mark-update	filtered	20,29	0:0-0	insert:29		-	20,29	0:1-1	1
+install-remove-retained-snapshot	detached	20	0:0-0	type:0:0:0:28		-	20	0:0-0	0
+install-remove-retained-snapshot	detached	20	0:0-0	install		/0/1/	20	0:0-0	1
+install-remove-retained-snapshot	detached	20	0:0-0	type:0:0:0:28		input.type/1/1/0-0=28,29	28,29,20	0:1-1	1
+install-remove-retained-snapshot	detached	20	0:0-0	save		-	28,29,20	0:1-1	1
+install-remove-retained-snapshot	detached	20	0:0-0	remove		/0/1/	28,29,20	0:1-1	0
+install-remove-retained-snapshot	detached	20	0:0-0	type:1:1:0:29		-	28,29,20	0:1-1	0
+install-remove-retained-snapshot	detached	20	0:0-0	install		/0/1/	28,29,20	0:1-1	1
+install-remove-retained-snapshot	detached	20	0:0-0	type:1:1:0:29		-	28,29,20	0:1-1	1
+install-remove-retained-snapshot	detached	20	0:0-0	restore		-	28,29,20	0:1-1	1
+install-remove-retained-snapshot	detached	20	0:0-0	type:1:1:0:29		input.type/1/0/1-2=29	28,29,20	0:2-2	1
+install-remove-retained-snapshot	detached	20	0:0-0	remove		/0/1/	28,29,20	0:2-2	0
+install-remove-retained-snapshot	detached	20	0:0-0	move:0:1-1		/0/0/	28,29,20	0:1-1	0
+install-remove-retained-snapshot	detached	20	0:0-0	backspace		delete.backward/1/0/0-2=	20	0:0-0	0
+python-triple-and-skip	python	e9,20,3d,20,72	0:5-5	insert:22	0:0:5;1:0:5;2:0:1;2:2:3;2:4:5	input.type/1/1/5-5=22,22	e9,20,3d,20,72,22,22	0:6-6	1
+python-triple-and-skip	python	e9,20,3d,20,72	0:5-5	insert:22	0:0:7;1:0:7;2:0:1;2:2:3;2:4:7	input.type/1/0/6-7=22	e9,20,3d,20,72,22,22	0:7-7	1
+python-triple-and-skip	python	e9,20,3d,20,72	0:5-5	insert:22	0:0:7;1:0:7;2:0:1;2:2:3;2:4:7	input.type/1/1/7-7=22,22,22,22	e9,20,3d,20,72,22,22,22,22,22,22	0:8-8	1
+python-triple-and-skip	python	e9,20,3d,20,72	0:5-5	insert:22	0:0:11;1:0:11;2:0:1;2:2:3;2:4:11	input.type/1/0/8-11=22,22,22	e9,20,3d,20,72,22,22,22,22,22,22	0:11-11	1
+python-triple-and-skip	python	e9,20,3d,20,72	0:5-5	move:0:8-8	0:0:11;1:0:11;2:0:1;2:2:3;2:4:11	/0/0/	e9,20,3d,20,72,22,22,22,22,22,22	0:8-8	1
+python-triple-and-skip	python	e9,20,3d,20,72	0:5-5	insert:22	0:0:11;1:0:11;2:0:1;2:2:3;2:4:11	-	e9,20,3d,20,72,22,22,22,22,22,22	0:8-8	1
+python-existing-string-node-start	python	22,6f,20,21,6b,22	0:0-0	insert:22	0:0:6;1:0:6;2:0:6	input.type/1/1/0-0=22,22	22,22,22,6f,20,21,6b,22	0:1-1	1
+python-existing-string-node-start	python	22,6f,20,21,6b,22	0:0-0	backspace	0:0:8;1:0:8;2:0:8;3:8:8	delete.backward/1/0/0-2=	22,6f,20,21,6b,22	0:0-0	1
+python-existing-string-node-start	python	22,6f,20,21,6b,22	0:0-0	move:0:3-3	0:0:6;1:0:6;2:0:6	/0/0/	22,6f,20,21,6b,22	0:3-3	1
+python-existing-string-node-start	python	22,6f,20,21,6b,22	0:0-0	insert:22	0:0:6;1:0:6;2:0:6	-	22,6f,20,21,6b,22	0:3-3	1
+python-prefixed-string-inside	python	74,61,67,20,3d,20,52,22,78,20,21,22	0:10-10	insert:22	0:0:12;1:0:12;2:0:3;2:4:5;2:6:12	-	74,61,67,20,3d,20,52,22,78,20,21,22	0:10-10	1

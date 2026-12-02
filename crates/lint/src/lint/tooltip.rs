@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     sync::{Arc, LazyLock},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use crate::{
@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    Diagnostic, DiagnosticFilter, DiagnosticListFilter, LintState, lint_line_at, lint_lines,
-    markers, providers, published_diagnostics,
+    ACTION_BUTTON_INTERVAL, Diagnostic, DiagnosticFilter, DiagnosticListFilter, LintState,
+    lint_line_at, lint_lines, providers, published_diagnostics,
 };
 
 /// Return whether to hide a lint tooltip for an accepted update. The range
@@ -211,14 +211,11 @@ impl TooltipActions {
         if self
             .fired
             .get(&button)
-            .is_some_and(|last| now.saturating_duration_since(*last) < Duration::from_millis(100))
+            .is_some_and(|last| now.saturating_duration_since(*last) < ACTION_BUTTON_INTERVAL)
         {
             return Ok(None);
         }
-        let transaction = LintState::get(state)
-            .and_then(|lint| markers::find_selection(lint.markers(), Some(diagnostic), 0))
-            .map(|found| (action.apply)(state, found.range))
-            .transpose()?;
+        let transaction = action.plan_at_marker_range(state, diagnostic)?;
         self.fired.insert(button, now);
         Ok(transaction)
     }

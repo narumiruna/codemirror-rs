@@ -2,7 +2,10 @@
 
 use crate::{Assoc, EditError};
 
-use super::{Change, ChangeSet, EditorSelection, EditorState, SelectionRange, TextInput};
+use super::{
+    Change, ChangeSet, EditorSelection, EditorState, SelectionRange, StateEffect, TextInput,
+    TransactionPlan,
+};
 
 /// An edit for one selected range. The changes use the original document's
 /// units. The selection uses the document produced by only these changes.
@@ -10,14 +13,28 @@ use super::{Change, ChangeSet, EditorSelection, EditorState, SelectionRange, Tex
 pub struct RangeEdit {
     pub changes: ChangeSet,
     pub selection: SelectionRange,
+    /// Effect positions refer to the document produced by this edit.
+    pub effects: Vec<StateEffect>,
 }
 
-/// A plan to apply with [`EditorState::update`]. The selection uses the
-/// coordinates after all of the plan's changes.
+/// A composed edit. The selection and effects use the coordinates after
+/// all of the plan's changes.
 #[derive(Debug)]
 pub struct SelectionEdit {
     pub changes: ChangeSet,
     pub selection: EditorSelection,
+    pub effects: Vec<StateEffect>,
+}
+
+impl SelectionEdit {
+    /// Prepare a transaction that carries the combined changes and effects.
+    pub fn into_plan(self) -> TransactionPlan {
+        TransactionPlan {
+            selection: Some(self.selection),
+            effects: self.effects,
+            ..TransactionPlan::new(self.changes)
+        }
+    }
 }
 
 impl EditorState {
@@ -38,6 +55,7 @@ impl EditorState {
                     [Change::new(range.from()..range.to(), insert.clone())],
                 )?,
                 selection: EditorSelection::cursor(caret, Some(Assoc::Before), None, None),
+                effects: Vec::new(),
             })
         })
     }
@@ -46,7 +64,8 @@ impl EditorState {
     /// selection. Call the function in selection order. Rebase later changes
     /// over earlier changes and map each resulting selection accordingly.
     /// Each callback must return a change set bound to the original length.
-    /// This does not modify the state or run extension effects.
+    /// Map each edit's effects with its selection. Do not modify the state
+    /// or run transaction hooks.
     pub fn change_by_range(
         &self,
         mut edit: impl FnMut(SelectionRange) -> Result<RangeEdit, EditError>,
@@ -67,6 +86,7 @@ impl EditorState {
         let first = prepare(ranges.next().expect("selection is nonempty"))?;
         let mut changes = first.changes;
         let mut updated = vec![first.selection];
+        let mut effects = first.effects;
         for range in ranges {
             let next = prepare(range)?;
             let mapped = next.changes.map(&changes, false)?;
@@ -76,10 +96,13 @@ impl EditorState {
             let before_next = changes.mapped_desc(next.changes.desc(), true)?;
             updated.push(next.selection.map(&before_next, Assoc::Before)?);
             changes = changes.compose(&mapped)?;
+            effects = StateEffect::map_all(&effects, mapped.desc());
+            effects.extend(StateEffect::map_all(&next.effects, &before_next));
         }
         Ok(SelectionEdit {
             changes,
             selection: EditorSelection::new(updated, selection.main_index())?,
+            effects,
         })
     }
 }

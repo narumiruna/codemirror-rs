@@ -643,7 +643,7 @@ impl Recovery<'_> {
         };
         let parsed = lr::parse_styles(&fragment)
             .ok()
-            .or_else(|| self.recover_operand(&fragment, colon + 1..end, after_colon));
+            .or_else(|| self.recover_operand(fragment, colon + 1..end, after_colon, boundary));
         let parsed = parsed.as_deref().and_then(|nodes| {
             let id = *nodes[0].children.first()?;
             let decl = &nodes[id];
@@ -688,13 +688,14 @@ impl Recovery<'_> {
         }
     }
 
-    // Recover a single missing right operand before a real `)` or `,`.
-    // Retry only this declaration and require the grammar to keep the delimiter.
+    // Recover one missing right operand inside a group or at the end of a
+    // declaration. Retry only the value, preserving the real delimiters.
     fn recover_operand(
         &self,
-        fragment: &str,
+        mut fragment: String,
         indices: Range<usize>,
         after_colon: usize,
+        boundary: usize,
     ) -> Option<Vec<Node>> {
         if fragment.len() > MAX_OPERAND_FRAGMENT_BYTES {
             return None;
@@ -702,19 +703,34 @@ impl Recovery<'_> {
         let significant = self.tokens[indices]
             .iter()
             .filter(|token| token.kind != Kind::Comment);
+        // The final `None` lets a trailing operator use the item boundary.
         let mut gaps = significant
             .clone()
-            .zip(significant.skip(1))
+            .zip(significant.skip(1).map(Some).chain([None]))
             .filter_map(|(op, next)| {
-                (matches!(op.kind, Kind::Symbol(b'+' | b'-' | b'*' | b'/'))
-                    && matches!(next.kind, Kind::Symbol(b')' | b',')))
-                .then_some(next.range.start)
+                if !matches!(op.kind, Kind::Symbol(b'+' | b'-' | b'*' | b'/')) {
+                    return None;
+                }
+                match next {
+                    None => Some((op, boundary, true)),
+                    Some(next) if matches!(next.kind, Kind::Symbol(b')' | b',')) => {
+                        Some((op, next.range.start, false))
+                    }
+                    _ => None,
+                }
             });
-        let at = DECLARATION_PREFIX.len() + (gaps.next()? - after_colon);
-        if gaps.next().is_some() {
+        let (op, offset, terminal) = gaps.next()?;
+        let at = DECLARATION_PREFIX.len() + (offset - after_colon);
+        if gaps.next().is_some() || at > MAX_OPERAND_FRAGMENT_BYTES {
             return None;
         }
-        let nodes = lr::recover(fragment, lr::Mode::Styles).ok()?;
+        if at > fragment.len() {
+            // Before a block close or EOF, keep trailing whitespace so that
+            // the recovered error ends at the real declaration boundary.
+            let end = after_colon + (fragment.len() - DECLARATION_PREFIX.len());
+            fragment.push_str(&self.source[end..boundary]);
+        }
+        let nodes = lr::recover(&fragment, lr::Mode::Styles).ok()?;
         let mut errors = nodes
             .iter()
             .enumerate()
@@ -730,9 +746,31 @@ impl Recovery<'_> {
         {
             return None;
         }
-        let list = &nodes[binary.parent?];
-        (matches!(list.kind, ArgList | ParenthesizedValue)
-            && list.children.windows(2).any(|pair| {
+        let parent = &nodes[binary.parent?];
+        if terminal {
+            let operator = DECLARATION_PREFIX.len() + (op.range.start - after_colon);
+            let keeps_semicolon = at == fragment.len()
+                || nodes[0].children.last().is_some_and(|&id| {
+                    nodes[id].kind == Semicolon && nodes[id].range == (at..at + 1)
+                });
+            return (parent.kind == Declaration
+                && parent.range.end == at
+                && parent.children.last() == Some(&binary_id)
+                && keeps_semicolon
+                && binary
+                    .children
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|&id| &nodes[id])
+                    .find(|node| node.kind != Comment)
+                    .is_some_and(|node| {
+                        node.kind == BinOp && node.range == (operator..operator + 1)
+                    }))
+            .then_some(nodes);
+        }
+        (matches!(parent.kind, ArgList | ParenthesizedValue)
+            && parent.children.windows(2).any(|pair| {
                 let next = &nodes[pair[1]];
                 pair[0] == binary_id
                     && matches!(next.kind, CloseParen | Comma)

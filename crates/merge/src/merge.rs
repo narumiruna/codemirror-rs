@@ -11,7 +11,8 @@
 //! rebuilds from the full documents if a window would split a scalar or CRLF
 //! separator, or cannot be grouped on paired lines.
 //! During a windowed session update, newly built chunks stay separate from
-//! retained chunks, even if they are adjacent. Standalone chunk updates use
+//! retained chunks, even if they are adjacent. A retained chunk keeps its
+//! relative change identity when its bounds move. Standalone chunk updates use
 //! byte margins and line boundaries and can join such chunks. When a pure
 //! insertion or deletion can move past a shared line ending, chunk grouping
 //! uses the shifted change. Grouping also puts a two-sided change after its
@@ -19,15 +20,17 @@
 //! reported span keeps the original start when it is inside that chunk and
 //! does not split CRLF. A changed blank line keeps its LF or
 //! CRLF in the chunk even when upstream reports an empty range. Chunk display
-//! joins gaps of up to two logical UTF-16 units. The built-in chunk diff
-//! projects short windows with only recorded CRLF endings to LF, then maps
-//! the results back to the original bytes. Content CRLF counts as two units.
+//! joins gaps of up to two logical UTF-16 units. In short windows, the built-in
+//! chunk diff projects recorded CRLF to LF, including in mixed-ending text.
+//! It maps the result back to the original bytes and uses the raw search if
+//! any unchanged gap differs in bytes. Content CRLF counts as two units.
 //! Raw string diffs and checked overrides receive the original bytes.
 //! Chunk grouping and precision can differ from upstream.
 //!
 //! Unified merge exposes control metadata, commands, and plaintext deleted
-//! block plans, not a rendered view. Large deleted blocks have an expansion
-//! control; hosts track its activation and request the expanded plan.
+//! block plans, not a rendered view. Use [`UnifiedMergeDeletionState`] to
+//! track expansion of large deleted blocks per view without a transaction.
+//! Expansion follows retained changes, not a byte position or chunk index.
 //! Navigation sends a reversed scroll range covering the destination chunk.
 //! In side-by-side merge, hosts can plan visible revert controls from viewport
 //! endpoints and aligned block tops. Use [`MergeSpacer::map`] to carry installed
@@ -55,10 +58,10 @@ pub use projection::{CollapseConfig, MergeProjection, ProjectionRow};
 pub use session::{
     InlineMergeChunk, InlineMergeDeletion, MergeChunks, MergeControl, MergeControlKind,
     MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, UnifiedMerge, UnifiedMergeConfig,
-    accept_chunk, get_chunks, get_original_doc, go_to_next_chunk, go_to_previous_chunk,
-    inline_merge_chunk, original_doc_change_effect, reject_chunk, unified_merge_deleted_block,
-    unified_merge_expanded_deleted_block, unified_merge_state, unified_merge_view,
-    unified_merge_view_with_override, unified_merge_view_with_timeout,
+    UnifiedMergeDeletionState, accept_chunk, get_chunks, get_original_doc, go_to_next_chunk,
+    go_to_previous_chunk, inline_merge_chunk, original_doc_change_effect, reject_chunk,
+    unified_merge_deleted_block, unified_merge_expanded_deleted_block, unified_merge_state,
+    unified_merge_view, unified_merge_view_with_override, unified_merge_view_with_timeout,
 };
 pub use side_by_side::{MeasuredRevertControl, MergeView, MergeViewConfig, RevertControl};
 
@@ -93,7 +96,7 @@ impl Side {
 pub struct Chunk {
     a: Range<usize>,
     b: Range<usize>,
-    changes: Vec<DiffChange>,
+    changes: Arc<Vec<DiffChange>>,
     precise: bool,
     // A changed terminal empty line has a start but no bytes of its own.
     terminal_line: Option<Side>,
@@ -145,6 +148,17 @@ impl Chunk {
         &self.changes
     }
 
+    /// Return whether these chunks share the same relative change list.
+    /// An incremental update can retain the list even if the chunk moves or
+    /// changes index. A rebuilt or joined chunk has a different list, even if
+    /// its values compare equal. Cloning a chunk preserves the list.
+    ///
+    /// Use this to carry host state such as deletion-widget expansion across
+    /// updates. Use the current chunk for byte positions and actions.
+    pub fn shares_changes_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.changes, &other.changes)
+    }
+
     /// Changes in document coordinates.
     pub fn absolute_changes(&self) -> impl Iterator<Item = DiffChange> + '_ {
         self.changes.iter().map(|ch| DiffChange {
@@ -159,9 +173,10 @@ impl Chunk {
     }
 
     /// Build display chunks with the default diff settings. The display rules
-    /// count a recorded CRLF separator as one UTF-16 unit. Built-in search
-    /// projects uniform CRLF windows of at most 512 bytes per side, without
-    /// changing the input or the byte coordinates of the result.
+    /// count a recorded CRLF separator as one UTF-16 unit. In windows of at
+    /// most 512 bytes per side, built-in search can project recorded CRLF to LF.
+    /// It maps the result to original byte coordinates and keeps it only if
+    /// the bytes outside the changes still match on both sides.
     pub fn build(a: &Text, b: &Text) -> Vec<Self> {
         Self::build_with_config(a, b, DiffConfig::default())
     }
@@ -361,14 +376,16 @@ fn build_window(a: &Text, b: &Text, diff: Diff, ends_at_eof: [bool; 2]) -> Vec<C
             previous.a.end = to_a;
             previous.b.end = to_b;
             previous.terminal_line = terminal_line;
-            previous
-                .changes
-                .push(relative_change(change, previous.a.start, previous.b.start));
+            Arc::make_mut(&mut previous.changes).push(relative_change(
+                change,
+                previous.a.start,
+                previous.b.start,
+            ));
         } else {
             chunks.push(Chunk {
                 a: from_a..to_a,
                 b: from_b..to_b,
-                changes: vec![relative_change(change, from_a, from_b)],
+                changes: Arc::new(vec![relative_change(change, from_a, from_b)]),
                 precise,
                 terminal_line,
             });

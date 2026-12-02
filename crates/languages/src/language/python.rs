@@ -5,6 +5,9 @@
 //! Positions are UTF-8 byte offsets in the original text. Raw text uses LF,
 //! CRLF, and lone CR as line breaks. Explicitly stored lines keep their
 //! original content for tokenization and their recorded bounds for queries.
+//! Markdown mounts use the host separator policy for tokenization. The mounted
+//! indentation, bracket, and fold services map child syntax back to the
+//! original host bytes.
 //! The strict parser runs on documents up to 1 MiB and tracks up to 256 nested
 //! contexts, subject to the shared LR and GLR work limits. For unexpected tokens
 //! in up to 64 KiB of newline-normalized input, it can retry with closing syntax
@@ -21,16 +24,21 @@
 //! colon before an indented function, class, or `for` suite (including a
 //! `for` loop's `else` suite). If a suite has no indented statement, a single
 //! insertion can preserve its empty body and the following dedented syntax.
+//! An empty subscript can keep its real `]` and member indentation when the
+//! missing index is the document's only error.
 //! Other malformed input can still lose scope information.
 //! Completion includes syntax-scoped local names, global names, and snippets.
 
 use std::ops::Range;
 
-use crate::{Assoc, ChangeSet, EditError, Text};
+use crate::{Assoc, ChangeSet, EditError, EditorState, Text};
 
-use super::{HighlightSpan, IndentOptions, StreamSettings, lezer::ReuseStats};
+use super::{
+    HighlightSpan, IndentContext, IndentOptions, StreamSettings, lezer::ReuseStats,
+    markdown::MarkdownSourceMap, wast::WastLinePolicy,
+};
 
-mod brackets;
+pub(super) mod brackets;
 mod completion;
 mod fallback;
 mod highlight;
@@ -114,6 +122,10 @@ impl<'a> PythonNode<'a> {
 
     /// The fold range for a node with an upstream fold rule.
     pub fn fold_range(self) -> Option<Range<usize>> {
+        self.fold_range_with_eof(true)
+    }
+
+    fn fold_range_with_eof(self, includes_host_eof: bool) -> Option<Range<usize>> {
         let range = &self.data().range;
         let result = match self.name() {
             "ArrayExpression" | "DictionaryExpression" | "SetExpression" | "TupleExpression" => {
@@ -123,7 +135,7 @@ impl<'a> PythonNode<'a> {
             }
             "Body" => {
                 let text = &self.doc.text;
-                let end = if range.end == text.len() {
+                let end = if includes_host_eof && range.end == text.len() {
                     range.end
                 } else if range.end > 0 && text.splits_raw_crlf(range.end - 1) {
                     range.end - 2
@@ -152,6 +164,7 @@ impl<'a> PythonNode<'a> {
 pub struct PythonDocument {
     text: Text,
     editor_lines: Option<Text>,
+    line_policy: WastLinePolicy,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
     recovered: bool,
@@ -160,7 +173,11 @@ pub struct PythonDocument {
 
 impl PythonDocument {
     pub fn parse(text: Text) -> Self {
-        Self::parse_with_prefix(text, None)
+        Self::parse_with_prefix(text, None, WastLinePolicy::Default)
+    }
+
+    pub(super) fn parse_with_line_policy(text: Text, policy: WastLinePolicy) -> Self {
+        Self::parse_with_prefix(text, None, policy)
     }
 
     /// Apply byte edits and parse the new document. Reuse a validated LR
@@ -171,7 +188,7 @@ impl PythonDocument {
         changes.apply_to(&mut text)?;
         let first_edit = changes.changes().next().map(|(range, _)| range.start);
         let prefix = self.strict.as_deref().map(|cache| (cache, first_edit));
-        Ok(Self::parse_with_prefix(text, prefix))
+        Ok(Self::parse_with_prefix(text, prefix, self.line_policy))
     }
 
     /// LR checkpoint reuse in the last parse. The resume offset is in the
@@ -182,13 +199,18 @@ impl PythonDocument {
             .map_or_else(ReuseStats::default, |cache| cache.reuse)
     }
 
-    fn parse_with_prefix(text: Text, prefix: Option<(&parser::Cache, Option<usize>)>) -> Self {
-        let parsed = parser::parse(&text, prefix);
+    fn parse_with_prefix(
+        text: Text,
+        prefix: Option<(&parser::Cache, Option<usize>)>,
+        line_policy: WastLinePolicy,
+    ) -> Self {
+        let parsed = parser::parse(&text, prefix, line_policy);
         let mut doc = Self {
-            editor_lines: (!text.has_explicit_lines())
+            editor_lines: (line_policy.lone_cr_breaks() && !text.has_explicit_lines())
                 .then(|| super::line_projection::editor_lines(text.as_str()))
                 .flatten(),
             text,
+            line_policy,
             nodes: parsed.nodes,
             highlights: Vec::new(),
             recovered: parsed.recovered,
@@ -252,6 +274,39 @@ impl PythonDocument {
 
     /// Find a fold that starts on the given line and continues past its end.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+        self.foldable_line(line_start, line_end, true)
+    }
+
+    pub(crate) fn foldable_in_markdown(
+        &self,
+        host: &Text,
+        map: MarkdownSourceMap<'_>,
+        line: Range<usize>,
+    ) -> Option<Range<usize>> {
+        if host.splits_raw_crlf(line.start) || host.splits_raw_crlf(line.end) {
+            return None;
+        }
+        let (segment, offset) = map.segment_at(line.end, Assoc::Before)?;
+        let start = offset + line.start.saturating_sub(segment.start);
+        let end = offset + line.end - segment.start;
+        // A Body that reaches child EOF can still end before the host fence.
+        let includes_host_eof = map.bounds().end == host.len();
+        let fold = self.foldable_line(start, end, includes_host_eof)?;
+        let fold =
+            map.source_offset(fold.start)..map.source_offset_with_side(fold.end, Assoc::Before);
+        ((line.start..=line.end).contains(&fold.start)
+            && line.end < fold.end
+            && !host.splits_raw_crlf(fold.start)
+            && !host.splits_raw_crlf(fold.end))
+        .then_some(fold)
+    }
+
+    fn foldable_line(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        includes_host_eof: bool,
+    ) -> Option<Range<usize>> {
         self.text.slice(line_start..line_end)?;
         let mut found = None;
         for node in std::iter::successors(self.path(line_end).last(), |node| node.parent()) {
@@ -260,7 +315,7 @@ impl PythonDocument {
             if found.is_some() && node.data().range.start < line_start {
                 break;
             }
-            if let Some(range) = node.fold_range()
+            if let Some(range) = node.fold_range_with_eof(includes_host_eof)
                 && (line_start..=line_end).contains(&range.start)
                 && line_end < range.end
             {
@@ -279,6 +334,28 @@ impl PythonDocument {
         options: IndentOptions<'_>,
     ) -> Option<usize> {
         indent::indentation(self, position, settings, options)
+    }
+
+    pub(crate) fn indentation_in_markdown(
+        &self,
+        state: &EditorState,
+        map: MarkdownSourceMap<'_>,
+        lines: &IndentContext<'_>,
+        from_left: bool,
+    ) -> Option<usize> {
+        let position = lines.position();
+        let host = state.text();
+        if host.splits_raw_crlf(position) {
+            return None;
+        }
+        let explicit_lines;
+        let lines = if self.line_policy.lone_cr_breaks() {
+            lines
+        } else {
+            explicit_lines = IndentContext::new(host, position, lines.settings(), lines.options())?;
+            &explicit_lines
+        };
+        indent::in_markdown(self, lines, map, from_left, &state.line_break())
     }
 
     fn resolve_at(&self, at: usize, side: Option<Assoc>) -> Option<PythonNode<'_>> {

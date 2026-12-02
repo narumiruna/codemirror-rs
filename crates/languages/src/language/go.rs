@@ -523,7 +523,7 @@ impl GoDocument {
         settings: StreamSettings,
         options: IndentOptions<'_>,
     ) -> Option<usize> {
-        indent::indentation(self, position, settings, options)
+        indent::indentation(self, position, settings, options, stock_node_types())
     }
 
     pub(super) fn indentation_in_state(
@@ -535,15 +535,28 @@ impl GoDocument {
         if self.text.splits_raw_crlf(at) {
             return None;
         }
-        if self
+        let stock = stock_node_types();
+        let configured = self
             .node_types
             .as_ref()
-            .is_some_and(|rows| super::lezer::indent::changed_indent_rows(rows, stock_node_types()))
-            && let Some(root) = self.service_root()
-        {
-            return super::lezer::indent::indentation(root, Some(state), context, Some(0));
+            .filter(|rows| !rows.same_set(stock) && self.verified_layout());
+        if configured.is_some_and(|rows| super::lezer::indent::changed_indent_rows(rows, stock)) {
+            return super::lezer::indent::indentation(
+                LrSyntaxNode::go(self.root()),
+                Some(state),
+                context,
+                Some(0),
+            );
         }
-        self.indentation(at, context.settings(), context.options())
+        // Default indentation also reads configured closing names. Keep the
+        // Go resolver for this case, including its missing-opener alignment.
+        indent::indentation(
+            self,
+            at,
+            context.settings(),
+            context.options(),
+            configured.unwrap_or(stock),
+        )
     }
 
     /// Candidate indentation gap between adjacent matching syntax tokens.

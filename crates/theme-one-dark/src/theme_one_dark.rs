@@ -19,8 +19,11 @@
 //! [`fold_placeholder_style`], [`panel_style`], and [`text_field_style`] for text,
 //! fills, and borders. Use [`button_style`] for stock panel button paint,
 //! [`special_char_foreground`] for replacement glyphs, [`snippet_field_background`]
-//! for non-empty snippet fields, [`lint_active_range_background`] for the active
-//! Diagnostics panel mark, and [`active_line_background`] for active body lines.
+//! for non-empty snippet fields, and [`snippet_field_position_style`] for empty
+//! snippet fields. Use [`snippet_field_position_layout`] to place and hit-test
+//! a stock empty marker with the host's text metrics.
+//! Use [`lint_active_range_background`] for the active Diagnostics panel mark
+//! and [`active_line_background`] for active body lines.
 //! Use [`editor_focus_outline`] for the stock outline around the focused editor.
 //! Use [`selection_paint`] for native and drawn selection layers,
 //! [`selection_handle_color`] for iOS selection handle fill, and
@@ -40,6 +43,7 @@ mod highlight;
 mod install;
 mod match_styles;
 mod selection;
+mod snippet_position;
 mod view_colors;
 
 pub use focus_outline::{FocusOutline, editor_focus_outline, override_editor_focus_outline};
@@ -60,6 +64,10 @@ pub use install::{
 };
 pub use match_styles::{MatchOutline, MatchPaint, MatchPaintRole};
 pub use selection::{SelectionPaint, drop_cursor_color, selection_handle_color, selection_paint};
+pub use snippet_position::{
+    SnippetFieldPositionLayout, SnippetFieldPositionStyle, snippet_field_position_layout,
+    snippet_field_position_style,
+};
 pub use view_colors::{ViewColorProperty, ViewColorRole};
 
 const fn rgb(rgb: u32) -> Color {

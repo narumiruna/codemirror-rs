@@ -70,9 +70,11 @@ impl DiagnosticMarker {
 
 /// Project the current body diagnostic marks and inline point widgets.
 ///
-/// Each segment uses its highest severity. For point widget classification,
-/// an explicit CR separator treats only CR as a line break, even in CRLF.
-/// A lone LF is content with an explicit CRLF separator.
+/// Each segment uses its highest severity. A diagnostic that covers only one
+/// to nine stored line breaks can become a point widget. Embedded CR and LF
+/// in a stored line are content. In raw text, an explicit CR separator treats
+/// only CR as a break, even in CRLF. An explicit CRLF separator treats lone
+/// LF as content.
 /// A mark adds custom classes in the segment's diagnostic order. Its end is
 /// inclusive at a split where a diagnostic continues. A point widget uses
 /// only stock classes and stays before insertions.
@@ -175,9 +177,29 @@ pub(super) fn build<'a>(
 }
 
 fn short_line_breaks(text: &Text, range: Range<usize>, line_separator: Option<&str>) -> bool {
+    const LIMIT: usize = 10;
+    if text.has_explicit_lines() {
+        // Each stored break occupies at most two bytes. Bound the cursor's
+        // range before it can borrow a long chunk of content across leaves.
+        if range.len() > 2 * (LIMIT - 1) {
+            return false;
+        }
+        let mut cursor = text
+            .cursor_range(range.start, range.end)
+            .expect("valid diagnostic range");
+        let mut breaks = 0;
+        while cursor.next().is_some() {
+            breaks += 1;
+            if !cursor.line_break() || breaks == LIMIT {
+                return false;
+            }
+        }
+        return true;
+    }
+
     let bytes = text.as_str().as_bytes();
     if line_separator == Some("\r") {
-        return range.len() < 10 && bytes[range].iter().all(|&byte| byte == b'\r');
+        return range.len() < LIMIT && bytes[range].iter().all(|&byte| byte == b'\r');
     }
     let mut breaks = 0;
     for at in range.clone() {
@@ -190,7 +212,7 @@ fn short_line_breaks(text: &Text, range: Range<usize>, line_separator: Option<&s
             }
             _ => return false,
         }
-        if breaks >= 10 {
+        if breaks >= LIMIT {
             return false;
         }
     }

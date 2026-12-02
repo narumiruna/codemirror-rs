@@ -83,7 +83,8 @@ impl<T: RangeValue + ?Sized> RangeValue for Arc<T> {
     }
 }
 
-/// A value and its range in UTF-8 byte offsets.
+/// A value and its endpoints. Use byte offsets with [`RangeSet`] and code
+/// unit offsets with [`crate::utf16::RangeSet`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Range<T> {
     pub from: usize,

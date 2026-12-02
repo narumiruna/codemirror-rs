@@ -9,7 +9,6 @@ use crate::{
             bracket_pairs, directional_bracket_near_text, match_configured_editor_text,
         },
         lezer::{LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
-        line_projection::splits_crlf,
     },
 };
 
@@ -111,9 +110,10 @@ impl Quotes<'_> {
 impl CloseBracketSyntax for Quotes<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        if !self.doc.text().is_char_boundary(at)
+        let text = self.doc.text();
+        if !text.is_char_boundary(at)
             || !self.covers(at)
-            || (self.output.is_some() && splits_crlf(self.doc.text().as_str(), at))
+            || (self.output.is_some() && text.splits_raw_crlf(at))
         {
             return None;
         }

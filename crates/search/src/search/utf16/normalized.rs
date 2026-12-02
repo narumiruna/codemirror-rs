@@ -5,24 +5,37 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{SearchMatch, advance};
 
+pub(super) type Normalizer<'a> = dyn FnMut(&[u16]) -> Vec<u16> + Send + Sync + 'a;
+
 pub(super) fn normalize_query(query: &[u16], ignore_case: bool) -> Vec<u16> {
-    let mut span = String::new();
     let mut nfkd = String::new();
     let mut result = Vec::with_capacity(query.len());
-    for ch in char::decode_utf16(query.iter().copied()) {
+    map_spans(query, &mut String::new(), &mut result, |span, result| {
+        append_normalized(span, ignore_case, &mut nfkd, result);
+    });
+    result
+}
+
+fn map_spans(
+    units: &[u16],
+    span: &mut String,
+    result: &mut Vec<u16>,
+    mut map: impl FnMut(&str, &mut Vec<u16>),
+) {
+    span.clear();
+    for ch in char::decode_utf16(units.iter().copied()) {
         match ch {
             Ok(ch) => span.push(ch),
             Err(lone) => {
                 // A lone surrogate blocks both mark reordering and contextual
                 // casing. Keep it verbatim between well-formed spans.
-                append_normalized(&span, ignore_case, &mut nfkd, &mut result);
+                map(span, result);
                 span.clear();
                 result.push(lone.unpaired_surrogate());
             }
         }
     }
-    append_normalized(&span, ignore_case, &mut nfkd, &mut result);
-    result
+    map(span, result);
 }
 
 fn append_normalized(source: &str, ignore_case: bool, nfkd: &mut String, result: &mut Vec<u16>) {
@@ -36,31 +49,76 @@ fn append_normalized(source: &str, ignore_case: bool, nfkd: &mut String, result:
     }
 }
 
-pub(super) struct NormalizedScan {
+fn apply_transform(
+    normalize: &mut Normalizer<'_>,
     ignore_case: bool,
+    scratch: &mut String,
+    units: &mut Vec<u16>,
+) {
+    let mapped = normalize(units);
+    if ignore_case {
+        units.clear();
+        map_spans(&mapped, scratch, units, |span, result| {
+            result.extend(span.to_lowercase().encode_utf16());
+        });
+    } else {
+        *units = mapped;
+    }
+}
+
+pub(super) enum ScanMode {
+    First,
+    LastOverlapping,
+}
+
+pub(super) struct NormalizedScan<'a> {
+    ignore_case: bool,
+    normalize: Option<Box<Normalizer<'a>>>,
     nfkd: String,
     mapped: Vec<u16>,
     starts: VecDeque<(usize, bool)>,
 }
 
-impl NormalizedScan {
+impl<'a> NormalizedScan<'a> {
     pub(super) fn new(ignore_case: bool) -> Self {
         Self {
             ignore_case,
+            normalize: None,
             nfkd: String::new(),
             mapped: Vec::new(),
             starts: VecDeque::new(),
         }
     }
 
-    pub(super) fn next_match(
+    pub(super) fn with_normalizer(ignore_case: bool, normalize: Box<Normalizer<'a>>) -> Self {
+        Self {
+            normalize: Some(normalize),
+            ..Self::new(ignore_case)
+        }
+    }
+
+    pub(super) fn map_query(&mut self, query: &[u16]) -> Vec<u16> {
+        let mut query = normalize_query(query, self.ignore_case && self.normalize.is_none());
+        if let Some(normalize) = &mut self.normalize {
+            apply_transform(normalize, self.ignore_case, &mut self.nfkd, &mut query);
+        }
+        query
+    }
+
+    pub(super) fn scan(
         &mut self,
         units: &mut Peekable<Units>,
         pos: &mut usize,
         query: &[u16],
         fallback: &[usize],
+        mode: ScanMode,
+        mut accept: impl FnMut(&SearchMatch) -> bool,
     ) -> Option<SearchMatch> {
+        if query.is_empty() && self.normalize.is_none() {
+            return None;
+        }
         let mut matched = 0;
+        let mut last = None;
         self.starts.clear();
         while let Some(first) = units.next() {
             let mut pair = [first, 0];
@@ -75,6 +133,11 @@ impl NormalizedScan {
             let mut start = *pos;
             *pos += size;
             self.map_source(original);
+            // A custom callback still sees the source when the mapped query
+            // is empty, but an empty query never produces a candidate.
+            if query.is_empty() {
+                continue;
+            }
 
             let mut precise_start = true;
             for (index, &unit) in self.mapped.iter().enumerate() {
@@ -89,10 +152,22 @@ impl NormalizedScan {
                     let &(from, precise) = self.starts.front().expect("matched query origin");
                     // A hit consumes the entire source code point, even if
                     // it ends early in the normalized units.
-                    return Some(SearchMatch {
+                    let hit = SearchMatch {
                         range: from..*pos,
                         precise: precise && index + 1 == self.mapped.len(),
-                    });
+                    };
+                    matched = fallback[matched - 1];
+                    if accept(&hit) {
+                        if matches!(mode, ScanMode::First) {
+                            return Some(hit);
+                        }
+                        // nextOverlapping resumes at the next source code point,
+                        // keeping the partial matches of the units it did scan.
+                        last = Some(hit);
+                        break;
+                    }
+                    // A rejected candidate keeps searching inside the same
+                    // normalized code point, with any overlapping prefix.
                 }
                 // Only an unchanged prefix advances the original unit start.
                 // This also allows a precise start at the low half of a pair.
@@ -103,17 +178,18 @@ impl NormalizedScan {
                 }
             }
         }
-        None
+        last
     }
 
     fn map_source(&mut self, units: &[u16]) {
         self.mapped.clear();
+        let lower_now = self.ignore_case && self.normalize.is_none();
         match char::decode_utf16(units.iter().copied())
             .next()
             .expect("source code point")
         {
             Ok(ch) if ch.is_ascii() => {
-                let ch = if self.ignore_case {
+                let ch = if lower_now {
                     ch.to_ascii_lowercase()
                 } else {
                     ch
@@ -122,11 +198,19 @@ impl NormalizedScan {
             }
             Ok(ch) => append_normalized(
                 ch.encode_utf8(&mut [0; 4]),
-                self.ignore_case,
+                lower_now,
                 &mut self.nfkd,
                 &mut self.mapped,
             ),
             Err(lone) => self.mapped.push(lone.unpaired_surrogate()),
+        }
+        if let Some(normalize) = &mut self.normalize {
+            apply_transform(
+                normalize,
+                self.ignore_case,
+                &mut self.nfkd,
+                &mut self.mapped,
+            );
         }
     }
 }

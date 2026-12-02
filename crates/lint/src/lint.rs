@@ -1,19 +1,24 @@
 //! Native diagnostic state adapted from `@codemirror/lint` 6.9.8.
 //!
 //! Positions are UTF-8 byte offsets into [`crate::Text`]. Invalid diagnostic
-//! ranges are skipped. By default, lint treats LF, CRLF, and lone CR as line
-//! breaks without changing the stored bytes. When LF, CR, or CRLF is the
-//! explicit separator, only that sequence is a line break for gutter grouping,
-//! mark classification, and tooltip dismissal. Other explicit separators still
-//! use native LF and CRLF boundaries. By default, a tooltip closes on edits
+//! ranges are skipped. Gutter grouping, mark classification, and tooltip
+//! dismissal use the recorded line breaks of structured text. This includes
+//! text created by parsing a custom separator. Embedded CR and LF are content.
+//! For raw text, lint treats LF, CRLF, and lone CR as line breaks by default
+//! without changing the stored bytes. An explicit LF, CR, or CRLF separator
+//! limits breaks to that sequence. Other explicit separators use native LF
+//! and CRLF boundaries in raw text. By default, a tooltip closes on edits
 //! from the anchor line's start through the later of the line end and the
 //! tooltip end.
 //! Native range layers can differ from CodeMirror's. The host drives the clock
 //! and executes provider futures.
 //!
 //! This module plans body decorations and stores panel and gutter state. The
-//! host draws decorations and renders the panel and tooltips. It supplies focus,
-//! accessibility attributes, list scrolling, and pointer and key event handling.
+//! native view registers the Diagnostics panel and projects its retained rows,
+//! accessibility labels, active option, and reveal request. Action planners
+//! resolve current marker ranges and debounce presses and clicks on retained
+//! buttons. The host draws, measures, and scrolls the list, routes input and
+//! focus, and applies planned transactions.
 //! See `docs/licenses/codemirror-lint.txt` for the upstream MIT notice.
 
 use std::{
@@ -22,6 +27,7 @@ use std::{
     fmt,
     ops::Range,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use crate::{
@@ -48,8 +54,10 @@ pub use gutter::{
 };
 pub use markers::{DiagnosticMarker, lint_diagnostic_decorations};
 pub use panel::{
-    LintCommand, LintPanelKeyAction, close_lint_panel, lint_keymap, lint_panel_action_keys,
-    lint_panel_active_mark, lint_panel_key_action, lint_panel_legacy_key_action, open_lint_panel,
+    LintCommand, LintPanelKeyAction, LintPanelPresentation, LintPanelRow, LintPanelRowContent,
+    LintPanelRowId, close_lint_panel, lint_keymap, lint_panel_action_keys, lint_panel_active_mark,
+    lint_panel_id, lint_panel_key_action, lint_panel_legacy_key_action, lint_panel_presentation,
+    open_lint_panel, plan_lint_panel_button, plan_lint_panel_row_selection,
 };
 pub use providers::{
     DiagnosticFilter, LintBatch, LintConfig, LintConfiguration, LintFuture, LintResult,
@@ -96,6 +104,7 @@ impl Diagnostic {
 }
 
 type ActionFn = dyn Fn(&EditorState, Range<usize>) -> Result<Transaction, EditError> + Send + Sync;
+const ACTION_BUTTON_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A named action that builds a transaction from the diagnostic's current range.
 #[derive(Clone)]
@@ -118,6 +127,17 @@ impl Action {
             mark_class: None,
             apply: Arc::new(apply),
         }
+    }
+
+    fn plan_at_marker_range(
+        &self,
+        state: &EditorState,
+        diagnostic: &Arc<Diagnostic>,
+    ) -> Result<Option<Transaction>, EditError> {
+        LintState::get(state)
+            .and_then(|lint| markers::find_selection(lint.markers(), Some(diagnostic), 0))
+            .map(|found| (self.apply)(state, found.range))
+            .transpose()
     }
 }
 
@@ -178,8 +198,9 @@ impl LintState {
 
     /// Get one panel row per diagnostic, in the order of the stored marker layers.
     /// An edit can leave a point in a later layer even after it stops overlapping
-    /// an earlier layer. The host renders the rows and any empty placeholder.
-    /// Use [`select_diagnostic`] to move to one of these entries.
+    /// an earlier layer. Use [`select_diagnostic`] to move to one of these entries.
+    /// For retained row IDs and the empty option in a view, use
+    /// [`lint_panel_presentation`].
     pub fn panel_diagnostics(&self) -> Vec<Arc<Diagnostic>> {
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
@@ -300,7 +321,7 @@ static LINT_STATE: LazyLock<StateField<LintState>> = LazyLock::new(|| {
             }))
         },
         LintState::update,
-        StateFieldOptions::default(),
+        StateFieldOptions::default().provide(panel::provide),
     )
 });
 static SET_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Diagnostic>>> =

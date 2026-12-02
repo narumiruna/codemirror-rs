@@ -160,9 +160,9 @@ impl<'a> CssNode<'a> {
 
 /// One CSS stylesheet or declaration list and its syntax tree.
 ///
-/// On an incomplete declaration, a bounded retry can represent a single missing
-/// binary right operand before `)` or `,` as a zero-width error. The delimiter
-/// stays in the tree, and the retry does not parse the following declaration.
+/// A bounded retry can preserve a single missing binary right operand as a
+/// zero-width error before `)` or `,`, or at the end of a declaration. The
+/// retry keeps the real delimiters and does not parse the next declaration.
 #[derive(Debug)]
 pub struct CssDocument {
     text: Text,

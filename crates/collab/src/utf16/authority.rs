@@ -3,7 +3,102 @@ use codemirror_state::{
     utf16::{ChangeDesc, ChangeSet, Text},
 };
 
-use super::Update;
+use super::{EchoMatching, Update};
+
+/// The client and exact change geometry of an accepted update.
+#[derive(Clone, Copy, Debug)]
+pub struct UpdateDescription<'a> {
+    pub client_id: &'a str,
+    pub changes: &'a ChangeDesc,
+}
+
+/// An accepted history entry. Full entries let an own echo check the inserted
+/// units and line boundaries as well as its geometry.
+#[derive(Clone, Copy, Debug)]
+pub enum AuthorityUpdate<'a> {
+    Full(&'a Update),
+    Description(UpdateDescription<'a>),
+}
+
+impl<'a> AuthorityUpdate<'a> {
+    fn description(self) -> UpdateDescription<'a> {
+        match self {
+            Self::Full(update) => UpdateDescription {
+                client_id: update.client_id(),
+                changes: update.changes().desc(),
+            },
+            Self::Description(update) => update,
+        }
+    }
+
+    fn matches(self, expected: &ChangeSet) -> bool {
+        match self {
+            Self::Full(update) => expected == update.changes(),
+            Self::Description(update) => expected.desc() == update.changes,
+        }
+    }
+}
+
+/// Rebase a queue over full accepted updates, validating own echoes exactly.
+pub fn rebase_updates(updates: &[Update], over: &[Update]) -> Result<Vec<Update>, AuthorityError> {
+    rebase_and_finish(
+        updates,
+        over.iter().map(AuthorityUpdate::Full),
+        EchoMatching::Exact,
+    )
+}
+
+/// Rebase a queue over accepted change descriptions without inserted text.
+pub fn rebase_updates_described(
+    updates: &[Update],
+    over: &[UpdateDescription<'_>],
+) -> Result<Vec<Update>, AuthorityError> {
+    rebase_and_finish(
+        updates,
+        over.iter().copied().map(AuthorityUpdate::Description),
+        EchoMatching::Exact,
+    )
+}
+
+/// Rebase a client's queue over one consecutive suffix of authority history.
+/// Both lists start in the same document. Drop matching own echoes and map
+/// remaining changes and effects over concurrent entries. Descriptions check
+/// only echo geometry. Mapped updates omit their local origin plans.
+///
+/// This operation cannot validate inserted text against an authority document.
+/// Use [`Authority::accept_updates`] when the full log and document are available.
+pub fn rebase_updates_mixed(
+    updates: &[Update],
+    over: &[AuthorityUpdate<'_>],
+) -> Result<Vec<Update>, AuthorityError> {
+    rebase_and_finish(updates, over.iter().copied(), EchoMatching::Exact)
+}
+
+/// Rebase over full, described, or mixed history using Collab 6.1.1's
+/// queue-head ID matching. A matching ID retires that submitted update
+/// without checking its content or sections. Mapped updates drop origins;
+/// an unchanged suffix retains them. The histories must still have valid
+/// change lengths. For exact echo checks use [`rebase_updates_mixed`].
+pub fn rebase_pinned_updates(
+    updates: &[Update],
+    over: &[AuthorityUpdate<'_>],
+) -> Result<Vec<Update>, AuthorityError> {
+    if updates.is_empty() || over.is_empty() {
+        return Ok(updates.to_vec());
+    }
+    rebase_and_finish(updates, over.iter().copied(), EchoMatching::QueueHeadId)
+}
+
+fn rebase_and_finish<'a>(
+    updates: &[Update],
+    over: impl Iterator<Item = AuthorityUpdate<'a>> + Clone,
+    matching: EchoMatching,
+) -> Result<Vec<Update>, AuthorityError> {
+    Ok(rebase(updates, over, matching)?
+        .into_iter()
+        .map(|update| update.finish(true))
+        .collect())
+}
 
 /// A rejected authority operation. Rejection does not change the text or log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,8 +121,8 @@ impl From<EditError> for AuthorityError {
     }
 }
 
-/// An in-memory authority for a text-only UTF-16 collaboration session.
-/// The full log is retained from the starting version.
+/// An in-memory authority for a lossless UTF-16 collaboration session.
+/// The full log is retained from the starting version, including typed effects.
 #[derive(Clone, Debug)]
 pub struct Authority {
     start_version: usize,
@@ -67,8 +162,8 @@ impl Authority {
     }
 
     /// Decode `(client_id, raw changes JSON)` pairs and accept them atomically.
-    /// The host checks the envelope and authenticates the client ID. Do not
-    /// submit shared effects or decode inserted text as Rust strings.
+    /// The host checks the envelope and authenticates the client ID. To pass
+    /// typed shared effects, use [`Self::accept_updates`] with decoded updates.
     pub fn accept_updates_json(
         &mut self,
         base_version: usize,
@@ -119,15 +214,24 @@ impl Authority {
             }
         }
 
-        let accepted = rebase_updates(updates, over)?;
+        let accepted = rebase(
+            updates,
+            over.iter().map(AuthorityUpdate::Full),
+            EchoMatching::Exact,
+        )?;
         let from_version = self.version();
         from_version
             .checked_add(accepted.len())
             .ok_or(AuthorityError::VersionOverflow)?;
         let mut text = self.text.clone();
         for update in &accepted {
-            text = update.changes.apply(&text)?;
+            text = update.changes().apply(&text)?;
         }
+        // Validate every edit and echo before applying any effect mapper.
+        let accepted: Vec<_> = accepted
+            .into_iter()
+            .map(|update| update.finish(false))
+            .collect();
         let offset = self.log.len();
         self.log.extend(accepted);
         self.text = text;
@@ -135,55 +239,121 @@ impl Authority {
     }
 }
 
+struct RebasedUpdate<'a> {
+    source: &'a Update,
+    mapping: Option<(ChangeSet, ChangeDesc)>,
+}
+
+impl RebasedUpdate<'_> {
+    fn changes(&self) -> &ChangeSet {
+        self.mapping
+            .as_ref()
+            .map_or(self.source.changes(), |(changes, _)| changes)
+    }
+
+    fn finish(self, keep_unmapped_origin: bool) -> Update {
+        match self.mapping {
+            Some((changes, mapping)) => {
+                let mut update = self.source.rebase(changes, &mapping);
+                update.origin = None;
+                update
+            }
+            None => {
+                let mut update = self.source.clone();
+                if !keep_unmapped_origin {
+                    update.origin = None;
+                }
+                update
+            }
+        }
+    }
+}
+
 // Collab 6.1.1 rebaseUpdates: accumulate peers, advance past the queue head
 // for each own echo, then map the rest of the queue in order.
-fn rebase_updates(mut pending: &[Update], over: &[Update]) -> Result<Vec<Update>, AuthorityError> {
+fn rebase<'a, 'b>(
+    mut pending: &'a [Update],
+    over: impl Iterator<Item = AuthorityUpdate<'b>> + Clone,
+    matching: EchoMatching,
+) -> Result<Vec<RebasedUpdate<'a>>, AuthorityError> {
+    let first = pending
+        .first()
+        .map(|update| update.changes().desc())
+        .or_else(|| {
+            over.clone()
+                .next()
+                .map(|update| update.description().changes)
+        });
+    let Some(first) = first else {
+        return Ok(Vec::new());
+    };
+    check_chain(
+        first.length(),
+        pending.iter().map(|update| update.changes().desc()),
+    )?;
+    check_chain(
+        first.length(),
+        over.clone().map(|update| update.description().changes),
+    )?;
     let mut remote: Option<RemoteChanges> = None;
     for update in over {
         let Some((next, rest)) = pending.split_first() else {
             return Ok(Vec::new());
         };
-        if update.client_id == next.client_id {
-            check_acknowledgement(next, update, remote.as_ref())?;
+        if update.description().client_id == next.client_id {
+            if matching.exact() {
+                let matches = match &remote {
+                    Some(remote) => update.matches(&remote.map_submitted(next.changes())?),
+                    None => update.matches(next.changes()),
+                };
+                if !matches {
+                    return Err(AuthorityError::MismatchedAcknowledgement);
+                }
+            }
             if let Some(remote) = &mut remote {
-                remote.map_over(&next.changes)?;
+                remote.map_over(next.changes())?;
             }
             pending = rest;
         } else {
             remote = Some(match remote {
-                Some(remote) => remote.compose(&update.changes)?,
-                None => RemoteChanges::Full(update.changes.clone()),
+                Some(remote) => remote.compose(update)?,
+                None => RemoteChanges::from(update),
             });
         }
     }
     let Some(mut remote) = remote else {
-        return Ok(pending.to_vec());
+        return Ok(pending
+            .iter()
+            .map(|source| RebasedUpdate {
+                source,
+                mapping: None,
+            })
+            .collect());
     };
     pending
         .iter()
         .map(|update| {
             let changes = remote.map_submitted(&update.changes)?;
             remote.map_over(&update.changes)?;
-            Ok(Update::new(update.client_id.clone(), changes))
+            Ok(RebasedUpdate {
+                source: update,
+                mapping: Some((changes, remote.desc().clone())),
+            })
         })
         .collect()
 }
 
-// Rust validation, not part of upstream's ID-only acknowledgement rule.
-fn check_acknowledgement(
-    submitted: &Update,
-    accepted: &Update,
-    remote: Option<&RemoteChanges>,
-) -> Result<(), AuthorityError> {
-    let matches = match remote {
-        Some(remote) => remote.map_submitted(&submitted.changes)? == accepted.changes,
-        None => submitted.changes == accepted.changes,
-    };
-    if matches {
-        Ok(())
-    } else {
-        Err(AuthorityError::MismatchedAcknowledgement)
+fn check_chain<'a>(
+    mut length: usize,
+    descriptions: impl Iterator<Item = &'a ChangeDesc>,
+) -> Result<(), EditError> {
+    for desc in descriptions {
+        if desc.length() != length {
+            return Err(EditError::MismatchedLength);
+        }
+        length = desc.new_length();
     }
+    Ok(())
 }
 
 // In the pin, composeDesc returns a description unless it takes an identity
@@ -191,6 +361,15 @@ fn check_acknowledgement(
 enum RemoteChanges {
     Full(ChangeSet),
     Description(ChangeDesc),
+}
+
+impl From<AuthorityUpdate<'_>> for RemoteChanges {
+    fn from(update: AuthorityUpdate<'_>) -> Self {
+        match update {
+            AuthorityUpdate::Full(update) => Self::Full(update.changes.clone()),
+            AuthorityUpdate::Description(update) => Self::Description(update.changes.clone()),
+        }
+    }
 }
 
 impl RemoteChanges {
@@ -201,13 +380,14 @@ impl RemoteChanges {
         }
     }
 
-    fn compose(self, next: &ChangeSet) -> Result<Self, EditError> {
+    fn compose(self, next: AuthorityUpdate<'_>) -> Result<Self, EditError> {
+        let desc = next.description().changes;
         if self.desc().is_empty() {
-            Ok(Self::Full(next.clone()))
-        } else if next.is_empty() {
+            Ok(Self::from(next))
+        } else if desc.is_empty() {
             Ok(self)
         } else {
-            Ok(Self::Description(self.desc().compose(next.desc())?))
+            Ok(Self::Description(self.desc().compose(desc)?))
         }
     }
 

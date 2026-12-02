@@ -1,0 +1,13 @@
+retained	press	mousedown	0	0	Fix:7..9	lead
+retained	paired click selects	click	20	0	select:8..10:1	target
+retained	shortcut bypasses button timer	keydown	21	0	Fix:8..10	target
+retained	independent button	mousedown	25	1	Format:9..11	target
+retained	retained publication before cutoff	mousedown	99	0	-	lead
+retained	cutoff click edits then selects	click	100	0	Fix:7..9,select:8..10:1	target
+retained	reopened panel resets timer	mousedown	101	0	Fix:8..10	target
+retained	action removes clicked row	click	102	2	Discard:9..11	lead
+retained	new row after removal	mousedown	103	0	Fix:7..9	lead
+split	shortcut uses last marker end	keydown	0	0	Fix:4..6	target
+split	button uses last marker end	mousedown	1	0	Fix:4..6	target
+split	split paired click	click	20	0	select:4..6:1	target
+split	shortcut repeats without timer	keydown	20	0	Fix:4..6	target

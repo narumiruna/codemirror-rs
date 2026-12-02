@@ -47,6 +47,10 @@ pub(super) fn parse_tree(source: &str) -> Result<SyntaxTree, ParseError> {
     })
 }
 
+pub(super) fn recover_tree(source: &str) -> Result<SyntaxTree, ParseError> {
+    PARSER.parse_recovering(source)
+}
+
 #[derive(Default)]
 pub(super) struct Arena(pub Vec<Node>);
 
