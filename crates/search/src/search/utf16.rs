@@ -18,15 +18,15 @@
 //! to combine custom normalization with these filters in a cursor. The
 //! commands retain their built-in normalization.
 //!
-//! [`replace_all_regexp_command`] and [`select_regexp_matches`] use the bounded
+//! [`replace_all_regexp_command`] and [`select_regexp_matches`] use the
 //! Unicode syntax of [`RegExpCursor`]. Use [`find_next_regexp`],
 //! [`find_previous_regexp`], and [`replace_next_regexp`] to navigate and replace
-//! bounded regex matches. Use [`RegExpQueryOptions`] with the `_with_options`
+//! regex matches. Use [`RegExpQueryOptions`] with the `_with_options`
 //! commands or [`StateRegExpCursor`] for whole-word and custom match tests.
 //! Replace commands honor the state's read-only flag. The host owns query
 //! input, other edit permissions, transaction filtering, and dispatch.
 //!
-//! Literal and bounded regex navigation and replacement add typed [`ANNOUNCE`]
+//! Literal and regex navigation and replacement add typed [`ANNOUNCE`]
 //! effects. Present these messages after dispatch. A match uses its range and line
 //! number in the starting state, even when a replacement moves the selection.
 //! Its excerpt includes up to 30 UTF-16 units of context on each side, bounded
@@ -39,8 +39,12 @@
 //! Use [`scroll_to_match`] to replace the default selection reveal with a
 //! [`MATCH_REVEAL`] effect or a host-defined effect.
 //! Install [`extension`] to retain a [`SearchQuery`] and the requested panel
-//! state. Use [`SearchPanelForm`] for the stock form's query synchronization
-//! and Enter actions. Use [`select_next_occurrence`] for selection expansion and matching,
+//! state. A lossless view mounts the panel through its shared registry.
+//! Set the stock side with [`search_panel_placement`], or install a custom
+//! constructor with [`search_panel_factory`]. Use [`get_search_panel`] to
+//! read the live instance and [`SearchPanelForm`] for the separate stock
+//! form's query synchronization and Enter actions.
+//! Use [`select_next_occurrence`] for selection expansion and matching,
 //! [`selection_match_extension`] for configured marks, and [`goto_line`] for a
 //! centered reveal from the dialog's opening snapshot. The host supplies
 //! controls, focus, scrolling, and rendering.
@@ -52,6 +56,7 @@ mod highlight;
 mod match_scroll;
 mod navigation;
 mod normalized;
+mod panel;
 mod panel_form;
 mod query;
 mod query_spec;
@@ -76,6 +81,10 @@ pub use highlight::{
 };
 pub use match_scroll::{MATCH_REVEAL, MatchReveal, scroll_to_match};
 pub use navigation::{SEARCH_REVEAL, SearchReveal, goto_line, select_next_occurrence};
+pub use panel::{
+    StockSearchPanel, get_search_panel, search_panel_factory, search_panel_id,
+    search_panel_placement,
+};
 pub use panel_form::{SearchPanelField, SearchPanelFields, SearchPanelForm};
 pub use query::{LiteralMatchTest, LiteralQueryOptions, MatchTest, StateSearchCursor};
 pub use query_spec::{QueryCommand, QueryCommandResult, QueryCursor, QueryMatch, SearchQuery};

@@ -1,13 +1,17 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use super::{
     super::lezer::{
         CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
         LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, SerializedTables,
-        Specializer, SyntaxTree, Tokenizer, TreeFragment, stock_fold,
+        Specializer, SyntaxTree, Tokenizer, TreeFragment, UNIT_FOLD, UNIT_INDENT, stock_fold,
+        stock_unit_comment_fold, stock_unit_fold,
     },
     FoldRule, Node, closed_by, fold_rule, group, highlight, indent, isolates_direction,
-    language_data, opened_by, tables,
+    language_data, opened_by, tables, unit_indent,
 };
 
 static PROGRAM: LazyLock<Parser> = LazyLock::new(|| build(tables::PROGRAM));
@@ -33,8 +37,12 @@ pub(super) fn name(term: u16) -> &'static str {
 }
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(language_data()),
+            Some(super::unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
@@ -51,9 +59,18 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 if let Some(rule) = indent::stock_strategy(term, name) {
                     props.insert(&INDENT, Some(rule.clone()));
                 }
+                if let Some(rule) = unit_indent::stock_strategy(term, name) {
+                    props.insert(&UNIT_INDENT, Some(rule));
+                }
                 match fold_rule(name) {
-                    Some(FoldRule::Comment) => props.insert(&FOLD, Some(comment.clone())),
-                    Some(FoldRule::Inside) => props.insert(&FOLD, Some(stock_fold())),
+                    Some(FoldRule::Comment) => {
+                        props.insert(&FOLD, Some(comment.clone()));
+                        props.insert(&UNIT_FOLD, Some(stock_unit_comment_fold()));
+                    }
+                    Some(FoldRule::Inside) => {
+                        props.insert(&FOLD, Some(stock_fold()));
+                        props.insert(&UNIT_FOLD, Some(stock_unit_fold()));
+                    }
                     None => (),
                 }
                 if let Some(group) = group(term) {
@@ -140,6 +157,36 @@ pub(crate) fn parse_raw(top: Mode, source: &str, strict: bool) -> Result<SyntaxT
     }
 }
 
+/// Parse exact UTF-16 code units with the selected top rule. Ranges and error
+/// offsets count units, including unpaired surrogates. Line breaks are not
+/// normalized. This bare tree has no configured node properties.
+/// Strict mode skips recovery. Permissive mode uses bounded grammar recovery,
+/// not the local editor fallback. Either mode can reach a native parser limit.
+pub fn parse_raw_utf16(top: Mode, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    top.parser()
+        .raw()
+        .parse_dfa_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+/// Parse ordered, nonoverlapping ranges of original UTF-16 units with the
+/// selected top rule and no configured node properties. The ranges must be
+/// in bounds and cannot contain empty ranges when there is more than one.
+/// Gaps are not read. Tree positions start at the first range and retain
+/// gaps; error offsets count units from the start of the original source.
+/// This uses the same strictness and limits as [`parse_raw_utf16`].
+pub fn parse_raw_utf16_ranges(
+    top: Mode,
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    top.parser()
+        .raw()
+        .parse_dfa_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
+}
+
 fn parse(parser: &Parser, source: &str) -> Result<SyntaxTree, ParseError> {
     parser
         .parse(source)
@@ -148,7 +195,9 @@ fn parse(parser: &Parser, source: &str) -> Result<SyntaxTree, ParseError> {
 
 fn try_glr(parser: &Parser, source: &str, error: ParseError) -> Result<SyntaxTree, ParseError> {
     match error {
-        ParseError::Ambiguous { .. } => parser.parse_glr(source),
+        // Use the editor's bounded frontier for ambiguous actions in both
+        // raw and projected input. The caller selects the line policy.
+        ParseError::Ambiguous { .. } => parser.parse_editor_strict(source),
         _ => Err(error),
     }
 }

@@ -7,7 +7,7 @@
 //! lossless JSON, and typed fields. Use [`Extension`] and [`Compartment`] to
 //! group settings by priority and change them through transactions.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::{Assoc, ConfigurationError, EditError};
 
@@ -22,6 +22,7 @@ mod hooks;
 mod input;
 mod language_data;
 mod phrases;
+mod prepared;
 mod range_edit;
 mod ranges;
 mod selection;
@@ -39,29 +40,46 @@ pub use columns::{count_column, find_column};
 use configuration::Configuration;
 pub use configuration::{Compartment, Extension};
 pub use cursor::{Direction, LineCursor, TextCursor};
-pub use effects::{StateEffect, StateEffectType};
-pub use facets::{Facet, FacetDependencies, FacetOptions, FacetReader};
+pub use effects::{EffectMap, EffectMapping, StateEffect, StateEffectType};
+pub use facets::{Facet, FacetDependencies, FacetOptions, FacetReader, READ_ONLY, TAB_SIZE};
 use fields::FieldValues;
 pub use fields::{
-    FieldRegistration, ResolvedState, StateContext, StateField, StateFieldOptions, StateUpdate,
+    CandidateIdentity, FieldRegistration, ResolvedState, StateContext, StateField,
+    StateFieldOptions, StateUpdate,
 };
-pub use hooks::{TransactionExtension, TransactionFilterResult};
+pub use hooks::{CandidateFilterResult, TransactionExtension, TransactionFilterResult};
 pub use input::{ChangeSpec, StateConfig, TextInput};
 pub use language_data::language_data_provider;
 pub use phrases::PhraseMap;
+pub use prepared::PreparedTransaction;
 pub use range_edit::{RangeEdit, SelectionEdit};
 pub use ranges::{RangeSet, RangeSetBuilder, UnitRange};
 pub use selection::{EditorSelection, SelectionRange};
 pub use spec::{ChangePermission, TransactionChanges, TransactionPlan, TransactionSpec};
 pub use text::{Line, Text, Units};
-pub use wire::JsonField;
+pub use wire::{JsonField, read_json_string, write_json_string};
 pub use word::CharCategorizer;
 
 /// A lossless document with a selection, measured in UTF-16 units.
-/// Cloning shares field values. State equality compares them by allocation identity.
+/// Cloning shares the snapshot. Equality compares field values by allocation
+/// identity; use [`Self::same_snapshot`] to compare the snapshots themselves.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EditorState {
-    text: Text,
+pub struct EditorState(Arc<Snapshot>);
+
+/// Exact identity of a snapshot without keeping its contents alive.
+#[derive(Clone, Debug)]
+pub struct SnapshotIdentity(Weak<Snapshot>);
+
+impl SnapshotIdentity {
+    /// Whether this identity names the supplied snapshot.
+    pub fn matches(&self, state: &EditorState) -> bool {
+        self.0.as_ptr() == Arc::as_ptr(&state.0)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Snapshot {
+    text: Arc<Text>,
     selection: EditorSelection,
     configuration: Configuration,
     fields: FieldValues,
@@ -116,13 +134,13 @@ impl EditorState {
         configuration: Configuration,
     ) -> Result<Self, EditError> {
         let multiple = configuration.settings.allow_multiple_selections();
-        let mut state = Self::with_document(text, selection, configuration, multiple)?;
-        state.fields = FieldValues::create(&state)?;
+        let mut state = Self::with_document(Arc::new(text), selection, configuration, multiple)?;
+        Arc::make_mut(&mut state.0).fields = FieldValues::create(&state)?;
         Ok(state)
     }
 
     fn with_document(
-        text: Text,
+        text: Arc<Text>,
         selection: EditorSelection,
         configuration: Configuration,
         multiple: bool,
@@ -133,30 +151,40 @@ impl EditorState {
         } else {
             selection.into_single()
         };
-        Ok(Self {
+        Ok(Self(Arc::new(Snapshot {
             text,
             selection,
             configuration,
             fields: FieldValues::default(),
-        })
+        })))
+    }
+
+    /// Whether these handles share the same snapshot, not just equal contents.
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Bind data to this exact source without retaining its document or fields.
+    pub fn snapshot_identity(&self) -> SnapshotIdentity {
+        SnapshotIdentity(Arc::downgrade(&self.0))
     }
 
     /// The resolved settings. Cloning these settings does not retain the
     /// original extension groups or live compartment overrides.
     pub fn config(&self) -> &StateConfig {
-        &self.configuration.settings
+        &self.0.configuration.settings
     }
 
     pub fn text(&self) -> &Text {
-        &self.text
+        &self.0.text
     }
 
     pub fn selection(&self) -> &EditorSelection {
-        &self.selection
+        &self.0.selection
     }
 
     pub fn context(&self) -> StateContext<'_> {
-        self.fields.context(self)
+        self.0.fields.context(self)
     }
 
     /// Read a field by definition identity. An unregistered field returns `None`.
@@ -187,7 +215,7 @@ impl EditorState {
         selection: Option<EditorSelection>,
     ) -> Result<Transaction, EditError> {
         if self.config().fields.is_empty() && self.config().facets.is_empty() {
-            return self.apply_document(changes, selection, self.configuration.clone());
+            return self.apply_document(changes, selection);
         }
         TransactionPlan {
             selection,
@@ -196,45 +224,26 @@ impl EditorState {
         .apply(self)
     }
 
-    fn apply_plan(&self, plan: TransactionPlan) -> Result<Transaction, EditError> {
-        let replacement = self.configuration.next(&plan.effects)?;
-        let configuration = replacement.as_ref().unwrap_or(&self.configuration).clone();
-        let mut applied =
-            self.apply_document(&plan.changes, plan.selection.clone(), configuration)?;
-        let reconfigured = replacement
-            .as_ref()
-            .map(|config| FieldValues::reconfigure(self, &config.settings))
-            .transpose()?;
-        let previous = reconfigured.as_ref().unwrap_or(&self.fields);
-        applied.state.fields = previous.update(self, &applied.state, &plan)?;
-        applied.state.fields.notify_update(self, &applied.state)?;
-        applied.effects = plan.effects;
-        applied.annotations = plan.annotations;
-        applied.scroll_into_view = plan.scroll_into_view;
-        Ok(applied)
-    }
-
     fn apply_document(
         &self,
         changes: &ChangeSet,
         selection: Option<EditorSelection>,
-        configuration: Configuration,
     ) -> Result<Transaction, EditError> {
-        let text = changes.apply(&self.text)?;
+        let text = Arc::new(changes.apply(self.text())?);
         let selection = match selection {
             Some(selection) => selection,
-            None => self.selection.map(changes, Assoc::Before)?,
+            None => self.selection().map(changes, Assoc::Before)?,
         };
         // State 6.7.6 uses the start policy even when the config changes.
         let state = Self::with_document(
             text,
             selection,
-            configuration,
+            self.0.configuration.clone(),
             self.config().allow_multiple_selections(),
         )?;
         Ok(Transaction {
             state,
-            inverse: changes.invert(&self.text)?,
+            inverse: changes.invert(self.text())?,
             effects: Vec::new(),
             annotations: Vec::new(),
             scroll_into_view: false,
@@ -254,6 +263,26 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    /// Whether the accepted description is nonempty. Equal-text replacements
+    /// and split unchanged wire sections count as changes.
+    pub fn doc_changed(&self) -> bool {
+        !self.inverse.is_empty()
+    }
+
+    /// Whether an accepted effect replaced, appended, or reconfigured the
+    /// extension configuration. This includes no-op reconfigurations, such
+    /// as setting the same extension or updating an uninstalled compartment.
+    pub fn reconfigured(&self) -> bool {
+        Configuration::has_changes(&self.effects)
+    }
+
+    /// Match the first user event or one of its dot-separated subtypes.
+    /// A missing or empty annotation never matches.
+    pub fn is_user_event(&self, event: &str) -> bool {
+        self.annotation(crate::Transaction::user_event_annotation())
+            .is_some_and(|actual| crate::transaction_meta::event_matches(actual, event))
+    }
+
     /// Read the first annotation for this key.
     pub fn annotation<T: Send + Sync + 'static>(
         &self,

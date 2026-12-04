@@ -51,7 +51,9 @@ impl YamlFrontmatterLanguage {
     ///
     /// The supplied extensions are installed unchanged in the editor's
     /// configuration, not scoped to the body. Pass support extensions only,
-    /// not a separate positional provider for the body parser. To install
+    /// not a separate positional provider for the body parser. If bracket
+    /// matching is installed, it uses the XML body's syntax and configured
+    /// handles, with match ranges in original document bytes. To install
     /// stock stylesheet completions, pass
     /// [`NativeLanguage::stylesheet_support_extension`] as `support`.
     ///
@@ -110,7 +112,11 @@ impl YamlFrontmatterLanguage {
                         && old.line_policy.lone_cr_breaks() == policy.lone_cr_breaks()
                         && !matches!(
                             language.content,
-                            ContentParser::Wast(_) | ContentParser::Native(NativeLanguage::Wast)
+                            ContentParser::Lezer(_)
+                                | ContentParser::Wast(_)
+                                | ContentParser::Native(
+                                    NativeLanguage::LezerGrammar | NativeLanguage::Wast
+                                )
                         )
                     {
                         return snapshot(Ok(YamlFrontmatterDocument {
@@ -294,7 +300,11 @@ impl YamlFrontmatterDocument {
         let local = at - self.body_start;
         let node = match self.body() {
             NativeSyntax::Yaml(yaml) => yaml.bracket_node(local, side)?,
+            NativeSyntax::Xml(xml) => LrSyntaxNode::xml(xml.bracket_node(local, side)?),
             NativeSyntax::Json(json) => LrSyntaxNode::json(json.node_at(local, Some(side))?),
+            NativeSyntax::LezerGrammar(body) => {
+                LrSyntaxNode::lezer(body.resolve_at(local, Some(side)))
+            }
             NativeSyntax::Rust(rust) => LrSyntaxNode::rust(rust.bracket_node(local, side)?),
             syntax @ (NativeSyntax::Cpp(_) | NativeSyntax::Go(_) | NativeSyntax::Java(_)) => {
                 let root = syntax.lr_editor_root()?;

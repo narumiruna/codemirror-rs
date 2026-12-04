@@ -11,7 +11,7 @@ use super::super::lezer::{
 const STATES: &str = r#"%pOVOWOOObQPOOOpOSO'#C_OOOO'#Cp'#CpQVOWOOQxQPOOO!TQQOOQ!YQPOOOOOO,58y,58yO!_OSO,58yOOOO-E6n-E6nO!dQQO'#CqQ{QPOOO!iQPOOQ{QPOOO!qQPOOOOOO1G.e1G.eOOQO,59],59]OOQO-E6o-E6oO!yOpO'#CiO#RO`O'#CiQOQPOOO#ZO#tO'#CmO#fO!bO'#CmOOQO,59T,59TO#qOpO,59TO#vO`O,59TOOOO'#Cr'#CrO#{O#tO,59XOOQO,59X,59XOOOO'#Cs'#CsO$WO!bO,59XOOQO1G.o1G.oOOOO-E6p-E6pOOQO1G.s1G.sOOOO-E6q-E6q"#;
 const STATE_DATA: &str = r#"$g~OjOS~OQROUROkQO~OWTOXUOZUO`VO~OSXOTWO~OXUO[]OlZO~OY^O~O[_O~OT`O~OYaO~OmcOodO~OmfOogO~O^iOnhO~O_jOphO~ObkOqkOrmO~OcnOsnOtmO~OnpO~OppO~ObkOqkOrrO~OcnOsnOtrO~OWX`~"#;
 const GOTO: &str = r#"!^hPPPiPPPPPPPPPmPPPpPPsy!Q!WTROSRe]Re_QSORYSS[T^Rb[QlfRqlQogRso"#;
-const NODE_NAMES: &str = r#"⚠ Content Text Interpolation InterpolationContent }} Entity Attribute VueAttributeName : Identifier @ Is ScriptAttributeValue AttributeScript AttributeScript AttributeName AttributeValue Entity Entity"#;
+pub(super) const NODE_NAMES: &str = r#"⚠ Content Text Interpolation InterpolationContent }} Entity Attribute VueAttributeName : Identifier @ Is ScriptAttributeValue AttributeScript AttributeScript AttributeName AttributeValue Entity Entity"#;
 const TOKEN_DATA: &str = r#"'y~RdXY!aYZ!a]^!apq!ars!rwx!w}!O!|!O!P#t!Q![#y![!]$s!_!`%g!b!c%l!c!}#y#R#S#y#T#j#y#j#k%q#k#o#y%W;'S#y;'S;:j$m<%lO#y~!fSj~XY!aYZ!a]^!apq!a~!wOm~~!|Oo~!b#RX`!b}!O!|!Q![!|![!]!|!c!}!|#R#S!|#T#o!|%W;'S!|;'S;:j#n<%lO!|!b#qP;=`<%l!|~#yOl~%W$QXY#t`!b}!O!|!Q![#y![!]!|!c!}#y#R#S#y#T#o#y%W;'S#y;'S;:j$m<%lO#y%W$pP;=`<%l#y~$zXX~`!b}!O!|!Q![!|![!]!|!c!}!|#R#S!|#T#o!|%W;'S!|;'S;:j#n<%lO!|~%lO[~~%qOZ~%W%xXY#t`!b}!O&e!Q![#y![!]!|!c!}#y#R#S#y#T#o#y%W;'S#y;'S;:j$m<%lO#y!b&jX`!b}!O!|!Q![!|![!]!|!c!}'V#R#S!|#T#o'V%W;'S!|;'S;:j#n<%lO!|!b'^XW!b`!b}!O!|!Q![!|![!]!|!c!}'V#R#S!|#T#o'V%W;'S!|;'S;:j#n<%lO!|"#;
 
 const LOCAL_GROUPS: [(&[u16], usize, u16); 6] = [
@@ -64,13 +64,17 @@ const LOCAL_GROUPS: [(&[u16], usize, u16); 6] = [
     ),
 ];
 
+pub(super) const REPEAT_NODE_COUNT: u16 = 4;
+pub(super) const CONTENT_TOP: [u16; 2] = [0, 1];
+pub(super) const ATTRIBUTE_TOP: [u16; 2] = [1, 7];
+
 pub(super) fn content() -> &'static Parser {
-    static PARSER: LazyLock<Parser> = LazyLock::new(|| parser([0, 1]));
+    static PARSER: LazyLock<Parser> = LazyLock::new(|| parser(CONTENT_TOP));
     &PARSER
 }
 
 pub(super) fn attribute() -> &'static Parser {
-    static PARSER: LazyLock<Parser> = LazyLock::new(|| parser([1, 7]));
+    static PARSER: LazyLock<Parser> = LazyLock::new(|| parser(ATTRIBUTE_TOP));
     &PARSER
 }
 
@@ -95,7 +99,7 @@ fn parser(top_rule: [u16; 2]) -> Parser {
             },
             node_names: NODE_NAMES,
             max_term: 36,
-            repeat_node_count: 4,
+            repeat_node_count: REPEAT_NODE_COUNT,
             tokenizers: &tokenizers,
             top_rule,
             token_prec: 157,

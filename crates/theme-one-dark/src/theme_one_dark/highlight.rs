@@ -3,7 +3,10 @@ use crate::language::{
     TagModifier::{Constant, Definition, Function, Special, Standard},
 };
 
-pub use codemirror_language::{Color, HighlightProperties as HighlightStyle, TextDecoration};
+pub use codemirror_language::{
+    Color, HighlightProperties as HighlightStyle, TextDecoration, TextDecorationColor,
+    TextDecorationStyle, TextDecorationThickness,
+};
 
 use super::COLOR;
 
@@ -27,8 +30,9 @@ pub enum HighlightLayer {
 /// The host selects active highlighters for the editor's appearance. Keep an
 /// active highlighter in the list with an empty style if its language scope
 /// excludes this span. One Dark has no appearance or language restriction.
-/// These layers do not model CSS selectors, ancestor decoration, or explicit
-/// resets to normal font weight, normal font style, or no decoration.
+/// Its underline and strike rules also declare solid style, current color,
+/// and automatic thickness. These layers do not model CSS selectors,
+/// ancestor decoration, or [`codemirror_language::HighlightResets`].
 #[must_use]
 pub fn layered_highlight_style(
     tags: &[HighlightTag],
@@ -50,11 +54,10 @@ pub fn layered_highlight_style(
 
 /// Native rules for `oneDarkHighlightStyle`, without appearance or scope restrictions.
 /// Use [`super::one_dark_highlighting`] to install them as an active highlighter.
-pub const ONE_DARK_HIGHLIGHT_STYLE: StyleDefinition<'static> = StyleDefinition::define(&RULES);
+pub const ONE_DARK_HIGHLIGHT_STYLE: StyleDefinition<'static> =
+    codemirror_language::static_highlight_style!(&RULES);
 const EMPTY: HighlightStyle = HighlightStyle::EMPTY;
 
-// Copies of the public constant refer to this allocation. A separate array
-// with equal rules does not identify the stock style.
 #[rustfmt::skip]
 static RULES: [HighlightRule<'static>; 16] = [
     HighlightRule::new(&[Tag::new("keyword")], HighlightStyle::color(COLOR.violet)),
@@ -81,15 +84,10 @@ static RULES: [HighlightRule<'static>; 16] = [
     HighlightRule::new(&[Tag::new("meta"), Tag::new("comment")], HighlightStyle::color(COLOR.stone)),
     HighlightRule::new(&[Tag::new("strong")], HighlightStyle { bold: true, ..EMPTY }),
     HighlightRule::new(&[Tag::new("emphasis")], HighlightStyle { italic: true, ..EMPTY }),
-    HighlightRule::new(&[Tag::new("strikethrough")], HighlightStyle {
-        text_decoration: Some(TextDecoration::LineThrough),
-        ..EMPTY
-    }),
-    HighlightRule::new(&[Tag::new("link")], HighlightStyle {
-        foreground: Some(COLOR.stone),
-        text_decoration: Some(TextDecoration::Underline),
-        ..EMPTY
-    }),
+    HighlightRule::new(&[Tag::new("strikethrough")],
+        EMPTY.with_text_decoration_shorthand(TextDecoration::LineThrough)),
+    HighlightRule::new(&[Tag::new("link")],
+        HighlightStyle::color(COLOR.stone).with_text_decoration_shorthand(TextDecoration::Underline)),
     HighlightRule::new(&[Tag::new("heading")], HighlightStyle {
         foreground: Some(COLOR.coral),
         bold: true,

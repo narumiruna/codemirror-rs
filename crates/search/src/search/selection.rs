@@ -347,7 +347,11 @@ static MATCH_CONFIG: LazyLock<StateField<HighlightSelectionOptions>> = LazyLock:
 /// minima, cursor flags combine with OR, and conflicting explicit
 /// `whole_words` values reject the configuration.
 pub fn selection_match_extension(options: SelectionMatchConfig) -> Extension {
-    Extension::group([MATCH_OPTIONS.of(options), MATCH_CONFIG.extension()])
+    Extension::group([
+        MATCH_OPTIONS.of(options),
+        MATCH_CONFIG.extension(),
+        codemirror_view::view::stock_paint::BasePaint::SelectionMatch.extension(),
+    ])
 }
 
 /// Return the resolved options only when [`selection_match_extension`] is installed.

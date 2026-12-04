@@ -14,7 +14,10 @@ use super::{
     Node, fallback, tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+static PARSER: LazyLock<Parser> = LazyLock::new(|| stock_parser(false));
+static RAW_UTF16_PARSER: LazyLock<Parser> = LazyLock::new(|| stock_parser(true));
+
+fn stock_parser(exact_units: bool) -> Parser {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -27,7 +30,7 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
             node_names: tables::NODE_NAMES,
             max_term: tables::MAX_TERM,
             repeat_node_count: tables::REPEAT_NODE_COUNT,
-            tokenizers: &tokens::tokenizers(),
+            tokenizers: &tokens::tokenizers(exact_units),
             top_rule: tables::TOP_RULE,
             token_prec: tables::TOKEN_PREC,
         },
@@ -37,11 +40,52 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
         )],
     )
     .expect("valid tables for the pinned Python grammar")
-    .with_deterministic_context_tracker(tokens::tracker())
-});
+    .with_deterministic_context_tracker(tokens::tracker(exact_units))
+}
+
+/// Parse the stock Python `Script` rule from the original UTF-16 code units.
+/// Ranges and error offsets count units, including unpaired surrogates. Line
+/// breaks are not normalized. This tree has no configured node properties or
+/// checkpoints. Strict mode skips recovery. Permissive mode uses bounded
+/// grammar recovery, which can differ from Lezer. It does not use the byte
+/// document's local repairs. The input limit is 2^20 units, in addition to
+/// the native work and context limits.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    if source.len() > MAX_PARSE_UNITS {
+        return Err(ParseError::LimitExceeded { offset: 0 });
+    }
+    RAW_UTF16_PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+// Use the borrowed range input with the exact-unit context tracker. Apply
+// the unit cap to the full span, including gaps, to bound the work budget.
+pub(super) fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    if let (Some(first), Some(last)) = (ranges.first(), ranges.last())
+        && last.end.saturating_sub(first.start) > MAX_PARSE_UNITS
+    {
+        return Err(ParseError::LimitExceeded {
+            offset: first.start,
+        });
+    }
+    RAW_UTF16_PARSER
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+#[cfg(test)]
+mod tests;
 
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| tables::NODE_NAMES.split(' ').collect());
 const MAX_PARSE_BYTES: usize = 1 << 20;
+const MAX_PARSE_UNITS: usize = 1 << 20;
 const MAX_REPAIR_BYTES: usize = 64 * 1024;
 const PAREN_R: u16 = 23;
 pub(super) const BRACKET_R: u16 = 54;

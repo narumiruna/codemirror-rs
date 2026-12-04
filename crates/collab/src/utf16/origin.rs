@@ -2,9 +2,11 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use codemirror_state::utf16::{EditorState, ResolvedState, StateContext, Text, TransactionPlan};
+use codemirror_state::utf16::{
+    CandidateIdentity, EditorState, ResolvedState, StateContext, StateUpdate, Text, TransactionPlan,
+};
 
-use super::{Replica, Update};
+use super::{ClientId, Replica, Update};
 use crate::pending_history::{PendingHistory, PendingUpdate};
 
 /// A local update's original accepted plan and its resolved unit states.
@@ -12,6 +14,7 @@ use crate::pending_history::{PendingHistory, PendingUpdate};
 #[derive(Debug)]
 pub struct TransactionContext {
     plan: TransactionPlan,
+    candidate: Option<CandidateIdentity>,
     states: OnceLock<OriginStates>,
 }
 
@@ -24,9 +27,10 @@ struct OriginStates {
 }
 
 impl TransactionContext {
-    pub(super) fn new(plan: TransactionPlan) -> Self {
+    pub(super) fn new(update: &StateUpdate<'_>) -> Self {
         Self {
-            plan,
+            plan: update.transaction().clone(),
+            candidate: Some(update.candidate_identity()),
             states: OnceLock::new(),
         }
     }
@@ -48,6 +52,21 @@ impl TransactionContext {
 
     pub fn transaction(&self) -> &TransactionPlan {
         &self.plan
+    }
+
+    /// Borrow the live start and result contexts during the field update that
+    /// created this origin or another field update in the same evaluation.
+    /// Returns `None` for any other candidate, including later transactions.
+    /// The result resolves field and facet dependencies on demand; a cycle is
+    /// still an error. For retained snapshots, use [`Self::start_state`] and
+    /// [`Self::state`].
+    pub fn states_in<'a>(
+        &self,
+        update: &'a StateUpdate<'_>,
+    ) -> Option<(StateContext<'a>, StateContext<'a>)> {
+        update
+            .is_candidate(self.candidate.as_ref()?)
+            .then(|| (update.start().context(), *update.state()))
     }
 
     /// Read the source document, selection, fields, and facet outputs.
@@ -79,9 +98,9 @@ impl TransactionContext {
 /// Replica coordinates at the start or result of an original transaction.
 #[derive(Debug)]
 pub struct ReplicaRevision {
-    client_id: String,
+    client_id: ClientId,
     version: usize,
-    text: Text,
+    text: Option<Text>,
     history: PendingHistory<Update>,
     // The historical result includes its own update but must not retain itself.
     appended: Option<(Update, Weak<TransactionContext>)>,
@@ -109,9 +128,9 @@ impl ReplicaRevision {
             }
         };
         Self {
-            client_id: replica.client_id().to_owned(),
+            client_id: replica.client_id_lossless().clone(),
             version: replica.synced_version(),
-            text: replica.synced_text().clone(),
+            text: replica.synced_text().cloned(),
             history,
             appended,
         }
@@ -128,7 +147,13 @@ impl ReplicaRevision {
         updates
     }
 
-    pub fn client_id(&self) -> &str {
+    /// Read a well-formed ID as a Rust string, or return `None`.
+    pub fn client_id(&self) -> Option<&str> {
+        self.client_id.as_str()
+    }
+
+    /// Read the exact client ID, including any unpaired surrogates.
+    pub fn client_id_lossless(&self) -> &ClientId {
         &self.client_id
     }
 
@@ -136,10 +161,10 @@ impl ReplicaRevision {
         self.version
     }
 
-    /// The confirmed text at this revision. Apply each queued update to this
-    /// base before interpreting the coordinates of the next one.
-    pub fn synced_text(&self) -> &Text {
-        &self.text
+    /// The confirmed text at this revision. Returns `None` if a pinned
+    /// receipt could not track the authority history. See [`Replica::synced_text`].
+    pub fn synced_text(&self) -> Option<&Text> {
+        self.text.as_ref()
     }
 }
 
@@ -178,9 +203,11 @@ mod tests {
         let changes = ChangeSet::of(1, []).unwrap();
         let marker = StateEffectType::new().of(());
         for _ in 0..COUNT {
-            let origin = Arc::new(TransactionContext::new(TransactionPlan::new(
-                changes.clone(),
-            )));
+            let origin = Arc::new(TransactionContext {
+                plan: TransactionPlan::new(changes.clone()),
+                candidate: None,
+                states: OnceLock::new(),
+            });
             replica.record(
                 changes.clone(),
                 vec![marker.clone()],

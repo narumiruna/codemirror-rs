@@ -11,6 +11,7 @@ const MAX_RETRY_BYTES: usize = 16 * 1024;
 /// Accept one deleted semicolon or closing delimiter in a closed group,
 /// or one stray delimiter or unrecognized character in a qualified name.
 /// The deletion can follow one missing name after a dot before `FROM` or `*`.
+/// Also accept one missing name between two leading dots of a single-part path.
 pub(super) fn bounded_retry(
     parser: &Parser,
     source: &str,
@@ -25,6 +26,7 @@ pub(super) fn bounded_retry(
     }
     let tail = source.get(offset..)?;
     let ch = tail.chars().next()?;
+    let leading_name = term == Some(Kind::Dot as u16) && ch == '.';
     let following = match term {
         Some(term) if term == Kind::Operator as u16 && ch == '*' => Some((Kind::Operator, 1)),
         Some(term)
@@ -35,7 +37,9 @@ pub(super) fn bounded_retry(
         {
             Some((Kind::Keyword, 4))
         }
-        Some(term) if delimiter(ch).is_none_or(|kind| term != kind as u16) => return None,
+        Some(term) if !leading_name && delimiter(ch).is_none_or(|kind| term != kind as u16) => {
+            return None;
+        }
         _ => None,
     };
     let tree = parser.parse_recovering(source).ok()?;
@@ -51,6 +55,9 @@ pub(super) fn bounded_retry(
     let (error_id, error) = errors.next()?;
     if errors.next().is_some() || (following.is_none() && error.range.start != offset) {
         return None;
+    }
+    if leading_name {
+        return missing_leading_name(&nodes, error_id, offset).then_some(nodes);
     }
     let mut deleted_text = source.get(error.range.clone())?.chars();
     let ch = deleted_text.next()?;
@@ -144,6 +151,33 @@ fn missing_name_before(
     let next = &nodes[*siblings.next()?];
     // The first unexpected token must survive, and `*` must not be part of a larger operator.
     (next.kind == next_kind && next.range == (offset..offset + width)).then_some(())
+}
+
+fn missing_leading_name(nodes: &[Node], error_id: usize, offset: usize) -> bool {
+    let error = &nodes[error_id];
+    let Some(path) = error.parent.map(|id| &nodes[id]) else {
+        return false;
+    };
+    if error.range != (offset..offset)
+        || !error.children.is_empty()
+        || path.kind != Kind::CompositeIdentifier
+    {
+        return false;
+    }
+    let mut parts = path
+        .children
+        .iter()
+        .copied()
+        .filter(|&id| !nodes[id].kind.is_comment());
+    parts.next().is_some_and(|id| nodes[id].kind == Kind::Dot)
+        && parts.next() == Some(error_id)
+        && parts
+            .next()
+            .is_some_and(|id| nodes[id].kind == Kind::Dot && nodes[id].range.start == offset)
+        && parts
+            .next()
+            .is_some_and(|id| matches!(nodes[id].kind, Kind::Identifier | Kind::QuotedIdentifier))
+        && parts.next().is_none()
 }
 
 fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option<(Kind, Kind)> {

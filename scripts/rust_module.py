@@ -15,7 +15,9 @@ def block_end(source, start):
     raise ValueError("Unterminated Rust block comment")
 
 
-def module_source(source, module_names, component=None, manifest_dir=None):
+def module_source(
+    source, module_names, component=None, manifest_dir=None, *, exported_macros=None
+):
     names = "|".join(re.escape(name) for name in sorted(module_names))
     tokens = re.compile(
         "|".join(
@@ -26,8 +28,11 @@ def module_source(source, module_names, component=None, manifest_dir=None):
                 r'"(?:[^"\\]|\\.)*"',
                 r"'(?:[^'\\\n]|\\(?:u\{[^}]+\}|x[0-9a-fA-F]{2}|.))'",
                 r'(?P<manifest>env!\("CARGO_MANIFEST_DIR"\))',
+                r"#\[\s*macro_export\s*\]\s*macro_rules!\s*(?P<macro_name>\w+)",
+                r"(?P<crate_visibility>\bpub\s*\(\s*(?:in\s+)?crate\s*\))",
                 rf"(?P<import>\buse\s+)(?P<alias>{names})(?=\s*(?:as\b|;))",
-                rf"(?<![\w:])(?P<root>(?:::)?(?:crate|{names}))(?=\s*::)",
+                # A macro's $crate paths must refer to the public crate surface.
+                rf"(?<![\w:$])(?P<root>(?:::)?(?:crate|{names}))(?=\s*::)",
             )
         ),
         re.DOTALL,
@@ -42,6 +47,11 @@ def module_source(source, module_names, component=None, manifest_dir=None):
             parts.append(source[match.start() : start])
         elif match["manifest"] and manifest_dir:
             parts.append(f'concat!({match[0]}, "/{manifest_dir}")')
+        elif match["macro_name"] and exported_macros is not None:
+            exported_macros.add(match["macro_name"])
+            parts.append(match[0])
+        elif match["crate_visibility"] and component:
+            parts.append(f"pub(in crate::{BUNDLE}::{component})")
         elif match["alias"]:
             parts.append(f"{match['import']}crate::{BUNDLE}::{match['alias']}")
         elif match["root"]:

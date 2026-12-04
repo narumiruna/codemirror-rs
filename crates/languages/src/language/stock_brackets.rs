@@ -8,8 +8,11 @@ use crate::{
         },
         lezer::{CLOSED_BY, LrPublication, LrSyntaxNode, NodeType, OPENED_BY, match_lr_marked},
         markdown::markdown_snapshot,
-        python::brackets::markdown_bracket_probe,
-        wast::WastPublication,
+        python::brackets::markdown_bracket_probe as python_markdown_bracket_probe,
+        wast::{
+            WastPublication, markdown_bracket_probe as wast_markdown_bracket_probe,
+            markdown_bracket_root as wast_markdown_bracket_root,
+        },
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
     language_data::{NativeLanguage, NativeSyntax, attached_language_snapshot},
@@ -80,16 +83,23 @@ pub(crate) fn markdown_bracket_provider() -> Extension {
             head,
             context.config().after_cursor,
             |pos, dir| {
-                markdown_bracket_probe(&markdown, context, pos, dir).unwrap_or_else(|| {
-                    mounted_bracket_probe(
-                        state,
-                        context,
-                        pos,
-                        dir,
-                        |at, side| markdown.markdown_lr_bracket_node(at, side),
-                        |at| markdown.language_at(at, Assoc::After) != Some(NativeLanguage::Python),
-                    )
-                })
+                python_markdown_bracket_probe(&markdown, context, pos, dir)
+                    .or_else(|| wast_markdown_bracket_probe(&markdown, context, pos, dir))
+                    .unwrap_or_else(|| {
+                        mounted_bracket_probe(
+                            state,
+                            context,
+                            pos,
+                            dir,
+                            |at, side| markdown.markdown_lr_bracket_node(at, side),
+                            |at| {
+                                markdown.language_at(at, Assoc::After)
+                                    != Some(NativeLanguage::Python)
+                                    && wast_markdown_bracket_root(&markdown, at, Assoc::After)
+                                        .is_none()
+                            },
+                        )
+                    })
             },
         );
         BracketMatchDecision::Handled(hit)

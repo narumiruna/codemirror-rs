@@ -21,7 +21,7 @@ try {
     const bare = await load('@lezer/java');
     const {NodeProp} = await load('@lezer/common');
     const {Compartment, EditorState, Prec} = await load('@codemirror/state');
-    const {defineLanguageFacet, foldNodeProp, indentNodeProp, language, languageDataProp, syntaxTree} = await load('@codemirror/language');
+    const {defineLanguageFacet, foldNodeProp, forceParsing, indentNodeProp, language, languageDataProp, syntaxTree} = await load('@codemirror/language');
     const catalogModule = await load('@codemirror/language-data');
     const {markdown} = await load('@codemirror/lang-markdown');
     const emit = (kind, fields) => console.log(JSON.stringify({kind, ...fields}));
@@ -85,7 +85,12 @@ try {
     emit('upstream-type-additions', {rows: stock.parser.nodeSet.types.filter(t => t !== bare.parser.nodeSet.types[t.id])
         .map(t => [t.id, !!t.prop(indentNodeProp), !!t.prop(foldNodeProp)])});
 
-    const make = (doc, extensions) => EditorState.create({doc, extensions});
+    function complete(state) {
+        const view = {state, dispatch(spec) { this.state = this.state.update(spec).state; }};
+        assert(forceParsing(view, state.doc.length, 5000));
+        return view.state;
+    }
+    const make = (doc, extensions) => complete(EditorState.create({doc, extensions}));
     function result(parse, byteAt) {
         let tree;
         try {
@@ -125,11 +130,69 @@ try {
         ['same text as program', 'int x;\r\n'],
         ['same text as class content', 'int x;\r\n', members],
     ];
-    for (const h of [stock, members]) for (const depth of [11, 12, 13, 14, 15, 16]) {
-        const content = `void m() { ${'A<'.repeat(depth)}B${'>'.repeat(depth)} x; }`;
-        const top = h === stock ? 'Program' : 'ClassContent';
-        // Depths 12–16 have pinned strict offsets that differ from native.
-        cases.push([`adjacent ${depth} ${top}`, h === stock ? `class A { ${content} }` : content, h]);
+    const deepCases = [], deepEdits = [], deepExact = [];
+    const prefix = '// 字😀\r\n';
+    for (const [h, deep] of [[stock, 32], [members, 24]]) {
+        const program = h === stock;
+        const top = program ? 'Program' : 'ClassContent';
+        const strictHandle = program ? strict : strictMembers;
+        const generics = (depth, closer, closings = depth) => {
+            const content = `void m() { ${'A<'.repeat(depth)}B${closer.repeat(closings)} x; }`;
+            return program ? `class A { ${content} }` : content;
+        };
+        for (const depth of [11, 12, 13, 14, 15, 16]) {
+            const source = generics(depth, '>');
+            if (depth <= 12) assert.equal(raw(source, strictHandle).offset, (program ? 47 : 37) - (depth - 11));
+            cases.push([`adjacent ${depth} ${top}`, source, h]);
+        }
+        // Check both raw and projected byte offsets after a CRLF and supplementary scalar.
+        const adjacentPrefixed = prefix + generics(12, '>');
+        assert.equal(raw(adjacentPrefixed, strictHandle).offset, program ? 58 : 48);
+        cases.push([`adjacent UTF-8 CRLF ${top}`, adjacentPrefixed, h]);
+        for (const depth of [16, deep]) {
+            cases.push([`spaced ${depth} ${top}`, generics(depth, ' >'), h]);
+        }
+        for (const depth of [100, 200]) {
+            for (const [label, lead] of [['', ''], [' UTF-8 CRLF', prefix]]) {
+                const source = lead + generics(depth, ' >');
+                const strictRaw = raw(source, strictHandle), strictEditor = editor(source, strictHandle);
+                const count = 3 * depth + (program ? 21 : 15) + (lead ? 1 : 0);
+                assert.equal(strictRaw.rows.length, count);
+                assert.equal(strictEditor.rows.length, count);
+                const name = `spaced ${depth}${label} ${top}`;
+                deepCases.push({name, source, top, strictRaw, strictEditor});
+
+                const broken = lead + generics(depth, ' >', depth - 1);
+                const offset = 4 * depth + (program ? 21 : 11) + Buffer.byteLength(lead);
+                assert.deepEqual(raw(broken, strictHandle), {offset});
+                assert.deepEqual(editor(broken, strictHandle), {offset});
+                const malformed = {name: `spaced ${depth}${label} missing closing ${top}`, source: broken, top,
+                    strictRaw: {offset}, strictEditor: {offset}};
+                deepCases.push(malformed);
+                if (depth === 200) {
+                    malformed.rawStock = raw(broken, h);
+                    malformed.editorStock = editor(broken, h);
+                    assert.deepEqual(raw(source, h), strictRaw);
+                    assert.deepEqual(editor(source, h), strictEditor);
+                    if (lead) {
+                        const at = rawByte(source)(source.indexOf(' x;') + 1);
+                        const edited = source.replace(' x;', ' café;');
+                        const padded = ' '.repeat(2800) + source;
+                        deepEdits.push({top, source, at, rejected: {offset}, before: strictEditor,
+                            after: editor(edited, strictHandle), staged: editor(padded, strictHandle)});
+                        assert.deepEqual(editor(edited, h), deepEdits.at(-1).after);
+                        assert.deepEqual(editor(padded, h), deepEdits.at(-1).staged);
+                    }
+                }
+            }
+        }
+        const source = generics(512, ' >');
+        const expected = raw(source, strictHandle);
+        assert.equal(expected.rows.length, program ? 1557 : 1551);
+        assert.deepEqual(raw(source, h), expected);
+        assert.deepEqual(editor(source, strictHandle), expected);
+        assert.deepEqual(editor(source, h), expected);
+        deepExact.push({top, source, expected});
     }
     for (const [name, source, h = stock] of cases) {
         const top = h === stock ? 'Program' : 'ClassContent';
@@ -144,13 +207,9 @@ try {
         }
         emit('parse', {name, source, top, rawStock, editorStock, strictRaw, strictEditor});
     }
-    for (const [h, d, top, count] of [[strict, 32, 'Program', 117], [strictMembers, 24, 'ClassContent', 87]]) {
-        const content = `void m() { ${'A<'.repeat(d)}B${' >'.repeat(d)} x; }`;
-        const source = h === strict ? `class A { ${content} }` : content;
-        assert.equal(raw(source, h).rows.length, count);
-        // Native returns a work-limit error, not a tree. Record the oracle result separately.
-        emit('budget', {top, source, count});
-    }
+    for (const deep of deepCases) emit('deep', deep);
+    for (const edit of deepEdits) emit('deepEdit', edit);
+    for (const row of deepExact) emit('deepExact', row);
 
     const shown = '/* 字😀\r\n x */\rint x;\r\nvoid m() {\r\n  run();\r\n}\r\n';
     const byteAt = projectedOffsets(shown).byteAt;
@@ -190,17 +249,17 @@ try {
     const after = Buffer.concat([bytes.subarray(0, rawAt), bytes.subarray(rawAt + 1)]).toString();
     const changes = {from: at, to: at + 1};
     const tree = syntaxTree(before);
-    const rejected = result(() => syntaxTree(before.update({changes}).state), projectedOffsets(after).byteAt);
-    const accepted = before.update({changes, effects: slot.reconfigure(relaxed)}).state;
-    const rejectedSwitch = () => syntaxTree(accepted.update({effects: slot.reconfigure(strictMembers)}).state);
+    const rejected = result(() => syntaxTree(complete(before.update({changes}).state)), projectedOffsets(after).byteAt);
+    const accepted = complete(before.update({changes, effects: slot.reconfigure(relaxed)}).state);
+    const rejectedSwitch = () => syntaxTree(complete(accepted.update({effects: slot.reconfigure(strictMembers)}).state));
     assert.deepEqual(result(rejectedSwitch, projectedOffsets(after).byteAt), rejected);
-    const repaired = accepted.update({changes: {from: at, insert: ';'}, effects: slot.reconfigure(strictMembers)}).state;
+    const repaired = complete(accepted.update({changes: {from: at, insert: ';'}, effects: slot.reconfigure(strictMembers)}).state);
     assert.equal(syntaxTree(before), tree);
     assert(repaired.doc.eq(before.doc));
     emit('edit', {
         source: shown, at: rawAt, rejected, accepted: result(() => syntaxTree(accepted), projectedOffsets(after).byteAt),
         repaired: result(() => syntaxTree(repaired), byteAt),
-        topSwitch: result(() => syntaxTree(repaired.update({effects: slot.reconfigure(stock)}).state), byteAt),
+        topSwitch: result(() => syntaxTree(complete(repaired.update({effects: slot.reconfigure(stock)}).state)), byteAt),
     });
 
     const splitAt = Buffer.byteLength(valid.slice(0, valid.indexOf('\n')));

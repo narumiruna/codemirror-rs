@@ -3,7 +3,8 @@
 //!
 //! Ranges use UTF-8 bytes in the original document. The parser uses the pinned
 //! Lezer tables and native element contexts. When strict parsing fails it
-//! uses local recovery.
+//! uses local recovery. [`parse_raw_utf16`] and [`parse_raw_utf16_ranges`]
+//! run only the stock grammar and return ranges in exact UTF-16 code units.
 
 use std::{ops::Range, sync::OnceLock};
 
@@ -11,15 +12,17 @@ use crate::{Assoc, ChangeSet, EditError, Text, commands::CommentTokens};
 
 use super::{
     HighlightSpan, IndentOptions, LanguageData, StreamSettings,
-    lezer::{ReuseStats, SyntaxTree, TreeFragment},
+    lezer::{ParseError, ReuseStats, SyntaxTree, TreeFragment},
 };
 
 mod base;
 mod brackets;
 mod close_tags;
 mod completion;
+pub(super) mod completion_context;
 mod highlight;
 mod indent;
+mod json_mount;
 mod lexer;
 mod lr;
 mod nesting;
@@ -28,23 +31,37 @@ mod projected_folding;
 mod quotes;
 mod tables;
 mod tag_context;
+mod unit_close_tags;
+mod unit_mounts;
+mod unit_rows;
+mod unit_syntax;
 
 pub use base::{HtmlBase, HtmlMountParser};
 pub use close_tags::{auto_close_tags, auto_close_tags_in};
 pub(crate) use close_tags::{
     close_tags_after, html_input_is_active, tag_close_insert, xml_policy_end_tag_name,
 };
+pub use completion::utf16;
 pub(crate) use completion::{CompletionSchema, STOCK_SCHEMA};
 pub use completion::{
     HtmlAttributeSpec, HtmlCompletionConfig, HtmlTagSpec, html_completion_source,
     html_completion_source_with,
 };
-pub(super) use indent::indentation_with_source;
+pub(crate) use indent::indentation_with_source;
+pub use lr::{parse_raw_utf16, parse_raw_utf16_ranges};
 pub use nesting::{
     HtmlAttributes, HtmlCustomDocument, HtmlEmbeddedDocument, HtmlEmbeddedLanguage, HtmlMount,
     HtmlNestedAttribute, HtmlNestedLanguage, HtmlNestedParser, HtmlNesting,
 };
+pub(super) use nesting::{OriginalSource, projected_source_ranges};
 pub(super) use projected_folding::projected_html_fold;
+pub use unit_close_tags::auto_close_tag_input_utf16;
+pub(super) use unit_close_tags::{markdown_tag_input_utf16, template_tag_input_utf16};
+pub use unit_mounts::{HtmlUnitAttributes, HtmlUnitMount};
+pub(super) use unit_mounts::{SparseHtml, mount_on, mount_parent};
+pub(crate) use unit_rows::HTML_DATA;
+pub use unit_syntax::{HtmlLanguage, HtmlUnitSyntax, html_language, html_syntax_utf16};
+pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
 
 /// Name of the upstream language provider.
 pub const NAME: &str = "html";
@@ -327,6 +344,25 @@ impl HtmlDocument {
     /// relative to the start of its region.
     pub fn mounts(&self) -> &[HtmlMount] {
         &self.mounts
+    }
+
+    pub(crate) fn mount_parse_error(
+        &self,
+        source_boundary: impl Fn(usize, Assoc) -> usize,
+    ) -> Option<ParseError> {
+        self.mounts.iter().find_map(|mount| {
+            let range = mount.range();
+            mount.json_error(|at| {
+                // A token starts on the right of a gap. EOF ends the
+                // mount on the left, including an empty raw body.
+                let side = if at == range.len() {
+                    Assoc::Before
+                } else {
+                    Assoc::After
+                };
+                source_boundary(range.start + at, side)
+            })
+        })
     }
 
     /// Highlight spans clipped to the supplied range, including mounted spans.

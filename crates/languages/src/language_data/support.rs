@@ -2,12 +2,11 @@
 
 use std::{
     ops::Range,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, OnceLock},
 };
 
 use crate::{
     Assoc, EditorState, Extension, Text,
-    commands::CommentTokens,
     language::{
         HighlightContext, HighlightSpan, IndentContext, LanguageData, StreamSettings, angular, cpp,
         css, go, html,
@@ -33,7 +32,10 @@ use crate::{
 use super::{LanguageDescription, NativeLanguage, NativeSyntax};
 use route::HtmlHost;
 
+mod catalog;
 mod completion;
+
+pub use catalog::{CatalogInstallation, CatalogLanguageInfo};
 mod go_install;
 mod html_base;
 mod html_install;
@@ -66,9 +68,6 @@ pub use jinja_liquid_install::{
 };
 pub use lr_data::LrDataFacet;
 pub use markdown_install::plan_markup as plan_catalog_markdown_markup;
-pub(crate) use markdown_install::{
-    mounted_fold as fold_catalog_markdown_html, mounted_indent as indent_catalog_markdown_html,
-};
 pub use php_install::{PhpBase, PhpSupportConfig, php_configured, php_language_extension};
 pub use script_install::ScriptCompletionSource;
 pub use sql_install::SqlCompletionSource;
@@ -97,6 +96,8 @@ pub use xml_install::{
 pub struct NativeLanguageSupport {
     language: NativeLanguage,
     catalog_bundle: Option<CatalogBundle>,
+    catalog_language: Option<CatalogLanguageInfo>,
+    catalog_installation: Option<&'static CatalogInstallation>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,25 +140,35 @@ impl StreamBundle {
         self.0.get_or_init(|| {
             (
                 support.tracked_syntax_extension(),
-                LanguageFacet::new(catalog_stream_metadata(support.language)),
+                catalog_stream_facet(support.language),
             )
         })
     }
 }
 
-fn catalog_stream_metadata(language: NativeLanguage) -> Option<LanguageData> {
-    // These modes omit `languageData` in the pinned legacy-modes exports.
-    // An omitted row is not the same as a row with no keys.
+fn catalog_stream_facet(language: NativeLanguage) -> LanguageFacet {
     use LegacyMode::*;
-    match language {
-        NativeLanguage::Legacy(
+    use NativeLanguage::Legacy;
+
+    // Each of these exports backs multiple descriptions. Share its default
+    // row, but keep the parser and facet in the per-description bundle.
+    static CLOJURE: OnceLock<Arc<LanguageData>> = OnceLock::new();
+    static STEX: OnceLock<Arc<LanguageData>> = OnceLock::new();
+    static VERILOG: OnceLock<Arc<LanguageData>> = OnceLock::new();
+    let shared = match language {
+        Legacy(Clojure) => &CLOJURE,
+        Legacy(Stex) => &STEX,
+        Legacy(Verilog) => &VERILOG,
+        // These exports omit `languageData`. That is not an empty row.
+        Legacy(
             Apl | AsciiArmor | Brainfuck | Cobol | CMake | Cypher | Diff | Ebnf | Forth | Fortran
             | Gherkin | Http | LiveScript | Mirc | Mumps | NTriples | Properties | Pug | Puppet
             | RpmChanges | RpmSpec | Solr | Spreadsheet | Textile | TiddlyWiki | Tiki | Troff
             | VbScript | Z80,
-        ) => None,
-        _ => Some(metadata(language)),
-    }
+        ) => return LanguageFacet::new(None),
+        _ => return LanguageFacet::new(Some(metadata(language))),
+    };
+    LanguageFacet::with_shared_default(shared.get_or_init(|| Arc::new(metadata(language))).clone())
 }
 
 impl PartialEq for StreamBundle {
@@ -173,6 +184,8 @@ impl NativeLanguageSupport {
         Self {
             language,
             catalog_bundle: None,
+            catalog_language: None,
+            catalog_installation: None,
         }
     }
 
@@ -211,6 +224,8 @@ impl NativeLanguageSupport {
         Self {
             language,
             catalog_bundle,
+            catalog_language: None,
+            catalog_installation: None,
         }
     }
 
@@ -226,45 +241,6 @@ impl NativeLanguageSupport {
             return None;
         };
         Some(&bundle.get(*self).1)
-    }
-
-    /// Install an audited stock catalog bundle: the active parser, its metadata,
-    /// and the default support extensions for this entry. Repeated calls for the
-    /// same entry return the same extension.
-    ///
-    /// Installed stream modes use the editor's native line model. A nonempty
-    /// `LINE_SEPARATOR` makes lone CR content; LF and CRLF remain line breaks.
-    ///
-    /// Return `None` if the bundle is not implemented or was not loaded through
-    /// the catalog's `CatalogLanguageExt::catalog_support_load` method.
-    pub fn extension(&self) -> Option<Extension> {
-        Some(match self.catalog_bundle? {
-            CatalogBundle::Stream(bundle) => bundle.get(*self).0.clone(),
-            CatalogBundle::Cpp => cpp_language().extension(),
-            CatalogBundle::Go => {
-                static GO: LazyLock<Extension> = LazyLock::new(go_extension);
-                GO.clone()
-            }
-            CatalogBundle::Html => html_install::extension(),
-            CatalogBundle::Java => java_language().extension(),
-            CatalogBundle::Javascript => script_install::javascript_extension(self.language),
-            CatalogBundle::Jinja | CatalogBundle::Liquid => {
-                jinja_liquid_install::extension(self.language)
-            }
-            CatalogBundle::Json => json_language().extension(),
-            CatalogBundle::Markdown => markdown_install::extension(),
-            CatalogBundle::Php => php_install::extension(),
-            CatalogBundle::Python => script_install::python_extension(),
-            CatalogBundle::Rust => rust_language().extension(),
-            CatalogBundle::Sql(dialect) => sql_install::sql_extension(dialect),
-            CatalogBundle::Stylesheet => stylesheet_install::extension(self.language),
-            CatalogBundle::Angular | CatalogBundle::Vue => {
-                template_install::extension(self.language)
-            }
-            CatalogBundle::Wast => wast_language().extension(),
-            CatalogBundle::Xml => xml_install::extension(),
-            CatalogBundle::Yaml => yaml_language().extension(),
-        })
     }
 
     pub fn language(self) -> NativeLanguage {
@@ -364,6 +340,11 @@ enum LrGrammar {
 }
 
 impl SupportedDocument {
+    /// The outer parser selected for this snapshot, without entering mounts.
+    pub fn root_language(&self) -> NativeLanguage {
+        self.language
+    }
+
     pub(crate) fn parse_stylesheet_for_editor(
         language: NativeLanguage,
         text: Text,
@@ -494,7 +475,20 @@ impl SupportedDocument {
         };
         let site = self.markdown_presence_site(position, side)?;
         let mount = site.markdown_mount?;
-        if let Some(facet) = mount.stream_data_facet() {
+        if let Some(data) = site.catalog_markdown_fence_data(side, |facet| facet.read(state)) {
+            return Some(data);
+        }
+        if let Some(data) =
+            site.catalog_template_fence_data(position, side, |facet| facet.read(state))
+        {
+            return Some(data);
+        }
+        if let Some(data) =
+            self.markdown_catalog_jsx_data_at(mount, position, side, |facet| facet.read(state))
+        {
+            return Some(data);
+        }
+        if let Some(facet) = site.catalog_fence_data_facet() {
             return Some(facet.read(state));
         }
         if let Some(wast) = site.wast() {
@@ -502,7 +496,7 @@ impl SupportedDocument {
             return Some(wast.configured_data_in_markdown(
                 state,
                 map,
-                || markdown.wast_sublanguage_position(position, map.bounds().start),
+                || markdown.mounted_sublanguage_position(position, map.bounds().start),
                 side,
             ));
         }
@@ -514,6 +508,28 @@ impl SupportedDocument {
             row.data_facet()
                 .map_or_else(Vec::new, |facet| facet.read(state)),
         )
+    }
+
+    fn markdown_catalog_jsx_data_at(
+        &self,
+        mount: &MarkdownMount,
+        position: usize,
+        side: Assoc,
+        read: impl FnOnce(&LanguageFacet) -> Vec<Arc<LanguageData>>,
+    ) -> Option<Vec<Arc<LanguageData>>> {
+        let NativeSyntax::Markdown(markdown) = self.syntax() else {
+            return None;
+        };
+        mount.catalog_root_data_facet()?;
+        let is_jsx = route::catalog_mounted_jsx(markdown, mount, position, side)?;
+        if self.text().splits_raw_crlf(position) {
+            return Some(Vec::new());
+        }
+        let mut data = read(&script_install::JAVASCRIPT_DATA);
+        if is_jsx {
+            data.insert(0, script_install::jsx_comment_data());
+        }
+        Some(data)
     }
 
     pub(crate) fn markdown_code_fold(
@@ -528,6 +544,18 @@ impl SupportedDocument {
             let map = mount.source_map();
             match mount.syntax() {
                 NativeSyntax::Python(doc) => doc.foldable_in_markdown(self.text(), map, start..end),
+                NativeSyntax::Markdown(doc) if !splits_raw => {
+                    let inner = mount.stock_markdown()?;
+                    let (segment, local) = map.segment_at(end, Assoc::Before)?;
+                    let line_start = map.local_at_or_after(start)?;
+                    let line_end = local + (end - segment.start);
+                    let fold = doc
+                        .block_fold(line_start, line_end)
+                        .or_else(|| inner.markdown_html_fold(line_start, line_end))?;
+                    let from = map.source_offset(fold.start);
+                    let to = map.source_offset(fold.end);
+                    (start <= from && from <= end && end < to).then_some(from..to)
+                }
                 syntax if !splits_raw && mount.has_mounted_folds() => {
                     syntax.foldable_in_markdown(state, map, start..end)
                 }
@@ -550,8 +578,12 @@ impl SupportedDocument {
         self.markdown_mounts.iter().find_map(|mount| {
             let parser = mount.code_parser()?;
             let ranges = ranges.clone().map(|range| {
-                if parser.language() == NativeLanguage::Python {
-                    markdown.code_mount_range(range, Some(NativeLanguage::Python))
+                let language = parser.language();
+                if matches!(
+                    language,
+                    NativeLanguage::LezerGrammar | NativeLanguage::Python
+                ) {
+                    markdown.code_mount_range(range, Some(language))
                 } else {
                     range
                 }
@@ -587,6 +619,7 @@ impl SupportedDocument {
                         | MarkdownCodeParser::Go(_)
                         | MarkdownCodeParser::Java(_)
                         | MarkdownCodeParser::Rust(_)
+                        | MarkdownCodeParser::Wast(_)
                         | MarkdownCodeParser::Xml(_)
                         | MarkdownCodeParser::Yaml(_)
                 )
@@ -633,6 +666,9 @@ impl SupportedDocument {
         let at = |position, side| self.site(position, side)?.markdown_mount;
         let run = |mount: &MarkdownMount| {
             let map = mount.source_map();
+            if let Some(inner) = mount.stock_markdown() {
+                return inner.nested_markdown_html_indentation(lines, map);
+            }
             let in_overlay = map
                 .segment_at(position, Assoc::After)
                 .is_some_and(|(segment, _)| position > segment.start);
@@ -706,17 +742,41 @@ impl SupportedDocument {
     }
 
     /// Typed metadata for the deepest supported language, with sublanguage
-    /// data before the base data. For WAST, native LR roots, and deferred
-    /// catalog stream mounts, this returns the effective root's defaults only.
-    /// Positions must be UTF-8 boundaries.
+    /// data before the base data. For WAST, native LR roots, typed HTML JSON
+    /// mounts, and deferred catalog mounts with facet routing, return only
+    /// default rows from the effective facets. Positions must be UTF-8 boundaries.
     pub fn data_at(&self, position: usize, side: Assoc) -> Vec<Arc<LanguageData>> {
+        if let Some(facet) = self.html_json_facet_at(position, side) {
+            return facet.base().cloned().into_iter().collect();
+        }
         let Some(site) = self.site(position, side) else {
             return Vec::new();
         };
-        if let Some(facet) = site
-            .markdown_mount
-            .and_then(MarkdownMount::stream_data_facet)
+        if matches!(site.grammar, route::Grammar::Json(_)) && self.text().splits_raw_crlf(position)
         {
+            return Vec::new();
+        }
+        if let Some(data) = site
+            .catalog_markdown_fence_data(side, |facet| facet.base().cloned().into_iter().collect())
+        {
+            return data;
+        }
+        if let Some(data) = site.catalog_template_fence_data(position, side, |facet| {
+            facet.base().cloned().into_iter().collect()
+        }) {
+            return data;
+        }
+        if matches!(self.syntax(), NativeSyntax::Markdown(_))
+            && let Some(mount) = site
+                .markdown_mount
+                .or_else(|| self.markdown_presence_site(position, side)?.markdown_mount)
+            && let Some(data) = self.markdown_catalog_jsx_data_at(mount, position, side, |facet| {
+                facet.base().cloned().into_iter().collect()
+            })
+        {
+            return data;
+        }
+        if let Some(facet) = site.catalog_fence_data_facet() {
             return facet.base().cloned().into_iter().collect();
         }
         if let Some(row) = site.data_root_type() {
@@ -729,13 +789,7 @@ impl SupportedDocument {
         }
         let mut values = Vec::new();
         if route::in_jsx(&site) {
-            values.push(Arc::new(LanguageData::default().with(
-                "commentTokens",
-                CommentTokens {
-                    line: None,
-                    block: Some(javascript::JSX_BLOCK_COMMENT),
-                },
-            )));
+            values.push(script_install::jsx_comment_data());
         }
         let outer_brackets: Option<&[_]> = match site.html_host {
             HtmlHost::Plain => None,

@@ -1,4 +1,4 @@
-//! Stored queries and headless search-panel lifecycle.
+//! Stored queries and transaction plans to open and close Search.
 
 use std::sync::{Arc, LazyLock};
 
@@ -10,7 +10,9 @@ use codemirror_state::{
     },
 };
 
-use super::{SearchOptions, SearchPanelInput, SearchQuery};
+use codemirror_view::view::utf16::panels::SHOW_PANEL;
+
+use super::{SearchOptions, SearchPanelInput, SearchQuery, panel};
 
 #[derive(Clone)]
 struct SearchState {
@@ -67,6 +69,7 @@ static TOGGLE_PANEL: LazyLock<StateEffectType<bool>> = LazyLock::new(StateEffect
 static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
     StateField::define_shared(
         |state| {
+            panel::validate(state)?;
             Ok(Arc::new(SearchState {
                 query: default_query(state, (*state.facet(&OPTIONS)?)?, None),
                 panel_open: false,
@@ -74,6 +77,7 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
         },
         |value, update| {
             (*update.state().facet(&OPTIONS)?)?;
+            panel::validate(update.state())?;
             let mut next = None;
             for effect in &update.transaction().effects {
                 if let Some(query) = effect.get(&SET_QUERY) {
@@ -85,16 +89,24 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
             }
             Ok(next.map_or_else(|| value.clone(), Arc::new))
         },
-        StateFieldOptions::default(),
+        StateFieldOptions::<SearchState>::default().provide(|field| {
+            SHOW_PANEL.from_field(field, |search| {
+                search.panel_open.then(|| panel::SEARCH_PANEL.clone())
+            })
+        }),
     )
 });
+
+pub(super) fn installation() -> Extension {
+    (&*SEARCH_STATE).into()
+}
 
 /// Install the query field with partial defaults or a full `SearchOptions`.
 /// Its initial query derives from merged defaults and the selection at
 /// installation. Appending the extension during an edit uses the starting
 /// selection. Later changes to defaults do not alter an existing query.
 pub fn extension(config: impl Into<SearchConfig>) -> Extension {
-    Extension::group([OPTIONS.of(config.into()), (&*SEARCH_STATE).into()])
+    Extension::group([OPTIONS.of(config.into()), installation()])
 }
 
 /// Change the stored query without opening the panel. The last query effect
@@ -120,7 +132,8 @@ pub fn search_panel_open(state: &EditorState) -> bool {
 /// Plan a panel open or refocus. If not already installed, append the search
 /// field. Reuse the previous query if there is no eligible selection. With
 /// an open but unfocused input, only replace the query if it can run.
-/// The host creates the panel and moves focus; this plan does neither.
+/// The view creates the panel after accepting an open state. The host moves
+/// focus. Planning alone does neither.
 pub fn open_search_panel(
     state: &EditorState,
     input: SearchPanelInput,
@@ -142,10 +155,7 @@ pub fn open_search_panel(
             return Ok(None);
         }
     } else {
-        vec![
-            TOGGLE_PANEL.of(true),
-            Extension::from(&*SEARCH_STATE).append(),
-        ]
+        vec![TOGGLE_PANEL.of(true), installation().append()]
     };
     effect_plan(state, effects).map(Some)
 }

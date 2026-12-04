@@ -1,4 +1,4 @@
-//! Whole-word and custom match tests for the bounded unit regex cursor.
+//! Whole-word and custom match tests for the unit regex cursor.
 
 use std::{iter::FusedIterator, ops::Range};
 
@@ -9,7 +9,7 @@ use super::{
     query::{MatchTest, word_boundaries},
 };
 
-/// Match options for the bounded Unicode regex cursor and commands.
+/// Match options for the lossless Unicode regex cursor and commands.
 #[derive(Clone, Copy, Default)]
 pub struct RegExpQueryOptions<'a> {
     pub ignore_case: bool,
@@ -21,7 +21,7 @@ pub struct RegExpQueryOptions<'a> {
     pub test: Option<&'a MatchTest<'a>>,
 }
 
-/// A bounded lossless regex cursor with whole-word or custom match tests.
+/// A lossless regex cursor with whole-word or custom match tests.
 pub struct StateRegExpCursor<'a> {
     inner: RegExpCursor<'a>,
     filter: RegExpFilter<'a>,

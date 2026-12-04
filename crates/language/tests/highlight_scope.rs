@@ -9,7 +9,8 @@ const BOLD: HighlightProperties = HighlightProperties {
     bold: true,
     ..HighlightProperties::EMPTY
 };
-const STYLE: HighlightStyle<'static> = HighlightStyle::define(&[]).with_all(BOLD);
+const STYLE: HighlightStyle<'static> =
+    codemirror_language::static_highlight_style!(&[]).with_all(BOLD);
 
 #[test]
 fn language_scope_matches_the_key_and_variant() {

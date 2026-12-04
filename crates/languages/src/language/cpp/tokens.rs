@@ -59,17 +59,22 @@ fn raw_string(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, Parse
         return Ok(None);
     }
     let mut marker = Vec::new();
-    while let Some(unit) = input.advance(1)? {
+    let opened = loop {
+        let Some(unit) = input.advance(1)? else {
+            break false;
+        };
         if unit == OPEN {
-            break;
+            break true;
         }
         if unit <= 13 || unit == u16::from(b' ') || unit == CLOSE {
             return Ok(None);
         }
         marker.push(unit);
-    }
+    };
     if input.peek(0)?.is_none() {
-        return Ok(None);
+        // The pin accepts an empty raw body at selected EOF. Keep the
+        // existing standalone behavior for this edge case.
+        return Ok((opened && input.is_ranged()).then(|| input.token(RAW_STRING)));
     }
     while let Some(unit) = input.advance(1)? {
         if unit == CLOSE {
@@ -81,6 +86,12 @@ fn raw_string(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, Parse
                 }
             }
             if matched && input.peek(marker.len() as isize + 1)? == Some(QUOTE) {
+                // The pinned hook accepts at a positive offset: end before the gap.
+                if input.is_ranged() {
+                    return input
+                        .token_at_offset(RAW_STRING, marker.len() as isize + 2)
+                        .map(Some);
+                }
                 input.advance(marker.len() + 2)?;
                 break;
             }
@@ -91,14 +102,21 @@ fn raw_string(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, Parse
 }
 
 fn fallback(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, ParseError> {
-    let start = input.position();
     let mut next = input.peek(0)?;
     if next == Some(GT) {
+        if input.is_ranged() {
+            return if input.peek(1)? == Some(GT) {
+                input.token_at_offset(TEMPLATE_END, 1).map(Some)
+            } else {
+                Ok(None)
+            };
+        }
         if input.advance(1)? == Some(GT) {
             return Ok(Some(input.token(TEMPLATE_END)));
         }
         return Ok(None);
     }
+    let mut len = 0;
     let mut saw_letter = false;
     while let Some(unit) = next.and_then(|unit| u8::try_from(unit).ok()) {
         if unit.is_ascii_uppercase() {
@@ -110,12 +128,15 @@ fn fallback(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, ParseEr
             break;
         }
         next = input.advance(1)?;
+        len += 1;
     }
-    Ok((saw_letter && input.position() - start > 1).then(|| input.token(MACRO_NAME)))
+    // The threshold counts consumed units, not the coordinate span across gaps.
+    Ok((saw_letter && len > 1).then(|| input.token(MACRO_NAME)))
 }
 
 fn block_comment(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, ParseError> {
     let start = input.position();
+    let mut end = start;
     let mut next = input.peek(0)?;
     while let Some(unit) = next {
         if unit == LF || (unit == STAR && input.peek(1)? == Some(SLASH)) {
@@ -130,7 +151,13 @@ fn block_comment(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, Pa
             input.advance(width)?;
             return Ok(Some(input.token(term)));
         }
+        // The local group's @else term ends just after the last consumed
+        // unit. The recognized newline and closer use the advanced cursor.
+        end = input.position() + 1;
         next = input.advance(1)?;
     }
-    Ok((input.position() != start).then(|| input.token(BLOCK_COMMENT_CONTENT)))
+    Ok((end > start).then_some(ExternalToken {
+        term: BLOCK_COMMENT_CONTENT,
+        end,
+    }))
 }

@@ -1,14 +1,17 @@
 use std::ops::Range;
 
-use crate::{Assoc, Text, autocomplete::brackets::CloseBracketSyntax};
+use crate::{
+    Assoc, Text, autocomplete::brackets::CloseBracketSyntax,
+    language::markdown::MarkdownCodeParser, language_data::SupportedDocument,
+};
 
 use super::{
     super::brackets::{
         BracketConfig, BracketDirection,
         BracketDirection::{Backward, Forward},
-        BracketMatch, BracketMates, bracket_pairs, directional_bracket_near_text,
-        editor_bracket_index, match_configured_editor_text, match_editor_siblings,
-        match_editor_text, node_delimiter,
+        BracketMatch, BracketMatchContext, BracketMates, bracket_pairs,
+        directional_bracket_near_text, editor_bracket_index, match_configured_editor_text,
+        match_editor_siblings, match_editor_text, node_delimiter,
     },
     BRACKET_MATCHING_HANDLE, CLOSED_BY, WastDocument, WastNode, WastNodeKind,
 };
@@ -99,6 +102,55 @@ impl WastDocument {
     }
 }
 
+pub(in crate::language) fn markdown_bracket_root(
+    markdown: &SupportedDocument,
+    pos: usize,
+    side: Assoc,
+) -> Option<WastNode<'_>> {
+    markdown.markdown_mounts().find_map(|mount| {
+        if !matches!(mount.code_parser(), Some(MarkdownCodeParser::Wast(_))) {
+            return None;
+        }
+        let map = mount.source_map();
+        map.segment_at(pos, side)?;
+        Some(mount.wast()?.root().in_markdown(map))
+    })
+}
+
+/// Only a typed WAST overlay reached on the probe's side owns the probe.
+/// Marked callbacks see host ranges. Plain matching scans host line chunks
+/// so the limit still counts quote prefixes and other excluded markup.
+pub(in crate::language) fn markdown_bracket_probe(
+    markdown: &SupportedDocument,
+    context: &BracketMatchContext<'_>,
+    pos: usize,
+    direction: BracketDirection,
+) -> Option<Option<BracketMatch>> {
+    let host = markdown.text();
+    let side = bracket_side(direction);
+    let root = markdown_bracket_root(markdown, pos, side)?;
+    if !host.is_char_boundary(pos) || host.splits_raw_crlf(pos) {
+        return Some(None);
+    }
+    let node = root.resolve_at(pos, Some(side));
+    if let Some(hit) =
+        match_marked_bracket(host, node, pos, direction, bracket_pairs(context.config()))
+    {
+        return Some(Some(hit));
+    }
+    let hit = context.scan(pos, direction, |at| {
+        !host.splits_raw_crlf(at)
+            && !host.splits_raw_crlf(at + 1)
+            && markdown_bracket_root(markdown, at, Assoc::After).is_some_and(|root| {
+                let candidate = root.resolve_at(at, Some(Assoc::After));
+                std::ptr::eq(candidate.node_type(), node.node_type())
+            })
+    });
+    Some(hit.filter(|hit| {
+        valid_range(host, &hit.start) && hit.end.as_ref().is_none_or(|end| valid_range(host, end))
+    }))
+}
+
 pub(super) fn indentation_gap(
     root: WastNode<'_>,
     text: &Text,
@@ -145,27 +197,11 @@ impl BracketSyntax<'_> {
         if !self.text.is_char_boundary(pos) || self.text.splits_raw_crlf(pos) {
             return None;
         }
-        let forward = direction == Forward;
-        let side = if forward { Assoc::After } else { Assoc::Before };
-        let node = self.root.resolve_at(pos, Some(side));
-        let pairs = bracket_pairs(config);
-        for token in std::iter::successors(Some(node), |node| node.parent()) {
-            let Some(mates) = matching_names(token, direction, pairs) else {
-                continue;
-            };
-            if token.data().range.is_empty() {
-                continue;
-            }
-            let Some(start) = self.bracket_handle(token).filter(|r| {
-                if forward {
-                    r.start <= pos && pos < r.end
-                } else {
-                    r.start < pos && pos <= r.end
-                }
-            }) else {
-                continue;
-            };
-            return Some(self.match_marked(token, start, mates, direction, pairs));
+        let node = self.root.resolve_at(pos, Some(bracket_side(direction)));
+        if let Some(hit) =
+            match_marked_bracket(self.text, node, pos, direction, bracket_pairs(config))
+        {
+            return Some(hit);
         }
         // The plain scan can see both bytes of a raw CRLF ending. Neither
         // byte alone is a valid delimiter range.
@@ -178,78 +214,113 @@ impl BracketSyntax<'_> {
             !self.text.splits_raw_crlf(hit.start.start) && !self.text.splits_raw_crlf(hit.start.end)
         })
     }
+}
 
-    fn bracket_handle(&self, token: WastNode<'_>) -> Option<Range<usize>> {
-        let handle = match token.prop(&BRACKET_MATCHING_HANDLE) {
-            Some(Some(select)) => select(token)?,
-            _ => token,
-        };
-        let range = handle.range();
-        (std::ptr::eq(handle.nodes, self.root.nodes)
-            && !range.is_empty()
-            && self.text.is_valid_range(range.clone())
-            && !self.text.splits_raw_crlf(range.start)
-            && !self.text.splits_raw_crlf(range.end))
-        .then_some(range)
+fn bracket_side(direction: BracketDirection) -> Assoc {
+    if direction == Forward {
+        Assoc::After
+    } else {
+        Assoc::Before
     }
+}
 
-    fn match_marked(
-        &self,
-        token: WastNode<'_>,
-        start: Range<usize>,
-        mates: BracketMates<'_>,
-        direction: BracketDirection,
-        pairs: &str,
-    ) -> BracketMatch {
-        let mut hit = BracketMatch {
-            start,
-            end: None,
-            matched: false,
-        };
-        let Some(parent) = token.parent() else {
-            return hit;
-        };
-        let range = &token.data().range;
-        let children = &parent.data().children;
-        let forward = direction == Forward;
-        let opposite = if forward { Backward } else { Forward };
-        // Start at the equivalent of Lezer's childAfter/childBefore. The
-        // boundary belongs to the marked token, not its highlight handle.
-        let mut siblings = if forward {
-            let first = children.partition_point(|&id| self.root.nodes[id].range.end <= range.end);
-            children[first..].iter()
-        } else {
-            let end = children.partition_point(|&id| self.root.nodes[id].range.start < range.start);
-            children[..end].iter()
-        };
-        let mut depth = 0;
-        while let Some(&id) = if forward {
-            siblings.next()
-        } else {
-            siblings.next_back()
-        } {
-            let sibling = WastNode { id, ..token };
-            let other = &sibling.data().range;
-            if (forward && other.start < range.end) || (!forward && other.end > range.start) {
-                continue;
-            }
-            if depth == 0 && !other.is_empty() && mates.contains(sibling.node_type().name()) {
-                hit.matched = true;
-                hit.end = self.bracket_handle(sibling);
+fn match_marked_bracket(
+    text: &Text,
+    node: WastNode<'_>,
+    pos: usize,
+    direction: BracketDirection,
+    pairs: &str,
+) -> Option<BracketMatch> {
+    std::iter::successors(Some(node), |node| node.parent()).find_map(|token| {
+        let mates = matching_names(token, direction, pairs)?;
+        if token.data().range.is_empty() {
+            return None;
+        }
+        let start = bracket_handle(text, token).filter(|r| match direction {
+            Forward => r.contains(&pos),
+            Backward => r.start < pos && pos <= r.end,
+        })?;
+        Some(match_marked(text, token, start, mates, direction, pairs))
+    })
+}
+
+fn bracket_handle(text: &Text, token: WastNode<'_>) -> Option<Range<usize>> {
+    let handle = match token.prop(&BRACKET_MATCHING_HANDLE) {
+        Some(Some(select)) => select(token)?,
+        _ => token,
+    };
+    if !std::ptr::eq(handle.nodes, token.nodes)
+        || !handle.coordinates.same_projection(token.coordinates)
+    {
+        return None;
+    }
+    let range = handle.range();
+    valid_range(text, &range).then_some(range)
+}
+
+fn valid_range(text: &Text, range: &Range<usize>) -> bool {
+    !range.is_empty()
+        && text.is_valid_range(range.clone())
+        && !text.splits_raw_crlf(range.start)
+        && !text.splits_raw_crlf(range.end)
+}
+
+fn match_marked(
+    text: &Text,
+    token: WastNode<'_>,
+    start: Range<usize>,
+    mates: BracketMates<'_>,
+    direction: BracketDirection,
+    pairs: &str,
+) -> BracketMatch {
+    let mut hit = BracketMatch {
+        start,
+        end: None,
+        matched: false,
+    };
+    let Some(parent) = token.parent() else {
+        return hit;
+    };
+    let range = &token.data().range;
+    let children = &parent.data().children;
+    let forward = direction == Forward;
+    let opposite = if forward { Backward } else { Forward };
+    // Start at the equivalent of Lezer's childAfter/childBefore. The
+    // boundary belongs to the marked token, not its highlight handle.
+    let mut siblings = if forward {
+        let first = children.partition_point(|&id| token.nodes[id].range.end <= range.end);
+        children[first..].iter()
+    } else {
+        let end = children.partition_point(|&id| token.nodes[id].range.start < range.start);
+        children[..end].iter()
+    };
+    let mut depth = 0;
+    while let Some(&id) = if forward {
+        siblings.next()
+    } else {
+        siblings.next_back()
+    } {
+        let sibling = WastNode { id, ..token };
+        let other = &sibling.data().range;
+        if (forward && other.start < range.end) || (!forward && other.end > range.start) {
+            continue;
+        }
+        if depth == 0 && !other.is_empty() && mates.contains(sibling.node_type().name()) {
+            hit.matched = true;
+            hit.end = bracket_handle(text, sibling);
+            break;
+        }
+        if matching_names(sibling, direction, pairs).is_some() {
+            depth += 1;
+        } else if matching_names(sibling, opposite, pairs).is_some() {
+            if depth == 0 {
+                hit.end = bracket_handle(text, sibling);
                 break;
             }
-            if matching_names(sibling, direction, pairs).is_some() {
-                depth += 1;
-            } else if matching_names(sibling, opposite, pairs).is_some() {
-                if depth == 0 {
-                    hit.end = self.bracket_handle(sibling);
-                    break;
-                }
-                depth -= 1;
-            }
+            depth -= 1;
         }
-        hit
     }
+    hit
 }
 
 fn delimiter_index(kind: WastNodeKind) -> Option<usize> {

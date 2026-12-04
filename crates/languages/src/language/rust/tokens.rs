@@ -59,12 +59,16 @@ fn accept(
     input: &mut TokenInput<'_>,
     token: Option<(u16, usize)>,
 ) -> Result<Option<ExternalToken>, ParseError> {
-    if let Some((term, len)) = token {
-        input.advance(len)?;
-        Ok(Some(input.token(term)))
-    } else {
-        Ok(None)
+    let Some((term, len)) = token else {
+        return Ok(None);
+    };
+    // The pin uses acceptToken(term, len) for these delimiters and `&&`.
+    // On a seam the offset ends before the gap, unlike advance(len).
+    if input.is_ranged() {
+        return input.token_at_offset(term, len as isize).map(Some);
     }
+    input.advance(len)?;
+    Ok(Some(input.token(term)))
 }
 
 const fn unit(ascii: u8) -> Option<u16> {

@@ -10,11 +10,23 @@ use crate::{Change, ChangeSet, EditError, Text};
 use super::{LspError, PositionIndex, Range};
 
 mod request;
+mod utf16;
+mod utf16_decode;
+mod utf16_rename;
+mod utf16_workspace;
 mod workspace;
 
 pub use request::{
     EditRequest, FormattingOptions, RenamePrompt, RenamePromptAction, formatting_request,
     rename_request, rename_symbol,
+};
+pub use utf16::{
+    Utf16FormattingRequest, Utf16TextEdit, formatting_edits_utf16, formatting_request_utf16,
+};
+pub use utf16_rename::{Utf16RenameParams, Utf16RenameRequest, rename_request_utf16};
+pub use utf16_workspace::{
+    Utf16DocumentChanges, Utf16TextDocumentEdit, Utf16WorkspaceEdit, Utf16WorkspaceEditPlan,
+    Utf16WorkspaceEditRequest,
 };
 pub use workspace::{DocumentChanges, DocumentSnapshot, WorkspaceEdit, workspace_edit};
 

@@ -5,7 +5,8 @@ use crate::Assoc;
 use super::{
     super::{
         IndentContext, IndentOptions, StreamSettings,
-        lezer::{CLOSED_BY, INDENT, LrIndentStrategy, service_node::Coordinates},
+        lezer::{CLOSED_BY, INDENT, LrIndentStrategy, LrUnitIndent, service_node::Coordinates},
+        utf16::is_indent_whitespace,
     },
     RustDocument, RustNode,
     RustNodeKind::*,
@@ -28,17 +29,54 @@ pub(super) fn stock_strategy(term: u16) -> Option<&'static LrIndentStrategy> {
             Arc::new(|cx| Some(cx.base_indent()?.saturating_add(cx.line_context().unit()))),
         ]
     });
+    Some(&RULES[stock_rule_index(term)?])
+}
+
+pub(super) fn stock_unit_strategy(term: u16) -> Option<LrUnitIndent> {
+    static RULES: LazyLock<[LrUnitIndent; 4]> = LazyLock::new(|| {
+        [
+            Arc::new(|cx| {
+                let context = cx.context();
+                let after = context.text_after_pos(cx.position(), Assoc::After)?;
+                let space = after
+                    .iter()
+                    .take_while(|&&unit| is_indent_whitespace(unit))
+                    .count();
+                let trimmed = &after[space..];
+                let else_keyword =
+                    trimmed
+                        .strip_prefix(&[0x65, 0x6c, 0x73, 0x65])
+                        .is_some_and(|rest| {
+                            !matches!(
+                                rest.first(),
+                                Some(0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a)
+                            )
+                        });
+                let continued = !else_keyword && !trimmed.starts_with(&[0x7b]);
+                Some(
+                    cx.base_indent()?
+                        .saturating_add(if continued { context.unit() } else { 0 }),
+                )
+            }),
+            Arc::new(|_| None),
+            Arc::new(|cx| cx.continue_indentation()),
+            Arc::new(|cx| Some(cx.base_indent()?.saturating_add(cx.context().unit()))),
+        ]
+    });
+    Some(RULES[stock_rule_index(term)?].clone())
+}
+
+fn stock_rule_index(term: u16) -> Option<usize> {
     // Exact rows from @codemirror/lang-rust 6.0.2. AttributeItem has
     // its own rule, even where it also belongs to the Statement group.
-    let index = match term {
+    Some(match term {
         64 => 0,
         7 | 35 => 1,
         182 | 206 => 2,
         45 | 115 | 165 | 172 | 173 | 175 | 178 | 179 | 183 | 207 | 212 | 214 | 218 | 220 | 222
         | 223 | 225 | 226 | 227 | 235 | 236 | 237 => 3,
         _ => return None,
-    };
-    Some(&RULES[index])
+    })
 }
 
 pub(super) fn has_configured_indentation(doc: &RustDocument) -> bool {

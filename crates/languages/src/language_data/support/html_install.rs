@@ -17,23 +17,29 @@ use super::{
     LrDataFacet, NativeLanguage, NativeSyntax, ScriptCompletionSource, SupportedDocument,
     attached_language_snapshot,
     input::{close_projected_tags_after, close_switched_end_tags},
-    jinja_liquid_install, markdown_install, metadata,
+    jinja_liquid_install, markdown_install,
     projection::HtmlProjection,
     route::{self, HtmlDataSite},
     script_install, stylesheet_install,
     tracked::html_base_attachment,
 };
 
-static HTML_DATA: LazyLock<LrDataFacet> =
-    LazyLock::new(|| LrDataFacet::new(Some(metadata(NativeLanguage::Html))));
+pub(super) use crate::language::html::HTML_DATA;
+
+pub(super) fn language_extension() -> Extension {
+    static PARSER: LazyLock<Extension> =
+        LazyLock::new(|| NativeLanguage::Html.support().tracked_syntax_extension());
+    PARSER.clone()
+}
+
+pub(super) fn stock_support() -> Extension {
+    static SUPPORT: LazyLock<Extension> = LazyLock::new(support);
+    SUPPORT.clone()
+}
 
 pub(super) fn extension() -> Extension {
-    static BUNDLE: LazyLock<Extension> = LazyLock::new(|| {
-        Extension::group([
-            NativeLanguage::Html.support().tracked_syntax_extension(),
-            support(),
-        ])
-    });
+    static BUNDLE: LazyLock<Extension> =
+        LazyLock::new(|| Extension::group([language_extension(), stock_support()]));
     BUNDLE.clone()
 }
 
@@ -152,24 +158,25 @@ pub(super) fn configured_data(
     at: usize,
     side: Assoc,
 ) -> Vec<Arc<LanguageData>> {
-    match route::html_data_site(active, at, side) {
-        Some(HtmlDataSite::Host { .. }) => HTML_DATA.read(state),
-        Some(HtmlDataSite::JinjaLiquidRoot(language)) => {
-            jinja_liquid_install::data(state, language)
-        }
-        Some(HtmlDataSite::MarkdownRoot) => markdown_install::data(state),
-        Some(HtmlDataSite::PhpRoot) => vec![Arc::new(metadata(NativeLanguage::Php))],
-        Some(HtmlDataSite::Script(..)) => script_install::javascript_data(state),
-        Some(HtmlDataSite::Mount(mount, _)) => match mount.document() {
-            HtmlEmbeddedDocument::Javascript(_) => script_install::javascript_data(state),
-            HtmlEmbeddedDocument::Css(_) => NativeLanguage::Css
-                .stylesheet_data_facet()
-                .expect("stock CSS")
-                .read(state),
-            HtmlEmbeddedDocument::Custom(_) => Vec::new(),
+    route::html_data_site(active, at, side)
+        .and_then(data_facet)
+        .map_or_else(Vec::new, |facet| facet.read(state))
+}
+
+pub(super) fn data_facet(site: HtmlDataSite<'_>) -> Option<&LrDataFacet> {
+    Some(match site {
+        HtmlDataSite::Host { .. } => &HTML_DATA,
+        HtmlDataSite::JinjaLiquidRoot(language) => jinja_liquid_install::facet(language),
+        HtmlDataSite::MarkdownRoot => &markdown_install::DATA,
+        HtmlDataSite::PhpRoot => &super::php_install::DATA,
+        HtmlDataSite::Script(..) => &script_install::JAVASCRIPT_DATA,
+        HtmlDataSite::Mount(mount, _) => match mount.document() {
+            HtmlEmbeddedDocument::Javascript(_) => &script_install::JAVASCRIPT_DATA,
+            HtmlEmbeddedDocument::Css(_) => NativeLanguage::Css.stylesheet_data_facet()?,
+            HtmlEmbeddedDocument::Custom(_) => mount.json_data_facet()?,
         },
-        Some(HtmlDataSite::Template | HtmlDataSite::Invalid) | None => Vec::new(),
-    }
+        HtmlDataSite::Template | HtmlDataSite::Invalid => return None,
+    })
 }
 
 static CLOSE_TAGS: LazyLock<Extension> = LazyLock::new(|| {

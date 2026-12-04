@@ -32,12 +32,16 @@ struct ClientState {
     notifications: Vec<Value>,
 }
 
-#[derive(Default)]
 enum Connection {
-    #[default]
-    Disconnected,
-    Initializing,
+    Disconnected(SyncKind),
+    Initializing(SyncKind),
     Ready(SyncKind),
+}
+
+impl Default for Connection {
+    fn default() -> Self {
+        Self::Disconnected(SyncKind::Full)
+    }
 }
 
 impl LspClient {
@@ -107,11 +111,11 @@ impl LspClient {
     /// If initialization fails, call [`Self::disconnected`] to discard the queue.
     pub fn connecting(&mut self) -> Result<(), LspError> {
         let mut state = self.state.borrow_mut();
-        if !matches!(state.connection, Connection::Disconnected) {
+        let Connection::Disconnected(sync) = state.connection else {
             return Err(LspError::AlreadyConnected);
-        }
+        };
         state.notifications = state.workspace.connected().collect();
-        state.connection = Connection::Initializing;
+        state.connection = Connection::Initializing(sync);
         Ok(())
     }
 
@@ -126,7 +130,7 @@ impl LspClient {
             return Err(LspError::AlreadyConnected);
         }
         let sync = SyncKind::from_server_capabilities(capabilities)?;
-        if matches!(state.connection, Connection::Disconnected) {
+        if matches!(state.connection, Connection::Disconnected(_)) {
             state.notifications = state.workspace.connected().collect();
         }
         state.connection = Connection::Ready(sync);
@@ -134,20 +138,26 @@ impl LspClient {
     }
 
     /// Discard the connection's queued notifications and invalidate its request
-    /// mappings. Keep attached editors, synchronized snapshots, and pending
-    /// edits for a new session.
+    /// mappings. Keep attached editors, synchronized snapshots, pending edits,
+    /// and the last negotiated sync mode for a new session.
     pub fn disconnected(&mut self) {
         let mut state = self.state.borrow_mut();
-        state.connection = Connection::Disconnected;
+        let sync = match state.connection {
+            Connection::Disconnected(sync)
+            | Connection::Initializing(sync)
+            | Connection::Ready(sync) => sync,
+        };
+        state.connection = Connection::Disconnected(sync);
         state.notifications.clear();
         state.workspace.invalidate_mappings();
     }
 
     /// Advance synchronized snapshots and take the ordered notifications.
     /// While disconnected, leave pending edits alone. During initialization,
-    /// queue a full-text change for each changed file in order with opens and
-    /// closes, but return nothing until the session is ready. The first ready
-    /// flush returns queued notifications before changes in the negotiated mode.
+    /// prepare changes in the previous session's sync mode (full text on first
+    /// connect). Keep them in order with opens and closes, but return nothing
+    /// until the session is ready. The first ready flush returns queued
+    /// notifications unchanged, before changes in the newly negotiated mode.
     ///
     /// Queue the entire returned batch in order before subsequent requests.
     /// On transport backpressure, retain the unsent suffix and retry it in order.
@@ -156,13 +166,12 @@ impl LspClient {
     pub fn flush(&mut self) -> Result<Vec<Value>, LspError> {
         let mut state = self.state.borrow_mut();
         let kind = match state.connection {
-            Connection::Disconnected => return Ok(Vec::new()),
-            Connection::Initializing => SyncKind::Full,
-            Connection::Ready(kind) => kind,
+            Connection::Disconnected(_) => return Ok(Vec::new()),
+            Connection::Initializing(kind) | Connection::Ready(kind) => kind,
         };
         let changes = state.workspace.sync(kind)?;
         state.notifications.extend(changes);
-        if matches!(state.connection, Connection::Initializing) {
+        if matches!(state.connection, Connection::Initializing(_)) {
             return Ok(Vec::new());
         }
         Ok(std::mem::take(&mut state.notifications))
@@ -186,7 +195,7 @@ impl LspClient {
 
 impl ClientState {
     fn queue_lifecycle(&mut self, notification: Value) {
-        if !matches!(self.connection, Connection::Disconnected) {
+        if !matches!(self.connection, Connection::Disconnected(_)) {
             self.notifications.push(notification);
         }
     }

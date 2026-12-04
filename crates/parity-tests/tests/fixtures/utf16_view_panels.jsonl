@@ -1,0 +1,6 @@
+{"name":"initial","events":["create:b","create:a","create:c","mount:b","mount:a","mount:c"],"top":["a","c"],"bottom":["b"],"a":"retained"}
+{"name":"edit","events":["update:b:5","update:a:5","update:c:5"],"top":["a","c"],"bottom":["b"],"a":"retained"}
+{"name":"reconfigure","events":["update:a:5","update:c:5","create:d","destroy:b","mount:d"],"top":["a","c"],"bottom":["d"],"a":"retained"}
+{"name":"clear","events":["destroy:a","destroy:c","destroy:d"],"top":[],"bottom":[],"a":null}
+{"name":"restore","events":["create:b","create:a","mount:b","mount:a"],"top":["a"],"bottom":["b"],"a":"new"}
+{"name":"destroy","events":["destroy:a","destroy:b"],"top":[],"bottom":[],"a":null}

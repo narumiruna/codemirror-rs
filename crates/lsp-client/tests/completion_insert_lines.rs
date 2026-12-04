@@ -122,6 +122,16 @@ fn default_separator_parses_plain_insert_text() {
 }
 
 #[test]
+fn empty_optional_edit_text_falls_back_to_insert_text() {
+    replay("empty-edit-text-falls-back-to-insert");
+}
+
+#[test]
+fn empty_optional_edit_text_falls_back_to_original_label() {
+    replay("empty-edit-text-falls-back-to-label");
+}
+
+#[test]
 fn explicit_lf_keeps_content_cr() {
     replay("lf-content-cr");
 }

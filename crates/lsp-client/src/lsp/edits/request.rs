@@ -15,6 +15,7 @@ use super::{
     workspace::check_version,
 };
 
+mod pinned_formatting;
 mod rename_prompt;
 
 pub use rename_prompt::{RenamePrompt, RenamePromptAction, rename_symbol};

@@ -14,12 +14,28 @@ mod resolve;
 pub use default_style::DEFAULT_HIGHLIGHT_STYLE;
 use modifiers::Modifiers;
 pub use modifiers::{CustomTagModifier, TagModifier};
-pub use properties::{Color, HighlightProperties, TextDecoration};
-pub use resolve::{
-    HighlightContext, HighlightLayer, HighlightResets, HighlightRule, HighlightSelector,
-    HighlightStyle, HighlightTheme, highlighting_for, highlighting_for_context,
-    highlighting_for_language,
+pub use properties::{
+    Color, HighlightProperties, TextDecoration, TextDecorationColor, TextDecorationStyle,
+    TextDecorationThickness,
 };
+pub use resolve::{
+    HighlightContext, HighlightLayer, HighlightPaintRoot, HighlightResets, HighlightRule,
+    HighlightSelector, HighlightStyle, HighlightTheme, PaintModule, highlighting_for,
+    highlighting_for_context, highlighting_for_language,
+};
+
+/// Define a highlight style in a constant expression. Each expansion has a
+/// separate identity. Use [`HighlightStyle::define`] for distinct runtime
+/// definitions. Reuse one style across active and fallback registrations.
+#[macro_export]
+macro_rules! static_highlight_style {
+    ($rules:expr) => {
+        $crate::language::HighlightStyle::define_static($rules, {
+            static KEY: ::std::sync::atomic::AtomicU8 = ::std::sync::atomic::AtomicU8::new(0);
+            &KEY
+        })
+    };
+}
 
 /// Custom base names in a mode's token styles. A name can map to multiple tags.
 /// An exact legacy name such as `variable` keeps its built-in meaning.

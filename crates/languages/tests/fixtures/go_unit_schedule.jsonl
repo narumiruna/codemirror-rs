@@ -1,0 +1,19 @@
+{"step":"mount","viewport":[0,3264],"visible":[[0,3264]],"len":260423,"covered":3000,"treeEnd":3001,"pending":true,"work":[["state",3000,true]],"transactions":[]}
+{"step":"scroll while pending","viewport":[23074,28374],"visible":[[23074,28374]],"len":260423,"covered":3000,"treeEnd":3001,"pending":true,"work":[],"transactions":[]}
+{"step":"interrupted","viewport":[23074,28374],"visible":[[23074,28374]],"len":260423,"covered":3000,"treeEnd":3001,"pending":true,"work":[["idle",28374,false]],"transactions":[]}
+{"step":"visible","viewport":[23074,28374],"visible":[[23074,28374]],"len":260423,"covered":28374,"treeEnd":28375,"pending":true,"work":[["idle",28374,true]],"transactions":[[false,1,true,null]]}
+{"step":"ahead","viewport":[23074,28374],"visible":[[23074,28374]],"len":260423,"covered":128374,"treeEnd":128441,"pending":false,"work":[["idle",128374,true]],"transactions":[[false,1,true,null]]}
+{"step":"scroll within coverage","viewport":[43999,49299],"visible":[[43999,49299]],"len":260423,"covered":128374,"treeEnd":128441,"pending":false,"work":[],"transactions":[]}
+{"step":"back to covered lookahead","viewport":[0,2799],"visible":[[0,2799]],"len":260423,"covered":128374,"treeEnd":128441,"pending":false,"work":[],"transactions":[]}
+{"step":"accepted selection","viewport":[0,2799],"visible":[[0,2799]],"len":260423,"covered":128374,"treeEnd":128441,"pending":true,"work":[],"transactions":[[false,0,false,null]]}
+{"step":"already covered","viewport":[0,2799],"visible":[[0,2799]],"len":260423,"covered":128374,"treeEnd":128441,"pending":false,"work":[],"transactions":[]}
+{"step":"before edit","viewport":[43999,49299],"visible":[[43999,49299]],"len":260423,"covered":128374,"treeEnd":128441,"pending":false,"work":[],"transactions":[]}
+{"step":"accepted edit","viewport":[44011,49311],"visible":[[44011,49311]],"len":260435,"covered":9,"treeEnd":10,"pending":true,"work":[["state",128386,false]],"transactions":[[true,0,false,null]],"insert":[47,47,32,97,100,100,101,100,32,55297,13,10],"stop":{"fragments":[],"cold":{"end":10,"advances":3,"shared":0},"mapped":{"end":10,"advances":3,"shared":0}}}
+{"step":"edited visible","viewport":[44011,49311],"visible":[[44011,49311]],"len":260435,"covered":49311,"treeEnd":54253,"pending":true,"work":[["idle",49311,true]],"transactions":[[false,1,true,null]],"stop":{"fragments":[[0,10,0],[12,128453,-12]],"cold":{"end":49312,"advances":6898,"shared":0},"mapped":{"end":54253,"advances":157,"shared":33}}}
+{"step":"edited ahead","viewport":[44011,49311],"visible":[[44011,49311]],"len":260435,"covered":149311,"treeEnd":149378,"pending":false,"work":[["idle",149311,true]],"transactions":[[false,1,true,null]]}
+{"step":"scroll beyond coverage","viewport":[255493,260435],"visible":[[255493,260435]],"len":260435,"covered":149311,"treeEnd":149378,"pending":true,"work":[],"transactions":[]}
+{"step":"near eof","viewport":[255493,260435],"visible":[[255493,260435]],"len":260435,"covered":260435,"treeEnd":260435,"pending":false,"work":[["idle",360435,true]],"transactions":[[false,1,true,null]]}
+{"step":"edit before detach","viewport":[255493,260435],"visible":[[255493,260435]],"len":260435,"covered":9,"treeEnd":10,"pending":true,"work":[["state",null,false]],"transactions":[[true,0,false,null]]}
+{"step":"detach","viewport":[255493,260435],"visible":[[255493,260435]],"len":260435,"covered":null,"treeEnd":0,"pending":false,"work":[],"transactions":[[false,1,false,null]]}
+{"step":"configured mount","viewport":[0,4219],"visible":[[0,4219]],"len":4219,"covered":3000,"treeEnd":3001,"pending":true,"work":[["state",3000,true]],"transactions":[],"marker":42,"top":"SourceFile","children":[[10,3001]]}
+{"step":"configured rewrite","viewport":[0,4219],"visible":[[0,4219]],"len":4219,"covered":7,"treeEnd":8,"pending":true,"work":[["state",4219,false]],"transactions":[[true,0,false,null]],"accepted":"package p","marker":42,"top":"SourceFile","children":[]}

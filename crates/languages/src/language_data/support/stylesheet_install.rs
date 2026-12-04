@@ -5,11 +5,12 @@ use crate::{
     autocomplete::session::SourceResult,
     language::{
         LanguageData,
-        css::{CssPropertySnapshot, css_completion_source_with_properties},
+        css::{CssPropertySnapshot, css_completion_source_with_properties, stock_unit_data},
         html::HtmlEmbeddedDocument,
+        less,
         line_projection::splits_crlf,
         markdown::markdown_snapshot,
-        sass::SassDialect,
+        sass::{self, SassDialect},
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
 };
@@ -27,12 +28,23 @@ impl NativeLanguage {
     /// The stock stylesheet language data facet, or `None` for other languages.
     /// Indented Sass and SCSS use the same facet but different parsers.
     pub fn stylesheet_data_facet(self) -> Option<&'static LrDataFacet> {
-        static CSS: LazyLock<LrDataFacet> =
-            LazyLock::new(|| LrDataFacet::new(Some(metadata(NativeLanguage::Css))));
-        static LESS: LazyLock<LrDataFacet> =
-            LazyLock::new(|| LrDataFacet::new(Some(metadata(NativeLanguage::Less))));
+        static CSS: LazyLock<LrDataFacet> = LazyLock::new(|| {
+            LrDataFacet::with_utf16_default(
+                Some(metadata(NativeLanguage::Css)),
+                Some(stock_unit_data()),
+            )
+        });
+        static LESS: LazyLock<LrDataFacet> = LazyLock::new(|| {
+            LrDataFacet::with_utf16_default(
+                Some(metadata(NativeLanguage::Less)),
+                Some(less::stock_unit_data()),
+            )
+        });
         static SASS: LazyLock<LrDataFacet> = LazyLock::new(|| {
-            LrDataFacet::new(Some(metadata(NativeLanguage::Sass(SassDialect::Scss))))
+            LrDataFacet::with_utf16_default(
+                Some(metadata(NativeLanguage::Sass(SassDialect::Scss))),
+                Some(sass::stock_unit_data()),
+            )
         });
         Some(match self {
             Self::Css => &*CSS,
@@ -62,11 +74,17 @@ impl NativeLanguage {
     }
 }
 
-pub(super) fn extension(language: NativeLanguage) -> Extension {
-    static CSS: OnceLock<Extension> = OnceLock::new();
-    static LESS: OnceLock<Extension> = OnceLock::new();
-    static SASS: OnceLock<Extension> = OnceLock::new();
-    static SCSS: OnceLock<Extension> = OnceLock::new();
+struct StockBundle {
+    parser: Extension,
+    support: Extension,
+    combined: Extension,
+}
+
+fn stock(language: NativeLanguage) -> &'static StockBundle {
+    static CSS: OnceLock<StockBundle> = OnceLock::new();
+    static LESS: OnceLock<StockBundle> = OnceLock::new();
+    static SASS: OnceLock<StockBundle> = OnceLock::new();
+    static SCSS: OnceLock<StockBundle> = OnceLock::new();
     let bundle = match language {
         NativeLanguage::Css => &CSS,
         NativeLanguage::Less => &LESS,
@@ -74,14 +92,30 @@ pub(super) fn extension(language: NativeLanguage) -> Extension {
         NativeLanguage::Sass(SassDialect::Scss) => &SCSS,
         _ => unreachable!("stock stylesheet catalog bundle"),
     };
-    bundle
-        .get_or_init(|| {
-            let support = language
-                .stylesheet_support_extension()
-                .expect("stock stylesheet");
-            Extension::group([language.support().tracked_syntax_extension(), support])
-        })
-        .clone()
+    bundle.get_or_init(|| {
+        let parser = language.support().tracked_syntax_extension();
+        let support = language
+            .stylesheet_support_extension()
+            .expect("stock stylesheet");
+        let combined = Extension::group([parser.clone(), support.clone()]);
+        StockBundle {
+            parser,
+            support,
+            combined,
+        }
+    })
+}
+
+pub(super) fn language_extension(language: NativeLanguage) -> Extension {
+    stock(language).parser.clone()
+}
+
+pub(super) fn stock_support(language: NativeLanguage) -> Extension {
+    stock(language).support.clone()
+}
+
+pub(super) fn extension(language: NativeLanguage) -> Extension {
+    stock(language).combined.clone()
 }
 
 pub(super) fn css_support() -> Extension {

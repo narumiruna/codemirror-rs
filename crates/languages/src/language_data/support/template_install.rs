@@ -12,10 +12,28 @@ use crate::{
 use super::{CloseBracketData, NativeLanguage, html_install, tracked::html_base_attachment};
 
 pub(super) fn extension(language: NativeLanguage) -> Extension {
+    static VUE: LazyLock<Extension> = LazyLock::new(|| {
+        Extension::group([vue_language_extension(), support(NativeLanguage::Vue)])
+    });
+    static ANGULAR: LazyLock<Extension> = LazyLock::new(|| {
+        Extension::group([
+            angular_language_extension(),
+            support(NativeLanguage::Angular),
+        ])
+    });
+    match language {
+        NativeLanguage::Vue => VUE.clone(),
+        NativeLanguage::Angular => ANGULAR.clone(),
+        _ => unreachable!("stock HTML template bundle"),
+    }
+}
+
+/// Install the stock HTML support and template-specific input data, without a parser.
+pub(super) fn support(language: NativeLanguage) -> Extension {
     static VUE: LazyLock<Extension> =
-        LazyLock::new(|| install(vue_language_extension(), vue_data()));
+        LazyLock::new(|| install_support(html_install::support(), vue_data()));
     static ANGULAR: LazyLock<Extension> =
-        LazyLock::new(|| install(angular_language_extension(), angular_data()));
+        LazyLock::new(|| install_support(html_install::support(), angular_data()));
     match language {
         NativeLanguage::Vue => VUE.clone(),
         NativeLanguage::Angular => ANGULAR.clone(),
@@ -70,12 +88,8 @@ pub fn vue_with_html_base(base: HtmlBase) -> Extension {
 }
 
 fn with_base(language: NativeLanguage, base: HtmlBase, overlay: LanguageData) -> Extension {
-    let support = html_install::support_for_base(&base);
-    Extension::group([
-        html_base_attachment(language, base),
-        support,
-        html_install::data_input(overlay),
-    ])
+    let support = install_support(html_install::support_for_base(&base), overlay);
+    Extension::group([html_base_attachment(language, base), support])
 }
 
 fn vue_data() -> LanguageData {
@@ -103,10 +117,6 @@ fn angular_data() -> LanguageData {
         )
 }
 
-fn install(parser: Extension, overlay: LanguageData) -> Extension {
-    Extension::group([
-        parser,
-        html_install::support(),
-        html_install::data_input(overlay),
-    ])
+fn install_support(html_support: Extension, overlay: LanguageData) -> Extension {
+    Extension::group([html_support, html_install::data_input(overlay)])
 }

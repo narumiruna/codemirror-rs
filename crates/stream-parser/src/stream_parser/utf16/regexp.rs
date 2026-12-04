@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fmt, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    fmt,
+    ops::{Range, RangeInclusive},
+    sync::{Arc, LazyLock},
+};
 
 use regress::{Flags, Match, Regex};
 
@@ -17,6 +22,8 @@ mod compat;
 /// adapts surrogate escapes, Unicode ignore-case word escapes, and some
 /// legacy (Annex B) escapes. In `v` classes, `\b` denotes backspace, including
 /// at either end of a range. Outside classes it remains a word boundary.
+/// Adjacent distinct reserved punctuators, such as `#$`, remain literal in
+/// `v` classes and `\q` strings. Repeated reserved pairs are not literals.
 /// The wrapper resolves named backreferences and permits
 /// duplicate names only in disjoint alternatives. This is not a full JavaScript
 /// engine. Backreferences honor the case flag at each reference site. Some
@@ -27,14 +34,23 @@ mod compat;
 /// only of `\q` retains empty alternatives and tries longer strings first.
 /// Standalone singleton strings follow pinned V8 case folding. Small positive
 /// case-sensitive expressions of literal sets and `\q` also use these rules.
-/// Mixed or nested case-folded, complemented, or property sets can differ.
-/// In `v` mode, `\P` complements the property after case folding when
-/// ignore-case is active and the normalized pattern has at most 4096 UTF-16
-/// units. This applies to bare `\P` atoms and top-level classes whose only
-/// operand is `\P`, with or without an outer `^`.
+/// Some mixed or nested case-folded sets can still differ, including sets
+/// with both property and string operands. In `v` mode with ignore-case
+/// active, bounded character-only property sets fold before applying set
+/// operations. Bare and single-class `\P` atoms also fold before complement.
+/// `\p{ASCII}` and `\P{ASCII}` keep their exact sets in these rewrites. The
+/// bound is 4096 UTF-16 units in the normalized pattern.
 /// In legacy patterns up to 256 UTF-16 units, standalone I, K, and S atoms
-/// fold only to their other ASCII case. Dotless i, Kelvin sign, and long s
-/// remain distinct. This includes literal escapes and scoped case flags.
+/// fold only to their other ASCII case. Dotless i, Kelvin sign, long s, and
+/// Greek literals whose uppercase forms expand stay distinct from their
+/// backend case peers. This includes literal escapes and scoped case flags.
+/// With `i`, the same rule applies to a reference immediately after its
+/// required capture of one such atom, for example `(s)\1` or
+/// `(?<letter>s)\k<letter>`. The reference rule also covers a capture of `.`
+/// or a character class in forward groups and lookahead, including a
+/// quantified reference. It does not apply inside lookbehind. The 256-unit
+/// limit applies after capture-name and decimal escape normalization. Other
+/// backreferences keep backend folding.
 /// Short legacy classes with ASCII literals, ASCII ranges, control escapes
 /// (`\c`), ASCII decimal escapes (such as `\153` and `\8`), and standard
 /// class escapes (`\d`, `\s`, `\w`, and their negations) fold only within
@@ -43,8 +59,10 @@ mod compat;
 /// A range with a class escape as an endpoint includes both endpoints and
 /// a literal hyphen. Other legacy classes and Unicode set operations can
 /// differ under ignore-case matching.
-/// Unicode matches start at code point boundaries. Node can match an empty
-/// string inside a surrogate pair, for example with `/\B/gu` on `x🦀a`.
+/// A Unicode `\B` can match inside a surrogate pair on its own or inside
+/// enclosing captures, noncapturing groups, and positive lookaround. This
+/// includes scoped `i` flags. Other composite expressions still start
+/// matches at code point boundaries.
 /// Use trusted mode patterns: the engine backtracks.
 #[derive(Clone, Debug)]
 pub struct RegExp {
@@ -53,6 +71,7 @@ pub struct RegExp {
     global: bool,
     sticky: bool,
     unicode: bool,
+    non_word_boundary: Option<NonWordBoundary>,
     has_indices: bool,
     pub last_index: isize,
 }
@@ -117,6 +136,10 @@ impl RegExp {
         };
         let captures::CapturePattern { source, names } =
             captures::resolve(&pattern, engine).map_err(RegExpError::Pattern)?;
+        let non_word_boundary = engine
+            .unicode
+            .then(|| NonWordBoundary::from_pattern(&source, engine.icase))
+            .flatten();
         let regex = if engine.unicode {
             let (source, validated) = match compile_unicode(&source, engine) {
                 Ok(regex) => (source, regex),
@@ -148,6 +171,7 @@ impl RegExp {
             global: flags.contains('g'),
             sticky: flags.contains('y'),
             unicode: engine.unicode,
+            non_word_boundary,
             has_indices: flags.contains('d'),
             last_index: 0,
         })
@@ -160,11 +184,12 @@ impl RegExp {
 
     fn exec(&mut self, input: &[u16]) -> Option<Match> {
         let stateful = self.global || self.sticky;
-        let mut start = if stateful {
+        let requested = if stateful {
             self.last_index.max(0) as usize
         } else {
             0
         };
+        let mut start = requested;
         if self.unicode
             && start > 0
             && start < input.len()
@@ -175,12 +200,17 @@ impl RegExp {
         }
         let matched = if start > input.len() {
             None
-        } else if self.unicode {
-            self.regex.find_from_utf16(input, start).next()
+        } else if let Some(boundary) = self.non_word_boundary {
+            let end = if self.sticky { requested } else { input.len() };
+            boundary.find(input, start..=end)
         } else {
-            self.regex.find_from_ucs2(input, start).next()
-        }
-        .filter(|matched| !self.sticky || matched.start() == start);
+            let matched = if self.unicode {
+                self.regex.find_from_utf16(input, start).next()
+            } else {
+                self.regex.find_from_ucs2(input, start).next()
+            };
+            matched.filter(|matched| !self.sticky || matched.start() == start)
+        };
         if stateful {
             self.last_index = matched.as_ref().map_or(0, |matched| matched.end() as isize);
         }
@@ -223,10 +253,65 @@ impl RegExp {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct NonWordBoundary {
+    ignore_case: bool,
+    captures: usize,
+}
+
+impl NonWordBoundary {
+    fn from_pattern(mut pattern: &[u16], mut ignore_case: bool) -> Option<Self> {
+        let mut groups = 0;
+        let mut captures = 0;
+        while let Some(body) = pattern.strip_prefix(&[u16::from(b'(')]) {
+            groups += 1;
+            pattern = match compat::ascii(body, 0) {
+                Some(b'?') if body.starts_with(&b"?<=".map(u16::from)) => &body[3..],
+                Some(b'?') if compat::ascii(body, 1) == Some(b'=') => &body[2..],
+                Some(b'?') => {
+                    let (start, icase) = compat::modifier_group(body, 0)?;
+                    ignore_case = icase.unwrap_or(ignore_case);
+                    &body[start..]
+                }
+                _ => {
+                    // Capture names have already been resolved to numbers.
+                    captures += 1;
+                    body
+                }
+            };
+        }
+        let trailing = pattern.strip_prefix(&b"\\B".map(u16::from))?;
+        (trailing.len() == groups && trailing.iter().all(|&unit| unit == u16::from(b')')))
+            .then_some(Self {
+                ignore_case,
+                captures,
+            })
+    }
+
+    fn find(self, input: &[u16], positions: RangeInclusive<usize>) -> Option<Match> {
+        // No supplementary character folds to an ASCII word character. Both
+        // halves are non-word units even when the scan visits the pair interior.
+        let word = |unit: Option<&u16>| {
+            unit.is_some_and(|&unit| {
+                u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    || (self.ignore_case && matches!(unit, 0x017f | 0x212a))
+            })
+        };
+        let at = positions.into_iter().find(|&at| {
+            word(at.checked_sub(1).and_then(|before| input.get(before))) == word(input.get(at))
+        })?;
+        static EMPTY: LazyLock<Match> = LazyLock::new(|| Regex::new("").unwrap().find("").unwrap());
+        let mut matched = EMPTY.clone();
+        matched.range = at..at;
+        matched.captures = vec![Some(at..at); self.captures];
+        Some(matched)
+    }
+}
+
 fn compile_unicode(pattern: &[u16], flags: Flags) -> Result<Regex, regress::Error> {
     // Rewrite only the backend input, not the source used for compatibility limits.
     let pattern = if flags.unicode_sets {
-        compat::unicode_set_backspaces(pattern)
+        compat::unicode_set_backend_pattern(pattern)?
     } else {
         Cow::Borrowed(pattern)
     };

@@ -1,0 +1,6 @@
+{"name":"empty groups","calls":1,"wire":"[6]","doc":[[65,55357,56832,66],[90]],"head":2,"docChanged":false,"lineBreak":"::"}
+{"name":"raw siblings are one batch","calls":1,"wire":"[2,[0,\"\\ud800m\"],3,[1,\"x::\",\"\\udc00\"]]","doc":[[65,55357,55296,109,56832,66],[120,58,58],[56320]],"head":2,"docChanged":true,"lineBreak":"::"}
+{"name":"a prepared set keeps split unchanged sections","calls":1,"wire":"[1,[1,\"\\udc00\"],0,4]","doc":[[65,56320,56832,66],[90]],"head":2,"docChanged":true,"lineBreak":"::"}
+{"name":"ordered parts with overlap","calls":1,"wire":"[[1,\"π\",\"\"],[1,\"\\udc00\"],[0,\"\\ud801\"],[2,\"B\",\"\"],2]","doc":[[960],[56320,55297,66],[],[90]],"head":3,"docChanged":true,"lineBreak":"|"}
+{"name":"later sequential group uses its own base","calls":1,"wire":"[[0,\"x😀\"],1,[1,\"y\"],4,[0,\"\\udc01\"]]","doc":[[120,55357,56832,65,121,56832,66],[90,56321]],"head":5,"docChanged":true,"lineBreak":"::"}
+{"name":"invalid prepared base","calls":0}

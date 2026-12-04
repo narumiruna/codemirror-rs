@@ -1,0 +1,1254 @@
+use std::{
+    cmp::Ordering,
+    collections::VecDeque,
+    ops::Range,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+
+use codemirror_state::{
+    Annotation, Assoc, ConfigurationError, EditError, MapMode, RangeTouch,
+    utf16::{
+        ChangeDesc, EditorState, Extension, Facet, PreparedTransaction, StateEffect,
+        StateEffectType,
+    },
+};
+use codemirror_view::view::utf16::TransactionStep;
+
+use super::{
+    MatchMode,
+    apply_utf16::{PickedCompletion, picked_completion},
+    ranking::utf16::Completion,
+    session::{CompletionStatus, CompletionStep},
+    session_utf16::{CompletionAction, CompletionRow, CompletionSession, prepare_action, project},
+    source_utf16::{
+        CompletionRequest, CompletionResultWithHooks, CompletionSource, CompletionSourceResult,
+        CompletionSourceWithHooks, CompletionUpdateContext, DeferredCompletionSource,
+    },
+};
+
+/// Activation and ranking settings for the UTF-16 source driver.
+#[derive(Clone, Copy, Debug)]
+pub struct CompletionSourceConfig {
+    pub activate_on_typing: bool,
+    pub typing_delay: Duration,
+    pub select_on_open: bool,
+    pub match_mode: MatchMode,
+}
+
+impl Default for CompletionSourceConfig {
+    fn default() -> Self {
+        Self {
+            activate_on_typing: true,
+            typing_delay: Duration::from_millis(100),
+            select_on_open: true,
+            match_mode: MatchMode::Fuzzy,
+        }
+    }
+}
+
+static SELECT: LazyLock<StateEffectType<Option<usize>>> = LazyLock::new(StateEffectType::new);
+
+/// Select one row in the list, or clear the selection with `None`. Forward
+/// the accepted effect to the source session. It changes no document text
+/// and has no effect without an open list or for an out-of-range index.
+pub fn set_selected_completion(index: Option<usize>) -> StateEffect {
+    SELECT.of(index)
+}
+
+type Activate = Arc<dyn Fn(&PickedCompletion) -> bool + Send + Sync>;
+static ACTIVATE: LazyLock<Facet<Activate, Vec<Activate>>> = LazyLock::new(Facet::collect);
+
+/// Install a predicate for reopening completion after a pick. The session
+/// reads it from the accepted state and calls it once on an annotated
+/// `input.complete` step. A true result discards old results and queues
+/// an implicit query even when typing activation is disabled.
+///
+/// Clones of the same extension are equivalent. A session rejects distinct
+/// predicates installed at the same time.
+pub fn activate_on_completion(
+    predicate: impl Fn(&PickedCompletion) -> bool + Send + Sync + 'static,
+) -> Extension {
+    ACTIVATE.of(Arc::new(predicate))
+}
+
+fn activation(state: &EditorState) -> Result<Option<Activate>, EditError> {
+    let inputs = state.facet(&ACTIVATE)?;
+    let Some(first) = inputs.first() else {
+        return Ok(None);
+    };
+    if inputs.iter().any(|input| !Arc::ptr_eq(first, input)) {
+        return Err(ConfigurationError::InvalidFieldData.into());
+    }
+    Ok(Some(first.clone()))
+}
+
+type Compare = dyn Fn(&Completion<'_>, &Completion<'_>) -> Ordering + Send + Sync;
+type Clock = dyn Fn() -> Duration + Send + Sync;
+
+struct DeferredSync {
+    interval: Duration,
+    clock: Box<Clock>,
+    timer: Option<Timer>,
+}
+
+// If deadlines tie, run the timer that was armed first.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Timer {
+    due: Duration,
+    order: u64,
+}
+
+impl Timer {
+    fn arm(due: Duration, next: &mut u64) -> Self {
+        let order = *next;
+        *next = next.wrapping_add(1);
+        Self { due, order }
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Composition {
+    #[default]
+    None,
+    Started,
+    Typed,
+    MovedAfterTyping,
+}
+
+/// Drives registered UTF-16 sources at the main caret. Forward each accepted
+/// [`TransactionStep`] in order, and call [`Self::poll`] at the reported deadline
+/// on the same monotonic clock. Call [`Self::resolve`] on the session owner when
+/// a deferred provider replies. The session does not run workers or timers.
+/// By default, synchronous batches and deferred replies publish independently.
+/// Use [`Self::new_with_deferred_sync`] to share a deferred publication deadline.
+/// The host owns dispatch, keys, rendering, and any timeout for a slow provider.
+/// Make a new session when replacing the view state without a transaction.
+pub struct CompletionSourceSession {
+    state: EditorState,
+    config: CompletionSourceConfig,
+    compare: Box<Compare>,
+    sources: Vec<Source>,
+    // Parallel to the ranked rows, including while a publication is retained.
+    displayed_sources: Vec<Callback>,
+    // The shared start delay is separate from the explicit flag of each source.
+    start_queued: bool,
+    query_timer: Option<Timer>,
+    deferred_sync: Option<DeferredSync>,
+    composition: Composition,
+    composition_restarts: VecDeque<Timer>,
+    timer_order: u64,
+    last_host_time: Duration,
+    next_query: u64,
+    ready: CompletionSession,
+    shown_at: Option<Duration>,
+    disabled: bool,
+}
+
+struct Source {
+    callback: Callback,
+    phase: Phase,
+}
+
+#[derive(Clone)]
+enum Callback {
+    Sync(CompletionSource),
+    SyncWithHooks(CompletionSourceWithHooks),
+    Deferred(DeferredCompletionSource),
+}
+
+impl Callback {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sync(a), Self::Sync(b)) => Arc::ptr_eq(a, b),
+            (Self::SyncWithHooks(a), Self::SyncWithHooks(b)) => Arc::ptr_eq(a, b),
+            (Self::Deferred(a), Self::Deferred(b)) => Arc::ptr_eq(&a.0, &b.0),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Pending {
+        explicit: bool,
+    },
+    Running(Running),
+    Active(Active),
+}
+
+struct Running {
+    request: CompletionRequest,
+    updates: Vec<(SourceUpdate, ChangeDesc)>,
+    updates_seen: usize,
+    started: Duration,
+    abort_on_doc_change: bool,
+    disposition: Disposition,
+    order: u64,
+    // Outer None means in flight. Some(None) is a settled miss.
+    reply: Option<Option<Arc<CompletionResultWithHooks>>>,
+}
+
+enum Disposition {
+    Current,
+    // A close or restart superseded this result, but the callback is still busy.
+    Dismissed { restart: Option<bool> },
+}
+
+impl Running {
+    fn past_update_limit(&self, now: Duration) -> bool {
+        self.updates_seen >= 50 && now.saturating_sub(self.started) > Duration::from_secs(1)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.reply.is_none() {
+            self.request.abort();
+        }
+    }
+}
+
+struct Active {
+    result: Arc<CompletionResultWithHooks>,
+    range: Range<usize>,
+    limit: usize,
+    explicit: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Interaction {
+    Typing,
+    Backward,
+    Reset,
+    Other,
+}
+
+impl Interaction {
+    fn simple(self) -> bool {
+        matches!(self, Self::Typing | Self::Backward)
+    }
+}
+
+#[derive(Clone)]
+struct SourceUpdate {
+    state: EditorState,
+    previous_pos: usize,
+    kind: Interaction,
+    activate: bool,
+}
+
+impl Phase {
+    fn is_pending(&self) -> bool {
+        match self {
+            Self::Pending { .. } => true,
+            Self::Running(running) => !matches!(
+                running.disposition,
+                Disposition::Dismissed { restart: None }
+            ),
+            _ => false,
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.is_pending() && !matches!(self, Self::Active(_))
+    }
+
+    fn update(self, update: &SourceUpdate, changes: &ChangeDesc) -> Result<Self, EditError> {
+        let state = &update.state;
+        let kind = update.kind;
+        let pos = cursor(state);
+        let touches = |range| changes.touches_range(range) != RangeTouch::None;
+        let retry = || {
+            if update.activate {
+                Self::Pending { explicit: false }
+            } else {
+                Self::Idle
+            }
+        };
+        if kind == Interaction::Reset {
+            return Ok(retry());
+        }
+        let mut active = match self {
+            Self::Active(active) => active,
+            Self::Running(mut running) => {
+                if kind == Interaction::Other && touches(pos..pos) {
+                    return Ok(retry());
+                }
+                if !changes.is_empty()
+                    && (kind == Interaction::Other || running.abort_on_doc_change)
+                {
+                    return Ok(match running.disposition {
+                        Disposition::Current => Self::Pending {
+                            explicit: running.request.explicit(),
+                        },
+                        Disposition::Dismissed { restart } => {
+                            restart.map_or_else(retry, |explicit| Self::Pending { explicit })
+                        }
+                    });
+                }
+                if update.activate
+                    && let Disposition::Dismissed { restart } = &mut running.disposition
+                {
+                    restart.get_or_insert(false);
+                }
+                return Ok(Self::Running(running));
+            }
+            Self::Pending { .. } if kind == Interaction::Other && touches(pos..pos) => {
+                return Ok(retry());
+            }
+            Self::Idle => return Ok(retry()),
+            pending => return Ok(pending),
+        };
+        if kind == Interaction::Other && touches(active.range.clone()) {
+            return Ok(retry());
+        }
+        // Map the payload before checking the caret or validity. Mapping the
+        // payload does not replace the range the driver tracks independently.
+        if !changes.is_empty()
+            && let Some(hook) = &active.result.map
+        {
+            let Some(result) = hook(&active.result, changes) else {
+                return Ok(retry());
+            };
+            active.result = result;
+        }
+        let from = map(changes, active.range.start, Assoc::Before);
+        let to = map(changes, active.range.end, Assoc::After);
+        if kind.simple()
+            && (pos > to
+                || kind == Interaction::Backward
+                    && (update.previous_pos == active.range.start || pos < active.limit))
+        {
+            return Ok(retry());
+        }
+        active.range = from..to;
+        active.limit = map(changes, active.limit, Assoc::Before);
+        if kind.simple()
+            && !active
+                .result
+                .result
+                .is_valid_for(state, active.range.clone())?
+        {
+            let context = CompletionUpdateContext {
+                state,
+                position: pos,
+                explicit: false,
+            };
+            let Some(result) = active
+                .result
+                .update
+                .as_ref()
+                .and_then(|hook| hook(&active.result, active.range.clone(), context))
+            else {
+                return Ok(Self::Pending {
+                    explicit: active.explicit,
+                });
+            };
+            active.range = result_range(&result.result, state)?;
+            active.result = result;
+        }
+        Ok(Self::Active(active))
+    }
+}
+
+impl CompletionSourceSession {
+    /// Use the supplied comparator for score ties, as with
+    /// [`CompletionSession::publish`]. No locale collation is provided.
+    pub fn new(
+        state: &EditorState,
+        config: CompletionSourceConfig,
+        compare: impl Fn(&Completion<'_>, &Completion<'_>) -> Ordering + Send + Sync + 'static,
+    ) -> Result<Self, EditError> {
+        activation(state)?;
+        Ok(Self {
+            state: state.clone(),
+            config,
+            compare: Box::new(compare),
+            sources: callbacks(state)?
+                .into_iter()
+                .map(|callback| Source {
+                    callback,
+                    phase: Phase::Idle,
+                })
+                .collect(),
+            displayed_sources: Vec::new(),
+            start_queued: false,
+            query_timer: None,
+            deferred_sync: None,
+            composition: Composition::None,
+            composition_restarts: VecDeque::new(),
+            timer_order: 0,
+            last_host_time: Duration::ZERO,
+            next_query: 0,
+            ready: CompletionSession::new(config.select_on_open),
+            shown_at: None,
+            disabled: false,
+        })
+    }
+
+    /// Coordinate deferred replies using `update_sync_time` (100 ms by default
+    /// in CodeMirror). The clock supplies the time when `resolve` receives a
+    /// reply. Use the same monotonic time origin for `poll`, `update`,
+    /// `start_completion`, and `composition_end`. After each action, recheck
+    /// [`Self::deadline`].
+    ///
+    /// The first reply waits at most one interval for the other in-flight
+    /// requests. The last reply publishes without waiting for the timer.
+    /// A deferred refresh of a disabled list can also start an interval before
+    /// any reply. Synchronous providers still publish in their query batch.
+    pub fn new_with_deferred_sync(
+        state: &EditorState,
+        config: CompletionSourceConfig,
+        compare: impl Fn(&Completion<'_>, &Completion<'_>) -> Ordering + Send + Sync + 'static,
+        update_sync_time: Duration,
+        clock: impl Fn() -> Duration + Send + Sync + 'static,
+    ) -> Result<Self, EditError> {
+        let mut session = Self::new(state, config, compare)?;
+        session.deferred_sync = Some(DeferredSync {
+            interval: update_sync_time,
+            clock: Box::new(clock),
+            timer: None,
+        });
+        Ok(session)
+    }
+
+    /// Whether this driver has observed the exact accepted editor snapshot.
+    pub fn is_current(&self, state: &EditorState) -> bool {
+        self.state.same_snapshot(state)
+    }
+
+    pub fn status(&self) -> CompletionStatus {
+        if self.pending() {
+            CompletionStatus::Pending
+        } else if self.ready().is_some() {
+            CompletionStatus::Active
+        } else {
+            CompletionStatus::Inactive
+        }
+    }
+
+    /// Enabled rows and picks for the current snapshot. A pending source can
+    /// disable the list until the next batch. Use [`Self::displayed_rows`] and
+    /// [`Self::accept_pointer`] for retained rows. Read-only states can show
+    /// rows but cannot accept picks.
+    pub fn ready(&self) -> Option<&CompletionSession> {
+        (!self.disabled && self.ready.is_open_for(&self.state)).then_some(&self.ready)
+    }
+
+    /// Read the current list for a keyboard pick after the supplied delay.
+    /// Use [`super::session::DEFAULT_INTERACTION_DELAY`] for the stock value.
+    /// A retained list keeps its opening time when disabled and re-enabled.
+    /// Pointer and commit-key actions can use [`Self::ready`] without waiting.
+    /// Use the same monotonic clock as query and publication actions.
+    pub fn keyboard_ready(
+        &self,
+        now: Duration,
+        interaction_delay: Duration,
+    ) -> Option<&CompletionSession> {
+        if now.saturating_sub(self.shown_at?) < interaction_delay {
+            return None;
+        }
+        self.ready()
+    }
+
+    /// Move the selection by option or page after the keyboard delay. Pass
+    /// zero visible rows when the host has no mounted list to measure.
+    pub fn move_keyboard_selection(
+        &mut self,
+        forward: bool,
+        step: CompletionStep,
+        now: Duration,
+        interaction_delay: Duration,
+    ) -> bool {
+        if self.keyboard_ready(now, interaction_delay).is_none() {
+            return false;
+        }
+        match step {
+            CompletionStep::Option => self.ready.move_selection(forward),
+            CompletionStep::Page(visible) => self
+                .ready
+                .move_selection_page(forward, (visible != 0).then_some(visible)),
+        }
+    }
+
+    /// Move within an available list without a keyboard delay. A disabled or
+    /// unavailable list declines.
+    pub fn move_selection(&mut self, forward: bool) -> bool {
+        self.ready().is_some() && self.ready.move_selection(forward)
+    }
+
+    /// Move by the supplied number of visible rows and clamp at the ends.
+    pub fn move_selection_page(&mut self, forward: bool, visible_rows: Option<usize>) -> bool {
+        self.ready().is_some() && self.ready.move_selection_page(forward, visible_rows)
+    }
+
+    /// Rows for the host to display, including while [`Self::ready`] is
+    /// unavailable during a refresh. A row's range is from its publication.
+    /// Keep its `Arc` to pass the exact row to [`Self::accept_pointer`].
+    pub fn displayed_rows(&self) -> &[Arc<CompletionRow>] {
+        self.ready.rows()
+    }
+
+    /// Prepare a text pick for a displayed row without the keyboard delay.
+    /// Use the row's original item and its source's current replacement range,
+    /// even while the list is disabled and the result no longer lists that item.
+    /// Decline if the row is no longer displayed, its source has no active
+    /// result, or the state is read-only or not the current snapshot.
+    /// Apply the returned transaction and forward the accepted step as usual.
+    pub fn accept_pointer<'a>(
+        &self,
+        state: &'a EditorState,
+        row: &CompletionRow,
+    ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+        self.accept_pointer_with_action(state, row, &[], |_| Ok(CompletionAction::Text))
+    }
+
+    /// Like [`Self::accept_pointer`], but resolve a native action after checking
+    /// eligibility. The resolver sees the displayed row, not the current result.
+    /// The transaction gets the picked item, `input.complete`, and the supplied
+    /// annotations before filters run.
+    pub fn accept_pointer_with_action<'a>(
+        &self,
+        state: &'a EditorState,
+        row: &CompletionRow,
+        annotations: &[Annotation],
+        resolve: impl FnOnce(&CompletionRow) -> Result<CompletionAction, EditError>,
+    ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+        if !self.is_current(state) || state.read_only() {
+            return Ok(None);
+        }
+        let Some(index) = self
+            .displayed_rows()
+            .iter()
+            .position(|displayed| std::ptr::eq(displayed.as_ref(), row))
+        else {
+            return Ok(None);
+        };
+        // Ranking can deduplicate a shared item. Only the winning source may
+        // supply the replacement range, even if another source has that item.
+        let Some(active) = self.active_for(&self.displayed_sources[index]) else {
+            return Ok(None);
+        };
+        prepare_action(state, row, active.range.clone(), annotations, resolve(row)?)
+    }
+
+    /// Request explicit completion, even in a read-only state. Start available
+    /// sources after 50 ms. A busy source is not called again until the old
+    /// request settles or reaches the update limit. Its result cannot reopen
+    /// the old list. Return false if no typed source is registered.
+    pub fn start_completion(&mut self, now: Duration) -> bool {
+        self.request_start(now, true)
+    }
+
+    /// Begin tracking composition when the host reports its start. Continue
+    /// to forward accepted steps through [`Self::update`].
+    pub fn composition_start(&mut self) {
+        self.composition = Composition::Started;
+    }
+
+    /// End composition when the host reports its end. If a separate step set
+    /// the selection after the last typing step, queue an implicit restart in
+    /// 20 ms, even when typing activation is off. The restart uses the 50 ms
+    /// start delay for available sources. A busy source's result is discarded
+    /// when processed and starts a fresh request immediately. A miss leaves
+    /// the source pending without a new timer. If the restart exceeds 50
+    /// counted updates and the request is more than one second old, cancel it
+    /// and use the 50 ms start delay. Drive both timers through
+    /// [`Self::deadline`] and [`Self::poll`].
+    pub fn composition_end(&mut self, now: Duration) {
+        self.last_host_time = now;
+        if self.composition == Composition::MovedAfterTyping {
+            self.composition_restarts.push_back(Timer::arm(
+                now.saturating_add(Duration::from_millis(20)),
+                &mut self.timer_order,
+            ));
+        }
+        self.composition = Composition::None;
+    }
+
+    fn request_start(&mut self, now: Duration, explicit: bool) -> bool {
+        self.last_host_time = now;
+        if self.sources.is_empty() {
+            return false;
+        }
+        self.start_queued = true;
+        for source in &mut self.sources {
+            if let Phase::Running(running) = &mut source.phase
+                && !running.past_update_limit(now)
+            {
+                running.updates_seen = running.updates_seen.saturating_add(1);
+                running.disposition = Disposition::Dismissed {
+                    restart: Some(explicit),
+                };
+            } else {
+                source.phase = Phase::Pending { explicit };
+            }
+        }
+        self.disabled = !self.ready.rows().is_empty();
+        self.schedule(now);
+        self.cancel_obsolete_publication();
+        true
+    }
+
+    /// Dismiss available or pending completion without canceling running work.
+    /// Its reply cannot reopen the list. Drop the session to cancel requests
+    /// that have not settled. If an explicit-start timer was canceled before
+    /// it fired, the next batch still uses the 50 ms delay, but an implicit
+    /// request stays implicit. A queued composition restart is not dismissed.
+    pub fn close_completion(&mut self) -> bool {
+        if self.status() == CompletionStatus::Inactive {
+            return false;
+        }
+        for source in &mut self.sources {
+            if let Phase::Running(running) = &mut source.phase {
+                running.updates_seen = running.updates_seen.saturating_add(1);
+            }
+        }
+        self.dismiss();
+        true
+    }
+
+    /// Forward an accepted step, not a proposal. Typing is identified by
+    /// `input.type` (including subtypes) on the resolved transaction. Reject
+    /// steps that do not start at this session's exact snapshot.
+    pub fn update(&mut self, step: &TransactionStep, now: Duration) -> Result<(), EditError> {
+        if !step.start().same_snapshot(&self.state) {
+            return Err(EditError::MismatchedSnapshot);
+        }
+        self.last_host_time = now;
+        let tr = step.transaction();
+        let state = &tr.state;
+        self.state = state.clone();
+        let callback = match activation(state) {
+            Ok(callback) => callback,
+            Err(error) => {
+                self.cancel();
+                self.sources.clear();
+                return Err(error);
+            }
+        };
+        let reactivate = tr.is_user_event("input.complete")
+            && tr
+                .annotation(picked_completion())
+                .is_some_and(|item| callback.as_ref().is_some_and(|predicate| predicate(item)));
+        let kind = if reactivate {
+            Interaction::Reset
+        } else if tr.is_user_event("input.type") {
+            Interaction::Typing
+        } else if tr.is_user_event("delete.backward") {
+            Interaction::Backward
+        } else if step.selection_set() {
+            Interaction::Reset
+        } else {
+            Interaction::Other
+        };
+        let activate = reactivate || kind == Interaction::Typing && self.config.activate_on_typing;
+        let result = self.update_sources(step, kind, activate, now);
+        if result.is_err() {
+            self.cancel();
+        } else {
+            for index in tr.effects.iter().filter_map(|effect| effect.get(&SELECT)) {
+                self.ready.set_selected_index(*index);
+            }
+        }
+        result
+    }
+
+    fn update_sources(
+        &mut self,
+        step: &TransactionStep,
+        kind: Interaction,
+        activate: bool,
+        now: Duration,
+    ) -> Result<(), EditError> {
+        let mut previous = std::mem::take(&mut self.sources);
+        let callbacks = callbacks(&self.state)?;
+        let changes = step.changes().desc();
+        let update = SourceUpdate {
+            state: self.state.clone(),
+            previous_pos: cursor(step.start()),
+            kind,
+            activate,
+        };
+        let same_sources = same_callbacks(previous.iter().map(|s| &s.callback), callbacks.iter());
+        let previous_results = active_results(&previous).cloned().collect::<Vec<_>>();
+        let was_engaged = previous.iter().any(|source| !source.phase.is_idle());
+        let mut activated = false;
+        for callback in callbacks {
+            let before = previous
+                .iter_mut()
+                .find(|s| s.callback.same(&callback))
+                .map_or_else(
+                    || {
+                        if was_engaged {
+                            Phase::Pending { explicit: false }
+                        } else {
+                            Phase::Idle
+                        }
+                    },
+                    |s| std::mem::take(&mut s.phase),
+                );
+            let was_idle = before.is_idle();
+            let phase = before.update(&update, changes)?;
+            activated |= was_idle && phase.is_pending();
+            self.sources.push(Source { callback, phase });
+        }
+        let same_results = active_results(&self.sources)
+            .map(Arc::as_ptr)
+            .eq(previous_results.iter().map(Arc::as_ptr));
+        let rebuild = step.selection_set()
+            || !same_results
+            || self.sources.iter().any(|s| {
+                matches!(&s.phase, Phase::Active(a) if changes.touches_range(a.range.clone()) != RangeTouch::None)
+            });
+        if !same_sources
+            || rebuild
+            || !changes.is_empty()
+            || activated
+            || kind.simple() && !previous_results.is_empty()
+        {
+            // Inert view updates do not count toward the abort threshold.
+            for source in &mut self.sources {
+                let Phase::Running(running) = &mut source.phase else {
+                    continue;
+                };
+                if running.past_update_limit(now) {
+                    let retry = match running.disposition {
+                        Disposition::Current => Some(running.request.explicit()),
+                        Disposition::Dismissed { restart } => restart,
+                    };
+                    source.phase =
+                        retry.map_or(Phase::Idle, |explicit| Phase::Pending { explicit });
+                } else {
+                    running.updates_seen = running.updates_seen.saturating_add(1);
+                    if kind.simple() && matches!(running.disposition, Disposition::Current) {
+                        running.updates.push((update.clone(), changes.clone()));
+                    }
+                }
+            }
+            self.schedule(now);
+            if self.composition != Composition::None {
+                if step.transaction().is_user_event("input.type") {
+                    self.composition = Composition::Typed;
+                } else if self.composition == Composition::Typed && step.selection_set() {
+                    self.composition = Composition::MovedAfterTyping;
+                }
+            }
+        }
+        let pending = self.pending();
+        if pending && rebuild && !self.ready.rows().is_empty() {
+            // Hide retained rows from ready-list commands while the batch is pending.
+            self.disabled = true;
+        } else if !pending && self.disabled && !rebuild {
+            self.dismiss();
+        } else if (!pending || !self.disabled) && (rebuild || !self.rebind_custom_matches()) {
+            // Rebind visible rows without restoring a cleared selection when
+            // the pin would keep its previous dialog.
+            let keep_clear =
+                !rebuild && !self.ready.rows().is_empty() && self.ready.selected_index().is_none();
+            self.publish(now)?;
+            if keep_clear {
+                self.ready.set_selected_index(None);
+            }
+        }
+        self.cancel_obsolete_publication();
+        Ok(())
+    }
+
+    fn next_timer(&self) -> Option<Timer> {
+        self.query_timer
+            .into_iter()
+            .chain(self.publication_timer())
+            .chain(self.composition_restarts.front().copied())
+            .min()
+    }
+
+    /// The next deadline for a query, publication, or composition restart, or
+    /// `None` when there is no timer to run.
+    pub fn deadline(&self) -> Option<Duration> {
+        self.next_timer().map(|timer| timer.due)
+    }
+
+    /// Run the next due timer. Return whether a timer ran. Recheck
+    /// [`Self::deadline`] after a timer runs. Delays start from the supplied
+    /// time. Errors and invalid ranges close the session.
+    pub fn poll(&mut self, now: Duration) -> Result<bool, EditError> {
+        self.last_host_time = now;
+        let Some(timer) = self.next_timer().filter(|timer| timer.due <= now) else {
+            return Ok(false);
+        };
+        let result = if self.composition_restarts.front() == Some(&timer) {
+            self.composition_restarts.pop_front();
+            self.request_start(now, false);
+            Ok(())
+        } else if self.publication_timer() == Some(timer) {
+            self.flush_replies(now)
+        } else {
+            self.query_timer = None;
+            self.start_queued = false;
+            self.run_batch(now).and_then(|ran_sync| {
+                if self.deferred_sync.is_none() || ran_sync {
+                    self.publish(now)?;
+                }
+                if self.deferred_sync.is_some() && self.disabled {
+                    self.arm_publication(now);
+                }
+                Ok(())
+            })
+        };
+        if result.is_err() {
+            self.cancel();
+        }
+        result.map(|()| true)
+    }
+
+    /// Deliver a deferred reply on the session owner. Return false for a
+    /// canceled, foreign, or already settled request, even if its reply is an
+    /// error. A current error or invalid range closes the session.
+    ///
+    /// Replay accepted typing and backspacing using the same range and validity
+    /// rules as a synchronous result. Replay runs on arrival by default and on
+    /// publication with [`Self::new_with_deferred_sync`]. If replay invalidates
+    /// a nonempty result, hand off a fresh request immediately. A miss that
+    /// predates new activating input retries by default, but stays pending
+    /// without a new timer when coordinating deferred replies.
+    /// If completion was activated again after dismissal, a discarded nonempty
+    /// reply starts the new query immediately. An empty reply leaves it pending
+    /// without scheduling a timer. Without a supplied clock, use the latest
+    /// reported host time for requests and lists created while processing a
+    /// reply. Use [`Self::resolve_with_hooks_at`] to supply the reply time.
+    pub fn resolve(
+        &mut self,
+        request: &CompletionRequest,
+        reply: Result<Option<CompletionSourceResult>, EditError>,
+    ) -> Result<bool, EditError> {
+        self.resolve_with_hooks(
+            request,
+            reply.map(|result| result.map(|r| Arc::new(r.into()))),
+        )
+    }
+
+    /// Like [`Self::resolve`], with optional result hooks. Replay calls these
+    /// on the original reply and each successive accepted snapshot, in order.
+    /// For superseded requests, replay stops at dismissal or restart. Canceled
+    /// or settled requests do not run hooks.
+    pub fn resolve_with_hooks(
+        &mut self,
+        request: &CompletionRequest,
+        reply: Result<Option<Arc<CompletionResultWithHooks>>, EditError>,
+    ) -> Result<bool, EditError> {
+        self.deliver(request, reply, None)
+    }
+
+    /// Deliver a reply at `now` on the same clock as [`Self::poll`]. A list
+    /// published by this reply uses that time for its keyboard delay.
+    pub fn resolve_with_hooks_at(
+        &mut self,
+        request: &CompletionRequest,
+        reply: Result<Option<Arc<CompletionResultWithHooks>>, EditError>,
+        now: Duration,
+    ) -> Result<bool, EditError> {
+        self.deliver(request, reply, Some(now))
+    }
+
+    fn deliver(
+        &mut self,
+        request: &CompletionRequest,
+        reply: Result<Option<Arc<CompletionResultWithHooks>>, EditError>,
+        time: Option<Duration>,
+    ) -> Result<bool, EditError> {
+        let Some((index, running)) =
+            self.sources
+                .iter_mut()
+                .enumerate()
+                .find_map(|(i, source)| match &mut source.phase {
+                    Phase::Running(r) if r.reply.is_none() && r.request.same_request(request) => {
+                        Some((i, r))
+                    }
+                    _ => None,
+                })
+        else {
+            return Ok(false);
+        };
+        match reply {
+            Ok(reply) => running.reply = Some(reply),
+            Err(error) => {
+                running.reply = Some(None);
+                self.cancel();
+                return Err(error);
+            }
+        }
+        let now = time.unwrap_or_else(|| {
+            self.deferred_sync
+                .as_ref()
+                .map_or(self.last_host_time, |sync| (sync.clock)())
+        });
+        if time.is_some() {
+            self.last_host_time = now;
+        }
+        let result = if self.deferred_sync.is_some() {
+            if self
+                .sources
+                .iter()
+                .any(|source| matches!(&source.phase, Phase::Running(r) if r.reply.is_none()))
+            {
+                self.arm_publication(now);
+                Ok(())
+            } else {
+                self.flush_replies(now)
+            }
+        } else {
+            self.apply_reply(index, now).and_then(|publish| {
+                if publish || self.disabled {
+                    self.publish(now)
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        if result.is_err() {
+            self.cancel();
+        }
+        result.map(|()| true)
+    }
+
+    fn flush_replies(&mut self, now: Duration) -> Result<(), EditError> {
+        self.deferred_sync.as_mut().unwrap().timer = None;
+        let mut finished = self
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(index, source)| match &source.phase {
+                Phase::Running(running) if running.reply.is_some() => Some((running.order, index)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        // Replay in query start order, not delivery order. Rank in source order.
+        finished.sort_unstable();
+        let mut published = false;
+        for (_, index) in finished {
+            published |= self.apply_reply(index, now)?;
+        }
+        if published || self.disabled {
+            self.publish(now)?;
+            // The pin dispatches a state update when it publishes, which
+            // re-arms the separate debounce for any providers not yet started.
+            self.schedule(now);
+        }
+        Ok(())
+    }
+
+    fn apply_reply(&mut self, index: usize, now: Duration) -> Result<bool, EditError> {
+        let source = &mut self.sources[index];
+        let Phase::Running(mut running) = std::mem::take(&mut source.phase) else {
+            unreachable!("only running requests can settle");
+        };
+        let reply = running.reply.replace(None).unwrap();
+        let request = &running.request;
+        let has_result = reply.is_some();
+        let phase = initial_result(request.state(), request.explicit(), reply)?;
+        let phase = running
+            .updates
+            .iter()
+            .try_fold(phase, |phase, (update, changes)| {
+                phase.update(update, changes)
+            })?;
+        let coordinated = self.deferred_sync.is_some();
+        let publish = matches!(running.disposition, Disposition::Current)
+            && (!coordinated
+                || matches!(phase, Phase::Active(_))
+                || !has_result && matches!(phase, Phase::Idle));
+        let mut restart = |explicit| {
+            let Callback::Deferred(callback) = &source.callback else {
+                unreachable!("only deferred sources run requests");
+            };
+            start_deferred(&self.state, callback, explicit, now, &mut self.next_query)
+        };
+        source.phase = match running.disposition {
+            Disposition::Current => match phase {
+                Phase::Active(_) => phase,
+                Phase::Idle if !has_result => phase,
+                _ if !has_result && coordinated => Phase::Pending {
+                    explicit: request.explicit(),
+                },
+                _ => restart(request.explicit()),
+            },
+            // Keep pre-dismissal hook replay, but never publish its result.
+            Disposition::Dismissed { restart: None } => Phase::Idle,
+            Disposition::Dismissed {
+                restart: Some(explicit),
+            } if has_result => restart(explicit),
+            Disposition::Dismissed {
+                restart: Some(explicit),
+            } => Phase::Pending { explicit },
+        };
+        Ok(publish)
+    }
+
+    fn run_batch(&mut self, now: Duration) -> Result<bool, EditError> {
+        let pos = cursor(&self.state);
+        let mut ran_sync = false;
+        for source in &mut self.sources {
+            let Phase::Pending { explicit } = source.phase else {
+                continue;
+            };
+            source.phase = match &source.callback {
+                Callback::Sync(callback) => {
+                    ran_sync = true;
+                    initial_result(
+                        &self.state,
+                        explicit,
+                        callback(&self.state, pos, explicit)?.map(|r| Arc::new(r.into())),
+                    )?
+                }
+                Callback::SyncWithHooks(callback) => {
+                    ran_sync = true;
+                    initial_result(&self.state, explicit, callback(&self.state, pos, explicit)?)?
+                }
+                Callback::Deferred(callback) => {
+                    start_deferred(&self.state, callback, explicit, now, &mut self.next_query)
+                }
+            };
+        }
+        Ok(ran_sync)
+    }
+
+    fn active_for(&self, origin: &Callback) -> Option<&Active> {
+        self.sources.iter().find_map(|source| match &source.phase {
+            Phase::Active(active) if source.callback.same(origin) => Some(active),
+            _ => None,
+        })
+    }
+
+    fn rebind_custom_matches(&mut self) -> bool {
+        if self.disabled || self.ready.rows().is_empty() || !self.sources.iter().any(|source| {
+            matches!(&source.phase, Phase::Active(active) if active.result.get_match.is_some())
+        }) {
+            return false;
+        }
+        let ranges = self
+            .displayed_sources
+            .iter()
+            .map(|origin| self.active_for(origin).map(|active| active.range.clone()))
+            .collect::<Option<Vec<_>>>();
+        let Some(ranges) = ranges else { return false };
+        self.ready.rebind(&self.state, ranges);
+        true
+    }
+
+    fn publish(&mut self, now: Duration) -> Result<(), EditError> {
+        let (callbacks, results): (Vec<_>, Vec<_>) = self
+            .sources
+            .iter()
+            .filter_map(|source| match &source.phase {
+                Phase::Active(active) => Some((
+                    (&source.callback, active.result.get_match.as_deref()),
+                    active.result.result.ready_for(active.range.clone()),
+                )),
+                _ => None,
+            })
+            .unzip();
+        let pending = self.pending();
+        let retain = self.deferred_sync.is_some() && pending && !self.ready.rows().is_empty();
+        let mut origins = Vec::new();
+        let rows = project(
+            &self.state,
+            &results,
+            self.config.match_mode,
+            |index, item, found| callbacks[index].1.map(|get_match| get_match(item, found)),
+            &self.compare,
+            |index| origins.push(callbacks[index].0.clone()),
+        );
+        let has_rows = self.ready.set_rows(&self.state, rows, retain)?;
+        if has_rows || !retain {
+            self.displayed_sources = origins;
+        }
+        self.disabled = retain && !has_rows;
+        if has_rows {
+            self.shown_at.get_or_insert(now);
+        } else if !self.disabled {
+            self.shown_at = None;
+        }
+        if !has_rows && !pending {
+            self.dismiss();
+        }
+        Ok(())
+    }
+
+    fn publication_timer(&self) -> Option<Timer> {
+        self.deferred_sync.as_ref().and_then(|sync| sync.timer)
+    }
+
+    fn arm_publication(&mut self, now: Duration) {
+        let sync = self.deferred_sync.as_mut().unwrap();
+        if sync.timer.is_none() {
+            sync.timer = Some(Timer::arm(
+                now.saturating_add(sync.interval),
+                &mut self.timer_order,
+            ));
+        }
+    }
+
+    fn cancel_obsolete_publication(&mut self) {
+        if let Some(sync) = &mut self.deferred_sync
+            && sync.timer.is_some()
+            && !self.sources.iter().any(|source| {
+                matches!(&source.phase, Phase::Running(r) if self.disabled || r.reply.is_some())
+            })
+        {
+            sync.timer = None;
+        }
+    }
+
+    fn schedule(&mut self, now: Duration) {
+        self.query_timer = self
+            .sources
+            .iter()
+            .any(|s| matches!(s.phase, Phase::Pending { .. }))
+            .then(|| {
+                let delay = if self.start_queued {
+                    Duration::from_millis(50)
+                } else {
+                    self.config.typing_delay
+                };
+                Timer::arm(now.saturating_add(delay), &mut self.timer_order)
+            });
+    }
+
+    fn pending(&self) -> bool {
+        self.sources.iter().any(|s| s.phase.is_pending())
+    }
+
+    fn dismiss(&mut self) {
+        self.clear_list();
+        for source in &mut self.sources {
+            if let Phase::Running(running) = &mut source.phase {
+                running.disposition = Disposition::Dismissed { restart: None };
+            } else {
+                source.phase = Phase::Idle;
+            }
+        }
+        self.cancel_obsolete_publication();
+    }
+
+    fn cancel(&mut self) {
+        self.clear_list();
+        self.composition = Composition::None;
+        self.composition_restarts.clear();
+        for source in &mut self.sources {
+            source.phase = Phase::Idle;
+        }
+        self.cancel_obsolete_publication();
+    }
+
+    fn clear_list(&mut self) {
+        self.query_timer = None;
+        self.ready.close();
+        self.displayed_sources.clear();
+        self.shown_at = None;
+        self.disabled = false;
+    }
+}
+
+fn initial_result(
+    state: &EditorState,
+    explicit: bool,
+    result: Option<Arc<CompletionResultWithHooks>>,
+) -> Result<Phase, EditError> {
+    let Some(result) = result else {
+        return Ok(Phase::Idle);
+    };
+    let range = result_range(&result.result, state)?;
+    let limit = cursor(state).min(range.start.saturating_add(usize::from(!explicit)));
+    Ok(Phase::Active(Active {
+        result,
+        range,
+        limit,
+        explicit,
+    }))
+}
+
+fn result_range(
+    result: &CompletionSourceResult,
+    state: &EditorState,
+) -> Result<Range<usize>, EditError> {
+    let range = result.from..result.to.unwrap_or_else(|| cursor(state));
+    if range.start > range.end || range.end > state.text().len() {
+        return Err(EditError::InvalidRange);
+    }
+    Ok(range)
+}
+
+fn start_deferred(
+    state: &EditorState,
+    callback: &DeferredCompletionSource,
+    explicit: bool,
+    now: Duration,
+    next_query: &mut u64,
+) -> Phase {
+    let running = Running {
+        request: CompletionRequest::new(state, cursor(state), explicit),
+        updates: Vec::new(),
+        updates_seen: 0,
+        started: now,
+        abort_on_doc_change: callback.0.abort_on_doc_change,
+        disposition: Disposition::Current,
+        order: *next_query,
+        reply: None,
+    };
+    *next_query = next_query.wrapping_add(1);
+    (callback.0.start)(running.request.clone());
+    Phase::Running(running)
+}
+
+fn callbacks(state: &EditorState) -> Result<Vec<Callback>, EditError> {
+    let mut unique: Vec<Callback> = Vec::new();
+    for data in state.language_data_objects(cursor(state), Assoc::Before)? {
+        let callback = if let Some(sync) = data.get::<CompletionSource>("autocomplete") {
+            Callback::Sync(sync.clone())
+        } else if let Some(sync) = data.get::<CompletionSourceWithHooks>("autocomplete") {
+            Callback::SyncWithHooks(sync.clone())
+        } else if let Some(deferred) = data.get::<DeferredCompletionSource>("autocomplete") {
+            Callback::Deferred(deferred.clone())
+        } else {
+            continue;
+        };
+        if !unique.iter().any(|source| source.same(&callback)) {
+            unique.push(callback);
+        }
+    }
+    Ok(unique)
+}
+
+fn active_results(sources: &[Source]) -> impl Iterator<Item = &Arc<CompletionResultWithHooks>> {
+    sources.iter().filter_map(|s| match &s.phase {
+        Phase::Active(active) => Some(&active.result),
+        _ => None,
+    })
+}
+
+fn same_callbacks<'a>(
+    mut a: impl Iterator<Item = &'a Callback>,
+    mut b: impl Iterator<Item = &'a Callback>,
+) -> bool {
+    loop {
+        match (a.next(), b.next()) {
+            (Some(a), Some(b)) if a.same(b) => (),
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn cursor(state: &EditorState) -> usize {
+    state.selection().main().head()
+}
+
+fn map(changes: &ChangeDesc, pos: usize, assoc: Assoc) -> usize {
+    changes
+        .map_pos(pos, assoc, MapMode::Simple)
+        .expect("validated position")
+}

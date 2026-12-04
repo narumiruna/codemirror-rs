@@ -6,7 +6,16 @@ use crate::language::lezer::{
     Tokenizer,
 };
 
-fn parser(top_rule: [u16; 2]) -> Parser {
+fn parser(kind: AngularRegionKind) -> &'static Parser {
+    static CONTENT: LazyLock<Parser> = LazyLock::new(|| build_parser(tables::CONTENT));
+    static ATTRIBUTE: LazyLock<Parser> = LazyLock::new(|| build_parser(tables::ATTRIBUTE));
+    match kind {
+        AngularRegionKind::Content => &CONTENT,
+        AngularRegionKind::Attribute => &ATTRIBUTE,
+    }
+}
+
+fn build_parser(top_rule: [u16; 2]) -> Parser {
     let text = Tokenizer::External(ExternalTokenizer::new(
         ExternalOptions::default(),
         |input, _| {
@@ -66,17 +75,29 @@ fn strict(parser: &Parser, input: &str) -> Result<SyntaxTree, ParseError> {
     })
 }
 
+/// Parse the raw Angular `Content` or `Attribute` root, without HTML or
+/// JavaScript mounts, editor services, or incremental state.
+/// Input is not normalized. Node ranges and strict error offsets count UTF-16
+/// code units, including unpaired surrogates and both units of CRLF.
+/// Non-strict mode uses native bounded LR recovery, not the HTML template's
+/// local repairs. Native parser limits apply in both modes.
+pub fn parse_raw_utf16(
+    kind: AngularRegionKind,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    parser(kind)
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
 pub(super) fn parse(
     source: &str,
     range: Range<usize>,
     kind: AngularRegionKind,
 ) -> (Vec<Node>, bool) {
-    static CONTENT: LazyLock<Parser> = LazyLock::new(|| parser(tables::CONTENT));
-    static ATTRIBUTE: LazyLock<Parser> = LazyLock::new(|| parser(tables::ATTRIBUTE));
-    let parser = match kind {
-        AngularRegionKind::Content => &*CONTENT,
-        AngularRegionKind::Attribute => &*ATTRIBUTE,
-    };
+    let parser = parser(kind);
     let input = &source[range.clone()];
     let error = match strict(parser, input) {
         Ok(tree) => return (collect(&tree, range), false),

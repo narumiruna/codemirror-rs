@@ -1,4 +1,8 @@
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::{
+    borrow::Cow,
+    fmt::Write,
+    sync::{Arc, LazyLock, OnceLock},
+};
 
 use regex::Regex;
 
@@ -29,10 +33,14 @@ impl SpecialChar {
 
     /// The default English description. The host may localize this text.
     pub fn description(self) -> String {
-        self.describe("Control character")
+        self.describe(CONTROL_CHARACTER)
     }
 
     fn describe(self, phrase: &str) -> String {
+        format!("{phrase} {}", self.description_suffix())
+    }
+
+    pub(in crate::view) fn description_suffix(self) -> Cow<'static, str> {
         let name = match self.character {
             '\0' => "null",
             '\u{0007}' => "bell",
@@ -55,18 +63,49 @@ impl SpecialChar {
             '\u{2069}' => "pop directional isolate",
             '\u{feff}' => "zero width no-break space",
             '\u{fffc}' => "object replacement",
-            ch => return format!("{phrase} 0x{:x}", u32::from(ch)),
+            ch => return format!("0x{:x}", u32::from(ch)).into(),
         };
-        format!("{phrase} {name}")
+        name.into()
     }
 }
 
+pub(in crate::view) const CONTROL_CHARACTER: &str = "Control character";
+
+// Inclusive ranges from View 6.44.0's Specials class, in unit order. There
+// are no surrogate or supplementary matches. Tabs are a separate policy.
+const STOCK_RANGES: &[(u16, u16)] = &[
+    (0x00, 0x08),
+    (0x0a, 0x1f),
+    (0x7f, 0x9f),
+    (0xad, 0xad),
+    (0x061c, 0x061c),
+    (0x200b, 0x200b),
+    (0x200e, 0x200f),
+    (0x2028, 0x2029),
+    (0x202d, 0x202e),
+    (0x2066, 0x2067),
+    (0x2069, 0x2069),
+    (0xfeff, 0xfeff),
+    (0xfff9, 0xfffc),
+];
+
+pub(in crate::view) fn stock_special_char(unit: u16) -> Option<SpecialChar> {
+    let (from, _) = STOCK_RANGES.get(STOCK_RANGES.partition_point(|&(_, to)| to < unit))?;
+    (*from <= unit).then(|| SpecialChar {
+        character: char::from_u32(unit.into()).expect("stock range contains only scalars"),
+    })
+}
+
 static SPECIALS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u{ad}\u{61c}\u{200b}\u{200e}\u{200f}",
-        r"\u{2028}\u{2029}\u{202d}\u{202e}\u{2066}\u{2067}\u{2069}\u{feff}\u{fff9}-\u{fffc}]",
-    ))
-    .expect("valid stock special-character pattern")
+    let mut pattern = String::from("[");
+    for &(from, to) in STOCK_RANGES {
+        write!(pattern, r"\x{{{from:x}}}").unwrap();
+        if to != from {
+            write!(pattern, r"-\x{{{to:x}}}").unwrap();
+        }
+    }
+    pattern.push(']');
+    Regex::new(&pattern).expect("valid stock special-character pattern")
 });
 
 /// Replace stock special characters in the visible ranges and their context.
@@ -294,7 +333,7 @@ pub fn special_char_appearance(
 ) -> Result<SpecialCharAppearance, ConfigurationError> {
     let config = state.context().facet(&CONFIG)?;
     let placeholder = special.placeholder();
-    let description = special.describe(&state.phrase("Control character", &[]));
+    let description = special.describe(&state.phrase(CONTROL_CHARACTER, &[]));
     let glyph = config
         .as_ref()
         .as_ref()

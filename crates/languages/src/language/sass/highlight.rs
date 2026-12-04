@@ -37,7 +37,7 @@ pub(super) fn collect(nodes: &[Node]) -> Vec<HighlightSpan<'static>> {
     spans
 }
 
-fn tags(name: &str) -> Option<&'static [HighlightTag]> {
+pub(super) fn tags(name: &str) -> Option<&'static [HighlightTag]> {
     static TAGS: LazyLock<[HighlightTag; 32]> = LazyLock::new(|| {
         let mut tags = [
             "definitionKeyword",

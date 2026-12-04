@@ -2,13 +2,19 @@
 //! `@lezer/go` 1.0.1. See `docs/licenses/codemirror-lang-go.txt`.
 //!
 //! The parser uses published tables, bounded GLR, and a shift context on
-//! each branch to insert semicolons. Deterministic LR parses can reuse an
+//! each branch to insert semicolons. Go GLR keeps up to 12 branches after
+//! a normal round and checks a hard cap of 48 during splits. All branches
+//! share a budget of 768 work units per input byte or raw UTF-16 unit plus
+//! a fixed grammar allowance. Stack limits still apply. Deterministic LR parses can reuse an
 //! unchanged prefix, including after bounded recovery. GLR and local repairs
 //! run from scratch. When bounded recovery fails, a single missing selector
 //! field in a call can keep the full editor tree. If that repair does not
 //! apply, a fallback keeps a parseable prefix and marks the unparsed suffix.
-//! Ranges use UTF-8 bytes. Completion includes the fixed snippets and
-//! keywords and syntax-scoped local names.
+//! Ranges use UTF-8 bytes except in the UTF-16 APIs. The lossless editor
+//! attachment exposes syntax, metadata, folds, and indentation from its
+//! synchronous parse or from a caller-driven viewport publication.
+//! Completion includes fixed snippets, keywords, and syntax-scoped local names.
+//! Use [`utf16::go_extension`] to opt into these sources in a lossless state.
 
 use std::{
     ops::Range,
@@ -41,14 +47,25 @@ mod kind;
 mod parser;
 mod tables;
 mod tokens;
+mod unit_indent;
+mod unit_syntax;
 
 pub(crate) use brackets::published_quote_syntax;
+pub use completion::utf16;
 pub use completion::{
     GoSnippet, SNIPPETS, go_completion_snippet, go_local_completion, go_snippet_completion,
 };
-pub use job::{GoParseJob, GoParseOutput, GoParseStep};
+pub use job::{GoParseJob, GoParseOutput, GoParseStep, GoUnitParseJob};
 pub use kind::GoNodeKind;
-pub(crate) use parser::{parse_raw, stock_data_facet, stock_node_types};
+pub(crate) use parser::{
+    parse_raw, parse_raw_utf16, parse_raw_utf16_ranges, stock_data_facet, stock_node_types,
+};
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    GoUnitClockScheduler, GoUnitIdleClock, GoUnitIdleStep, GoUnitIdleWork, GoUnitScheduler,
+    GoUnitSyntax, GoUnitViewport, GoUnitViewportError, go_syntax_utf16,
+};
+pub(crate) use unit_syntax::{GoUnitMode, install_go_utf16};
 
 /// Plan Go isolation marks from published viewport syntax. Configured rows
 /// apply, but a private stage or uncovered node cannot supply a mark.

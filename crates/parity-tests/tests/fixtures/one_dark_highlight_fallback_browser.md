@@ -1,8 +1,8 @@
 # One Dark highlighter fallback precedence
 
-In the pinned theme, the active and fallback registrations of `oneDarkHighlightStyle` mount the same CSS module. If One Dark is active, the first registration in extension precedence order sets the precedence of its paint. A fallback registration does not emit One Dark token classes when another highlighter is active and One Dark is not. Without active highlighters, only the first fallback participates.
+Active and fallback registrations of the same highlighter mount the same CSS module. If the style is active, its first registration in extension precedence order sets the paint rank. Equal but separate definitions keep distinct ranks. A fallback registration does not emit this style's token classes when only another style is active. Without active highlighters, only the first fallback participates.
 
-The fixture records 12 reconfigurations of one JavaScript editor in headless Chromium 159.0.8154.6. It samples the rendered keyword and comment, and checks that the document and selection do not change. One Dark's keyword color can win without clearing the competing highlighter's italic declaration. The Rust test supplies the corresponding tags to the installed native highlighter stack. This compares paint values, not glyph pixels or layout.
+The fixture records 21 configurations of one JavaScript editor in headless Chromium 159.0.8154.6. It samples the rendered keyword and comment, and checks that the document and selection do not change. One Dark's keyword color can win without clearing the competing highlighter's italic declaration. The Rust test supplies the corresponding tags to the installed native highlighter stack. This compares paint values, not glyph pixels or layout.
 
 ## Replay
 
@@ -31,4 +31,4 @@ CARGO_BUILD_JOBS=3 cargo test --locked --offline -p codemirror-parity-tests \
     --test 'theme_one_dark*'
 ```
 
-To check the regression, run `--test theme_one_dark_highlight_fallback` with the new Rust test and JSONL fixture in a copy of the pre-fix source. Set `CARGO_TARGET_DIR` and `TMPDIR` to separate directories in the user cache. The pre-fix test fails in `fallback-first`, `combined-fallback-first`, and `combined-fallback-high`: the keyword is `2468acff` instead of `c678ddff`.
+With the earlier One Dark-specific resolver, `shared-custom-combined`, `shared-custom-split`, and `shared-custom-syntax-only` incorrectly paint the keyword `c678ddff`. The reference paints it `2468acff`. The equal but separate fallback control keeps `c678ddff`.

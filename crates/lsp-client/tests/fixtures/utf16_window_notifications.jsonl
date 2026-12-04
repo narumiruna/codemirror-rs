@@ -1,0 +1,16 @@
+{"package":"@codemirror/lsp-client@6.3.1","uri":["file:///memory/first","file:///memory/second"],"integrity":"sha512-8uCLbozDGJKxEHKkPy3np4dNOvN1sLkRogsFkqm9QSK5nWwPktiqIeh+c9PWD1P3PUwnCgwfS1YWWNuuyts/dw=="}
+{"name":"show without view","method":"window/showMessage","paramsJSON":"{\"type\":1,\"message\":\"\\ud800\"}","shown":[],"logs":[]}
+{"name":"log without view","method":"window/logMessage","paramsJSON":"{\"type\":1,\"message\":\"\\udc00\\u0000\\r\\n\"}","shown":[],"logs":[["error",[91,108,115,112,93,32,56320,0,13,10]]]}
+{"name":"open first","open":0,"shown":[],"logs":[]}
+{"name":"open second","open":1,"shown":[],"logs":[]}
+{"name":"focus second","focus":1,"shown":[],"logs":[]}
+{"name":"error is literal in first view","method":"window/showMessage","paramsJSON":"{\"type\":1,\"message\":\"\\ud800<strong>&😀</strong>\\u0000\"}","shown":[{"uri":"file:///memory/first","top":true,"classes":["cm-lsp-message","cm-lsp-message-error"],"label":[55296,60,115,116,114,111,110,103,62,38,55357,56832,60,47,115,116,114,111,110,103,62,0],"button":"OK","input":false,"focusUnchanged":true}],"logs":[]}
+{"name":"warning","method":"window/showMessage","paramsJSON":"{\"type\":2,\"message\":\"\\udc00warning\"}","shown":[{"uri":"file:///memory/first","top":true,"classes":["cm-lsp-message","cm-lsp-message-warning"],"label":[56320,119,97,114,110,105,110,103],"button":"OK","input":false,"focusUnchanged":true}],"logs":[]}
+{"name":"info","method":"window/showMessage","paramsJSON":"{\"type\":3,\"message\":\"info\\ud800\"}","shown":[{"uri":"file:///memory/first","top":true,"classes":["cm-lsp-message","cm-lsp-message-info"],"label":[105,110,102,111,55296],"button":"OK","input":false,"focusUnchanged":true}],"logs":[]}
+{"name":"ignore show debug","method":"window/showMessage","paramsJSON":"{\"type\":5,\"message\":\"\\ud800\"}","shown":[],"logs":[]}
+{"name":"ignore log info","method":"window/logMessage","paramsJSON":"{\"type\":3,\"message\":\"\\udc00\"}","shown":[],"logs":[]}
+{"name":"warning log","method":"window/logMessage","paramsJSON":"{\"type\":2,\"message\":\"second\\udc00\"}","shown":[],"logs":[["warning",[91,108,115,112,93,32,115,101,99,111,110,100,56320]]]}
+{"name":"detach first","detach":0,"shown":[],"logs":[]}
+{"name":"show in remaining view","method":"window/showMessage","paramsJSON":"{\"type\":3,\"message\":\"\\ud800\\r\\n\"}","shown":[{"uri":"file:///memory/second","top":true,"classes":["cm-lsp-message","cm-lsp-message-info"],"label":[55296,13,10],"button":"OK","input":false,"focusUnchanged":true}],"logs":[]}
+{"name":"detach second","detach":1,"shown":[],"logs":[]}
+{"name":"show after all detach","method":"window/showMessage","paramsJSON":"{\"type\":2,\"message\":\"\\udc00\"}","shown":[],"logs":[]}

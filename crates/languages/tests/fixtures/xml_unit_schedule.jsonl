@@ -1,0 +1,17 @@
+{"step":"mount","viewport":[0,3296],"visible":[[0,3296]],"len":263214,"covered":3000,"treeEnd":3007,"pending":true,"work":[],"schema":[[10,[8,null,["item"]]],[263214,[263214,null,["<root"]]]]}
+{"step":"scroll while pending","viewport":[23319,28676],"visible":[[23319,28676]],"len":263214,"covered":3000,"treeEnd":3007,"pending":true,"work":[]}
+{"step":"interrupted","viewport":[23319,28676],"visible":[[23319,28676]],"len":263214,"covered":3000,"treeEnd":3007,"pending":true,"work":[[28676,false]]}
+{"step":"visible","viewport":[23319,28676],"visible":[[23319,28676]],"len":263214,"covered":28676,"treeEnd":28677,"pending":true,"work":[[28676,true]]}
+{"step":"ahead","viewport":[23319,28676],"visible":[[23319,28676]],"len":263214,"covered":128676,"treeEnd":128685,"pending":false,"work":[[128676,true]]}
+{"step":"scroll within coverage","viewport":[44469,49826],"visible":[[44469,49826]],"len":263214,"covered":128676,"treeEnd":128685,"pending":false,"work":[]}
+{"step":"back to covered lookahead","viewport":[0,2826],"visible":[[0,2826]],"len":263214,"covered":128676,"treeEnd":128685,"pending":false,"work":[]}
+{"step":"accepted selection","viewport":[0,2826],"visible":[[0,2826]],"len":263214,"covered":128676,"treeEnd":128685,"pending":true,"work":[]}
+{"step":"already covered","viewport":[0,2826],"visible":[[0,2826]],"len":263214,"covered":128676,"treeEnd":128685,"pending":false,"work":[]}
+{"step":"before edit","viewport":[44469,49826],"visible":[[44469,49826]],"len":263214,"covered":128676,"treeEnd":128685,"pending":false,"work":[]}
+{"step":"accepted edit","viewport":[44485,49842],"visible":[[44485,49842]],"len":263230,"covered":1,"treeEnd":2,"pending":true,"work":[],"insert":[60,120,47,62,60,33,45,45,32,55297,13,32,45,45,62,10],"schema":[[26,[26,null,["<root"]]]]}
+{"step":"edited visible","viewport":[44485,49842],"visible":[[44485,49842]],"len":263230,"covered":49842,"treeEnd":53508,"pending":true,"work":[[49842,true]],"fragmentEnds":[49843,53508],"schema":[[26,[24,null,["item"]]]]}
+{"step":"edited ahead","viewport":[44485,49842],"visible":[[44485,49842]],"len":263230,"covered":149842,"treeEnd":149851,"pending":false,"work":[[149842,true]]}
+{"step":"scroll beyond coverage","viewport":[258241,263230],"visible":[[258241,263230]],"len":263230,"covered":149842,"treeEnd":149851,"pending":true,"work":[]}
+{"step":"near eof","viewport":[258241,263230],"visible":[[258241,263230]],"len":263230,"covered":263230,"treeEnd":263230,"pending":false,"work":[[363230,true]]}
+{"step":"edit before detach","viewport":[258241,263230],"visible":[[258241,263230]],"len":263230,"covered":1,"treeEnd":2,"pending":true,"work":[]}
+{"step":"detach","viewport":[258241,263230],"visible":[[258241,263230]],"len":263230,"covered":null,"treeEnd":0,"pending":false,"work":[]}

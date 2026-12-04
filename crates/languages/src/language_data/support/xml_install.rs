@@ -28,8 +28,13 @@ pub type XmlCompletionSource =
 
 pub(super) fn extension() -> Extension {
     static BUNDLE: LazyLock<Extension> =
-        LazyLock::new(|| xml_extension(XmlSchema::default(), true));
+        LazyLock::new(|| Extension::group([xml_language_extension(), xml_support_extension()]));
     BUNDLE.clone()
+}
+
+pub(super) fn xml_support_extension() -> Extension {
+    static SUPPORT: LazyLock<Extension> = LazyLock::new(|| xml_support(XmlSchema::default(), true));
+    SUPPORT.clone()
 }
 
 /// Attach the stock XML language without schema completion or tag auto-close.
@@ -123,15 +128,21 @@ fn frontmatter_schema_completion(
 /// view. The extension owns a copy of the schema. Pass `false` to omit tag
 /// auto-close. Use [`NativeXmlSchemaExtension`] for GPUI schema registration.
 pub fn xml_extension(schema: XmlSchema<'_>, auto_close_tags: bool) -> Extension {
-    let source = xml_schema_source(schema);
-    let mut extensions = vec![
+    Extension::group([
         xml_language_extension(),
-        xml_language().data(LanguageData::default().with("autocomplete", source)),
-    ];
+        xml_support(schema, auto_close_tags),
+    ])
+}
+
+fn xml_support(schema: XmlSchema<'_>, auto_close_tags: bool) -> Extension {
+    let source = xml_schema_source(schema);
+    let completion =
+        xml::stock_data_facet().of(LanguageData::default().with("autocomplete", source));
     if auto_close_tags {
-        extensions.push(xml_auto_close_tags_extension());
+        Extension::group([completion, xml_auto_close_tags_extension()])
+    } else {
+        completion
     }
-    Extension::group(extensions)
 }
 
 /// Install the stock XML tag input handler without installing a language or

@@ -11,6 +11,7 @@ use super::{
 /// Apply the GFM leaf parser inside a CommonMark paragraph or Setext heading.
 pub(super) fn convert(
     source: &str,
+    cells: &str,
     mut block: Node,
     line_head: impl Fn(usize) -> (usize, usize),
 ) -> (Option<Node>, Node) {
@@ -41,7 +42,9 @@ pub(super) fn convert(
     let mut can_interrupt = true;
     // If the first line contains a pipe, it already starts a table candidate.
     // Even if the second line rejects it, another candidate cannot interrupt it.
-    let first_has_pipe = has_pipe(&source[start..end]);
+    // Unit tables use the unmasked line content. Literal CR and LF are
+    // whitespace in a delimiter line, but only space and tab pad cells.
+    let first_has_pipe = has_pipe(&cells[start..end]);
     while end < range.end {
         let line = end + 1;
         let (base, next_start) = line_head(line);
@@ -49,9 +52,9 @@ pub(super) fn convert(
         if can_interrupt
             && next_start <= next_end
             && matches!(source.as_bytes().get(next_start), Some(b'-' | b':' | b'|'))
-            && DELIMITER.is_match(&source[next_start..next_end])
-            && has_pipe(&source[start..end])
-            && row(source, start..end, None) == row(source, next_start..next_end, None)
+            && DELIMITER.is_match(&cells[next_start..next_end])
+            && has_pipe(&cells[start..end])
+            && row(cells, start..end, None) == row(cells, next_start..next_end, None)
         {
             let before = (start != range.start).then(|| {
                 let preceding = source[..start].rfind('\n').unwrap();
@@ -64,7 +67,7 @@ pub(super) fn convert(
                 return (before, block);
             }
             let mut children = vec![
-                row_node(source, TableHeader, start..end),
+                row_node(cells, TableHeader, start..end),
                 Node::leaf(TableDelimiter, next_start..next_end),
             ];
             end = next_end;
@@ -72,7 +75,7 @@ pub(super) fn convert(
                 let (_, row_start) = line_head(end + 1);
                 end = line_end(source, end + 1).min(range.end);
                 if row_start <= end {
-                    children.push(row_node(source, TableRow, row_start..end));
+                    children.push(row_node(cells, TableRow, row_start..end));
                 }
             }
             return (before, Node::new(Table, start..range.end, children));

@@ -3,14 +3,63 @@
 use std::fmt;
 
 use codemirror_state::{
-    AnnotationType, EditError, Transaction as ByteTransaction,
+    Annotation, AnnotationType, EditError, Transaction as ByteTransaction,
     utf16::{
-        ChangeSet, EditorState, StateEffect, Transaction, TransactionChanges, TransactionPlan,
-        TransactionSpec,
+        ChangeSet, EditorState, PreparedTransaction, StateEffect, Transaction, TransactionChanges,
+        TransactionPlan, TransactionSpec,
     },
 };
 
-use super::{BranchMapping, Entry, History, UpdateMetadata};
+use super::{
+    HISTORY_CONFIG, History, UpdateMetadata,
+    installed::require_driver_state,
+    journal::{AcceptedEdit, ReplayRequest},
+};
+
+impl<'a> UpdateMetadata<'a> {
+    pub(super) fn from_plan(plan: &'a TransactionPlan) -> Self {
+        Self {
+            time: plan.annotation(ByteTransaction::time_annotation()).copied(),
+            user_event: plan
+                .annotation(ByteTransaction::user_event_annotation())
+                .map(String::as_str),
+            isolation: plan
+                .annotation(ByteTransaction::history_isolation_annotation())
+                .copied(),
+        }
+    }
+}
+
+impl<'a> ReplayRequest<'a> {
+    pub(super) fn spec(&self, redo: bool, annotations: &'a [Annotation]) -> TransactionSpec<'a> {
+        match self {
+            Self::Selection(selection) => TransactionSpec {
+                selection: Some(selection),
+                annotations,
+                user_event: Some(if redo { "select.redo" } else { "select.undo" }),
+                scroll_into_view: true,
+                ..TransactionSpec::default()
+            },
+            Self::Edit(edit) => TransactionSpec {
+                changes: Some(TransactionChanges::Prepared(&edit.changes)),
+                selection: Some(&edit.selection),
+                effects: &edit.effects,
+                annotations,
+                user_event: Some(if redo { "redo" } else { "undo" }),
+                scroll_into_view: true,
+                unfiltered: true,
+                ..TransactionSpec::default()
+            },
+        }
+    }
+}
+
+pub(super) fn apply_driver_candidate(
+    prepared: PreparedTransaction<'_>,
+) -> Result<Transaction, EditError> {
+    require_driver_state(prepared.state()?)?;
+    prepared.apply()
+}
 
 type Invert =
     dyn Fn(&EditorState, &TransactionPlan, &Transaction) -> Vec<StateEffect> + Send + Sync;
@@ -72,15 +121,44 @@ impl History {
     /// and state unchanged. Use [`Self::update`] to apply accepted changes
     /// without running the state's transaction hooks.
     pub fn dispatch(&mut self, specs: &[TransactionSpec<'_>]) -> Result<HistoryUpdate, EditError> {
-        let plan = self.state.resolve_transaction(specs)?;
-        self.apply_resolved(plan)
+        require_driver_state(&self.state)?;
+        let prepared = self.state.prepare_transaction(specs)?;
+        let plan = prepared.plan().clone();
+        let tr = apply_driver_candidate(prepared)?;
+        self.record_resolved(plan, tr)
+    }
+
+    /// Apply a prepared transaction and retain any result read by its hooks.
+    /// Prepare it from a clone of this history's current snapshot. Reject a
+    /// different starting snapshot without evaluating or recording the edit.
+    pub fn apply_prepared(
+        &mut self,
+        prepared: PreparedTransaction<'_>,
+    ) -> Result<HistoryUpdate, EditError> {
+        if !self.state.same_snapshot(prepared.start()) {
+            return Err(EditError::MismatchedSnapshot);
+        }
+        require_driver_state(&self.state)?;
+        let plan = prepared.plan().clone();
+        let tr = apply_driver_candidate(prepared)?;
+        self.record_resolved(plan, tr)
     }
 
     /// Apply an already resolved plan to this history's current snapshot.
+    /// Use [`Self::apply_prepared`] to reuse a result that a hook evaluated.
     /// This records accepted changes or maps history for unrecorded edits
     /// without calling the state's transaction hooks again.
     pub fn apply_resolved(&mut self, plan: TransactionPlan) -> Result<HistoryUpdate, EditError> {
-        let tr = plan.clone().apply(&self.state)?;
+        require_driver_state(&self.state)?;
+        let tr = apply_driver_candidate(plan.clone().prepare(&self.state))?;
+        self.record_resolved(plan, tr)
+    }
+
+    fn record_resolved(
+        &mut self,
+        plan: TransactionPlan,
+        tr: Transaction,
+    ) -> Result<HistoryUpdate, EditError> {
         let keep = plan.annotation(ByteTransaction::add_to_history_annotation()) != Some(&false);
         self.record(&plan, &tr, keep, UpdateMetadata::from_plan(&plan))?;
         Ok(HistoryUpdate {
@@ -116,86 +194,38 @@ impl History {
         redo: bool,
         only_selection: bool,
     ) -> Result<Option<HistoryUpdate>, EditError> {
+        require_driver_state(&self.state)?;
         if !only_selection && self.state.read_only() {
             return Ok(None);
         }
-        let source = if redo { &self.redo } else { &self.undo };
-        let selection_step = if only_selection {
-            source.selections_after().last()
-        } else {
-            None
-        };
-        let selection_replay = selection_step.is_some();
         let marker = AnnotationType::new();
         let annotation = [marker.of(())];
-        let (rest, reverse_selection, spec) = if let Some(selection) = selection_step {
-            (
-                None,
-                source.selections_after()[0].clone(),
-                TransactionSpec {
-                    selection: Some(selection),
-                    annotations: &annotation,
-                    user_event: Some(if redo { "select.redo" } else { "select.undo" }),
-                    scroll_into_view: true,
-                    ..TransactionSpec::default()
-                },
-            )
-        } else {
-            let Some(entry) = source.entries.back() else {
-                return Ok(None);
-            };
-            let rest = entry
-                .older_mapping
-                .as_ref()
-                .map(|map| BranchMapping::prepare(source, 1, map.clone()))
-                .transpose()?;
-            (
-                rest,
-                entry.reverse_selection()?,
-                TransactionSpec {
-                    changes: Some(TransactionChanges::Prepared(&entry.changes)),
-                    selection: Some(&entry.selection),
-                    effects: &entry.effects,
-                    annotations: &annotation,
-                    user_event: Some(if redo { "redo" } else { "undo" }),
-                    scroll_into_view: true,
-                    unfiltered: true,
-                    ..TransactionSpec::default()
-                },
-            )
+        let Some(replay) = self.journal.prepare_replay(redo, only_selection)? else {
+            return Ok(None);
         };
-        let plan = self.state.resolve_transaction(&[spec])?;
+        let prepared = self
+            .state
+            .prepare_transaction(&[replay.request().spec(redo, &annotation)])?;
+        let plan = prepared.plan().clone();
+        let tr = apply_driver_candidate(prepared)?;
         if plan.annotation(&marker).is_none() {
             // A filter that discards the replay marker proposed an ordinary
             // transaction. Do not pop the original selection step.
-            return self.apply_resolved(plan).map(Some);
+            return self.record_resolved(plan, tr).map(Some);
         }
-        let tr = plan.clone().apply(&self.state)?;
+        let configured = tr.state.facet(&HISTORY_CONFIG)?;
+        let policy = configured.as_ref().as_ref().unwrap_or(&self.local_policy);
         let inverse_effects = self.inverters.run(&self.state, &plan, &tr);
-        let (source, target) = if redo {
-            (&mut self.redo, &mut self.undo)
-        } else {
-            (&mut self.undo, &mut self.redo)
-        };
-        if selection_replay {
-            source.selections_after_mut().pop();
-        } else {
-            source.entries.pop_back();
-            if let Some(rest) = rest {
-                rest.apply(source);
-            }
-        }
-        if plan.changes.is_empty() && inverse_effects.is_empty() {
-            target.add_selection(self.state.selection());
-        } else {
-            target.store(
-                Entry::new(tr.inverse.clone(), reverse_selection, inverse_effects),
-                false,
-                self.config.min_depth,
-            );
-        }
+        replay.commit(
+            AcceptedEdit {
+                changes: &plan.changes,
+                inverse: &tr.inverse,
+                start_selection: self.state.selection(),
+                inverse_effects,
+            },
+            policy.min_depth,
+        );
         self.state.clone_from(&tr.state);
-        self.grouping.reset();
         Ok(Some(HistoryUpdate {
             changes: plan.changes,
             transaction: tr,

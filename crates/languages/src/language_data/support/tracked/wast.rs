@@ -1,19 +1,24 @@
 use std::{
+    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock, OnceLock},
 };
 
 use crate::{
-    Assoc, ConfigurationError, EditorState, Extension, Text,
+    Assoc, ChangeSet, ConfigurationError, EditorState, Extension, Text,
     language::{
         LanguageData, StreamSettings,
         lezer::{ParseError, SyntaxTree},
         markdown::markdown_snapshot,
+        unit_language,
         wast::{
             WastDataFacet, WastDocument, WastLinePolicy, WastNodeType, WastNodeTypes, WastParseJob,
-            WastPropSource, parse_raw_with_node_types,
+            WastPropSource, WastUnitMode, WastUnitParseJob, install_wast_utf16,
+            parse_incremental_utf16_with_node_types, parse_raw_utf16_with_node_types,
+            parse_raw_with_node_types, parse_utf16_ranges_with_node_types,
         },
     },
+    utf16,
 };
 
 use super::{
@@ -28,6 +33,7 @@ use crate::language_data::{NativeLanguage, NativeSyntax, support::StrictParser};
 pub struct WastLanguage {
     config: Arc<WastConfig>,
     extension: Extension,
+    unit_metadata: utf16::Extension,
 }
 
 impl PartialEq for WastLanguage {
@@ -82,10 +88,11 @@ impl WastConfig {
         &self,
         text: Text,
         policy: WastLinePolicy,
+        reuse: Option<(&WastDocument, &ChangeSet)>,
     ) -> Result<WastDocument, ParseError> {
         let node_types = self.node_types.clone();
         if self.strict {
-            WastDocument::parse_strict(text, node_types, policy)
+            WastDocument::parse_strict(text, node_types, policy, reuse)
         } else {
             Ok(WastDocument::parse_with_node_types(
                 text, node_types, policy,
@@ -112,7 +119,11 @@ impl WastLanguage {
             explicit_lf_viewport: OnceLock::new(),
         });
         let extension = install_attachment(Attachment::Wast(Arc::clone(&config)));
-        Self { config, extension }
+        Self {
+            config,
+            extension,
+            unit_metadata: unit_language::metadata_provider(),
+        }
     }
 
     /// Create a separate parser configuration. An empty name or `None`
@@ -154,8 +165,61 @@ impl WastLanguage {
     /// Install synchronous WAST syntax without key bindings or input handlers.
     /// A nonempty explicit separator keeps lone CR as syntax content.
     /// Explicit LF also keeps CR before LF in the parser input.
+    /// Strict edits can share a verified App from the previous strict tree.
+    /// A failed strict parse rejects the edit without error recovery.
     pub fn extension(&self) -> Extension {
         self.extension.clone()
+    }
+
+    /// Install synchronous WAST syntax and language data in a lossless editor.
+    /// Only the first unit language in extension precedence order parses.
+    /// The parser reads exact content units and one LF per stored line break.
+    /// Parse errors reject state creation or the transaction. A document edit
+    /// can share a verified shifted App from a previous successful LR parse.
+    /// Strict mode does not run error recovery after a stall.
+    /// Selection-only updates retain syntax.
+    /// The active tree supplies fold, bracket, quote, and indentation queries.
+    /// Data queries use the active tree's root facet and
+    /// [`UNIT_SUBLANGUAGES`](crate::language::wast::UNIT_SUBLANGUAGES) rules.
+    /// This does not install commands, mounts, or viewport parsing.
+    pub fn utf16_extension(&self) -> utf16::Extension {
+        install_wast_utf16(
+            self.clone(),
+            self.unit_metadata.clone(),
+            WastUnitMode::Direct,
+        )
+    }
+
+    /// Install caller-driven WAST parsing for a lossless editor state.
+    /// The active parser starts without a tree. Use
+    /// [`crate::language::wast::WastUnitViewport`] to stage and publish syntax.
+    /// Edits are accepted without parsing, even in strict mode. Syntax services
+    /// and positional data use only published trees.
+    pub fn viewport_extension_utf16(&self) -> utf16::Extension {
+        install_wast_utf16(
+            self.clone(),
+            self.unit_metadata.clone(),
+            WastUnitMode::ManualViewport,
+        )
+    }
+
+    /// Install whole-document lossless viewport syntax. Install targets at
+    /// most 3,000 units in 3,001 live rounds. Each accepted edit starts a cold
+    /// prefix toward EOF with at most `edit_rounds` live rounds. Input is
+    /// exact UTF-16 content with one LF per stored break. A round can scan a
+    /// whole token, which can extend past coverage. Input setup and staging
+    /// are separate from the live-round quota. The parser's limits still apply.
+    ///
+    /// A parse or staging error leaves no new tree and does not reject the
+    /// edit. This does not reuse published fragments or emulate CodeMirror's
+    /// 20 ms state budget. Use [`crate::language::wast::WastUnitClockScheduler`]
+    /// for host-driven idle work. Syntax services use only published trees.
+    pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
+        install_wast_utf16(
+            self.clone(),
+            self.unit_metadata.clone(),
+            WastUnitMode::StockViewport { edit_rounds },
+        )
     }
 
     /// Install the opt-in viewport parser for a native `EditorView`.
@@ -176,9 +240,48 @@ impl WastLanguage {
         self.config.viewport_job(text)
     }
 
+    /// Start an owned job over raw UTF-16 units, with the configured rows and
+    /// strictness. This does not project stored editor breaks.
+    pub fn parse_job_utf16(&self, source: Vec<u16>) -> WastUnitParseJob {
+        WastUnitParseJob::with_config(source, self.config.node_types.clone(), self.config.strict)
+    }
+
     /// Parse original bytes directly, without projecting editor line breaks.
     pub fn parse(&self, source: &str) -> Result<SyntaxTree, ParseError> {
         parse_raw_with_node_types(source, self.config.strict, self.config.node_types.clone())
+    }
+
+    /// Parse exact UTF-16 units with the configured rows and strictness.
+    /// Node ranges and error offsets count units. This does not normalize
+    /// line breaks or reuse parse state.
+    pub fn parse_utf16(&self, source: &[u16]) -> Result<SyntaxTree, ParseError> {
+        parse_raw_utf16_with_node_types(source, self.config.strict, self.config.node_types.clone())
+    }
+
+    pub(crate) fn parse_utf16_ranges(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+    ) -> Result<SyntaxTree, ParseError> {
+        parse_utf16_ranges_with_node_types(
+            source,
+            ranges,
+            self.config.strict,
+            self.config.node_types.clone(),
+        )
+    }
+
+    pub(crate) fn parse_sync_utf16(
+        &self,
+        text: &utf16::Text,
+        fragments: &[codemirror_syntax::TreeFragment<'_>],
+    ) -> Result<SyntaxTree, ParseError> {
+        parse_incremental_utf16_with_node_types(
+            text.to_units(),
+            self.config.strict,
+            fragments,
+            self.config.node_types.clone(),
+        )
     }
 
     pub(crate) fn parse_for_editor(
@@ -207,6 +310,32 @@ impl WastLanguage {
     /// select another facet on its root, including in a Markdown mount.
     pub fn data(&self, data: LanguageData) -> Extension {
         self.data_facet().of(data)
+    }
+
+    /// Install metadata for the original stock WAST facet in a lossless editor.
+    pub fn utf16_data(&self, data: LanguageData) -> utf16::Extension {
+        self.data_facet().of_utf16(data)
+    }
+
+    /// Test for the stock WAST facet at a UTF-16 position, including inside
+    /// surrogate pairs. Association affects front matter and Markdown mounts.
+    pub fn is_active_at_utf16(
+        &self,
+        state: &utf16::EditorState,
+        position: usize,
+        side: Assoc,
+    ) -> Result<bool, ConfigurationError> {
+        unit_language::is_active_at(state, self.data_facet(), position, side)
+    }
+
+    /// Return the whole UTF-16 document if WAST is active, even with a
+    /// different root facet or before viewport publication. Otherwise return
+    /// front matter and Markdown mount ranges with the stock facet.
+    pub fn find_regions_utf16(
+        &self,
+        state: &utf16::EditorState,
+    ) -> Result<Vec<Range<usize>>, ConfigurationError> {
+        unit_language::find_regions(state, NativeLanguage::Wast, self.data_facet())
     }
 
     /// The name of the active whole-document WAST configuration, if any.
@@ -271,7 +400,7 @@ fn parse_configured(
     config: &Arc<WastConfig>,
     policy: WastLinePolicy,
 ) -> Result<SupportedDocument, ParseError> {
-    let syntax = config.parse_document(text, policy)?;
+    let syntax = config.parse_document(text, policy, None)?;
     Ok(SupportedDocument {
         language: NativeLanguage::Wast,
         syntax: NativeSyntax::Wast(syntax),

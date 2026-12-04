@@ -12,6 +12,13 @@ impl RequestId {
     pub fn get(self) -> i32 {
         self.0
     }
+
+    pub(in crate::lsp) fn from_response(id: Option<&RpcId>) -> Option<Self> {
+        match id {
+            Some(RpcId::Number(number)) => i32::try_from(*number).ok().map(Self),
+            _ => None,
+        }
+    }
 }
 
 impl From<RequestId> for RpcId {
@@ -79,12 +86,11 @@ impl PendingRequests {
         id: Option<RpcId>,
         outcome: Result<Value, ResponseError>,
     ) -> Result<RpcResolution, RpcError> {
-        if let Some(RpcId::Number(number)) = &id
-            && let Ok(number) = i32::try_from(*number)
-            && let Some(cancel_requested) = self.pending.remove(&RequestId(number))
+        if let Some(request) = RequestId::from_response(id.as_ref())
+            && let Some(cancel_requested) = self.pending.remove(&request)
         {
             return Ok(RpcResolution {
-                id: RequestId(number),
+                id: request,
                 cancel_requested,
                 outcome,
             });
@@ -148,8 +154,9 @@ pub enum LspEvent {
 /// Like `@codemirror/lsp-client` 6.3.1, this sends `initialize` first, retains
 /// server capabilities, and produces `initialized` with empty params before
 /// normal traffic. Calls before readiness return an error instead of queuing.
-/// The caller supplies its own initialize params and capabilities. This type
-/// does not implement feature dispatch, server request replies, or shutdown.
+/// The caller supplies initialize params and capabilities and owns I/O,
+/// feature dispatch, and shutdown. Use [`Self::receive_stock`] for the
+/// pinned client's default reply to server requests.
 #[derive(Debug)]
 pub struct LspSession {
     pending: PendingRequests,
@@ -181,6 +188,27 @@ impl LspSession {
         if self.state != LspState::New {
             return Err(RpcError::InvalidSessionState);
         }
+        self.begin_initialize(params)
+    }
+
+    /// Start the handshake for a replacement connection after
+    /// [`Self::close`]. Keep the request ID sequence for this client, but do
+    /// not revive requests or capabilities from the previous connection.
+    /// The host must detach its old transport before reconnecting.
+    pub fn reconnect(
+        &mut self,
+        params: Map<String, Value>,
+    ) -> Result<(RequestId, RpcMessage), RpcError> {
+        if self.state != LspState::Closed {
+            return Err(RpcError::InvalidSessionState);
+        }
+        self.begin_initialize(params)
+    }
+
+    fn begin_initialize(
+        &mut self,
+        params: Map<String, Value>,
+    ) -> Result<(RequestId, RpcMessage), RpcError> {
         let (id, message) = self
             .pending
             .request("initialize", Some(Value::Object(params)))?;
@@ -221,7 +249,8 @@ impl LspSession {
         Ok(())
     }
 
-    /// Release pending requests on disconnect. Use a new session to reconnect.
+    /// Release pending requests and capabilities on disconnect. Use
+    /// [`Self::reconnect`] to start a new handshake with the same ID sequence.
     pub fn close(&mut self) -> Vec<RequestId> {
         self.state = LspState::Closed;
         self.server_capabilities = None;
@@ -262,7 +291,33 @@ impl LspSession {
         }))
     }
 
-    fn require_ready(&self) -> Result<(), RpcError> {
+    /// Handle a validated peer message with the pinned client's request
+    /// policy. For a peer request, give the host its error response and
+    /// return `None`. Keep the ID, including its JSON type. The request
+    /// does not use or settle a pending slot. Return other events as in
+    /// [`Self::receive`]. This method does not send the response.
+    pub fn receive_stock(
+        &mut self,
+        message: RpcMessage,
+        reply: impl FnOnce(RpcMessage),
+    ) -> Result<Option<LspEvent>, RpcError> {
+        let event = self.receive(message)?;
+        if let LspEvent::Message(RpcMessage::Request { id, .. }) = event {
+            reply(RpcMessage::Response {
+                id: Some(id),
+                outcome: Err(ResponseError {
+                    code: -32601,
+                    message: "Method not implemented".into(),
+                    data: None,
+                }),
+            });
+            Ok(None)
+        } else {
+            Ok(Some(event))
+        }
+    }
+
+    pub(in crate::lsp) fn require_ready(&self) -> Result<(), RpcError> {
         if self.state == LspState::Ready {
             Ok(())
         } else {

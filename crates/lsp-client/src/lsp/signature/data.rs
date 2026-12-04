@@ -6,6 +6,7 @@ use super::super::{
     LspError,
     features::{Documentation, documentation},
 };
+use super::active_signature_index;
 
 /// A server-supplied overload label and its parameter information.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,11 +49,8 @@ impl SignatureData {
         if signatures.is_empty() {
             return Ok(None);
         }
-        // The LSP fallback is the first signature for absent or out-of-range
-        // indices. The upstream view expects a valid index when supplied.
-        let active = optional_index(value, "activeSignature")?
-            .filter(|&index| index < signatures.len())
-            .unwrap_or(0);
+        let active =
+            active_signature_index(optional_index(value, "activeSignature")?, signatures.len());
         Ok(Some((
             Self {
                 signatures,

@@ -80,14 +80,14 @@ pub fn select_line_end(state: &EditorState) -> Result<Option<TransactionPlan>, E
     select_line_edge(state, Assoc::After)
 }
 
-/// Move each selection head to a plain bracket partner. Use stock pairs.
-/// If the scanner finds an opposite-role token of a different pair, move
-/// to it as upstream does. Preserve ranges with no partner.
+/// Move each selection head to a bracket partner. Use installed syntax
+/// and stock text pairs. Move to a mismatch if it has a partner range.
+/// Preserve ranges with no partner.
 pub fn cursor_matching_bracket(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
     matching_bracket(state, false)
 }
 
-/// Move each selection head to a plain bracket partner and keep its anchor.
+/// Move each selection head to a bracket partner and keep its anchor.
 pub fn select_matching_bracket(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
     matching_bracket(state, true)
 }
@@ -108,6 +108,9 @@ fn matching_bracket(
         }
         if matched.is_none() && head > 0 {
             matched = match_brackets(state, head - 1, Assoc::After, config)?;
+        }
+        if matched.is_none() && head < state.text().len() {
+            matched = match_brackets(state, head + 1, Assoc::Before, config)?;
         }
         ranges.push(
             if let Some(pair) = matched

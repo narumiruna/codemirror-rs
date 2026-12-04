@@ -1,30 +1,22 @@
-// Run `node language_data_oracle.mjs <pinned-package-directory>` to generate
-// language_data_custom_names.jsonl. The directory must contain the tarballs,
-// extracted packages, and pinned node_modules links.
+// node crates/parity-tests/tests/fixtures/language_data_oracle.mjs <archive-root>
+// Write language_data_custom_names.jsonl to stdout.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pinnedModules } from './pinned_modules.mjs';
 
-const manifest = JSON.parse(readFileSync(new URL('../../../../docs/codemirror-upstream.json', import.meta.url)));
-async function pinned(name, version) {
-  const pin = manifest.packages.find(entry => entry.name === `@codemirror/${name}`);
-  assert.equal(pin.version, version);
-  const dir = resolve(process.argv[2], `@codemirror__${name}`);
-  const tarball = resolve(dir, `${name}-${version}.tgz`);
-  const digest = createHash('sha512').update(readFileSync(tarball)).digest('base64');
-  assert.equal(`sha512-${digest}`, pin.integrity);
-  const dist = 'package/dist/index.js';
-  const file = resolve(dir, dist);
-  assert.deepEqual(readFileSync(file), execFileSync('tar', ['-xOf', tarball, dist]));
-  return import(pathToFileURL(file));
+const root = mkdtempSync(join(tmpdir(), 'language-data-oracle.'));
+try {
+  await run(pinnedModules(resolve(process.argv[2]), root));
+} finally {
+  rmSync(root, {recursive: true, force: true});
 }
 
-const { LanguageDescription: Description, LanguageSupport } = await pinned('language', '6.13.1');
-const { languages } = await pinned('language-data', '6.5.2');
-const stock = JSON.parse(readFileSync(new URL('../../src/language_data/oracle.json', import.meta.url)));
+async function run({load}) {
+const { LanguageDescription: Description, LanguageSupport } = await load('@codemirror/language');
+const { languages } = await load('@codemirror/language-data');
+const stock = JSON.parse(readFileSync(new URL('./language_data_oracle.json', import.meta.url)));
 const id = (catalog, match) => match === null ? null : catalog.indexOf(match);
 assert.deepEqual(languages.map(d => [d.name, d.alias, d.extensions,
   d.filename ? [d.filename.source, d.filename.flags] : null]), stock.catalog.map(row => row.slice(0, 4)));
@@ -110,4 +102,5 @@ for (const name of ['TOOL', 'go', '(go)', '[GO]', '!go', 'go!', 'go_ (go)', '中
   assert.equal(Description.matchLanguageName(custom, name), fuzzyMatch);
   console.log(JSON.stringify([name, false, id(custom, Description.matchLanguageName(custom, name, false))]));
   console.log(JSON.stringify([name, true, id(custom, fuzzyMatch)]));
+}
 }

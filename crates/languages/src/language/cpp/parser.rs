@@ -10,11 +10,12 @@ use super::{
         lezer::{
             CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
             LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats,
-            SerializedTables, Specialization, Specializer, SyntaxTree, TreeFragment, stock_fold,
+            SerializedTables, Specialization, Specializer, SyntaxTree, TreeFragment, UNIT_FOLD,
+            UNIT_INDENT, stock_fold, stock_unit_comment_fold, stock_unit_fold,
         },
         line_projection::NormalizedInput,
     },
-    Node, highlight, indent, recovery, tables, tokens,
+    Node, highlight, indent, recovery, tables, tokens, unit_indent, unit_syntax,
 };
 
 pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
@@ -46,8 +47,12 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
 });
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(super::language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(super::language_data()),
+            Some(unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
@@ -69,13 +74,22 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 if let Some(rule) = indent::stock_strategy(term, name) {
                     props.insert(&INDENT, Some(rule.clone()));
                 }
+                if let Some(rule) = unit_indent::stock_strategy(term, name) {
+                    props.insert(&UNIT_INDENT, Some(rule));
+                }
                 if term == top {
                     props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()));
                 }
                 // Exact fold rows from SHA-512-pinned @codemirror/lang-cpp 6.0.3.
                 match term {
-                    5 => props.insert(&FOLD, Some(COMMENT_FOLD.clone())),
-                    78 | 126 | 136 | 260 => props.insert(&FOLD, Some(stock_fold())),
+                    5 => {
+                        props.insert(&FOLD, Some(COMMENT_FOLD.clone()));
+                        props.insert(&UNIT_FOLD, Some(stock_unit_comment_fold()));
+                    }
+                    78 | 126 | 136 | 260 => {
+                        props.insert(&FOLD, Some(stock_fold()));
+                        props.insert(&UNIT_FOLD, Some(stock_unit_fold()));
+                    }
                     _ => {}
                 }
                 let group = match term {
@@ -217,6 +231,27 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
         Err(ParseError::UnexpectedToken { .. }) if !strict => PARSER.parse_recovering(source),
         result => result,
     }
+}
+
+/// Parse the original UTF-16 units. Ranges and strict error offsets count
+/// units. Do not retain checkpoints or project editor line endings.
+/// Permissive parsing uses bounded grammar recovery, without editor fallback.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+pub(crate) fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 pub(super) fn parse_editor_strict(

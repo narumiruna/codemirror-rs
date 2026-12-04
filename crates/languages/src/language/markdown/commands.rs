@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, sync::LazyLock};
+use std::{cell::OnceCell, num::NonZeroUsize, sync::LazyLock};
 
 use regex::Regex;
 
@@ -8,6 +8,7 @@ use crate::{
     commands::CommandResult,
     count_column,
     language_data::{NativeLanguage, NativeSyntax, attached_language_snapshot},
+    utf16,
     view::keymap::KeyBinding,
 };
 
@@ -149,7 +150,11 @@ impl MarkdownDocument {
         let tabs = uses_tab_indent(state);
         self.markup_transaction(
             state,
-            |head| self.continue_markup_with_indent(head, non_tight_lists, tabs),
+            |head| {
+                self.markup_syntax()
+                    .continue_markup(head, non_tight_lists, tabs)
+                    .map(MarkupPlan::into_byte)
+            },
             "input",
         )
     }
@@ -163,7 +168,11 @@ impl MarkdownDocument {
         let tabs = uses_tab_indent(state);
         self.markup_transaction(
             state,
-            |head| self.delete_markup_with_indent(head, tabs),
+            |head| {
+                self.markup_syntax()
+                    .delete_markup_backward(head, tabs)
+                    .map(MarkupPlan::into_byte)
+            },
             "delete",
         )
     }
@@ -213,22 +222,84 @@ impl MarkdownDocument {
     /// whitespace and marker characters cover the opening marker in UTF-16.
     /// When `non_tight_lists` is true, allow an empty second item to make a list loose.
     pub fn continue_markup(&self, position: usize, non_tight_lists: bool) -> Option<MarkdownEdit> {
-        self.continue_markup_with_indent(position, non_tight_lists, false)
+        self.markup_syntax()
+            .continue_markup(position, non_tight_lists, false)
+            .map(MarkupPlan::into_byte)
     }
 
-    fn continue_markup_with_indent(
+    /// Delete one level of quote or list markup, when the cursor follows it.
+    /// Measure the prefix on continuation lines in UTF-16 code units.
+    pub fn delete_markup_backward(&self, position: usize) -> Option<MarkdownEdit> {
+        self.markup_syntax()
+            .delete_markup_backward(position, false)
+            .map(MarkupPlan::into_byte)
+    }
+
+    fn markup_syntax(&self) -> MarkupSyntax<'_> {
+        MarkupSyntax {
+            root: self.root(),
+            lines: self.syntax_lines(),
+            source: MarkupSource::Bytes(&self.text),
+        }
+    }
+}
+
+/// Borrow the accepted tree and line index. Planning does not parse again.
+pub(super) struct MarkupSyntax<'a> {
+    pub root: &'a Node,
+    pub lines: &'a Text,
+    pub source: MarkupSource<'a>,
+}
+
+pub(super) enum MarkupSource<'a> {
+    Bytes(&'a Text),
+    Units(&'a utf16::Text),
+}
+
+pub(super) struct MarkupPlan {
+    pub changes: ChangeSet,
+    pub caret: MarkupCaret,
+}
+
+pub(super) enum MarkupCaret {
+    Offset {
+        // Measure from a position in the old document. The added markup is ASCII.
+        at: usize,
+        add: usize,
+        // Loose lists count the second break at its rendered width.
+        wide_break: bool,
+    },
+    Map(usize),
+}
+
+impl MarkupPlan {
+    fn into_byte(self) -> MarkdownEdit {
+        let cursor = match self.caret {
+            MarkupCaret::Offset { at, add, .. } => at + add,
+            MarkupCaret::Map(at) => self.changes.map_pos(at, Assoc::Before),
+        };
+        MarkdownEdit {
+            changes: self.changes,
+            cursor,
+        }
+    }
+}
+
+impl MarkupSyntax<'_> {
+    pub(super) fn continue_markup(
         &self,
         position: usize,
         non_tight_lists: bool,
         tabs: bool,
-    ) -> Option<MarkdownEdit> {
-        let lines = self.syntax_lines();
+    ) -> Option<MarkupPlan> {
+        let lines = self.lines;
         let line = lines.line_at(position)?;
         let offset = position.checked_sub(line.range.start)?;
         let before_cursor = line.text.get(..offset)?;
-        let path = self.path(position, true).collect::<Vec<_>>();
-        if in_html_overlay(path.last().copied())
-            && in_html_overlay(self.path(position, false).last())
+        let path = self.root.path(position, true).collect::<Vec<_>>();
+        if matches!(self.source, MarkupSource::Bytes(_))
+            && in_html_overlay(path.last().copied())
+            && in_html_overlay(self.root.path(position, false).last())
         {
             return None;
         }
@@ -250,15 +321,20 @@ impl MarkdownDocument {
         let prefix_end = markup_byte_offset(line.text, inner.to);
         let empty = prefix_end.is_some_and(|end| whitespace(&line.text[end..]));
         let previous = line.number.checked_sub(1).and_then(|n| lines.line(n));
-        let br = lines
-            .line(line.number + 1)
-            .and_then(|next| self.text.slice(line.range.end..next.range.start))
-            .or_else(|| {
-                previous
-                    .as_ref()
-                    .and_then(|prev| self.text.slice(prev.range.end..line.range.start))
-            })
-            .unwrap_or("\n");
+        // For unit plans LF represents a generated break, not source text.
+        let br = match self.source {
+            MarkupSource::Bytes(text) => lines
+                .line(line.number + 1)
+                .and_then(|next| text.slice(line.range.end..next.range.start))
+                .or_else(|| {
+                    previous
+                        .as_ref()
+                        .and_then(|prev| text.slice(prev.range.end..line.range.start))
+                })
+                .unwrap_or("\n"),
+            MarkupSource::Units(_) => "\n",
+        };
+        let column = self.line_columns(&line);
         let mut changes = Vec::new();
         if let Some(item) = inner.item.filter(|_| empty) {
             if item.range.start < line.range.start
@@ -286,19 +362,21 @@ impl MarkdownDocument {
                     },
                 );
                 let start = line.range.start + markup_byte_offset(line.text, start)?.min(offset);
-                let cursor = start + insert.len();
+                let add = insert.len();
                 changes.push(Change::new(start..position, insert));
-                renumber(inner, &self.text, -1, &mut changes);
+                renumber(inner, lines, -1, &mut changes);
                 if let Some(outer) = outer {
-                    renumber(outer, &self.text, 1, &mut changes);
+                    renumber(outer, lines, 1, &mut changes);
                 }
-                return edit(changes, cursor);
+                return edit(changes, start, add, false);
             }
-            let insert = blank_line(&context, &line, tabs) + br;
-            let cursor = position + insert.len();
+            let insert = blank_line(&context, &column, tabs) + br;
+            let add = insert.len();
             return edit(
                 vec![Change::new(line.range.start..line.range.start, insert)],
-                cursor,
+                position,
+                add,
+                false,
             );
         }
         if inner.item.is_none()
@@ -314,13 +392,12 @@ impl MarkdownDocument {
             changes.push(Change::new(prev.range.start + at..prev.range.end, ""));
             let start = line.range.start + markup_byte_offset(line.text, inner.from)?;
             changes.push(Change::new(start..line.range.end, ""));
-            let changes = ChangeSet::new(changes).ok()?;
-            return Some(MarkdownEdit {
-                cursor: changes.map_pos(position, Assoc::Before),
-                changes,
+            return Some(MarkupPlan {
+                changes: ChangeSet::new(changes).ok()?,
+                caret: MarkupCaret::Map(position),
             });
         }
-        renumber(inner, &self.text, 1, &mut changes);
+        renumber(inner, lines, 1, &mut changes);
         let continued = inner
             .item
             .is_some_and(|item| item.range.start < line.range.start);
@@ -339,10 +416,9 @@ impl MarkdownDocument {
         {
             for (i, ctx) in context.iter().enumerate() {
                 if let Some(next) = context.get(i + 1) {
-                    insert.push_str(&ctx.blank(
-                        Some(columns(line.text, next.from).saturating_sub(insert.len())),
-                        true,
-                    ));
+                    insert.push_str(
+                        &ctx.blank(Some(column(next.from).saturating_sub(insert.len())), true),
+                    );
                 } else if continued {
                     insert.push_str(&ctx.blank(None, true));
                 } else {
@@ -351,29 +427,24 @@ impl MarkdownDocument {
             }
         }
         normalize_indent(&mut insert, tabs);
-        if loose(inner.node, lines) {
-            insert = blank_line(&context, &line, tabs) + br + &insert;
+        let is_loose = loose(inner.node, lines);
+        if is_loose {
+            insert = blank_line(&context, &column, tabs) + br + &insert;
         }
         let start = line.range.start + before_cursor.trim_end_matches(js_space).len();
         let insert = br.to_owned() + &insert;
-        let cursor = start + insert.len();
+        let add = insert.len();
         changes.push(Change::new(start..position, insert));
-        edit(changes, cursor)
+        edit(changes, start, add, is_loose)
     }
 
-    /// Delete one level of quote or list markup, when the cursor follows it.
-    /// Measure the prefix on continuation lines in UTF-16 code units.
-    pub fn delete_markup_backward(&self, position: usize) -> Option<MarkdownEdit> {
-        self.delete_markup_with_indent(position, false)
-    }
-
-    fn delete_markup_with_indent(&self, position: usize, tabs: bool) -> Option<MarkdownEdit> {
-        let lines = self.syntax_lines();
+    pub(super) fn delete_markup_backward(&self, position: usize, tabs: bool) -> Option<MarkupPlan> {
+        let lines = self.lines;
         let line = lines.line_at(position)?;
         let offset = position.checked_sub(line.range.start)?;
         let before_cursor = line.text.get(..offset)?;
-        let mut path = self.path(position, true).collect::<Vec<_>>();
-        if in_html_overlay(path.last().copied()) {
+        let mut path = self.root.path(position, true).collect::<Vec<_>>();
+        if matches!(self.source, MarkupSource::Bytes(_)) && in_html_overlay(path.last().copied()) {
             return None;
         }
         let mut scan = position;
@@ -405,7 +476,7 @@ impl MarkdownDocument {
                 return None;
             }
             let start = line.range.start + padding_start;
-            return edit(vec![Change::new(start..position, "")], start);
+            return edit(vec![Change::new(start..position, "")], start, 0, false);
         }
         if cursor_units != space_end {
             return None;
@@ -425,22 +496,34 @@ impl MarkdownDocument {
             .is_some_and(|item| inner.node.range.start < item.range.start)
             && !whitespace(&line.text[marker_start..prefix_end])
         {
-            let mut insert = inner.blank(
-                Some(columns(line.text, inner.to) - columns(line.text, inner.from)),
-                true,
-            );
+            let column = self.line_columns(&line);
+            let mut insert = inner.blank(Some(column(inner.to) - column(inner.from)), true);
             if start == line.range.start {
                 normalize_indent(&mut insert, tabs);
             }
-            let cursor = start + insert.len();
+            let add = insert.len();
             return edit(
                 vec![Change::new(start..line.range.start + prefix_end, insert)],
-                cursor,
+                start,
+                add,
+                false,
             );
         }
         (start < position)
-            .then(|| edit(vec![Change::new(start..position, "")], start))
+            .then(|| edit(vec![Change::new(start..position, "")], start, 0, false))
             .flatten()
+    }
+
+    fn line_columns<'a>(&'a self, line: &'a Line<'_>) -> impl Fn(usize) -> usize + 'a {
+        let units = OnceCell::new();
+        move |end| match self.source {
+            MarkupSource::Bytes(_) => columns(line.text, end),
+            MarkupSource::Units(text) => utf16::count_column(
+                units.get_or_init(|| text.line(line.number).unwrap().text.to_units()),
+                NonZeroUsize::new(4).unwrap(),
+                end,
+            ),
+        }
     }
 }
 
@@ -507,8 +590,9 @@ fn context<'a>(path: &[(&'a Node, &'a [Node])], text: &'a Text) -> Vec<Context<'
         let Some(line) = text.line_at(node.range.start) else {
             continue;
         };
-        let from = node.range.start - line.range.start;
-        let rest = &line.text[from..];
+        let byte = node.range.start - line.range.start;
+        let (prefix, rest) = line.text.split_at(byte);
+        let from = prefix.encode_utf16().count();
         if node.kind == Blockquote {
             if let Some(m) = QUOTE.captures(rest) {
                 result.push(Context {
@@ -602,12 +686,11 @@ fn loose(node: &Node, text: &Text) -> bool {
     line1.number + usize::from(!blank_quote(line1.text)) < line2.number
 }
 
-fn blank_line(context: &[Context<'_>], line: &Line<'_>, tabs: bool) -> String {
+fn blank_line(context: &[Context<'_>], column: impl Fn(usize) -> usize, tabs: bool) -> String {
     let mut s = String::new();
     let count = context.len().saturating_sub(1);
     for (i, ctx) in context.iter().take(count).enumerate() {
-        let width = (i + 1 < count)
-            .then(|| columns(line.text, context[i + 1].from).saturating_sub(s.len()));
+        let width = (i + 1 < count).then(|| column(context[i + 1].from).saturating_sub(s.len()));
         s.push_str(&ctx.blank(width, width.is_some()));
     }
     normalize_indent(&mut s, tabs);
@@ -663,9 +746,13 @@ fn js_space(ch: char) -> bool {
     (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
 }
 
-fn edit(changes: Vec<Change>, cursor: usize) -> Option<MarkdownEdit> {
-    Some(MarkdownEdit {
+fn edit(changes: Vec<Change>, at: usize, add: usize, wide_break: bool) -> Option<MarkupPlan> {
+    Some(MarkupPlan {
         changes: ChangeSet::new(changes).ok()?,
-        cursor,
+        caret: MarkupCaret::Offset {
+            at,
+            add,
+            wide_break,
+        },
     })
 }

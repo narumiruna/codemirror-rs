@@ -6,6 +6,22 @@ use super::super::lezer::{
     Specializer, Tokenizer,
 };
 
+pub(super) const NODE_NAMES: &str = concat!(
+    "⚠ {{ {% {% {% {% InlineComment Template Text }} Interpolation VariableName MemberExpression . PropertyName ",
+    "SubscriptExpression BinaryExpression contains CompareOp LogicOp AssignmentExpression AssignOp ) ( RangeExpression .. ",
+    "BooleanLiteral empty forloop tablerowloop continue StringLiteral NumberLiteral Filter | FilterName : NamedArgument ",
+    "ParameterName , Tag TagName %} IfDirective Tag if EndTag endif Tag elsif Tag else UnlessDirective Tag unless EndTag ",
+    "endunless CaseDirective Tag case EndTag endcase Tag when ForDirective Tag for in Parameter EndTag endfor TableDirective ",
+    "Tag tablerow EndTag endtablerow Tag break Tag continue Tag cycle Comment Tag comment CommentText EndTag endcomment ",
+    "RawDirective Tag raw RawText EndTag endraw Tag echo Tag render RenderParameter with for as Tag include Tag assign ",
+    "CaptureDirective Tag capture EndTag endcapture Tag increment Tag decrement Tag liquid IfDirective Tag if EndTag endif ",
+    "UnlessDirective Tag unless EndTag endunless Tag elsif Tag else CaseDirective Tag case EndTag endcase Tag when ",
+    "ForDirective Tag EndTag endfor TableDirective Tag tablerow EndTag endtablerow Tag break Tag Tag cycle Tag echo Tag ",
+    "render Tag include Tag assign CaptureDirective Tag capture EndTag endcapture Tag increment Tag decrement EndTag",
+);
+pub(super) const TOP_RULE: [u16; 2] = [0, 7];
+pub(super) const REPEAT_NODE_COUNT: u16 = 12;
+
 pub(super) fn parser(tokenizers: [Tokenizer; 8]) -> Parser {
     Parser::deserialize_with_hooks(
         GrammarSpec {
@@ -16,11 +32,11 @@ pub(super) fn parser(tokenizers: [Tokenizer; 8]) -> Parser {
                 goto: r##"Ah%zPPPPPPPP%{P%{&]'oPP'o'oPPP'oPPP'oPPPPPPPP(oP)PP)S)XP)hPP)h)xP*YP)hP)hP)h*`P*pP)h*vP+WP)hP)h+^PP+n+xP)h,OP,`P)hP)hP)hP)h,fP,v,yP)h,|P-^-aP)hP)hP-dPPP)hP)hP)h-lP-|P)hP)hP)hP.S.dP.tP.S.zP/[P.SP.SP.S/bP/rP.SP.S/x0YP.S0`P0pP.SP.S.SP.SP.SP.SP.SP.S0vP1WP.SP.SP)h1^1|2d3S3Y3d3v4Y4`4f4l5[PPPPPP5b5rPPP'o'o8h9x:O%{:V:c:i;P;S;d;t;x<Y<^<n=O=`=d=t=x>Y>^>n?O?`?p@Q@b@r@vAWm_OTUVWX[a!U!X![!_!b!k!zeRflmnpqrz{|}!O!P!Q!p!q!r!w!x#j#m#p#t#w$T$V$X$Z$]$`$b%U%V%W%`%d%e%n&|'g'i(P(WQ#YsQ#ZtQ&Z#xQ&`#{Q'^%mR(^(R!{jRflmnpqrz{|}!O!P!Q!p!q!r!w!x#j#m#p#t#w$T$V$X$Z$]$`$b%U%V%W%`%d%e%n&|'g'i(P(Wm!tdl!u#P#R#a#d%Z%j%s&f&i'm'pR%P!sV!}l%W&|U!|l%W&|a'w'V'W'y'{(S(T(_(`m^OTUVWX[a!U!X![!_!b!kmTOTUVWX[a!U!X![!_!b!kQ!TTR$g!UmUOTUVWX[a!U!X![!_!b!kQ!WUR$i!XmVOTUVWX[a!U!X![!_!b!kQ!ZVR$k![mWOTUVWX[a!U!X![!_!b!ka'x'V'W'y'{(S(T(_(`Q!^WR$m!_mXOTUVWX[a!U!X![!_!b!kQ!aXR$o!bmYOTUVWX[a!U!X![!_!b!kR!fYR$r!fmZOTUVWX[a!U!X![!_!b!kR!iZR$u!iS%o#b%pT'n&g'om[OTUVWX[a!U!X![!_!b!kQ!j[R$w!km$c!R#k#n#u#y#|$^$e%|&R&X&_&d&nm#k!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ%{#kR'c%|m#n!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ&Q#nR'd&Rm#u!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ&W#uR'e&Xm#y!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ&^#yR'h&_m#|!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ&c#|R'j&dm$^!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ&m$^R'q&nQaOQ!UTQ!XUQ![VQ!_WQ!bXQ!k[_!na!U!X![!_!b!kSQOaSbQ!Si!STUVWX[!U!X![!_!b!kQ!udQ#Pl^%Q!u#P%Z%j%s'm'pQ%Z#RQ%j#aQ%s#dQ'm&fR'p&iQ%X#OR'Q%XQ%a#XS'T%a'fR'f&YQ'y'VQ'{'WW(X'y'{(_(`Q(_(SR(`(TQ%g#^W'Y%g'k'}(aQ'k&eQ'}'[R(a(UQ!eYR$q!eQ!hZR$t!hQ%p#bR'`%pQ$e!RQ%|#kQ&R#nQ&X#uQ&_#yQ&d#|Q&n$^_&q$e%|&R&X&_&d&nQ'o&gR(V'om`OTUVWX[a!U!X![!_!b!kQdRQ!yfU!{l%W&|Q#SmQ#TnQ#VpQ#WqQ#XrQ#azQ#b{Q#c|Q#d}Q#e!OQ#f!PQ#g!QQ${!pQ$|!qQ$}!rQ%S!wQ%T!xQ%x#jQ%}#mQ&S#pQ&T#tQ&Y#wQ&f$TQ&g$VQ&h$XQ&i$ZQ&j$]Q&o$`Q&p$bQ&}%UQ'O%VQ'S%`Q'V%dQ'W%eQ'_%nQ(S'gQ(T'iQ(](PR(b(W!zjRflmnpqrz{|}!O!P!Q!p!q!r!w!x#j#m#p#t#w$T$V$X$Z$]$`$b%U%V%W%`%d%e%n&|'g'i(P(Wm$P!R#k#n#u#y#|$^$e%|&R&X&_&d&nQ#RlR't&|S#Ol&|R'P%WQ%d#YQ%e#ZQ'g&ZR'i&`X%n#b%p&g'ol#x!R#k#n#u#y#|$^$e%|&R&X&_&d&nX%n#b%p&g'oR(R'_m$d!R#k#n#u#y#|$^$e%|&R&X&_&d&nm#j!R#k#n#u#y#|$^$e%|&R&X&_&d&nT%z#k%|m#m!R#k#n#u#y#|$^$e%|&R&X&_&d&nT&P#n&Rm#p!R#k#n#u#y#|$^$e%|&R&X&_&d&nm#r!R#k#n#u#y#|$^$e%|&R&X&_&d&nm#t!R#k#n#u#y#|$^$e%|&R&X&_&d&nT&V#u&Xm#w!R#k#n#u#y#|$^$e%|&R&X&_&d&nT&]#y&_m#{!R#k#n#u#y#|$^$e%|&R&X&_&d&nT&b#|&dm$O!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$R!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$T!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$V!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$X!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$Z!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$]!R#k#n#u#y#|$^$e%|&R&X&_&d&nT&l$^&nm$`!R#k#n#u#y#|$^$e%|&R&X&_&d&nm$b!R#k#n#u#y#|$^$e%|&R&X&_&d&n"##,
                 token_data: r##")e~RmXY!|YZ!|]^!|pq!|qr#_rs#juv$[wx$gxy%Syz%X{|%^|}&x}!O&}!O!P'Z!Q![&g![!]'k!^!_'p!_!`'x!`!a'p!c!}(Q!}#O(y#P#Q)O#R#S(Q#T#o(Q#p#q)T#q#r)Y%W;'S(Q;'S;:j(s<%lO(Q~#RS%R~XY!|YZ!|]^!|pq!|~#bP!_!`#e~#jOb~~#mUOY#jZr#jrs$Ps;'S#j;'S;=`$U<%lO#j~$UOo~~$XP;=`<%l#j~$_P#q#r$b~$gOz~~$jUOY$gZw$gwx$Px;'S$g;'S;=`$|<%lO$g~%PP;=`<%l$g~%XOg~~%^Of~P%aQ!O!P%g!Q![&gP%jP!Q![%mP%rRpP!Q![%m!g!h%{#X#Y%{P&OR{|&X}!O&X!Q![&_P&[P!Q![&_P&dPpP!Q![&_P&lSpP!O!P%g!Q![&g!g!h%{#X#Y%{~&}Ow~~'QRuv$[!O!P%g!Q![&g~'`Q]S!O!P'f!Q![%m~'kOi~~'pOt~~'uPb~!_!`#e~'}Pe~!_!`#e_(ZW^WyQ%UT}!O(Q!Q![(Q!c!}(Q#R#S(Q#T#o(Q%W;'S(Q;'S;:j(s<%lO(Q_(vP;=`<%l(Q~)OO%W~~)TO%V~~)YOr~~)]P#q#r)`~)eOX~"##,
             },
-            node_names: "⚠ {{ {% {% {% {% InlineComment Template Text }} Interpolation VariableName MemberExpression . PropertyName SubscriptExpression BinaryExpression contains CompareOp LogicOp AssignmentExpression AssignOp ) ( RangeExpression .. BooleanLiteral empty forloop tablerowloop continue StringLiteral NumberLiteral Filter | FilterName : NamedArgument ParameterName , Tag TagName %} IfDirective Tag if EndTag endif Tag elsif Tag else UnlessDirective Tag unless EndTag endunless CaseDirective Tag case EndTag endcase Tag when ForDirective Tag for in Parameter EndTag endfor TableDirective Tag tablerow EndTag endtablerow Tag break Tag continue Tag cycle Comment Tag comment CommentText EndTag endcomment RawDirective Tag raw RawText EndTag endraw Tag echo Tag render RenderParameter with for as Tag include Tag assign CaptureDirective Tag capture EndTag endcapture Tag increment Tag decrement Tag liquid IfDirective Tag if EndTag endif UnlessDirective Tag unless EndTag endunless Tag elsif Tag else CaseDirective Tag case EndTag endcase Tag when ForDirective Tag EndTag endfor TableDirective Tag tablerow EndTag endtablerow Tag break Tag Tag cycle Tag echo Tag render Tag include Tag assign CaptureDirective Tag capture EndTag endcapture Tag increment Tag decrement EndTag",
+            node_names: NODE_NAMES,
             max_term: 225,
-            repeat_node_count: 12,
+            repeat_node_count: REPEAT_NODE_COUNT,
             tokenizers: &tokenizers,
-            top_rule: [0, 7],
+            top_rule: TOP_RULE,
             token_prec: 0,
         },
         &[

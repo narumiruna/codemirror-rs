@@ -1,0 +1,11 @@
+{"units":[55357,56832,10,55296,120,56320],"head":1}
+{"applied":["theme"],"dark":true,"editor":[2880618495,673985791],"activeLine":1721368331,"panels":[556084223,556084223],"tooltip":893010687}
+{"applied":["host","theme"],"dark":true,"editor":[610839807,673985791],"activeLine":1147570304,"panels":[843400191,843400191],"tooltip":1715030015}
+{"applied":["theme","host"],"dark":true,"editor":[2880618495,673985791],"activeLine":1721368331,"panels":[556084223,556084223],"tooltip":893010687}
+{"applied":["theme","host:high","editor","fill:high","top:low"],"dark":true,"editor":[610839807,0],"activeLine":1147570304,"panels":[843400191,928479231],"tooltip":1715030015}
+{"applied":["host","editor:high","fill"],"dark":false,"editor":[3117973759,0],"activeLine":1147570304,"panels":[843400191,843400191],"tooltip":1715030015}
+{"step":"open","a":[1715030015,4294967295]}
+{"step":"join","a":[893010687,4294967295],"b":[893010687,4008601343]}
+{"step":"close","a":[893010687,4294967295]}
+{"step":"same order","a":[893010687,4294967295]}
+{"step":"remount","a":[1715030015,4294967295]}

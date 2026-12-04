@@ -1,0 +1,80 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+# @codemirror/view 6.44.0 sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ==
+case	typing	ab	0	1	117
+0	type	f	-	117	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+50	type	o	-	167	pending	7	78.d83d.de00.d800.7c.dc00.66.6f.7a	-	-	-
+166	poll	-	-	167	pending	7	78.d83d.de00.d800.7c.dc00.66.6f.7a	-	-	-
+167	poll	-	-	-	active	7	78.d83d.de00.d800.7c.dc00.66.6f.7a	6:8:62:-,2:7:de00.d800.7c.dc00.66.6f.6f:0.6	a:167:7:0:78.d83d.de00.d800.7c.dc00.66.6f.7a,b:167:7:0:78.d83d.de00.d800.7c.dc00.66.6f.7a	-
+168	type	o	-	285	pending	8	78.d83d.de00.d800.7c.dc00.66.6f.6f.7a	-	-	2:8:8:de00.d800.7c.dc00.66.6f.6f
+284	poll	-	-	285	pending	8	78.d83d.de00.d800.7c.dc00.66.6f.6f.7a	-	-	-
+285	poll	-	-	-	active	8	78.d83d.de00.d800.7c.dc00.66.6f.6f.7a	2:8:de00.d800.7c.dc00.66.6f.6f:0.7	b:285:8:0:78.d83d.de00.d800.7c.dc00.66.6f.6f.7a	-
+286	type	x	-	403	pending	9	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a	-	-	2:9:9:de00.d800.7c.dc00.66.6f.6f.78
+403	poll	-	-	-	inactive	9	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a	-	a:403:9:0:78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a,b:403:9:0:78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a	-
+410	start	-	1	460	pending	9	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a	-	-	-
+419	close	-	1	-	inactive	9	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a	-	-	-
+460	poll	-	-	-	inactive	9	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.7a	-	-	-
+470	type	y	-	520	pending	10	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.79.7a	-	-	-
+519	poll	-	-	520	pending	10	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.79.7a	-	-	-
+520	poll	-	-	-	inactive	10	78.d83d.de00.d800.7c.dc00.66.6f.6f.78.79.7a	-	a:520:10:0:78.d83d.de00.d800.7c.dc00.66.6f.6f.78.79.7a,b:520:10:0:78.d83d.de00.d800.7c.dc00.66.6f.6f.78.79.7a	-
+case	handoff	a	0	1	100
+0	type	f	-	100	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+31	sources	a	-	100	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+100	poll	-	-	-	active	6	78.d83d.de00.d800.7c.dc00.66.7a	2:6:de00.d800.7c.dc00.66.6f.6f:0.5	a:100:6:0:78.d83d.de00.d800.7c.dc00.66.7a	-
+101	sources	ab	-	201	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	2:6:de00.d800.7c.dc00.66.6f.6f:0.5	-	-
+200	poll	-	-	201	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	2:6:de00.d800.7c.dc00.66.6f.6f:0.5	-	-
+201	poll	-	-	-	active	6	78.d83d.de00.d800.7c.dc00.66.7a	5:7:62:-,2:6:de00.d800.7c.dc00.66.6f.6f:0.5	b:201:6:0:78.d83d.de00.d800.7c.dc00.66.7a	-
+203	sources	cb	-	303	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+302	poll	-	-	303	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+303	poll	-	-	-	active	6	78.d83d.de00.d800.7c.dc00.66.7a	1:6:63:-,5:7:62:-	c:303:6:0:78.d83d.de00.d800.7c.dc00.66.7a	-
+310	sources	b	-	-	active	6	78.d83d.de00.d800.7c.dc00.66.7a	5:7:62:-	-	-
+311	start	-	1	361	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+320	move	2	-	-	inactive	2	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+361	poll	-	-	-	inactive	2	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+362	type	q	-	412	pending	3	78.d83d.71.de00.d800.7c.dc00.66.7a	-	-	-
+412	poll	-	-	-	active	3	78.d83d.71.de00.d800.7c.dc00.66.7a	2:4:62:-	b:412:3:0:78.d83d.71.de00.d800.7c.dc00.66.7a	-
+413	sources	-	-	-	inactive	3	78.d83d.71.de00.d800.7c.dc00.66.7a	-	-	-
+414	type	r	-	-	inactive	4	78.d83d.71.72.de00.d800.7c.dc00.66.7a	-	-	-
+600	poll	-	-	-	inactive	4	78.d83d.71.72.de00.d800.7c.dc00.66.7a	-	-	-
+case	pending-replace	ab	0	1	100
+0	start	-	1	50	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+25	sources	ac	-	75	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	-	75	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+74	poll	-	-	75	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+75	poll	-	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	1:5:63:-,2:5:de00.d800.7c.dc00.66.6f.6f:0.4	a:75:5:1:78.d83d.de00.d800.7c.dc00.7a,c:75:5:0:78.d83d.de00.d800.7c.dc00.7a	-
+case	explicit-refresh	a	0	1	100
+0	start	-	1	50	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	-	-	50	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	a:50:5:1:78.d83d.de00.d800.7c.dc00.7a	-
+51	type	x	-	151	pending	6	78.d83d.de00.d800.7c.dc00.78.7a	-	-	2:6:6:de00.d800.7c.dc00.78
+150	poll	-	-	151	pending	6	78.d83d.de00.d800.7c.dc00.78.7a	-	-	-
+151	poll	-	-	-	inactive	6	78.d83d.de00.d800.7c.dc00.78.7a	-	a:151:6:1:78.d83d.de00.d800.7c.dc00.78.7a	-
+case	pick	a	0	0	100
+0	type	f	-	-	inactive	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+100	poll	-	-	-	inactive	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+110	start	-	1	160	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+160	poll	-	-	-	active	6	78.d83d.de00.d800.7c.dc00.66.7a	2:6:de00.d800.7c.dc00.66.6f.6f:0.5	a:160:6:1:78.d83d.de00.d800.7c.dc00.66.7a	-
+161	accept	-	1	-	inactive	4	78.d83d.49.d801.7a	-	-	-
+case	readOnly	a	1	1	100
+0	start	-	1	50	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	a:50:5:1:78.d83d.de00.d800.7c.dc00.7a	-
+51	accept	-	0	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	-	-
+52	close	-	1	-	inactive	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+case	filtered	a	0	1	100
+0	type	f	-	100	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+40	event	-	-	100	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+99	poll	-	-	100	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+100	poll	-	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	a:100:5:0:78.d83d.de00.d800.7c.dc00.7a	-
+101	event	-	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	-	2:5:5:de00.d800.7c.dc00
+case	backward	a	0	1	100
+0	type	f	-	100	pending	6	78.d83d.de00.d800.7c.dc00.66.7a	-	-	-
+100	poll	-	-	-	active	6	78.d83d.de00.d800.7c.dc00.66.7a	2:6:de00.d800.7c.dc00.66.6f.6f:0.5	a:100:6:0:78.d83d.de00.d800.7c.dc00.66.7a	-
+101	back	5	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	-	2:5:5:de00.d800.7c.dc00
+102	back	2	-	-	inactive	2	78.d83d.7a	-	-	-
+202	poll	-	-	-	inactive	2	78.d83d.7a	-	-	-
+case	external-edit	a	0	1	100
+0	start	-	1	50	pending	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	-	-	active	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.66.6f.6f:0.4	a:50:5:1:78.d83d.de00.d800.7c.dc00.7a	-
+51	patch	0	-	-	active	6	21.78.d83d.de00.d800.7c.dc00.7a	3:6:de00.d800.7c.dc00.66.6f.6f:0.4	-	-
+52	patch	3	-	-	inactive	7	21.78.d83d.21.de00.d800.7c.dc00.7a	-	-	-
+152	poll	-	-	-	inactive	7	21.78.d83d.21.de00.d800.7c.dc00.7a	-	-	-

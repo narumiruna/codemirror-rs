@@ -4,6 +4,7 @@ use regex::Regex;
 
 use crate::{Assoc, EditorState, LINE_SEPARATOR, Text, line_projection::logical_editor_line_view};
 
+use super::super::list_prefix::{ListPrefix, PREFIX_WINDOW};
 use super::{CompletionItem, CompletionQuery, SourceResult};
 
 /// A suffix match in the query document.
@@ -64,7 +65,7 @@ fn line_prefix(text: &Text, position: usize, lone_cr_breaks: bool) -> Option<(us
         .rev()
         .take_while(|(_, ch)| {
             units += ch.len_utf16();
-            units <= 250 && !(lone_cr_breaks && *ch == '\r')
+            units <= PREFIX_WINDOW && !(lone_cr_breaks && *ch == '\r')
         })
         .last()
         .map_or(prefix.len(), |(at, _)| at);
@@ -83,7 +84,9 @@ pub struct ListSource {
 impl ListSource {
     pub fn new(options: impl Into<Arc<[CompletionItem]>>) -> Result<Self, regex::Error> {
         let options = options.into();
-        let prefix = Arc::new(ListPrefix::new(&options));
+        let prefix = Arc::new(ListPrefix::new(
+            options.iter().map(|item| item.label.encode_utf16()),
+        ));
         Ok(Self { options, prefix })
     }
 
@@ -121,7 +124,7 @@ impl ListSource {
             return None;
         }
         let (start, line) = line_prefix(text, position, lone_cr_breaks)?;
-        let from = match self.prefix.suffix_start(line) {
+        let from = match suffix_start(&self.prefix, line) {
             Some(offset) => start + offset,
             None if explicit => position,
             None => return None,
@@ -129,83 +132,30 @@ impl ListSource {
         let prefix = Arc::clone(&self.prefix);
         Some(
             SourceResult::new(from, self.options.clone())
-                .with_valid_for(move |value, _, _| prefix.valid(value)),
+                .with_valid_for(move |value, _, _| prefix.valid(value.encode_utf16())),
         )
     }
 }
 
-#[derive(Debug)]
-enum ListPrefix {
-    Word,
-    Mixed {
-        first: HashSet<u16>,
-        tail: HashSet<u16>,
-    },
-}
-
-impl ListPrefix {
-    fn new(options: &[CompletionItem]) -> Self {
-        if options
-            .iter()
-            .all(|item| !item.label.is_empty() && item.label.encode_utf16().all(word_unit))
-        {
-            return Self::Word;
+fn suffix_start(prefix: &ListPrefix, text: &str) -> Option<usize> {
+    let mut found = None;
+    // Find the earliest start of a matching suffix. A supplementary
+    // character at that start uses the first class for its high surrogate
+    // and the tail class for its low surrogate.
+    for (at, ch) in text.char_indices().rev() {
+        let mut buffer = [0; 2];
+        let units = ch.encode_utf16(&mut buffer);
+        if !units[1..].iter().all(|&unit| prefix.accepts(unit, false)) {
+            break;
         }
-        let mut first = HashSet::new();
-        let mut tail = HashSet::new();
-        for item in options {
-            let mut units = item.label.encode_utf16();
-            // An empty label contributes the key "undefined" upstream.
-            first.insert(units.next().unwrap_or(u16::from(b'_')));
-            tail.extend(units);
+        if prefix.accepts(units[0], true) {
+            found = Some(at);
         }
-        for class in [&mut first, &mut tail] {
-            if class.iter().copied().any(word_unit) {
-                class.extend((0..=127).filter(|&unit| word_unit(unit)));
-            }
-        }
-        Self::Mixed { first, tail }
-    }
-
-    fn accepts(&self, unit: u16, at_start: bool) -> bool {
-        match self {
-            Self::Word => word_unit(unit),
-            Self::Mixed { first, tail } => (if at_start { first } else { tail }).contains(&unit),
+        if !prefix.accepts(units[0], false) {
+            break;
         }
     }
-
-    fn suffix_start(&self, text: &str) -> Option<usize> {
-        let mut found = None;
-        // Find the earliest start of a matching suffix. A supplementary
-        // character at that start uses the first class for its high surrogate
-        // and the tail class for its low surrogate.
-        for (at, ch) in text.char_indices().rev() {
-            let mut buffer = [0; 2];
-            let units = ch.encode_utf16(&mut buffer);
-            if !units[1..].iter().all(|&unit| self.accepts(unit, false)) {
-                break;
-            }
-            if self.accepts(units[0], true) {
-                found = Some(at);
-            }
-            if !self.accepts(units[0], false) {
-                break;
-            }
-        }
-        found
-    }
-
-    fn valid(&self, text: &str) -> bool {
-        let mut units = text.encode_utf16();
-        match units.next() {
-            Some(first) => self.accepts(first, true) && units.all(|unit| self.accepts(unit, false)),
-            None => matches!(self, Self::Word),
-        }
-    }
-}
-
-fn word_unit(unit: u16) -> bool {
-    u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    found
 }
 
 /// Complete distinct words from the document, in order of first occurrence.

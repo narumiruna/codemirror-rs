@@ -12,6 +12,7 @@ pub(super) const MAX_TERM: u16 = 196;
 pub(super) const REPEAT_NODE_COUNT: u16 = 21;
 pub(super) const TOKEN_PREC: usize = 3217;
 pub(super) const TOP_RULE: [u16; 2] = [0, 10];
+pub(super) const STYLES_RULE: [u16; 2] = [1, 145];
 
 pub(super) const INDENT: u16 = 168;
 pub(super) const DEDENT: u16 = 169;

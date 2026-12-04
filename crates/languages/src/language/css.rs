@@ -6,7 +6,8 @@
 //! missing attribute name or closing bracket before a rule body.
 //! Strict LR parses can reuse prefix checkpoints. Recovery is not incremental
 //! and can differ from Lezer.
-//! Ranges are UTF-8 byte offsets into the original text, including CRLF.
+//! [`CssDocument`] uses UTF-8 byte ranges. For raw, unchanged UTF-16 units
+//! and unit ranges, use [`parse_raw_utf16`] or [`css_language`].
 
 use std::{ops::Range, sync::OnceLock};
 
@@ -25,13 +26,25 @@ mod indent;
 pub(super) mod input;
 mod lexer;
 mod lr;
+mod raw;
 mod recovery;
 mod tables;
 mod tokens;
+mod unit_syntax;
 
+pub use completion::utf16;
 pub use completion::{
     CssPropertySnapshot, css_completion_source, css_completion_source_with_properties,
     define_css_completion_source, define_css_completion_source_with_properties,
+};
+
+pub use lr::{Mode as CssTop, parse_raw_utf16, parse_raw_utf16_ranges};
+pub use raw::{CssLanguage, css_language};
+pub(crate) use unit_syntax::stock_data as stock_unit_data;
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    CssUnitClockScheduler, CssUnitIdleClock, CssUnitIdleStep, CssUnitIdleWork, CssUnitSyntax,
+    CssUnitViewport, CssUnitViewportError, css_syntax_utf16,
 };
 
 /// The name from the upstream language provider.

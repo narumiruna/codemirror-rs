@@ -99,7 +99,9 @@ impl<'a, 's, T: 'a> SpanCursor<'a, 's, T> {
         self.point.map(|(_, entry)| entry)
     }
 
-    pub(super) fn active_for_point(&self) -> impl Iterator<Item = RankedRange<'a, T>> + '_ {
+    pub(super) fn active_for_point(
+        &self,
+    ) -> impl ExactSizeIterator<Item = RankedRange<'a, T>> + '_ {
         // The sweep already removed active ranges that end before the point.
         let rank = self.point.map_or(0, |(rank, _)| rank);
         self.active[self
@@ -190,14 +192,9 @@ pub(super) fn same_value<T: RangeValue>(a: &StoredRange<T>, b: &StoredRange<T>) 
 }
 
 fn same_values<'a, T: RangeValue + 'a>(
-    mut a: impl Iterator<Item = RankedRange<'a, T>>,
-    mut b: impl Iterator<Item = RankedRange<'a, T>>,
+    a: impl ExactSizeIterator<Item = RankedRange<'a, T>>,
+    b: impl ExactSizeIterator<Item = RankedRange<'a, T>>,
 ) -> bool {
-    loop {
-        match (a.next(), b.next()) {
-            (None, None) => return true,
-            (Some((_, a)), Some((_, b))) if same_value(a, b) => {}
-            _ => return false,
-        }
-    }
+    // Upstream does not call value equality when the active counts differ.
+    a.len() == b.len() && a.zip(b).all(|((_, a), (_, b))| same_value(a, b))
 }

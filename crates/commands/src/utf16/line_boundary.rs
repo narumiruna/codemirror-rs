@@ -60,9 +60,55 @@ pub fn delete_line_boundary(
     direction: Assoc,
     geometry: &mut dyn LineBoundaryGeometry,
 ) -> Result<Option<TransactionPlan>, EditError> {
+    delete_to_edge(state, direction, |range| {
+        Ok(measured(geometry, range, direction, true, state.text().len())?.head())
+    })
+}
+
+/// Move all heads to the measured full line edge, without a wrap or indent stop.
+pub fn cursor_line_block_edge(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn LineBoundaryGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    move_all(state, |range| {
+        measured(geometry, range, direction, false, state.text().len())
+    })
+}
+
+/// Extend to the measured full line block edge, without an indent stop.
+pub fn select_line_block_edge(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn LineBoundaryGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    move_selection(state, direction, true, |range| {
+        let edge = block_edge(&line_block(state, range, geometry)?, direction);
+        Ok(EditorSelection::cursor(edge, None, None, None))
+    })
+}
+
+/// Delete to the measured full block edge. At the edge, delete one unit
+/// in the indicated direction. Use the same atomic deletion policy as the
+/// wrapped boundary command.
+pub fn delete_line_block_edge(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn LineBoundaryGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    delete_to_edge(state, direction, |range| {
+        Ok(block_edge(&line_block(state, range, geometry)?, direction))
+    })
+}
+
+fn delete_to_edge(
+    state: &EditorState,
+    direction: Assoc,
+    mut edge: impl FnMut(SelectionRange) -> Result<usize, EditError>,
+) -> Result<Option<TransactionPlan>, EditError> {
     let length = state.text().len();
     delete_by(state, |range| {
-        let target = measured(geometry, range, direction, true, length)?.head();
+        let target = edge(range)?;
         let at = range.head();
         Ok(match direction {
             Assoc::Before if target >= at => at.saturating_sub(1),
@@ -80,15 +126,8 @@ fn boundary(
 ) -> Result<SelectionRange, EditError> {
     let at = start.head();
     let length = state.text().len();
-    let block = geometry
-        .line_block_at(at)
-        .filter(|range| range.start <= at && at <= range.end && range.end <= length)
-        .ok_or(EditError::InvalidRange)?;
-    let edge = if direction == Assoc::After {
-        block.end
-    } else {
-        block.start
-    };
+    let block = line_block(state, start, geometry)?;
+    let edge = block_edge(&block, direction);
     let mut moved = measured(geometry, start, direction, true, length)?;
     if moved.head() == at && at != edge {
         moved = measured(geometry, start, direction, false, length)?;
@@ -109,6 +148,25 @@ fn boundary(
         }
     }
     Ok(moved)
+}
+
+fn line_block(
+    state: &EditorState,
+    start: SelectionRange,
+    geometry: &mut dyn LineBoundaryGeometry,
+) -> Result<Range<usize>, EditError> {
+    let at = start.head();
+    geometry
+        .line_block_at(at)
+        .filter(|range| range.start <= at && at <= range.end && range.end <= state.text().len())
+        .ok_or(EditError::InvalidRange)
+}
+
+fn block_edge(block: &Range<usize>, direction: Assoc) -> usize {
+    match direction {
+        Assoc::Before => block.start,
+        Assoc::After => block.end,
+    }
 }
 
 fn measured(

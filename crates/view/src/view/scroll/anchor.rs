@@ -70,11 +70,11 @@ impl ScrollAnchor {
             (None, geometry.height_map_height)
         } else {
             let block = scroll_anchor_block(
-                text,
                 offset,
                 geometry.padding_top,
                 geometry.viewport_from,
                 geometry.first_viewport_block,
+                |pos| text.is_valid_range(pos..pos),
                 line_at_height,
             )?;
             if !valid_height(block.top) {

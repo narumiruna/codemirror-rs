@@ -1,4 +1,4 @@
-use codemirror_collab::utf16::{Authority, AuthorityError, Replica, ReplicaError};
+use codemirror_collab::utf16::{Authority, AuthorityError, Replica, ReplicaError, Update};
 use codemirror_state::{
     EditError, SerializationError,
     utf16::{ChangeSet, Text},
@@ -152,7 +152,7 @@ fn rejects_rebases_with_unmatched_terminal_zero_width_gaps() {
         Err(AuthorityError::Edit(EditError::MismatchedLength)),
     );
     assert_eq!(authority.version(), 1);
-    assert_eq!(authority.text(), client.synced_text());
+    assert_eq!(client.synced_text(), Some(authority.text()));
 }
 
 #[test]
@@ -163,4 +163,35 @@ fn rebases_matching_terminal_zero_width_gaps() {
         .accept_updates_json(0, &[("a", r#"[1,[0,"!"],0]"#)])
         .unwrap();
     assert_eq!(accepted[0].changes().to_json(), r#"[1,[0,"!"]]"#);
+}
+
+#[test]
+fn optional_effects_preserve_checked_update_behavior() {
+    let changes = ChangeSet::from_json(r#"[1,[0,"!"]]"#).unwrap();
+    let omitted = Update::new("a", changes.clone());
+    let empty = omitted.clone().with_effects([]);
+    assert!(omitted.effects_payload().is_none());
+    assert!(empty.effects_payload().unwrap().is_empty());
+    assert!(omitted.effects().is_empty());
+    assert!(empty.effects().is_empty());
+    assert_eq!(omitted, empty);
+
+    let text = Text::from_json(r#"["A"]"#).unwrap();
+    let mut replica = Replica::new("a", 7, text.clone());
+    replica.apply_local(changes).unwrap();
+    let local = &replica.sendable_updates()[0];
+    assert!(local.effects_payload().unwrap().is_empty());
+
+    let mut authority = Authority::new(7, text);
+    let (_, peer) = authority
+        .accept_updates_json(7, &[("b", r#"[[0,"P"],1]"#)])
+        .unwrap();
+    assert!(peer[0].effects_payload().is_none());
+    let (_, accepted) = authority.accept_updates(7, &[omitted]).unwrap();
+    assert!(accepted[0].effects_payload().is_none());
+    replica
+        .receive_updates(7, authority.updates_since(7).unwrap())
+        .unwrap();
+    assert!(replica.sendable_updates().is_empty());
+    assert_eq!(replica.text(), authority.text());
 }

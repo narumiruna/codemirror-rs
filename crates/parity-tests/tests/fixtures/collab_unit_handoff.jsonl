@@ -11,3 +11,7 @@
 {"kind":"origin","stamp":14,"startId":"new","resultId":"new","startQueue":["new","new"],"resultQueue":["new","new","new"]}
 {"kind":"attachment","id":"attached","owner":"","marks":0,"sharedCalls":0,"synced":18,"doc":"[\"𐏿\"]","freshId":"fresh","freshVersion":22,"freshPending":0}
 {"kind":"config","emptyId":"","zeroVersion":0,"version":42,"generatedRange":true}
+{"kind":"extension-order","name":"append","id":0,"owner":0,"version":5,"same":true}
+{"kind":"extension-order","name":"prepend by precedence","id":1,"owner":0,"version":5,"same":true}
+{"kind":"extension-order","name":"replace in reverse order","id":1,"owner":0,"version":5,"same":true}
+{"kind":"extension-order","name":"replace and discard appends","id":0,"owner":0,"version":5,"same":true}

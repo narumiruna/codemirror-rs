@@ -23,11 +23,11 @@ pub struct JinjaCompletionConfig<'a> {
 }
 
 pub(crate) struct Catalog {
-    tags: Arc<[CompletionItem]>,
-    expressions: Arc<[CompletionItem]>,
+    pub(crate) tags: Arc<[CompletionItem]>,
+    pub(crate) expressions: Arc<[CompletionItem]>,
 }
 
-static BUILTINS: LazyLock<Catalog> = LazyLock::new(|| {
+pub(crate) static BUILTINS: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog {
     tags: items(
         "raw endraw filter endfilter trans pluralize endtrans with endwith autoescape endautoescape \
@@ -50,7 +50,7 @@ static BUILTINS: LazyLock<Catalog> = LazyLock::new(|| {
 }
 });
 
-static FILTERS: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
+pub(crate) static FILTERS: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
     items(
         "abs attr batch capitalize center default dictsort escape filesizeformat first float \
          forceescape format groupby indent int items join last length list lower map max min \

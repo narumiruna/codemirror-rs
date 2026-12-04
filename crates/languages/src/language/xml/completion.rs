@@ -11,6 +11,8 @@ use crate::{
 
 use super::{Side, XmlDocument, XmlNode, XmlNodeKind::*, trim_js_space};
 
+pub mod utf16;
+
 /// The elements and attributes available to XML schema completion.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct XmlSchema<'a> {
@@ -104,22 +106,38 @@ pub enum XmlCompletionValidity {
 
 impl XmlCompletionValidity {
     pub fn matches(self, text: &str) -> bool {
-        fn identifier(text: &str) -> bool {
-            text.chars().all(|ch| {
-                ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':' | '-' | '.') || ch >= '\u{b7}'
-            })
+        self.matches_units(text.encode_utf16())
+    }
+
+    /// Match the reuse rule on exact UTF-16 units.
+    pub fn matches_utf16(self, text: &[u16]) -> bool {
+        self.matches_units(text.iter().copied())
+    }
+
+    fn matches_units(self, units: impl Iterator<Item = u16>) -> bool {
+        // `[:\-\.\w\u00b7-\uffff]` in the pin's non-Unicode regex.
+        fn identifier(unit: u16) -> bool {
+            matches!(unit, 0x2d..=0x2e | 0x30..=0x3a | 0x41..=0x5a | 0x5f | 0x61..=0x7a | 0xb7..=0xffff)
         }
+        let mut units = units.peekable();
         match self {
-            Self::Identifier => identifier(text),
-            Self::AttributeValue => text
-                .strip_prefix('"')
-                .is_some_and(|rest| !rest.strip_suffix('"').unwrap_or(rest).contains('"')),
-            Self::Tag => text
-                .strip_prefix('<')
-                .is_some_and(|rest| identifier(rest.strip_prefix('/').unwrap_or(rest))),
-            Self::Entity => text
-                .strip_prefix('&')
-                .is_some_and(|rest| rest.chars().all(|ch| ch.is_ascii_alphabetic())),
+            Self::Identifier => units.all(identifier),
+            Self::AttributeValue => {
+                let quote = u16::from(b'"');
+                units.next() == Some(quote)
+                    && (!units.any(|unit| unit == quote) || units.next().is_none())
+            }
+            Self::Tag => {
+                if units.next() != Some(u16::from(b'<')) {
+                    return false;
+                }
+                units.next_if_eq(&u16::from(b'/'));
+                units.all(identifier)
+            }
+            Self::Entity => {
+                units.next() == Some(u16::from(b'&'))
+                    && units.all(|unit| matches!(unit, 0x41..=0x5a | 0x61..=0x7a))
+            }
         }
     }
 }

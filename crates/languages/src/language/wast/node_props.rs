@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{
-    WastNode, WastNodeKind, WastSublanguage,
+    WastNode, WastNodeKind, WastSublanguage, WastUnitSublanguage,
     indent::{WastIndentStrategy, app_indent},
     style_tags::stock_rules,
     tables,
@@ -14,10 +14,14 @@ pub use crate::language::lezer::{
     NodePropSource as WastPropSource, NodeType as WastNodeType, OPENED_BY,
 };
 use crate::{
-    EditorState,
+    Assoc, EditorState,
     language::{
         HighlightContext,
-        lezer::{NodeTypes, STYLE_RULES, SyntaxTree},
+        lezer::{
+            LrUnitIndent, LrUnitIndentContext, NodeTypes, STYLE_RULES, SyntaxTree, UNIT_FOLD,
+            UNIT_INDENT, stock_unit_comment_fold, stock_unit_fold,
+        },
+        utf16::is_indent_whitespace,
     },
     language_data::NativeLanguage,
 };
@@ -37,6 +41,17 @@ pub static BRACKET_MATCHING_HANDLE: LazyLock<NodeProp<Option<WastBracketHandle>>
 /// contents one unit past its reference line and aligns its closing `)` with it.
 pub static INDENT: LazyLock<NodeProp<WastIndentStrategy>> = LazyLock::new(NodeProp::new);
 
+fn unit_app_indent(cx: &LrUnitIndentContext<'_, '_>) -> Option<usize> {
+    let context = cx.context();
+    let after = context.text_after_pos(cx.position(), Assoc::After)?;
+    let closed =
+        after.into_iter().find(|&unit| !is_indent_whitespace(unit)) == Some(u16::from(b')'));
+    Some(
+        cx.base_indent()?
+            .saturating_add(if closed { 0 } else { context.unit() }),
+    )
+}
+
 /// Propose a fold in original UTF-8 byte offsets for a configured node in the
 /// current editor state. Node ranges refer to the same document as the state.
 /// Return `None` to skip this node.
@@ -51,6 +66,12 @@ pub static FOLD: LazyLock<NodeProp<Option<WastFoldCallback>>> = LazyLock::new(No
 /// Ordered sublanguage rules for the WAST top node. Only the first matching
 /// rule applies. The stock `Module` has no rules.
 pub static SUBLANGUAGES: LazyLock<NodeProp<Vec<WastSublanguage>>> = LazyLock::new(NodeProp::new);
+
+/// Ordered sublanguage rules for the root of a synchronous or published
+/// UTF-16 WAST tree. Only the first matching rule applies. This property is
+/// separate from [`SUBLANGUAGES`], which is used by byte-based editors.
+pub static UNIT_SUBLANGUAGES: LazyLock<NodeProp<Vec<WastUnitSublanguage>>> =
+    LazyLock::new(NodeProp::new);
 
 /// WAST-specific queries for a configured syntax tree.
 pub trait WastSyntaxTreeExt {
@@ -72,6 +93,7 @@ impl WastNodeTypes {
         static STOCK: LazyLock<WastNodeTypes> = LazyLock::new(|| {
             let group = Arc::new(vec![String::from("Expression")]);
             let app_indent = Arc::new(Arc::new(app_indent) as WastIndentStrategy);
+            let unit_indent: LrUnitIndent = Arc::new(unit_app_indent);
             let auto_isolate = Arc::new(Some(WastIsolation::Auto));
             let app: WastFoldCallback = Arc::new(|node, _| node.fold_inside());
             let comment: WastFoldCallback = Arc::new(|node, _| Some(node.fold_block_comment()));
@@ -97,6 +119,7 @@ impl WastNodeTypes {
                     }
                     if term == 6 {
                         props.insert_shared(&INDENT, Arc::clone(&app_indent));
+                        props.insert(&UNIT_INDENT, Some(unit_indent.clone()));
                     }
                     if matches!(term, 1 | 2 | 11) {
                         props.insert_shared(&ISOLATE, Arc::clone(&auto_isolate));
@@ -108,6 +131,11 @@ impl WastNodeTypes {
                     };
                     if let Some(fold) = fold {
                         props.insert(&FOLD, Some(fold.clone()));
+                    }
+                    match name {
+                        "App" => props.insert(&UNIT_FOLD, Some(stock_unit_fold())),
+                        "BlockComment" => props.insert(&UNIT_FOLD, Some(stock_unit_comment_fold())),
+                        _ => (),
                     }
                     if let Some(styles) = stock_rules(name) {
                         props.insert(&STYLE_RULES, styles);

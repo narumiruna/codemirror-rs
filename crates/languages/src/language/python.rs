@@ -47,11 +47,19 @@ mod parser;
 mod quotes;
 mod tables;
 mod tokens;
+mod unit_indent;
+mod unit_rows;
+mod unit_syntax;
 
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{PythonLanguage, PythonUnitSyntax, python_language, python_syntax_utf16};
+
+pub use completion::utf16;
 pub use completion::{
     PythonSnippet, SNIPPETS, global_completion_source, local_completion_source,
     python_completion_snippet,
 };
+pub use parser::parse_raw_utf16;
 
 /// The upstream language name.
 pub const NAME: &str = "python";

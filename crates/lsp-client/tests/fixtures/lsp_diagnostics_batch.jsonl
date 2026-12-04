@@ -1,0 +1,3 @@
+{"uri":"file:///memory/batch.txt","source":"abcde","capabilities":{"textDocumentSync":2},"prefix":[0,0,"X"],"edits":[[0,0,"X"],[1,4,""]],"notification":{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///memory/batch.txt","version":0,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"old span"}]}}}
+{"batched":true,"draft":"Xcde","ranges":[[1,1]]}
+{"batched":false,"draft":"Xcde","ranges":[[0,1]]}

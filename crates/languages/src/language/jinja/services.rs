@@ -75,9 +75,8 @@ pub(super) fn indentation(
     };
     let after = cx.text_after_pos(position, Assoc::After)?;
     let next = trim_space(after);
-    let reference = node.range().start;
-    let base = cx.line_indent(reference, Assoc::After)?;
     if matches!(rule, IndentRule::Statement) {
+        let base = cx.line_indent(node.range().start, Assoc::After)?;
         let tag = next.strip_prefix("{%").map_or(next, |after| {
             trim_space(after.strip_prefix('-').unwrap_or(after))
         });
@@ -131,11 +130,37 @@ pub(super) fn indentation(
         };
         return Some(cx.column(end, Assoc::After)?.max(0) as usize);
     }
+    let base = delimited_base_indent(doc, node, &cx)?;
     Some(if closed {
         base
     } else {
         base.saturating_add(cx.unit())
     })
+}
+
+fn delimited_base_indent(
+    doc: &JinjaDocument,
+    node: JinjaNode<'_>,
+    cx: &IndentContext<'_>,
+) -> Option<usize> {
+    let start = node.range().start;
+    let mut reference = doc.text().line_at(start)?.range.start;
+    loop {
+        let mut covering = doc.path(reference, false, false).last()?;
+        while let Some(parent) = covering
+            .parent()
+            .filter(|parent| parent.range().start == covering.range().start)
+        {
+            covering = parent;
+        }
+        let range = covering.range();
+        // A preceding branch ends before or at the opener. Follow it back
+        // to its first line. An ancestor does not change the reference.
+        if range.end > start || range.start >= reference {
+            return cx.line_indent(reference, Assoc::After);
+        }
+        reference = doc.text().line_at(range.start)?.range.start;
+    }
 }
 
 #[derive(Clone, Copy)]

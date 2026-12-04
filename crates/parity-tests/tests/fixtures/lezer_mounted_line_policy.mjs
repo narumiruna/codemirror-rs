@@ -5,6 +5,7 @@ await captureMountedLinePolicy({
     id: 'lezer',
     name: 'Lezer grammar',
     styleNode: 'Literal',
+    materializeLf: true,
     probeIndent: {Body(context) {
         if (context.state.sliceDoc(context.node.from, context.node.from + 1) !== '{') {
             throw new Error('expected the body start in parent coordinates');

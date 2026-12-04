@@ -6,9 +6,10 @@ use crate::{
     autocomplete::brackets::{CloseBracketSyntax, close_bracket_syntax_provider},
     language::{
         INDENT_UNIT, StreamSettings,
+        editor_line_policy::EditorLinePolicy,
         html::HtmlBase,
         language_data_provider,
-        wast::{WastLinePolicy, WastPublication, WastStateExt},
+        wast::{WastPublication, WastStateExt},
     },
 };
 
@@ -50,6 +51,7 @@ enum Attachment {
     LrViewport {
         default: Arc<LrConfig>,
         explicit: Option<Arc<LrConfig>>,
+        explicit_lf: Option<Arc<LrConfig>>,
     },
 }
 
@@ -86,47 +88,53 @@ impl Attachment {
         matches!(self, Self::Native(support) if support.language().is_stylesheet())
     }
 
-    fn lone_cr_breaks(&self, state: &StateContext<'_>) -> Result<bool, ConfigurationError> {
+    fn line_policy(
+        &self,
+        state: &StateContext<'_>,
+    ) -> Result<EditorLinePolicy, ConfigurationError> {
         if self.is_catalog_stream()
             || self.is_stylesheet()
+            || matches!(self, Self::Wast(_))
             || matches!(self, Self::Lr(config) if matches!(config.language(), NativeLanguage::Cpp | NativeLanguage::Go | NativeLanguage::Java | NativeLanguage::Json | NativeLanguage::LezerGrammar | NativeLanguage::Rust | NativeLanguage::Xml | NativeLanguage::Yaml))
         {
-            return default_line_policy(state);
+            return editor_line_policy(state);
         }
-        Ok(true)
+        Ok(EditorLinePolicy::Default)
     }
 
     fn parse(
         &self,
         state: &StateContext<'_>,
         settings: StreamSettings,
-        lone_cr_breaks: bool,
+        line_policy: EditorLinePolicy,
     ) -> Result<Option<SupportedDocument>, ConfigurationError> {
         let text = state.text().clone();
         match self {
             Self::Lr(config) => config
-                .parse(text, StreamSettings::default(), lone_cr_breaks)
+                .parse(text, StreamSettings::default(), line_policy)
                 .map(Some)
                 .map_err(ConfigurationError::StrictSyntax),
-            Self::Wast(config) => wast::parse(text, config, wast_line_policy(state)?).map(Some),
+            Self::Wast(config) => wast::parse(text, config, line_policy).map(Some),
             Self::WastViewport(_) | Self::LrViewport { .. } => Ok(None),
-            Self::HtmlBase(language, base) => Ok(Some(SupportedDocument::parse_html_base(
-                *language,
-                text,
-                settings,
-                base.clone(),
-            ))),
-            Self::Php(parser) => Ok(Some(parser.parse(text, settings))),
+            Self::HtmlBase(language, base) => {
+                SupportedDocument::parse_html_base(*language, text, settings, base.clone())
+                    .map(Some)
+                    .map_err(ConfigurationError::StrictSyntax)
+            }
+            Self::Php(parser) => parser
+                .parse(text, settings)
+                .map(Some)
+                .map_err(ConfigurationError::StrictSyntax),
             Self::Native(support) if self.is_stylesheet() => {
                 Ok(Some(SupportedDocument::parse_stylesheet_for_editor(
                     support.language(),
                     text,
                     settings,
-                    lone_cr_breaks,
+                    line_policy.lone_cr_breaks(),
                 )))
             }
             Self::Native(support) if self.is_catalog_stream() => Ok(support
-                .parse_with_stream_line_policy(text, settings, lone_cr_breaks)
+                .parse_with_stream_line_policy(text, settings, line_policy.lone_cr_breaks())
                 .ok()),
             Self::Native(support) => {
                 Ok(support.parse_with_code_languages(text, settings, &[]).ok())
@@ -152,10 +160,8 @@ static ACTIVE_DOCUMENT: LazyLock<StateField<Option<ActiveDocument>>> = LazyLock:
             return Ok(None);
         };
         let settings = attachment.settings(state)?;
-        let lone_cr_breaks = attachment.lone_cr_breaks(state)?;
-        let wast_policy = matches!(attachment, Attachment::Wast(_))
-            .then(|| wast_line_policy(state))
-            .transpose()?;
+        let line_policy = attachment.line_policy(state)?;
+        let lone_cr_breaks = line_policy.lone_cr_breaks();
         if let Some(previous) = previous.as_ref().filter(|old| {
             old.attachment.same_parser(&attachment)
                 && old.document.settings == settings
@@ -166,12 +172,12 @@ static ACTIVE_DOCUMENT: LazyLock<StateField<Option<ActiveDocument>>> = LazyLock:
                     NativeSyntax::Java(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     NativeSyntax::Json(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     NativeSyntax::Less(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
-                    NativeSyntax::LezerGrammar(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
+                    NativeSyntax::LezerGrammar(doc) => doc.line_policy() == line_policy,
                     NativeSyntax::Rust(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     NativeSyntax::Sass(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     NativeSyntax::Xml(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     NativeSyntax::Yaml(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
-                    NativeSyntax::Wast(doc) => Some(doc.line_policy()) == wast_policy,
+                    NativeSyntax::Wast(doc) => doc.line_policy() == line_policy,
                     NativeSyntax::Asn1(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     NativeSyntax::Legacy(doc) => doc.uses_lone_cr_breaks() == lone_cr_breaks,
                     _ => true,
@@ -192,7 +198,7 @@ static ACTIVE_DOCUMENT: LazyLock<StateField<Option<ActiveDocument>>> = LazyLock:
                 Err(_) => Ok(None),
             };
         }
-        parse_document(attachment, state, settings, lone_cr_breaks)
+        parse_document(attachment, state, settings, line_policy)
     })
 });
 
@@ -205,33 +211,31 @@ fn active_support(state: &StateContext<'_>) -> Result<Option<Attachment>, Config
 pub(crate) fn active_wast_viewport(state: &StateContext<'_>) -> Option<Arc<WastConfig>> {
     match active_support(state).expect("typed attached parser")? {
         Attachment::WastViewport(config) => Some(
-            config.with_viewport_policy(wast_line_policy(state).expect("typed separator facet")),
+            config.with_viewport_policy(editor_line_policy(state).expect("typed separator facet")),
         ),
         _ => None,
     }
 }
 
-fn wast_line_policy(state: &StateContext<'_>) -> Result<WastLinePolicy, ConfigurationError> {
-    Ok(WastLinePolicy::for_editor(
+fn editor_line_policy(state: &StateContext<'_>) -> Result<EditorLinePolicy, ConfigurationError> {
+    Ok(EditorLinePolicy::for_editor(
         state.facet(&LINE_SEPARATOR)?.as_deref(),
     ))
 }
 
-fn default_line_policy(state: &StateContext<'_>) -> Result<bool, ConfigurationError> {
-    Ok(state
-        .facet(&LINE_SEPARATOR)?
-        .as_deref()
-        .is_none_or(str::is_empty))
-}
-
 pub(crate) fn active_lr_viewport(state: &StateContext<'_>) -> Option<Arc<LrConfig>> {
     match active_support(state).expect("typed attached parser")? {
-        Attachment::LrViewport { default, explicit } => Some(match explicit {
-            Some(explicit) if !default_line_policy(state).expect("typed separator facet") => {
-                explicit
-            }
-            _ => default,
-        }),
+        Attachment::LrViewport {
+            default,
+            explicit,
+            explicit_lf,
+        } => Some(
+            match editor_line_policy(state).expect("typed separator facet") {
+                EditorLinePolicy::Default => default,
+                EditorLinePolicy::Explicit => explicit.unwrap_or(default),
+                EditorLinePolicy::ExplicitLf => explicit_lf.or(explicit).unwrap_or(default),
+            },
+        ),
         _ => None,
     }
 }
@@ -241,18 +245,18 @@ fn parse_active(state: &StateContext<'_>) -> Result<Option<ActiveDocument>, Conf
         return Ok(None);
     };
     let settings = attachment.settings(state)?;
-    let lone_cr_breaks = attachment.lone_cr_breaks(state)?;
-    parse_document(attachment, state, settings, lone_cr_breaks)
+    let line_policy = attachment.line_policy(state)?;
+    parse_document(attachment, state, settings, line_policy)
 }
 
 fn parse_document(
     attachment: Attachment,
     state: &StateContext<'_>,
     settings: StreamSettings,
-    lone_cr_breaks: bool,
+    line_policy: EditorLinePolicy,
 ) -> Result<Option<ActiveDocument>, ConfigurationError> {
     Ok(attachment
-        .parse(state, settings, lone_cr_breaks)?
+        .parse(state, settings, line_policy)?
         .map(|document| ActiveDocument {
             attachment,
             document: Arc::new(document),

@@ -1,7 +1,13 @@
 use crate::{ChangeDesc, Text, language_data::NativeLanguage};
 
-use super::{NodeTypes, ParseError, Parser, SyntaxTree, session::RecoveringSession};
-use crate::language::line_projection::{NormalizedInput, NormalizedOffsets};
+use super::{
+    NodeTypes, ParseError, Parser, SyntaxTree,
+    session::{Advance, RecoveringSession},
+};
+use crate::language::{
+    editor_line_policy::EditorLinePolicy,
+    line_projection::{NormalizedInput, NormalizedOffsets},
+};
 
 /// Work and output for one call to an owned LR parse job.
 #[derive(Debug)]
@@ -14,7 +20,7 @@ pub struct LrParseStep {
     pub output: Option<LrParseOutput>,
 }
 
-/// An owned tree with configured grammar rows and original UTF-8 byte ranges.
+/// An owned tree with configured grammar rows in the parse job's coordinates.
 #[derive(Debug)]
 pub struct LrParseOutput {
     pub tree: SyntaxTree,
@@ -22,7 +28,7 @@ pub struct LrParseOutput {
     pub parsed_to: usize,
     /// True only after the live parse finishes at real EOF.
     pub complete: bool,
-    language: NativeLanguage,
+    pub(in crate::language) language: NativeLanguage,
 }
 
 impl LrParseOutput {
@@ -33,6 +39,154 @@ impl LrParseOutput {
     pub(crate) fn covers(&self, at: usize, len: usize) -> bool {
         self.parsed_to >= at && (at < len || self.complete)
     }
+}
+
+pub(crate) struct LrUnitParseJob {
+    session: RecoveringSession,
+    rows: NodeTypes,
+    language: NativeLanguage,
+    length: usize,
+    cutoff: usize,
+}
+
+impl LrUnitParseJob {
+    pub(crate) fn new(
+        source: Vec<u16>,
+        rows: NodeTypes,
+        language: NativeLanguage,
+        session: impl FnOnce(Vec<u16>) -> RecoveringSession,
+    ) -> Self {
+        let length = source.len();
+        Self::with_session(session(source), length, rows, language)
+    }
+
+    pub(crate) fn with_session(
+        session: RecoveringSession,
+        length: usize,
+        rows: NodeTypes,
+        language: NativeLanguage,
+    ) -> Self {
+        Self {
+            session,
+            rows,
+            language,
+            length,
+            cutoff: 0,
+        }
+    }
+
+    pub(crate) fn with_completed_prefix(mut self) -> Self {
+        self.session.enable_completed_prefix();
+        self
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<LrParseStep, ParseError> {
+        let cutoff = upto.min(self.length);
+        assert!(cutoff >= self.cutoff, "cannot lower an LR unit cutoff");
+        self.cutoff = cutoff;
+        self.advance_viewport(cutoff, rounds)
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.session.position().is_some()
+    }
+
+    // A viewport can ask for a lower cutoff after unfinished work. It
+    // keeps the live frontier but does not change the public job's cutoff.
+    pub(crate) fn advance_viewport(
+        &mut self,
+        cutoff: usize,
+        rounds: usize,
+    ) -> Result<LrParseStep, ParseError> {
+        let step = self.session.advance(cutoff, rounds)?;
+        Ok(self.unit_step(cutoff, step))
+    }
+
+    pub(crate) fn stage_exhausted(
+        &mut self,
+        step: &mut LrParseStep,
+        covered: usize,
+    ) -> Result<(), ParseError> {
+        if step.output.is_none()
+            && step.rounds != 0
+            && let Some(cutoff) = self.session.position().and_then(|pos| pos.checked_sub(1))
+            && cutoff > covered
+        {
+            // The cutoff includes the token at that position. Close a copy
+            // behind the frontier without advancing the live job.
+            let staged = self.advance_viewport(cutoff, 0)?;
+            step.output = staged.output;
+            step.output_work = staged.output_work;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn advance_prefix(
+        &mut self,
+        cutoff: usize,
+        rounds: usize,
+    ) -> Result<Option<LrParseOutput>, ParseError> {
+        let (cutoff, step) = advance_unit_prefix(&mut self.session, cutoff, rounds)?;
+        Ok(self.unit_step(cutoff, step).output)
+    }
+
+    fn unit_step(&self, cutoff: usize, step: Advance) -> LrParseStep {
+        let mut output_work = step.output_work;
+        let output = step.output.map(|(tree, complete)| {
+            let mut tree = SyntaxTree::from_raw(tree);
+            if self.language == NativeLanguage::Yaml {
+                crate::language::yaml::move_leading_comments(&mut tree);
+                output_work += tree.raw().node_count();
+            }
+            LrParseOutput {
+                tree: tree.with_node_types(self.language, self.rows.clone()),
+                parsed_to: if complete { self.length } else { cutoff },
+                complete,
+                language: self.language,
+            }
+        });
+        LrParseStep {
+            rounds: step.rounds,
+            output_work,
+            output,
+        }
+    }
+
+    pub(crate) fn rebind_unread_tail(&mut self, source: Vec<u16>, unchanged_prefix: usize) -> bool {
+        let length = source.len();
+        if !self
+            .session
+            .rebind_unread_unit_tail(source, unchanged_prefix)
+        {
+            return false;
+        }
+        self.length = length;
+        self.cutoff = self.cutoff.min(length);
+        true
+    }
+}
+
+/// Stage the target, or the last cutoff reached when the round quota runs out.
+/// A cutoff includes the token at that position, so it must be strictly
+/// before the live frontier. Staging uses a separate budget and no live rounds.
+pub(in crate::language) fn advance_unit_prefix(
+    session: &mut RecoveringSession,
+    cutoff: usize,
+    rounds: usize,
+) -> Result<(usize, Advance), ParseError> {
+    let step = session.advance(cutoff, rounds)?;
+    if step.output.is_none()
+        && let Some(reached) = session.position().and_then(|pos| pos.checked_sub(1))
+    {
+        let mut staged = session.advance(reached, 0)?;
+        staged.rounds = step.rounds;
+        return Ok((reached, staged));
+    }
+    Ok((cutoff, step))
 }
 
 pub(in crate::language) fn rebind_normalized_tail(
@@ -67,7 +221,7 @@ pub(in crate::language) fn rebind_normalized_tail(
 
 pub(crate) struct LrParseJob {
     text: Text,
-    offsets: Option<NormalizedOffsets>,
+    projection: Option<(EditorLinePolicy, NormalizedOffsets)>,
     session: RecoveringSession,
     startup_error: Option<ParseError>,
     node_types: NodeTypes,
@@ -95,7 +249,7 @@ impl LrParseJob {
             text,
             language,
             node_types,
-            (!raw).then_some(true),
+            (!raw).then_some(EditorLinePolicy::Default),
             |input| session(parser.raw(), input),
         )
     }
@@ -106,9 +260,9 @@ impl LrParseJob {
         language: NativeLanguage,
         node_types: NodeTypes,
         strict: bool,
-        lone_cr_breaks: bool,
+        line_policy: EditorLinePolicy,
     ) -> Self {
-        Self::with_session(text, language, node_types, Some(lone_cr_breaks), |input| {
+        Self::with_session(text, language, node_types, Some(line_policy), |input| {
             RecoveringSession::new_tracked_lezer(parser.raw(), input, strict)
         })
     }
@@ -124,7 +278,7 @@ impl LrParseJob {
             text,
             NativeLanguage::Json,
             node_types,
-            Some(lone_cr_breaks),
+            Some(EditorLinePolicy::from_lone_cr_breaks(lone_cr_breaks)),
             |input| {
                 if strict {
                     RecoveringSession::new_json_strict(parser.raw(), input)
@@ -143,9 +297,20 @@ impl LrParseJob {
         lone_cr_breaks: Option<bool>,
         strict: bool,
     ) -> Self {
-        Self::with_session(text, language, node_types, lone_cr_breaks, |input| {
-            RecoveringSession::new_contextual(parser.raw(), input, strict, lone_cr_breaks.is_some())
-        })
+        Self::with_session(
+            text,
+            language,
+            node_types,
+            lone_cr_breaks.map(EditorLinePolicy::from_lone_cr_breaks),
+            |input| {
+                RecoveringSession::new_contextual(
+                    parser.raw(),
+                    input,
+                    strict,
+                    lone_cr_breaks.is_some(),
+                )
+            },
+        )
     }
 
     pub(in crate::language) fn rejected(
@@ -156,7 +321,7 @@ impl LrParseJob {
     ) -> Self {
         Self {
             text,
-            offsets: None,
+            projection: None,
             session: RecoveringSession::closed(),
             startup_error: Some(error),
             node_types,
@@ -170,18 +335,21 @@ impl LrParseJob {
         text: Text,
         language: NativeLanguage,
         node_types: NodeTypes,
-        lone_cr_breaks: Option<bool>,
+        line_policy: Option<EditorLinePolicy>,
         session: impl FnOnce(String) -> RecoveringSession,
     ) -> Self {
-        let (input, offsets) = if let Some(lone_cr_breaks) = lone_cr_breaks {
-            let projected = NormalizedInput::for_text(&text, lone_cr_breaks);
-            (projected.text.into_owned(), Some(projected.offsets))
+        let (input, projection) = if let Some(policy) = line_policy {
+            let projected = policy.input(&text);
+            (
+                projected.text.into_owned(),
+                Some((policy, projected.offsets)),
+            )
         } else {
             (text.as_str().to_owned(), None)
         };
         Self {
             text,
-            offsets,
+            projection,
             session: session(input),
             startup_error: None,
             node_types,
@@ -191,13 +359,8 @@ impl LrParseJob {
         }
     }
 
-    pub(crate) fn rebind_unread_editor_tail(
-        &mut self,
-        text: &Text,
-        changes: &ChangeDesc,
-        lone_cr_breaks: bool,
-    ) -> bool {
-        let Some(offsets) = &mut self.offsets else {
+    pub(crate) fn rebind_unread_editor_tail(&mut self, text: &Text, changes: &ChangeDesc) -> bool {
+        let Some((policy, offsets)) = &mut self.projection else {
             return false;
         };
         rebind_normalized_tail(
@@ -206,7 +369,7 @@ impl LrParseJob {
             offsets,
             text,
             changes,
-            |source| NormalizedInput::for_text(source, lone_cr_breaks),
+            |source| policy.input(source),
         )
     }
 
@@ -215,16 +378,19 @@ impl LrParseJob {
         self
     }
 
+    fn offsets(&self) -> Option<&NormalizedOffsets> {
+        self.projection.as_ref().map(|(_, offsets)| offsets)
+    }
+
     pub(crate) fn completed_prefix(&self) -> Option<usize> {
         Some(
-            self.offsets
-                .as_ref()?
+            self.offsets()?
                 .original_byte(self.session.completed_prefix()?),
         )
     }
 
     pub(crate) fn cutoff_after(&self, start: usize, units: usize) -> Option<usize> {
-        let offsets = self.offsets.as_ref()?;
+        let offsets = self.offsets()?;
         let start = self.adjusted_cutoff(start);
         self.session
             .cutoff_after(offsets.normalized_byte(start), units)
@@ -238,8 +404,7 @@ impl LrParseJob {
         }
         let position = self.session.position()?;
         Some(
-            self.offsets
-                .as_ref()
+            self.offsets()
                 .map_or(position, |offsets| offsets.original_byte(position)),
         )
     }
@@ -271,7 +436,7 @@ impl LrParseJob {
         while !self.text.is_char_boundary(cutoff) {
             cutoff += 1;
         }
-        if self.offsets.is_some() && self.text.splits_raw_crlf(cutoff) {
+        if self.projection.is_some() && self.text.splits_raw_crlf(cutoff) {
             cutoff += 1;
         }
         cutoff
@@ -281,7 +446,7 @@ impl LrParseJob {
         if let Some(error) = self.startup_error.take() {
             return Err(error);
         }
-        let offsets = self.offsets.as_ref();
+        let offsets = self.projection.as_ref().map(|(_, offsets)| offsets);
         let stop = offsets.map_or(cutoff, |offsets| offsets.normalized_byte(cutoff));
         let original_byte = |at| offsets.map_or(at, |offsets| offsets.original_byte(at));
         let advance = self

@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use serde_json::Value;
 
 use crate::{
-    Change, ChangeSet, EditorState, Extension, Text, Transaction,
+    Change, ChangeSet, EditorState, Extension, LINE_SEPARATOR, Text, Transaction,
     language_data::{
         JavaTop, NativeLanguage, cpp_language, go_language, java_language, json_language,
         lezer_language, rust_language, xml_language,
@@ -98,6 +98,82 @@ fn completed_lezer_viewport_restarts_from_a_checked_prefix() {
                 && Arc::ptr_eq(&old_tree, &old.lezer_syntax_tree(source.len()).unwrap()),
             row["retained"].as_bool().unwrap()
         );
+    }
+}
+
+#[test]
+fn completed_json_viewport_restarts_from_a_checked_prefix() {
+    let fixture = include_str!("../../../../tests/fixtures/json_completed_tail_reuse.jsonl");
+    for row in fixture
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    {
+        let strict = row["strict"].as_bool().unwrap();
+        assert_eq!(row["reused"], true);
+        let count = row["count"].as_u64().unwrap() as usize;
+        let source = format!(
+            "{}{}{}",
+            row["prefix"].as_str().unwrap(),
+            row["item"].as_str().unwrap().repeat(count),
+            row["tail"].as_str().unwrap(),
+        )
+        .replace('\n', "\r\n");
+        let language = json_language().configure(Some(strict), None);
+        for late in [true, false] {
+            let mut view = EditorView::<()>::new(
+                EditorState::with_extensions(&source, language.viewport_extension().unwrap())
+                    .unwrap(),
+            );
+            assert!(view.force_json_parsing(source.len(), 96_000).unwrap());
+            let old = view.state().clone();
+            let old_tree = view.json_syntax_tree(source.len()).unwrap();
+            let (mut from, mut to, insert): (usize, usize, String) =
+                serde_json::from_value(row["edit"].clone()).unwrap();
+            if !late {
+                from = source.find('猫').unwrap();
+                to = from + '猫'.len_utf8();
+            }
+            let edit = ChangeSet::single(Change::new(from..to, insert.as_str())).unwrap();
+            view.update(Transaction::new(edit), (), |_| (None, ()))
+                .unwrap();
+            let expected = format!("{}{insert}{}", &source[..from], &source[to..]);
+            let len = expected.len();
+            let mut cold = language.parse_job(Text::new(&expected)).unwrap().0;
+            assert!(cold.advance_viewport(len, 4096).unwrap().output.is_none());
+            let baseline = cold.in_flight_progress().unwrap();
+            let updated = worker(&view, NativeLanguage::Json)
+                .unwrap()
+                .in_flight_progress()
+                .unwrap();
+            if late {
+                assert!(
+                    updated > baseline,
+                    "strict={strict}, resumed={updated}, cold={baseline}"
+                );
+            } else {
+                assert_eq!(updated, baseline, "an edit inside the prefix must restart");
+            }
+            assert!(view.force_json_parsing(len, 96_000).unwrap());
+            let result = view.json_syntax_tree(len).unwrap();
+            let fresh = cold.advance_viewport(len, 96_000).unwrap().output.unwrap();
+            let rows = snapshot(&result);
+            assert_eq!(rows, snapshot(&fresh));
+            assert_eq!(view.state().text().as_str(), expected);
+            if late {
+                assert_eq!(rows.len(), row["rows"].as_u64().unwrap() as usize);
+                let (name, start, end): (String, usize, usize) =
+                    serde_json::from_value(row["leaf"].clone()).unwrap();
+                assert!(
+                    rows.iter()
+                        .any(|(_, n, range)| *n == name && *range == (start..end))
+                );
+            }
+            assert_eq!(old.text().as_str(), source);
+            assert!(Arc::ptr_eq(
+                &old.json_syntax_tree(source.len()).unwrap(),
+                &old_tree
+            ));
+        }
     }
 }
 
@@ -314,6 +390,45 @@ fn snapshot(output: &LrParseOutput) -> Vec<(usize, &str, Range<usize>)> {
 }
 
 #[test]
+fn lezer_explicit_lf_retains_live_work_for_unread_tail_edits() {
+    let source = "//x\r\nR {}\r\n//tail\r\nT {}";
+    let state = EditorState::with_extensions(
+        source,
+        Extension::group([
+            lezer_language().viewport_extension().unwrap(),
+            LINE_SEPARATOR.of("\n".into()),
+        ]),
+    )
+    .unwrap();
+    let config = crate::language_data::active_lr_viewport(&state.context()).unwrap();
+    let mut job = config.viewport_job(state.text().clone());
+
+    let first = job.advance_viewport(4, 100).unwrap().output.unwrap();
+    assert_eq!(first.parsed_to, 5); // A native cutoff still rounds past CRLF.
+    assert_eq!(first.tree.root().children().next().unwrap().range(), 0..4);
+
+    let start = source.find("tail").unwrap();
+    let changes = ChangeSet::single(Change::new(start..start + 4, "unread")).unwrap();
+    let desc = changes.desc(source.len()).unwrap();
+    let mut next = state.text().clone();
+    changes.apply_to(&mut next).unwrap();
+    assert!(config.rebind_viewport_job(&mut job, &next, &desc));
+    let reused = job
+        .advance_viewport(next.len(), 100)
+        .unwrap()
+        .output
+        .unwrap();
+    let fresh = config
+        .viewport_job(next.clone())
+        .advance_viewport(next.len(), 100)
+        .unwrap()
+        .output
+        .unwrap();
+    assert!(reused.complete);
+    assert_eq!(snapshot(&reused), snapshot(&fresh));
+}
+
+#[test]
 fn xml_live_rebind_rejects_edits_to_a_name_read_by_the_context_tracker() {
     let source = Text::new("<longName>before</longName>");
     let mut job = xml_language().parse_job(source.clone()).0;
@@ -329,10 +444,10 @@ fn xml_live_rebind_rejects_edits_to_a_name_read_by_the_context_tracker() {
         (text, desc)
     };
     let (name, edit) = replace("Name", "Node");
-    assert!(!job.rebind_unread_editor_tail(&name, &edit, true));
+    assert!(!job.rebind_unread_editor_tail(&name, &edit));
     assert_eq!(job.in_flight_progress(), Some(1));
     let (tail, edit) = replace("before", "after");
-    assert!(job.rebind_unread_editor_tail(&tail, &edit, true));
+    assert!(job.rebind_unread_editor_tail(&tail, &edit));
     let completed = job
         .advance_viewport(tail.len(), 100)
         .unwrap()
@@ -377,11 +492,11 @@ fn go_live_rebind_rejects_edits_to_semicolon_lookahead() {
         (text, desc)
     };
     let (seen, desc) = change(slash + 1..slash + 2, "*");
-    assert!(!job.rebind_unread_editor_tail(&seen, &desc, true));
+    assert!(!job.rebind_unread_editor_tail(&seen, &desc));
     assert_eq!(job.in_flight_progress(), Some(frontier));
     let after = code.find("after").unwrap();
     let (unseen, desc) = change(after..after + 5, "later");
-    assert!(job.rebind_unread_editor_tail(&unseen, &desc, true));
+    assert!(job.rebind_unread_editor_tail(&unseen, &desc));
 }
 
 #[test]

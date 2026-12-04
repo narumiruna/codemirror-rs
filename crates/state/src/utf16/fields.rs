@@ -2,7 +2,7 @@
 
 use std::{
     any::TypeId,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
     num::NonZeroUsize,
@@ -16,8 +16,8 @@ use crate::{
 };
 
 use super::{
-    ChangeDesc, EditorSelection, EditorState, Extension, FacetReader, StateConfig, Text,
-    TransactionPlan,
+    ChangeDesc, ChangeSet, EditorSelection, EditorState, Extension, FacetReader, READ_ONLY,
+    StateConfig, TAB_SIZE, Text, TransactionPlan,
 };
 
 mod facet_values;
@@ -63,7 +63,7 @@ impl EditorState {
     /// A custom value must not embed a reference back to its owning snapshot.
     pub fn capture_without<T: Send + Sync + 'static>(&self) -> ResolvedState {
         let config = self.config();
-        let values = self.fields.0.as_ref().map(|values| {
+        let values = self.0.fields.0.as_ref().map(|values| {
             Arc::new(
                 config
                     .fields
@@ -97,19 +97,24 @@ impl StateContext<'_> {
         self.selection
     }
 
-    /// The effective command read-only policy of this context.
-    pub fn read_only(&self) -> bool {
-        self.config.read_only()
+    /// Read the effective command policy. During resolution, a cycle is an error.
+    pub fn read_only(&self) -> Result<bool, ConfigurationError> {
+        self.facet(&READ_ONLY).map(|policy| *policy)
     }
 
-    /// The effective tab width in columns.
-    pub fn tab_size(&self) -> NonZeroUsize {
-        self.config.tab_size()
+    /// Read the effective tab width. During resolution, a cycle is an error.
+    pub fn tab_size(&self) -> Result<NonZeroUsize, ConfigurationError> {
+        self.facet(&TAB_SIZE).map(|columns| *columns)
     }
 
     /// The configured separator, with an empty slice for the default policy.
     pub fn line_separator(&self) -> &[u16] {
         self.config.line_separator()
+    }
+
+    /// Distinguish an absent separator from an explicit empty value.
+    pub fn configured_line_separator(&self) -> Option<&[u16]> {
+        self.config.configured_line_separator()
     }
 
     /// The effective output separator. This defaults to LF.
@@ -150,11 +155,18 @@ impl StateContext<'_> {
     }
 }
 
+/// Opaque identity for one evaluation of a transaction candidate.
+/// Retaining it does not retain the resolver or any state data.
+#[derive(Clone, Debug)]
+pub struct CandidateIdentity(Arc<()>);
+
 /// The starting snapshot, result context, and accepted plan for a field update.
 pub struct StateUpdate<'a> {
     start: &'a EditorState,
     state: StateContext<'a>,
     transaction: &'a TransactionPlan,
+    inverse: &'a ChangeSet,
+    candidate: &'a OnceCell<CandidateIdentity>,
 }
 
 impl StateUpdate<'_> {
@@ -168,7 +180,8 @@ impl StateUpdate<'_> {
         &self.state
     }
 
-    /// The final plan, including any filtered changes and extended metadata.
+    /// The plan for the candidate being evaluated. A hook can later replace
+    /// that candidate or extend its metadata.
     pub fn transaction(&self) -> &TransactionPlan {
         self.transaction
     }
@@ -176,20 +189,58 @@ impl StateUpdate<'_> {
     pub fn changes(&self) -> &ChangeDesc {
         self.transaction.changes.desc()
     }
+
+    /// The text changes that invert this candidate against its start document.
+    pub fn inverse(&self) -> &ChangeSet {
+        self.inverse
+    }
+
+    /// Retain this candidate's identity without retaining either state.
+    /// All field updates in this evaluation share the same identity. A new
+    /// evaluation gets a different identity, even for the same plan.
+    pub fn candidate_identity(&self) -> CandidateIdentity {
+        self.candidate
+            .get_or_init(|| CandidateIdentity(Arc::new(())))
+            .clone()
+    }
+
+    /// Test whether the identity belongs to this evaluation.
+    pub fn is_candidate(&self, identity: &CandidateIdentity) -> bool {
+        self.candidate
+            .get()
+            .is_some_and(|candidate| Arc::ptr_eq(&candidate.0, &identity.0))
+    }
 }
 
 type Create = dyn Fn(&StateContext<'_>) -> Result<Value, ConfigurationError> + Send + Sync;
 type Update = dyn Fn(Value, &StateUpdate<'_>) -> Result<Value, ConfigurationError> + Send + Sync;
-type AfterUpdate<T> = dyn Fn(&T, Option<&T>, &EditorState, &EditorState) -> Result<(), ConfigurationError>
+type FieldObserver<T> = dyn Fn(&T, Option<&T>, &EditorState, &EditorState) -> Result<(), ConfigurationError>
     + Send
     + Sync;
+
+fn erase_observer<T: 'static>(observe: Box<FieldObserver<T>>) -> Box<FieldObserver<Value>> {
+    fn typed<T: 'static>(value: &Value) -> Result<&T, ConfigurationError> {
+        value
+            .downcast_ref::<T>()
+            .ok_or(ConfigurationError::InvalidValueType)
+    }
+    Box::new(move |value, previous, start, result| {
+        observe(
+            typed(value)?,
+            previous.map(typed::<T>).transpose()?,
+            start,
+            result,
+        )
+    })
+}
 
 struct Definition {
     key: Key,
     create: Box<Create>,
     update: Box<Update>,
     provides: Option<Extension>,
-    after_update: Option<Box<AfterUpdate<Value>>>,
+    after_resolve: Option<Box<FieldObserver<Value>>>,
+    after_update: Option<Box<FieldObserver<Value>>>,
 }
 
 type Provide<T> = dyn FnOnce(StateFieldReader<T>) -> Extension;
@@ -198,7 +249,8 @@ type Provide<T> = dyn FnOnce(StateFieldReader<T>) -> Extension;
 pub struct StateFieldOptions<T> {
     compare: Option<Box<Compare<T>>>,
     provide: Option<Box<Provide<T>>>,
-    after_update: Option<Box<AfterUpdate<T>>>,
+    after_resolve: Option<Box<FieldObserver<T>>>,
+    after_update: Option<Box<FieldObserver<T>>>,
 }
 
 impl<T> Default for StateFieldOptions<T> {
@@ -206,6 +258,7 @@ impl<T> Default for StateFieldOptions<T> {
         Self {
             compare: None,
             provide: None,
+            after_resolve: None,
             after_update: None,
         }
     }
@@ -230,11 +283,28 @@ impl<T> StateFieldOptions<T> {
         self
     }
 
+    /// Finish constructing a field after all candidate values have resolved,
+    /// before a hook can read the result. The second argument is the value
+    /// in the starting state, or `None` if the transaction installs the field.
+    /// This runs once per evaluated candidate, which can be discarded. Do not
+    /// notify external observers or modify previously published field values.
+    pub fn after_resolve(
+        mut self,
+        finish: impl Fn(&T, Option<&T>, &EditorState, &EditorState) -> Result<(), ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.after_resolve = Some(Box::new(finish));
+        self
+    }
+
     /// Observe the resulting field after all result fields and facets have
     /// resolved. The second argument is the value in the actual starting
     /// state, or `None` when this transaction installs the field. The callback
-    /// does not run on construction or intermediate reconfiguration. It must
-    /// not modify any previously published value.
+    /// runs only when applying the final candidate, not on construction,
+    /// intermediate reconfiguration, or a hook's speculative state read.
+    /// It must not modify any previously published value.
     pub fn after_update(
         mut self,
         notify: impl Fn(&T, Option<&T>, &EditorState, &EditorState) -> Result<(), ConfigurationError>
@@ -247,8 +317,12 @@ impl<T> StateFieldOptions<T> {
     }
 }
 
-/// A typed value computed at initialization and on each applied transaction.
+/// A typed value computed at initialization and for each evaluated candidate.
 /// Register the field with [`super::StateConfig::with_field`].
+///
+/// Create and update callbacks can run before a candidate is accepted. Do not
+/// mutate published field values or external state from these callbacks. A
+/// later field can reject the candidate, or a hook can replace it.
 pub struct StateField<T> {
     definition: Arc<Definition>,
     reader: StateFieldReader<T>,
@@ -279,8 +353,6 @@ impl<T> StateField<T> {
 }
 
 impl<T: Send + Sync + 'static> StateField<T> {
-    /// Do not mutate published field values or external state from a
-    /// callback. A later field can still reject the operation.
     pub fn new(
         create: impl Fn(&StateContext<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
         update: impl Fn(&T, &StateUpdate<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
@@ -313,31 +385,12 @@ impl<T: Send + Sync + 'static> StateField<T> {
     ) -> Self {
         let reader = StateFieldReader::new();
         let provides = options.provide.map(|provide| provide(reader));
-        let after_update = options.after_update.map(|notify| {
-            Box::new(
-                move |value: &Value,
-                      previous: Option<&Value>,
-                      start: &EditorState,
-                      result: &EditorState| {
-                    fn typed<T: 'static>(value: &Value) -> Result<&T, ConfigurationError> {
-                        value
-                            .downcast_ref::<T>()
-                            .ok_or(ConfigurationError::InvalidValueType)
-                    }
-                    notify(
-                        typed(value)?,
-                        previous.map(typed::<T>).transpose()?,
-                        start,
-                        result,
-                    )
-                },
-            ) as Box<AfterUpdate<Value>>
-        });
         Self {
             definition: Arc::new(Definition {
                 key: reader.key,
                 provides,
-                after_update,
+                after_resolve: options.after_resolve.map(erase_observer),
+                after_update: options.after_update.map(erase_observer),
                 create: Box::new(move |state| Ok(create(state)?)),
                 update: Box::new(move |previous, context| {
                     update_value(
@@ -484,6 +537,7 @@ impl FieldValues {
         start: &EditorState,
         state: &EditorState,
         plan: &TransactionPlan,
+        inverse: &ChangeSet,
     ) -> Result<Self, ConfigurationError> {
         Self::evaluate(
             state.config(),
@@ -492,8 +546,17 @@ impl FieldValues {
                 start,
                 previous: self,
                 plan,
+                inverse,
             },
         )
+    }
+
+    pub(super) fn notify_resolved(
+        &self,
+        start: &EditorState,
+        state: &EditorState,
+    ) -> Result<(), ConfigurationError> {
+        self.notify(start, state, |field| field.after_resolve.as_deref())
     }
 
     pub(super) fn notify_update(
@@ -501,12 +564,21 @@ impl FieldValues {
         start: &EditorState,
         state: &EditorState,
     ) -> Result<(), ConfigurationError> {
+        self.notify(start, state, |field| field.after_update.as_deref())
+    }
+
+    fn notify(
+        &self,
+        start: &EditorState,
+        state: &EditorState,
+        select: impl Fn(&Definition) -> Option<&FieldObserver<Value>>,
+    ) -> Result<(), ConfigurationError> {
         for field in &state.config().fields {
-            if let Some(notify) = &field.definition.after_update {
+            if let Some(notify) = select(&field.definition) {
                 let value = self
                     .lookup(field.key())
                     .ok_or(ConfigurationError::MissingField)?;
-                let previous = start.fields.lookup(field.key());
+                let previous = start.0.fields.lookup(field.key());
                 notify(&value, previous.as_ref(), start, state)?;
             }
         }
@@ -525,6 +597,7 @@ impl FieldValues {
             config,
             document,
             evaluation,
+            candidate: OnceCell::new(),
             values: RefCell::new(HashMap::new()),
             visiting: RefCell::new(HashSet::new()),
         };
@@ -580,6 +653,7 @@ enum Evaluation<'a> {
         start: &'a EditorState,
         previous: &'a FieldValues,
         plan: &'a TransactionPlan,
+        inverse: &'a ChangeSet,
     },
 }
 
@@ -587,6 +661,7 @@ struct Resolver<'a> {
     config: &'a StateConfig,
     document: &'a EditorState,
     evaluation: Evaluation<'a>,
+    candidate: OnceCell<CandidateIdentity>,
     values: RefCell<HashMap<Key, Value>>,
     visiting: RefCell<HashSet<Key>>,
 }
@@ -610,6 +685,7 @@ impl Resolver<'_> {
                     if field.init.is_none() || start.config().fields.contains(field) =>
                 {
                     start
+                        .0
                         .fields
                         .lookup(key)
                         .map_or_else(|| field.create(&state), Ok)
@@ -619,6 +695,7 @@ impl Resolver<'_> {
                     start,
                     previous,
                     plan,
+                    inverse,
                 } => previous
                     .lookup(key)
                     .ok_or(ConfigurationError::MissingField)
@@ -629,6 +706,8 @@ impl Resolver<'_> {
                                 start,
                                 state,
                                 transaction: plan,
+                                inverse,
+                                candidate: &self.candidate,
                             },
                         )
                     }),

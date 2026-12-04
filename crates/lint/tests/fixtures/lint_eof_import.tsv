@@ -1,0 +1,16 @@
+overlong tail	published	1	4:8:inclusive	2:20:4:8	1	1	0:0	4:8	1	-	-
+overlong tail	append	1	4:9:inclusive	2:20:4:9	1	1	0:0	-	1	-	-
+overlong tail	select + press	1	4:9:inclusive	2:20:4:9	1	1	4:9	-	1	4:9	4:9
+overlong tail	delete suffix	0	-	-	0	0	4:4	-	1	4:9	-
+exact tail	published	1	4:8:mark	2:6:4:8	1	1	0:0	4:8	1	-	-
+exact tail	append	1	4:8:mark	2:6:4:8	1	1	0:0	-	1	-	-
+exact tail	select + press	1	4:8:mark	2:6:4:8	1	1	4:8	-	1	4:8	4:8
+exact tail	delete suffix	0	-	-	0	0	4:4	-	1	4:8	-
+overlong EOF point	published	1	8:8:point	6:20:8:8	1	1	0:0	8:8	1	-	-
+overlong EOF point	append	1	8:8:point	6:20:8:8	1	0	0:0	-	1	-	-
+overlong EOF point	select + press	1	8:8:point	6:20:8:8	1	0	0:0	-	1	8:8	8:8
+overlong EOF point	delete suffix	1	8:8:point	6:20:8:8	1	0	0:0	-	1	8:8	-
+overlong final break	published	1	4:4:point	2:20:4:4	1	1	0:0	4:4	1	-	-
+overlong final break	append	1	4:4:point	2:20:4:4	1	1	0:0	4:4	1	-	-
+overlong final break	select + press	1	4:4:point	2:20:4:4	1	1	4:4	4:4	1	4:4	4:4
+overlong final break	delete suffix	1	4:4:point	2:20:4:4	1	1	4:4	-	1	4:4	-

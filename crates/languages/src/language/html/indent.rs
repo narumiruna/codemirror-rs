@@ -16,7 +16,7 @@ pub(super) fn indentation(
 }
 
 /// Resolve HTML syntax in projected text, but measure host rules in the source.
-pub(in crate::language) fn indentation_with_source(
+pub(crate) fn indentation_with_source(
     doc: &HtmlDocument,
     projected: &IndentContext<'_>,
     source: &IndentContext<'_>,

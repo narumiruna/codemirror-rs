@@ -1,0 +1,71 @@
+{"name":"empty explicit","first":[0,1],"again":[0,1]}
+{"name":"empty implicit","first":null,"again":null}
+{"name":"no top restrictions","first":[0,1,2,3,4,5,6,7],"again":[0,1,2,3,4,5,6,7]}
+{"name":"open name begins after delimiter","first":[2,3],"again":[2,3]}
+{"name":"open name replaces to caret only","first":[2,3],"again":[2,3]}
+{"name":"open name at end","first":[2,3],"again":[2,3]}
+{"name":"open options empty","first":[],"again":[]}
+{"name":"configured children in schema order","first":[4,5,6,4],"again":[4,5,6,4]}
+{"name":"configured no children","first":[],"again":[]}
+{"name":"unlisted parent falls back to all","first":[2,5,7,3,4,6,8,9],"again":[2,5,7,3,4,6,8,9]}
+{"name":"bad parent without a name","first":[2,3],"again":[2,3]}
+{"name":"lone surrogate is not a tag name in the pin","first":[2,3],"again":[2,3]}
+{"name":"replacement-character parent differs","first":[3],"again":[3]}
+{"name":"configured astral namespace parent","first":[4],"again":[4]}
+{"name":"mixed pairs before nested tag","first":[4,5,6,4],"again":[4,5,6,4]}
+{"name":"caret splits pair in tag name","first":[2,3],"again":[2,3]}
+{"name":"close name with delimiter","first":[10],"again":[10]}
+{"name":"close name leaves remaining suffix","first":[10],"again":[10]}
+{"name":"close name without delimiter","first":[10],"again":[10]}
+{"name":"bare close delimiter","first":[10],"again":[10]}
+{"name":"bare close delimiter at EOF","first":[10],"again":[10]}
+{"name":"orphan closer","first":null,"again":null}
+{"name":"close tag without a parsed name (lone high)","first":null,"again":null}
+{"name":"close tag without a parsed name (lone low)","first":null,"again":null}
+{"name":"close name preserves pair","first":[11],"again":[12]}
+{"name":"close name uses recovered units after lone high","first":[13],"again":[14]}
+{"name":"do not use configured separator as closer","first":[10],"again":[10]}
+{"name":"explicit in element starts with closer","first":[15,16,17,18,16,19,20],"again":[15,16,17,18,16,19,20]}
+{"name":"explicit in closed element omits closer","first":[16,17,18,16,19,20],"again":[16,17,18,16,19,20]}
+{"name":"explicit context has no name after lone high","first":[0,17,21,1,16,18,22,23],"again":[0,17,21,1,16,18,22,23]}
+{"name":"implicit in element","first":null,"again":null}
+{"name":"explicit after self close","first":[0,1],"again":[0,1]}
+{"name":"after inner close ascends","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"attribute name inside token","first":[24,25,26,27,28],"again":[24,25,26,27,28]}
+{"name":"name options retain globals first and unknown locals","first":[24,25,26,27,28],"again":[24,25,26,27,28]}
+{"name":"unknown tag gets only globals","first":[24,25],"again":[24,25]}
+{"name":"after first attribute","first":[24,25,26,27,28],"again":[24,25,26,27,28]}
+{"name":"attribute equals","first":[29,30,31,32],"again":[29,30,31,32]}
+{"name":"duplicate attribute value definition uses last","first":[33],"again":[33]}
+{"name":"attribute value requires a parsed name (lone high)","first":null,"again":null}
+{"name":"attribute name lookup uses astral namespace units","first":[34],"again":[34]}
+{"name":"caret splits pair in value","first":[29,30,31,32],"again":[29,30,31,32]}
+{"name":"attribute replaces double quote","first":[29,30,31,32],"again":[29,30,31,32]}
+{"name":"attribute leaves single quote","first":[29,30,31,32],"again":[29,30,31,32]}
+{"name":"attribute with configured separator as a quote","first":[29,30,31,32],"again":[29,30,31,32]}
+{"name":"quotes left of the value caret","first":[29,30,31,32],"again":[29,30,31,32]}
+{"name":"global value fallback on unknown tag","first":[35],"again":[35]}
+{"name":"inline empty values shadow global","first":null,"again":null}
+{"name":"unknown attribute has no values","first":null,"again":null}
+{"name":"not an entity source","first":null,"again":null}
+{"name":"not an entity source without a schema","first":[],"again":[]}
+{"name":"inside comment","first":null,"again":null}
+{"name":"inside CDATA","first":null,"again":null}
+{"name":"inside processing instruction","first":null,"again":null}
+{"name":"text window exactly 19 units","first":[15,16,17,18,16,19,20],"again":[15,16,17,18,16,19,20]}
+{"name":"text window exactly 20 units","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"whitespace matches ECMAScript","first":[15,16,17,18,16,19,20],"again":[15,16,17,18,16,19,20]}
+{"name":"NEL is not ECMAScript whitespace","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"unpaired unit stops text values","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"stored break coordinate shorter than rendering","first":[15,16,17,18,16,19,20],"again":[15,16,17,18,16,19,20]}
+{"name":"stored break renders as non-whitespace","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"stored break renders as lone surrogate","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"literal LF CRLF and CR are not stored breaks","first":[15,16,17,18,16,19,20],"again":[15,16,17,18,16,19,20]}
+{"name":"stored break exact 20 units","first":[15,16,17,18,16],"again":[15,16,17,18,16]}
+{"name":"unknown close name","first":[36],"again":[37]}
+{"name":"unknown explicit closer","first":[38,0,17,21,1,16,18,22,23],"again":[39,0,17,21,1,16,18,22,23]}
+{"name":"equal elements are distinct entries","first":[0,1],"again":[0,1]}
+{"name":"equal attributes and named references","first":[2,3,2,4,5,6],"again":[2,3,2,4,5,6]}
+{"name":"equal values are distinct entries","first":[7,8,9,10],"again":[7,8,9,10]}
+{"name":"equal text choices are distinct entries","first":[11,12,13,14,15],"again":[11,12,13,14,15]}
+{"name":"close name for last duplicate","first":[16],"again":[16]}

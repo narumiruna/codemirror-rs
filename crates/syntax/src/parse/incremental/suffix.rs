@@ -34,13 +34,14 @@ impl<'a> ShiftedDecisions<'a> {
             new_range,
         } = fragment;
         let previous = tree.checkpoint_history()?;
+        let previous_source = previous.byte_source()?;
         if previous.decisions.is_empty()
             || old_range.start == new_range.start
             || old_range.is_empty()
-            || old_range.end != previous.source.len()
+            || old_range.end != previous_source.len()
             || new_range.end != source.len()
             || !tree.belongs_to(parser)
-            || previous.source.get(old_range.clone())? != source.get(new_range.clone())?
+            || previous_source.get(old_range.clone())? != source.get(new_range.clone())?
         {
             return None;
         }

@@ -15,21 +15,34 @@ fn missing_subscript_closers_match_pinned_less() {
         let source = record["source"].as_str().unwrap();
         let base = LessDocument::parse(Text::new(source));
         check(&base, &record["before"], name, "before");
-        if record["cut"].is_null() {
-            continue;
-        }
-        let cut = offset(&record["cut"]);
+        let cuts: Vec<_> = match record["cuts"].as_array() {
+            Some(cuts) => cuts.iter().map(offset).collect(),
+            None if record["cut"].is_null() => continue,
+            None => vec![offset(&record["cut"])],
+        };
         let mut after = source.to_owned();
-        assert_eq!(after.remove(cut), ']');
+        for &at in cuts.iter().rev() {
+            assert_eq!(after.remove(at), ']');
+        }
         let fresh = LessDocument::parse(Text::new(&after));
-        let delete = ChangeSet::single(Change::new(cut..cut + 1, "")).unwrap();
+        let delete =
+            ChangeSet::new(cuts.iter().map(|&at| Change::new(at..at + 1, "")).collect()).unwrap();
         let edited = base.reparse(&delete).unwrap();
         assert_eq!(edited.text().as_str(), after, "{name}: edited source");
         assert_eq!(edited.reuse_stats(), Default::default(), "{name}: recovery");
         check(&fresh, &record["edited"], name, "fresh");
         check(&edited, &record["edited"], name, "edited");
 
-        let insert = ChangeSet::single(Change::new(cut..cut, "]")).unwrap();
+        let insert = ChangeSet::new(
+            cuts.iter()
+                .enumerate()
+                .map(|(removed, at)| {
+                    let at = at - removed;
+                    Change::new(at..at, "]")
+                })
+                .collect(),
+        )
+        .unwrap();
         let restored = edited.reparse(&insert).unwrap();
         assert_eq!(restored.text().as_str(), source, "{name}: restored source");
         check(&restored, &record["before"], name, "restored");
@@ -44,8 +57,8 @@ fn subscript_retry_requires_a_complete_parse_within_the_repair_budget() {
     for (case, source) in [
         ("incomplete key", ".a { width: @theme[key + ; color: red; }"),
         (
-            "two missing brackets",
-            ".a { width: @theme[key; color: @other[key; }",
+            "one of two keys is incomplete",
+            ".a { width: @theme[key; color: @other[key + ; }",
         ),
         ("over the repair budget", outside_budget.as_str()),
     ] {

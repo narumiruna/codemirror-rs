@@ -1,22 +1,90 @@
 use std::ops::Range;
 
 use crate::{
-    Assoc, EditorSelection, EditorState, Transaction,
+    Assoc, EditError, EditorSelection, EditorState, Transaction,
     commands::{
         CommandResult,
         logical::{ParentResolution, choose_parent},
     },
     language::{
-        lezer::LrPublication,
+        lezer::{LrPublication, UnitNode, select_unit_parent, select_unit_parent_by},
         line_projection::splits_crlf,
         parent_selection::{PathSite, SyntaxRoot, contains, next_layer},
         sass::SassDialect,
         wast::WastPublication,
     },
     language_data::{NativeSyntax, attached_language_snapshot},
+    utf16,
 };
 
-use super::{MarkdownDocument, MarkdownMount, markdown_snapshot};
+use super::{
+    MarkdownDocument, MarkdownMount, MarkdownUnitNode, MarkdownUnitSyntax, markdown_snapshot,
+    markdown_syntax_utf16, unit_html::overlay_on_outer_stack,
+};
+
+/// Expand each selection through published Markdown and mounted nodes in
+/// exact UTF-16 units. This command does not parse.
+pub fn select_markdown_parent_syntax_utf16(
+    state: &utf16::EditorState,
+) -> Result<Option<utf16::TransactionPlan>, EditError> {
+    let Some(syntax) = markdown_syntax_utf16(state)? else {
+        return Ok(None);
+    };
+    if syntax.code_overlays().is_empty()
+        && syntax
+            .html_overlays()
+            .map_or(true, |overlays| overlays.is_empty())
+    {
+        return select_unit_parent(
+            state,
+            syntax.root(),
+            MarkdownUnitNode::range,
+            MarkdownUnitNode::children,
+        );
+    }
+    select_unit_parent_by(state, |span, side| resolve_unit_parent(&syntax, span, side))
+}
+
+fn resolve_unit_parent(
+    syntax: &MarkdownUnitSyntax,
+    span: &Range<usize>,
+    side: Assoc,
+) -> ParentResolution {
+    let at = span.start;
+    let root = syntax.root();
+    let mut host = std::iter::successors(Some(root), |node| {
+        node.children()
+            .find(|child| contains(at, side, &child.range()))
+    })
+    .skip(1)
+    .map(MarkdownUnitNode::range)
+    .collect();
+    let owned = syntax.mounted_root_at(at, Some(side));
+    let mut inner = owned
+        .or_else(|| {
+            syntax
+                .code_on_outer_stack(at, Some(side))
+                .map(|code| UnitNode::unmounted(code.root_in_source()))
+        })
+        .or_else(|| overlay_on_outer_stack(syntax, at, Some(side)).map(UnitNode::markdown_html))
+        .map_or_else(Vec::new, |root| {
+            root.parent_stack(at, side, span.is_empty())
+                .into_iter()
+                .rev()
+                .map(UnitNode::range)
+                .collect()
+        });
+    let mut result = ParentResolution::default();
+    while let Some(range) = next_layer(&mut host, &mut inner, owned.is_some()) {
+        result.leaf.get_or_insert_with(|| range.clone());
+        if range.start <= span.start && range.end >= span.end && range != *span {
+            result.larger = Some(range);
+            break;
+        }
+    }
+    result.leaf.get_or_insert_with(|| root.range());
+    result
+}
 
 /// Expand each range through Markdown and supported mounted syntax nodes.
 /// This includes the stock JavaScript and CSS children of mounted HTML. Leave

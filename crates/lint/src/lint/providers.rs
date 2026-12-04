@@ -11,12 +11,12 @@ use crate::{
 };
 
 use super::{
-    DEFAULT_LINT_DELAY, Diagnostic, LintRun, LintTooltipHide, extension,
+    Diagnostic, LintRun, LintTooltipHide,
+    batch_results::BatchResults,
+    debounce::Debounce,
+    extension,
     scheduler::{DocumentVersion, document_version},
 };
-
-const BATCH_DELAY: Duration = Duration::from_millis(200);
-const EARLY_WAKE: Duration = Duration::from_millis(10);
 
 pub type LintResult = Result<Vec<Diagnostic>, String>;
 pub type LintFuture = Pin<Box<dyn Future<Output = LintResult> + Send>>;
@@ -133,24 +133,6 @@ pub fn linter(source: Option<LintSource>, config: LintConfig) -> Extension {
     ])
 }
 
-#[derive(Clone, Copy)]
-struct Timer {
-    since: Instant,
-    delay: Duration,
-}
-
-impl Timer {
-    fn remaining(self, now: Instant) -> Duration {
-        self.delay
-            .saturating_sub(now.saturating_duration_since(self.since))
-    }
-}
-
-struct Pending {
-    wake: Timer,
-    due: Timer,
-}
-
 struct Observed {
     version: DocumentVersion,
     configuration: LintConfiguration,
@@ -167,7 +149,7 @@ struct Observed {
 #[derive(Default)]
 pub struct LintSession {
     observed: Option<Observed>,
-    pending: Option<Pending>,
+    debounce: Debounce,
     fallback: Option<LintSource>,
 }
 
@@ -213,7 +195,7 @@ impl LintSession {
             document_version(state).filter(|_| !inputs.is_empty() || self.fallback.is_some())
         else {
             self.observed = None;
-            self.pending = None;
+            self.debounce = Debounce::default();
             return;
         };
         let phrases = state.context().facet(&PHRASES).expect("valid phrase maps");
@@ -241,19 +223,11 @@ impl LintSession {
                 .any(|refresh| refresh(update))
             })
         {
-            let delay = inputs
-                .iter()
-                .filter_map(|input| input.config.delay)
-                .max()
-                .unwrap_or(DEFAULT_LINT_DELAY);
-            let due = Timer { since: now, delay };
-            if let Some(pending) = &mut self.pending
-                && !phrases_changed
-            {
-                pending.due = due;
-            } else {
-                self.pending = Some(Pending { wake: due, due });
-            }
+            self.debounce.schedule(
+                now,
+                inputs.iter().filter_map(|input| input.config.delay),
+                phrases_changed,
+            );
         }
         self.observed = Some(Observed {
             version,
@@ -264,7 +238,7 @@ impl LintSession {
 
     /// Time until the next scheduler wake, if one is pending.
     pub fn wait_time(&self, now: Instant) -> Option<Duration> {
-        Some(self.pending.as_ref()?.wake.remaining(now))
+        self.debounce.wait_time(now)
     }
 
     /// On a scheduled wake, start due work and return the futures in provider
@@ -275,19 +249,11 @@ impl LintSession {
         now: Instant,
     ) -> Option<(LintBatch, Vec<LintFuture>)> {
         self.observe(state, now);
-        let pending = self.pending.as_mut()?;
-        if !pending.wake.remaining(now).is_zero() {
-            return None;
-        }
-        if pending.due.remaining(now) > EARLY_WAKE {
-            pending.wake = pending.due;
-            return None;
-        }
+        self.debounce.take_due(now)?;
         self.start(state)
     }
 
     fn start(&mut self, state: &EditorState) -> Option<(LintBatch, Vec<LintFuture>)> {
-        self.pending.take()?;
         let run = LintRun::start(state)?;
         let configuration = &self.observed.as_ref()?.configuration;
         let futures: Vec<_> = if configuration.has_sources() {
@@ -299,17 +265,8 @@ impl LintSession {
         } else {
             vec![(self.fallback.as_ref()?.0)(state)]
         };
-        let remaining = futures.len();
-        Some((
-            LintBatch {
-                run,
-                finished: vec![false; remaining],
-                remaining,
-                diagnostics: Vec::new(),
-                timer: None,
-            },
-            futures,
-        ))
+        let results = BatchResults::new(futures.len());
+        Some((LintBatch { run, results }, futures))
     }
 }
 
@@ -320,6 +277,7 @@ pub fn force_linting(
     now: Instant,
 ) -> Option<(LintBatch, Vec<LintFuture>)> {
     session.observe(state, now);
+    session.debounce.force()?;
     session.start(state)
 }
 
@@ -329,10 +287,7 @@ pub fn force_linting(
 /// identities, unless a value-list filter or a shared-list filter replaces them.
 pub struct LintBatch {
     run: LintRun,
-    finished: Vec<bool>,
-    remaining: usize,
-    diagnostics: Vec<Arc<Diagnostic>>,
-    timer: Option<Timer>,
+    results: BatchResults<Diagnostic>,
 }
 
 impl LintBatch {
@@ -351,40 +306,19 @@ impl LintBatch {
         result: LintResult,
         now: Instant,
     ) -> Result<Option<Transaction>, String> {
-        let Some(finished) = self.finished.get_mut(index) else {
-            return Ok(None);
-        };
-        if std::mem::replace(finished, true) {
-            return Ok(None);
-        }
-        self.diagnostics.extend(result?.into_iter().map(Arc::new));
-        self.remaining -= 1;
-        if self.remaining == 0 {
-            self.timer = None;
-            Ok(Some(
-                self.run
-                    .clone()
-                    .finish_shared(std::mem::take(&mut self.diagnostics)),
-            ))
-        } else {
-            self.timer = Some(Timer {
-                since: now,
-                delay: BATCH_DELAY,
-            });
-            Ok(None)
-        }
+        let result = result.map(|diagnostics| diagnostics.into_iter().map(Arc::new));
+        Ok(self
+            .results
+            .complete(index, result, now)?
+            .map(|diagnostics| self.run.clone().finish_shared(diagnostics)))
     }
 
     pub fn wait_time(&self, now: Instant) -> Option<Duration> {
-        Some(self.timer?.remaining(now))
+        self.results.wait_time(now)
     }
 
     /// Take the partial publication when the batch timer fires.
     pub fn take_due(&mut self, now: Instant) -> Option<Transaction> {
-        if !self.wait_time(now)?.is_zero() {
-            return None;
-        }
-        self.timer = None;
-        Some(self.run.clone().finish_shared(self.diagnostics.clone()))
+        Some(self.run.clone().finish_shared(self.results.take_due(now)?))
     }
 }

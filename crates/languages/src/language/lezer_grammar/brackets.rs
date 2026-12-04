@@ -14,7 +14,7 @@ use super::{
         },
         lezer::{CLOSED_BY, LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
     },
-    LezerDocument, LezerNode, LezerNodeKind,
+    EditorLinePolicy, LezerDocument, LezerNode, LezerNodeKind,
 };
 
 impl LezerNodeKind {
@@ -56,6 +56,24 @@ impl LezerNodeKind {
 }
 
 impl LezerDocument {
+    fn bracket_scan_lines(&self) -> &crate::Text {
+        self.bracket_lines
+            .get_or_init(|| {
+                if self.line_policy != EditorLinePolicy::ExplicitLf
+                    || self.text.has_explicit_lines()
+                {
+                    return None;
+                }
+                let text = self.text.as_str();
+                // A CR before an explicit LF is part of the preceding scan chunk.
+                // Keep source bytes and do not use this view for caret geometry.
+                text.contains("\r\n")
+                    .then(|| crate::Text::from_lines(&text.split('\n').collect::<Vec<_>>()))
+            })
+            .as_ref()
+            .unwrap_or_else(|| self.syntax_lines())
+    }
+
     /// Find the bracket next to this UTF-8 caret, preferring the bracket on
     /// its left. Marked delimiters match syntax siblings; other bracket
     /// characters can match only within the same syntax type.
@@ -72,6 +90,7 @@ impl LezerDocument {
 
     /// Find a bracket near a UTF-8 caret with explicit matching options.
     /// Marked delimiters use the grammar; only plain scans use the UTF-16 limit.
+    /// A CR before an explicit LF counts as content in the scan.
     pub fn bracket_near_with_config(
         &self,
         head: usize,
@@ -110,7 +129,7 @@ impl LezerDocument {
             return Some(hit);
         }
         let token = node.data();
-        match_configured_editor_text(self.syntax_lines(), pos, direction, config, |at| {
+        match_configured_editor_text(self.bracket_scan_lines(), pos, direction, config, |at| {
             let candidate = self.resolve_at(at, Some(Assoc::After)).data();
             !text.splits_raw_crlf(at)
                 && !text.splits_raw_crlf(at + 1)
@@ -211,7 +230,7 @@ impl LezerDocument {
             }
         }
         let token = node.data();
-        match_editor_text(self.syntax_lines(), at..at + 1, index, |at| {
+        match_editor_text(self.bracket_scan_lines(), at..at + 1, index, |at| {
             let candidate = self.resolve_at(at, Some(Assoc::After)).data();
             candidate.term == token.term && candidate.kind == token.kind
         })

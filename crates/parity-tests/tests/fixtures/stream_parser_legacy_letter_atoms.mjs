@@ -8,7 +8,7 @@ import {pinnedModules} from './pinned_modules.mjs';
 assert.equal(process.argv.length, 3, 'provide the directory of npm archives');
 const root = mkdtempSync(join(tmpdir(), 'stream-parser-legacy-atoms.'));
 try {
-    const {load} = pinnedModules(resolve(process.argv[2]), root);
+    const {load} = pinnedModules(resolve(process.argv[2]), root, {offline: true});
     const {StringStream} = await load('@codemirror/streamparser');
     const R = String.raw;
     function group(source, flags, inputs, {pos = 0, consume = true, lastIndex = 0} = {}) {
@@ -35,6 +35,11 @@ try {
     group('^(k)(s)(i)$', 'diu', ['KſI','ksı','ksi']);
     group('^(k)(s)(i)$', 'div', ['KſI','ksı','ksi']);
     group('^(K|ſ|ı)$', 'd', ['K','K','s','ſ','I','ı']);
+    group(R`^..(?<=\1(k))x$`, 'di', ['KKx', 'kKx', 'KKx', 'Ssx', 'kKx']);
+    group(R`^..(?<=\1(s))x$`, 'di', ['SSx', 'sSx', 'ſSx', 'sſx']);
+    group(R`^(z)..(?<!\2(s))x$`, 'di', ['zSSx', 'zſSx', 'zssx', 'zksx']);
+    group(R`^..(?<=(?=\1(k))..)x$`, 'di', ['Kax', 'KKx', 'Kax', 'aKx']);
+    group(R`^.(?<=\1(k)?)x$`, 'di', ['Kx', 'ax', 'Kx']);
 
     for (const source of ['^(i)$', R`^\u004B$`, R`^\x53$`, '^(ı)$', '^(ſ)$', '^(K)$']) {
         const flags = 'i', pattern = new RegExp(source, flags), units = [];

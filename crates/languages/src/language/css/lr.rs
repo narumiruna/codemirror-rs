@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     fmt,
+    ops::Range,
     sync::{Arc, LazyLock},
 };
 
@@ -14,19 +15,52 @@ use super::{
 const HASH: u16 = 172;
 const COLOR: Specialization = Specialization::Replace(152);
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Mode {
+/// The top rule for a raw CSS parse.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Mode {
+    /// Parse a complete stylesheet (`StyleSheet`).
+    #[default]
     Sheet,
+    /// Parse a declaration list (`Styles`).
     Styles,
 }
 
 impl Mode {
-    fn parser(self, color: Specializer) -> Parser {
-        let top = match self {
+    fn top_rule(self) -> [u16; 2] {
+        match self {
             Self::Sheet => [0, 6],
             Self::Styles => [1, 129],
-        };
-        tables::parser(top, color)
+        }
+    }
+
+    /// The top rule's term ID in the pinned grammar.
+    pub fn term(self) -> u16 {
+        self.top_rule()[1]
+    }
+
+    fn parser(self, color: Specializer) -> Parser {
+        tables::parser(self.top_rule(), color, false)
+    }
+
+    pub(super) fn raw_parser(self) -> &'static Parser {
+        fn build(top: Mode) -> Parser {
+            tables::parser(
+                top.top_rule(),
+                Specializer::context_free_match(
+                    HASH,
+                    COLOR,
+                    tokens::is_color,
+                    tokens::is_color_utf16,
+                ),
+                true,
+            )
+        }
+        static SHEET: LazyLock<Parser> = LazyLock::new(|| build(Mode::Sheet));
+        static STYLES: LazyLock<Parser> = LazyLock::new(|| build(Mode::Styles));
+        match self {
+            Self::Sheet => &SHEET,
+            Self::Styles => &STYLES,
+        }
     }
 
     fn no_colors(self) -> &'static Parser {
@@ -48,6 +82,36 @@ impl Mode {
             Self::Styles => &STYLES,
         }
     }
+}
+
+/// Parse exact UTF-16 units. Ranges and error offsets count units, including
+/// unpaired surrogates, and line breaks are not normalized. This bare tree has
+/// no configured node properties. Strict parsing skips recovery. Permissive
+/// parsing uses bounded grammar recovery, not the byte document's fallback.
+/// The native runtime can reach a limit or recover differently from Lezer.
+pub fn parse_raw_utf16(top: Mode, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    top.raw_parser()
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+/// Parse ordered, nonoverlapping, in-bounds parts of the original UTF-16 input.
+/// An empty list or a single empty range selects empty input. If there is more
+/// than one range, each range must be nonempty. Tokens and specializers read
+/// only selected units. Tree positions count from the first range and retain
+/// gaps. Parse errors use absolute input offsets. See [`parse_raw_utf16`] for
+/// the recovery policy and tree properties.
+pub fn parse_raw_utf16_ranges(
+    top: Mode,
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    top.raw_parser()
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 #[derive(Debug)]

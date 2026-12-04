@@ -114,6 +114,7 @@ pub fn named_delimiter<'a>(
 pub enum BracketMates<'a> {
     Configured(&'a [String]),
     Text(Option<&'a str>),
+    Unit(Option<u16>),
 }
 
 impl BracketMates<'_> {
@@ -122,6 +123,10 @@ impl BracketMates<'_> {
         match self {
             Self::Configured(names) => names.iter().any(|mate| mate == name),
             Self::Text(expected) => *expected == Some(name),
+            Self::Unit(expected) => {
+                let mut units = name.encode_utf16();
+                expected.is_some() && units.next() == *expected && units.next().is_none()
+            }
         }
     }
 }

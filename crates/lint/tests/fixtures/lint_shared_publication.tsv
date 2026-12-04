@@ -1,0 +1,9 @@
+direct	initial	1	1	word:9..13
+direct	retained before cutoff	1	0	-
+direct	retained at cutoff	1	0	word:9..13
+direct	mapped	1	0	word:11..15
+direct	replaced	0	0	-
+gutter	filtered marker	cm-lint-marker cm-lint-marker-warning	copy,word
+gutter	copied row	-
+gutter	retained row	word:9..13
+gutter	mapped row	word:11..15

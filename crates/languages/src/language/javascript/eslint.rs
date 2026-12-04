@@ -2,6 +2,8 @@ use std::{ops::Range, sync::Arc};
 
 use serde_json::{Value, json};
 
+pub(super) mod utf16;
+
 use crate::{
     Change, ChangeSet, EditError, EditorState, Transaction,
     language::line_projection::{NormalizedInput, splits_crlf},
@@ -53,18 +55,7 @@ pub fn es_lint(
     config: Option<Value>,
     recommended_rules: impl FnOnce() -> Vec<String>,
 ) -> LintSource {
-    let config = config.unwrap_or_else(|| {
-        let rules: serde_json::Map<_, _> = recommended_rules()
-            .into_iter()
-            .map(|id| (id, Value::from(2)))
-            .collect();
-        json!({
-            "parserOptions": {"ecmaVersion": 2019, "sourceType": "module"},
-            "env": {"browser": true, "node": true, "es6": true, "es2015": true,
-                    "es2017": true, "es2020": true},
-            "rules": rules,
-        })
-    });
+    let config = config.unwrap_or_else(|| default_config(recommended_rules()));
     let regions: Arc<Regions> = Arc::new(regions);
     LintSource::new(move |state| {
         let source = state.text().as_str();
@@ -89,6 +80,19 @@ pub fn es_lint(
             );
         }
         diagnostics
+    })
+}
+
+fn default_config(recommended: Vec<String>) -> Value {
+    let rules: serde_json::Map<_, _> = recommended
+        .into_iter()
+        .map(|id| (id, Value::from(2)))
+        .collect();
+    json!({
+        "parserOptions": {"ecmaVersion": 2019, "sourceType": "module"},
+        "env": {"browser": true, "node": true, "es6": true, "es2015": true,
+                "es2017": true, "es2020": true},
+        "rules": rules,
     })
 }
 

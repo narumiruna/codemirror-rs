@@ -1,7 +1,10 @@
 //! Native diagnostic state adapted from `@codemirror/lint` 6.9.8.
 //!
-//! Positions are UTF-8 byte offsets into [`crate::Text`]. Invalid diagnostic
-//! ranges are skipped. Gutter grouping, mark classification, and tooltip
+//! Positions are UTF-8 byte offsets into [`crate::Text`]. Native publications
+//! skip invalid diagnostic ranges. To import whole-document CodeMirror ranges
+//! in UTF-16 code units, use [`import_utf16_diagnostics`]. For a lossless
+//! UTF-16 editor state, use the separate opt-in [`utf16`] point publication.
+//! Gutter grouping, mark classification, and tooltip
 //! dismissal use the recorded line breaks of structured text. This includes
 //! text created by parsing a custom separator. Embedded CR and LF are content.
 //! For raw text, lint treats LF, CRLF, and lone CR as line breaks by default
@@ -38,20 +41,28 @@ use crate::{
     view::decorations::DecorationSet,
 };
 
+mod action_events;
+mod batch_results;
+mod debounce;
 mod gutter;
+mod import;
 mod markers;
 mod panel;
 mod providers;
 mod scheduler;
 mod tooltip;
+pub mod utf16;
 
 pub use gutter::{
     ActiveLintGutterTooltip, LintGutterConfig, LintGutterMarker, LintGutterTooltip,
-    LintGutterTooltipPlan, active_lint_gutter_tooltip, close_lint_gutter_tooltip,
-    gutter_tooltip_list_filter, lint_gutter, lint_gutter_markers, lint_gutter_tooltip,
-    lint_gutter_tooltip_at, lint_gutter_widget_marker, open_lint_gutter_tooltip,
-    plan_lint_gutter_tooltip, plan_lint_gutter_tooltip_at,
+    LintGutterTooltipContent, LintGutterTooltipPlan, active_lint_gutter_tooltip,
+    capture_lint_gutter_tooltip, capture_lint_gutter_tooltip_at, close_lint_gutter_tooltip,
+    gutter_marker_list_filter, gutter_tooltip_list_filter, lint_gutter, lint_gutter_markers,
+    lint_gutter_tooltip, lint_gutter_tooltip_at, lint_gutter_widget_marker,
+    open_lint_gutter_tooltip, plan_lint_gutter_tooltip, plan_lint_gutter_tooltip_at,
 };
+use import::{IMPORT_DIAGNOSTICS, ImportedRange};
+pub use import::{Utf16Diagnostic, import_utf16_diagnostics};
 pub use markers::{DiagnosticMarker, lint_diagnostic_decorations};
 pub use panel::{
     LintCommand, LintPanelKeyAction, LintPanelPresentation, LintPanelRow, LintPanelRowContent,
@@ -88,6 +99,7 @@ pub struct Diagnostic {
     pub source: Option<String>,
     pub mark_class: Option<String>,
     pub actions: Vec<Action>,
+    imported: Option<ImportedRange>,
 }
 
 impl Diagnostic {
@@ -99,7 +111,15 @@ impl Diagnostic {
             source: None,
             mark_class: None,
             actions: Vec::new(),
+            imported: None,
         }
+    }
+
+    /// The original, unclipped CodeMirror unit range, if imported via
+    /// [`import_utf16_diagnostics`]. It does not change as markers map or
+    /// when a filter changes the byte range.
+    pub fn source_utf16_range(&self) -> Option<Range<usize>> {
+        self.imported.as_ref().map(|range| range.units.clone())
     }
 }
 
@@ -256,6 +276,7 @@ impl LintState {
                     && text.is_valid_range(d.range.clone())
                     && filters.iter().all(|keep| keep(d, state))
             }),
+            publication.imported,
         ));
         self.decorations = Arc::new(markers::decoration_set(text, &self.markers));
         self.selected = markers::find_panel_selection(&self.markers, None, 0);
@@ -326,6 +347,8 @@ static LINT_STATE: LazyLock<StateField<LintState>> = LazyLock::new(|| {
 });
 static SET_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Diagnostic>>> =
     LazyLock::new(StateEffectType::new);
+static SET_SHARED_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Arc<Diagnostic>>>> =
+    LazyLock::new(StateEffectType::new);
 static SELECT_DIAGNOSTIC: LazyLock<StateEffectType<Arc<Diagnostic>>> =
     LazyLock::new(StateEffectType::new);
 type MarkerFilter = Arc<dyn Fn(&Diagnostic, &StateContext<'_>) -> bool + Send + Sync>;
@@ -390,8 +413,10 @@ pub fn marker_filter(
 /// input `Arc`s unchanged to retain their panel row and action identities
 /// across cumulative publications. Return new `Arc`s to replace entries.
 /// Filters run in extension order after [`LintConfig::marker_filter`] and
-/// before range validation and [`marker_filter`] predicates. They do not
-/// affect the gutter. Do not read lint state from within a filter.
+/// before byte range validation and [`marker_filter`] predicates. An
+/// [`import_utf16_diagnostics`] publication supplies checked, clipped byte
+/// ranges to both kinds of filter. They do not affect the gutter. Do not read
+/// lint state from within a filter.
 pub fn marker_list_filter(
     filter: impl Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>>
     + Send
@@ -417,6 +442,27 @@ pub fn set_diagnostics(diagnostics: Vec<Diagnostic>) -> Transaction {
 /// This is the state-aware form of [`set_diagnostics`].
 pub fn set_diagnostics_for(state: &EditorState, diagnostics: Vec<Diagnostic>) -> Transaction {
     enable_lint(state, set_diagnostics(diagnostics))
+}
+
+/// Replace the current diagnostics with caller-owned identities. Use the same
+/// `Arc` in later publications to retain panel rows and keep existing action
+/// handles live. Value-list filters can still replace those identities.
+/// Like [`set_diagnostics_effect`], this effect does not rebase its ranges.
+/// Use [`set_shared_diagnostics_for`] to install lint state on publication.
+pub fn set_shared_diagnostics_effect() -> &'static StateEffectType<Vec<Arc<Diagnostic>>> {
+    &SET_SHARED_DIAGNOSTICS
+}
+
+/// Publish shared diagnostics and install lint state if needed. Ranges refer
+/// to the resulting text. Use fresh `Arc`s when replacing diagnostic values.
+pub fn set_shared_diagnostics_for(
+    state: &EditorState,
+    diagnostics: Vec<Arc<Diagnostic>>,
+) -> Transaction {
+    enable_lint(
+        state,
+        Transaction::default().with_effects([set_shared_diagnostics_effect().of(diagnostics)]),
+    )
 }
 
 /// Clear all current diagnostics, without cancelling pending provider work.
@@ -485,6 +531,7 @@ impl DiagnosticList<'_> {
 struct PublishedDiagnostics<'a> {
     diagnostics: DiagnosticList<'a>,
     scope: &'a PublicationScope,
+    imported: bool,
 }
 
 fn published_diagnostics<'a>(
@@ -496,7 +543,24 @@ fn published_diagnostics<'a>(
         return Some(PublishedDiagnostics {
             diagnostics: shared.map_or(DiagnosticList::Values(diagnostics), DiagnosticList::Shared),
             scope: &PublicationScope::Document,
+            imported: false,
         });
+    }
+    if let Some(diagnostics) = effect.get(&SET_SHARED_DIAGNOSTICS) {
+        return Some(PublishedDiagnostics {
+            diagnostics: DiagnosticList::Shared(diagnostics),
+            scope: &PublicationScope::Document,
+            imported: false,
+        });
+    }
+    if let Some(import) = effect.get(&IMPORT_DIAGNOSTICS) {
+        return (update.changes().is_empty() && update.start().text() == &import.text).then_some(
+            PublishedDiagnostics {
+                diagnostics: DiagnosticList::Shared(&import.diagnostics),
+                scope: &PublicationScope::Document,
+                imported: true,
+            },
+        );
     }
     let result = effect.get(&scheduler::PUBLISH_DIAGNOSTICS)?;
     if !update.changes().is_empty() {
@@ -509,6 +573,7 @@ fn published_diagnostics<'a>(
     Arc::ptr_eq(&version, &result.version).then_some(PublishedDiagnostics {
         diagnostics: DiagnosticList::Shared(&result.diagnostics),
         scope: &result.scope,
+        imported: false,
     })
 }
 

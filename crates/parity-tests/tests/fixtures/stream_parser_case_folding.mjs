@@ -1,6 +1,6 @@
 // Generate the UTF-16 stream's simple fold table on Node 26.10.0:
 // curl -fsSLO https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt
-// node stream_parser_case_folding.mjs CaseFolding.txt > case_fold_ranges.rs
+// node stream_parser_case_folding.mjs CaseFolding.txt > crates/stream-parser/src/unicode_case_fold/ranges.rs
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';

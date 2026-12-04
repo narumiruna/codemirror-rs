@@ -15,6 +15,8 @@ use crate::{
 
 use super::{CssDocument, CssNode, CssNodeKind::*};
 
+pub mod utf16;
+
 // JavaScript's \w in these upstream expressions is ASCII only.
 static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(?:-?[A-Za-z0-9_][A-Za-z0-9_-]*)?\z").unwrap());

@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use codemirror_view::view::dark_appearance_enabled;
+
 use crate::{ConfigurationError, EditError, EditorState};
 
 use super::{Side, get_chunks};
@@ -16,6 +18,36 @@ pub struct MergeChangePaint {
     pub lines: Vec<usize>,
     /// Changed spans of text. Each span is within one logical line.
     pub text: Vec<Range<usize>>,
+}
+
+/// Stock gutter and changed-text underline paint. Colors use `0xRRGGBBAA`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MergeChangeStyle {
+    pub gutter_rgba: u32,
+    pub underline_rgba: u32,
+    pub underline_px: u8,
+}
+
+/// Fill for deleted text in a unified deletion widget, as `0xRRGGBBAA`.
+/// The widget uses this fill instead of the block-style underline.
+pub const UNIFIED_DELETED_TEXT_RGBA: u32 = 0xff000033;
+
+/// Resolve stock merge paint for a side using the editor's appearance.
+/// Side `A` supplies deletion markers, including the unified widget gutter.
+/// Side `B` supplies insertion and changed-draft markers. Paint the underline
+/// only where the block geometry requests a changed-text mark.
+pub fn merge_change_style(state: &EditorState, side: Side) -> MergeChangeStyle {
+    let (gutter_rgba, underline_rgba) = match (side, dark_appearance_enabled(state)) {
+        (Side::A, false) => (0xee4433ff, 0xee443366),
+        (Side::A, true) => (0xffaa99ff, 0xffaa9966),
+        (Side::B, false) => (0x22bb22ff, 0x22bb22aa),
+        (Side::B, true) => (0x88ff88ff, 0x88ff88aa),
+    };
+    MergeChangeStyle {
+        gutter_rgba,
+        underline_rgba,
+        underline_px: 2,
+    }
 }
 
 /// Plan stock block-style merge paint for an editor with an active merge.

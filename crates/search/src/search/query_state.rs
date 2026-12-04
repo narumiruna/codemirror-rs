@@ -104,11 +104,18 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
 static SET_QUERY: LazyLock<StateEffectType<SearchQuery>> = LazyLock::new(StateEffectType::new);
 static TOGGLE_PANEL: LazyLock<StateEffectType<bool>> = LazyLock::new(StateEffectType::new);
 
+fn search_installation() -> Extension {
+    Extension::group([
+        SEARCH_STATE.extension(),
+        codemirror_view::view::stock_paint::BasePaint::Find.extension(),
+    ])
+}
+
 /// Enable persistent search query state. The first options input wins.
 /// The initial query uses the main selection at installation. If appending the
 /// extension in a transaction, the initial query uses the start state.
 pub fn extension(options: SearchOptions) -> Extension {
-    Extension::group([SEARCH_OPTIONS.of(options), SEARCH_STATE.extension()])
+    Extension::group([SEARCH_OPTIONS.of(options), search_installation()])
 }
 
 /// Get the stored query. Without the extension, derive it from the main
@@ -168,7 +175,7 @@ pub fn open_search_panel(state: &EditorState, input: SearchPanelInput) -> Option
         effects.push(set_search_query(query));
     } else {
         effects.push(TOGGLE_PANEL.of(true));
-        effects.push(Extension::append(SEARCH_STATE.extension()));
+        effects.push(Extension::append(search_installation()));
     }
     Some(Transaction::default().with_effects(effects))
 }

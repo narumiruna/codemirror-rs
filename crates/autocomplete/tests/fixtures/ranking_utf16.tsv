@@ -1,0 +1,249 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+# Node v26.10.0, ICU 78.3, Unicode 17.0, locale en-US
+# String fields contain comma-separated hex UTF-16 units; - is absent, ~ is empty.
+# Compare rows give the pinned default collation classes for the keys in that case.
+
+case	source-local fuzzy state and unfiltered prefix scores	fuzzy	equal	66,62,2f,66,62
+source	0	2	true
+option	66,72,6f,62	-	-	-	-	-	-	-	-	-
+option	70,61,72,73,65,5f,66,6f,6f,5f,62,61,72	-	-	-	-	-	-	-	-	-
+option	66,62,45,78,61,63,74	-	-	-	-	-	-	-	-	-
+option	73,6b,69,70	-	-	-	-	-	-	-	-	-
+source	3	5	true
+option	72,65,61,64,5f,66,6f,6f,5f,62,61,72	-	-	-	-	-	-	-	-	-
+option	66,6f,6f,2d,62,61,72	-	-	-	-	-	-	-	-	-
+source	0	5	false
+option	6f,74,68,65,72	-	-	-	-	-	-	-99	-	-
+option	75,6e,6d,61,74,63,68,65,64	-	-	-	-	-	-	-	-	-
+source	3	5	true
+option	72,62	-	-	-	-	-	-	-	-	-
+option	61,6e,6f,74,68,65,72,5f,66,6f,6f,5f,62,61,72	-	-	-	-	-	-	-	-	-
+source	0	5	false
+option	74,61,69,6c	-	-	-	-	-	-	-	-	-
+row	2	0	999999996	-
+row	2	1	999999995	-
+row	4	0	999999993	-
+row	0	2	-100	0:2
+row	1	1	-107	0:1,4:5
+row	1	0	-812	5:6,9:10
+row	3	1	-815	8:9,12:13
+row	0	1	-1913	6:7,10:11
+
+case	fuzzy literal prefix can end at a high surrogate	fuzzy	equal	61,d83d,de00
+source	0	2	true
+option	61,d83d,de00	-	-	-	-	-	-	-	-	-
+option	7a,61,d83d,de00	-	-	-	-	-	-	-	-	-
+option	61,d83d	-	-	-	-	-	-	-	-	-
+option	61,de00	-	-	-	-	-	-	-	-	-
+option	61,fffd	-	-	-	-	-	-	-	-	-
+row	0	2	0	0:2
+row	0	0	-100	0:2
+row	0	1	-704	1:3
+
+case	fuzzy literal can start at a low surrogate	fuzzy	equal	d83d,de00,62
+source	1	3	true
+option	d83d,de00,62	-	-	-	-	-	-	-	-	-
+option	de00,62,21	-	-	-	-	-	-	-	-	-
+option	d83d,62	-	-	-	-	-	-	-	-	-
+row	0	1	-100	0:2
+row	0	0	-703	1:3
+
+case	fuzzy adjacent matches can end inside a pair	fuzzy	equal	41,d83d,de00
+source	0	3	true
+option	61,d83d,de00	-	-	-	-	-	-	19	-	-
+option	41,d83d,de00	-	-	-	-	-	-	-	-	-
+option	7a,61,d83d,de00	-	-	-	-	-	-	-	-	-
+option	61,d83d,de00,21	61,6c,69,61,73	-	-	-	-	-	-	-	-
+option	61,d83d,de00,3f	~	-	-	-	-	-	-	-	-
+row	0	1	0	0:3
+row	0	0	-284	0:2
+row	0	3	-304	-
+row	0	4	-304	0:2
+row	0	2	-904	1:3
+
+case	strict clips and folds without replacing surrogates	strict	equal	41,d83d,de00,de00
+source	0	2	true
+option	61,d83d,de00	-	-	-	-	-	-	-	-	-
+option	41,d83d	-	-	-	-	-	-	-	-	-
+option	61,d83d	-	-	-	-	-	-	-	-	-
+option	61,de00	-	-	-	-	-	-	-	-	-
+option	61,fffd	-	-	-	-	-	-	-	-	-
+option	7a,41,d83d	-	-	-	-	-	-	-	-	-
+source	2	3	true
+option	de00,21	-	-	-	-	-	-	-	-	-
+option	d83d	-	-	-	-	-	-	-	-	-
+option	fffd	-	-	-	-	-	-	-	-	-
+option	~	-	-	-	-	-	-	-	-	-
+row	0	1	0	0:2
+row	1	0	-100	0:1
+row	0	2	-200	0:2
+row	0	0	-300	0:2
+
+case	fuzzy single lone unit does not match a paired scalar	fuzzy	equal	d83d
+source	0	1	true
+option	d83d,de00	-	-	-	-	-	-	-	-	-
+option	d83d	-	-	-	-	-	-	-	-	-
+option	de00	-	-	-	-	-	-	-	-	-
+option	fffd	-	-	-	-	-	-	-	-	-
+option	d83d,78	-	-	-	-	-	-	-	-	-
+row	0	1	0	0:1
+row	0	4	-100	0:1
+
+case	empty strict result has a zero-length highlight	strict	equal	d83d,de00
+source	1	1	true
+option	~	-	-	-	-	-	-	-	-	-
+option	d83d	-	-	-	-	-	-	-	-	-
+option	d83d,de00	-	-	-	-	-	-	-	-	-
+source	0	2	false
+option	de00	6c,6f,77	-	-	-	-	-	99	-	-
+row	1	0	999999997	-
+row	0	0	0	0:0
+row	0	1	-100	0:0
+row	0	2	-100	0:0
+
+case	default comparator uses sortText then label and stable collation ties	fuzzy	locale	~
+compare	~	0
+compare	41	1
+compare	65,63,6c,61,69,72	2
+compare	65,43,4c,41,49,52	3
+compare	e9,63,6c,61,69,72	4
+compare	65,301,63,6c,61,69,72	4
+compare	c9,63,6c,61,69,72	5
+compare	c9,43,4c,41,49,52	6
+compare	66,69,6c,65,31,30	7
+compare	66,69,6c,65,32	8
+compare	4c	9
+compare	5a	10
+compare	d83d	11
+compare	de00	12
+compare	fffd	13
+source	0	0	true
+option	de00	-	-	-	-	-	-	-	-	-
+option	d83d	-	-	-	-	-	-	-	-	-
+option	fffd	-	-	-	-	-	-	-	-	-
+option	c9,63,6c,61,69,72	-	-	-	-	-	-	-	-	-
+option	e9,63,6c,61,69,72	-	-	-	-	-	-	-	-	-
+option	65,301,63,6c,61,69,72	-	-	-	-	-	-	-	-	-
+option	65,63,6c,61,69,72	-	-	-	-	-	-	-	-	-
+option	66,69,6c,65,32	-	-	-	-	-	-	-	-	-
+option	66,69,6c,65,31,30	-	-	-	-	-	-	-	-	-
+option	61,66,74,65,72	-	5a	-	-	-	-	-	-	-
+option	65,61,72,6c,69,65,72	-	41	-	-	-	-	-	-	-
+option	~	-	~	-	-	-	-	-	-	-
+option	66,69,72,73,74	-	d83d	-	-	-	-	-	-	-
+option	4c	-	~	-	-	-	-	-	-	-
+source	0	0	true
+option	c9,43,4c,41,49,52	-	-	-	-	-	-	-	-	-
+option	65,43,4c,41,49,52	-	-	-	-	-	-	-	-	-
+row	0	11	-100	-
+row	0	10	-100	-
+row	0	6	-100	-
+row	1	1	-100	-
+row	0	4	-100	-
+row	0	5	-100	-
+row	0	3	-100	-
+row	1	0	-100	-
+row	0	8	-100	-
+row	0	7	-100	-
+row	0	13	-100	-
+row	0	9	-100	-
+row	0	1	-100	-
+row	0	12	-100	-
+row	0	0	-100	-
+row	0	2	-100	-
+
+case	custom comparator sees metadata only for tied scores	fuzzy	reverse-detail	76
+source	0	1	true
+option	76,30	-	-	61	-	-	-	1	-	-
+option	76,31	-	-	de00	-	-	-	-	-	-
+option	76,32	-	-	d83d	-	-	-	-	-	-
+option	76,33	-	-	de00	-	-	-	-	-	-
+option	76,34	-	-	-	-	-	-	-	-	-
+source	0	1	false
+option	76,35	-	-	-	-	-	-	-	-	-
+option	76,36	-	-	-	-	-	-	-	-	-
+row	1	0	999999995	-
+row	1	1	999999994	-
+row	0	0	-99	0:1
+row	0	1	-100	0:1
+row	0	3	-100	0:1
+row	0	2	-100	0:1
+row	0	4	-100	0:1
+
+case	duplicate preference uses the immediately previous option	fuzzy	equal	76
+source	0	1	true
+option	76,61,6c,75,65	-	-	-	66,75,6e,63,74,69,6f,6e	66,69,72,73,74	-	-	-	-
+option	76,61,6c,75,65	-	-	-	-	-	-	-	-	-
+option	76,61,6c,75,65	-	-	-	6b,65,79,77,6f,72,64	74,68,69,72,64	-	-	-	-
+option	76,61,6c,75,65	-	-	-	63,6c,61,73,73	-	-	-	-	-
+option	76,61,6c,75,65	-	-	-	-	-	-	0	-	-
+option	76,61,6c,75,65	-	-	~	-	-	-	-	-	-
+option	76,61,6c,75,65	-	-	-	-	-	~	-	-	-
+option	76,61,6c,75,65	-	-	-	-	~	76,28,29	-	-	-
+option	76,61,6c,75,65	-	-	-	-	d83d	76,28,29	-	-	-
+option	76,61,6c,75,65,45,6c,73,65	-	-	-	-	-	-	-	-	-
+option	76,61,6c,75,65	-	-	-	-	6e,6f,74,20,61,64,6a,61,63,65,6e,74	-	-	-	-
+option	76,61,6c,75,65	-	-	d83d	-	-	-	-	-	-
+option	76,61,6c,75,65	-	-	fffd	-	-	-	-	-	-
+row	0	2	-100	0:1
+row	0	3	-100	0:1
+row	0	4	-100	0:1
+row	0	5	-100	0:1
+row	0	6	-100	0:1
+row	0	8	-100	0:1
+row	0	9	-100	0:1
+row	0	10	-100	0:1
+row	0	11	-100	0:1
+row	0	12	-100	0:1
+
+case	duplicates can retain a different source range and section score	fuzzy	equal	d83d,2f,d83d
+source	0	1	true
+option	d83d	-	-	-	-	-	-	-	-	-
+source	2	3	true
+option	d83d	-	-	-	-	64,65,66,69,6e,69,74,69,6f,6e	-	-	44,65,66,69,6e,69,74,69,6f,6e,73	-
+row	1	0	-100000	0:1
+
+case	mixed sections and first surviving declaration	fuzzy	equal	66,6f
+source	0	2	true
+option	6d,69,73,73	-	-	-	-	-	-	-	54,6f,6f,6c,73	-1
+option	66,6f	-	-	-	-	-	-	-	5a,75,6c,75	dynamic
+option	66,6f,6c,64	-	-	-	-	-	-	-	54,6f,6f,6c,73	-
+option	66,6f,6e,74	-	-	-	-	-	-	-	4f,74,68,65,72	dynamic
+option	66,6f,72,6d,61,74	-	-	-	-	-	-	-	54,6f,6f,6c,73	1
+option	66,6f,72	-	-	-	-	-	-	-	46,69,72,73,74	5
+option	66,6f,6f	-	-	-	-	-	-	-	4c,61,73,74	1000000001
+option	66,6f,72,77,61,72,64	-	-	-	-	-	-	-	d83d,de00	-
+option	66,6f,78	-	-	-	-	-	-	-	d83d	-
+option	66,6f,78,79	-	-	-	-	-	-	-	de00	-
+option	66,6f,6f,62,61,72	-	-	-	-	-	-	-	e000	-
+option	66,6f,6f,42,61,72	-	-	-	-	-	-	-	-	-
+source	0	2	false
+option	72,65,63,65,6e,74	-	-	-	-	-	-	-	43,61,63,68,65,64	dynamic
+option	72,65,63,65,6e,74,32	-	-	-	-	-	-	99	4f,74,68,65,72	dynamic
+row	1	0	999799989	-
+row	1	1	999699988	-
+row	0	11	-100	0:2
+row	0	5	-100100	0:2
+row	0	3	-300100	0:2
+row	0	2	-400100	0:2
+row	0	4	-400100	0:2
+row	0	1	-500000	0:2
+row	0	8	-600100	0:2
+row	0	7	-700100	0:2
+row	0	9	-800100	0:2
+row	0	10	-900100	0:2
+row	0	6	-1000100	0:2
+
+case	zero best score is replaced by next dynamic score	fuzzy	equal	66,6f
+source	0	2	true
+option	66,6f	-	-	-	-	-	-	-	5f,5f,70,72,6f,74,6f,5f,5f	dynamic
+option	66,6f,72,6d,61,74	-	-	-	-	-	-	-	5f,5f,70,72,6f,74,6f,5f,5f	dynamic
+option	66,6f,6c,64	-	-	-	-	-	-	1	63,6f,6e,73,74,72,75,63,74,6f,72	dynamic
+option	66,6f,72,6b	-	-	-	-	-	-	-	62,65,66,6f,72,65	-
+option	66,6f,78	-	-	-	-	-	-	-	~	-
+row	0	4	-100100	0:2
+row	0	2	-200099	0:2
+row	0	0	-300000	0:2
+row	0	1	-300100	0:2
+row	0	3	-400100	0:2

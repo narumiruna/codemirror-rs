@@ -1,46 +1,107 @@
 //! Generated parser tables from @lezer/json 1.0.3.
 //! See docs/licenses/codemirror-lang-json.txt.
 
-use std::sync::LazyLock;
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use super::{JsonNodeKind, Node};
 use crate::language::lezer::{
-    CLOSED_BY, FOLD, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet,
-    NodeTypes, OPENED_BY, ParseError, Parser, STYLE_RULES, SerializedTables, StyleRules,
-    SyntaxTree, indent::stock_json_indent, stock_fold,
+    CLOSED_BY, FOLD, INDENT, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, NodeTypes,
+    OPENED_BY, ParseError, Parser, STYLE_RULES, StyleRules, SyntaxTree, UNIT_FOLD, UNIT_INDENT,
+    indent::stock_json_indent, stock_fold, stock_unit_fold,
 };
 
-pub(super) static PARSER: LazyLock<Parser> =
-    LazyLock::new(|| Parser::deserialize(JSON_GRAMMAR).expect("verified @lezer/json tables"));
+use codemirror_syntax::STOCK_JSON_GRAMMAR;
 
-/// Parse original JSON source without editor line normalization. Ranges
-/// use UTF-8 bytes. Strict mode stops when no branch can advance. Both modes
-/// are bounded and may fail without producing a tree. This is not JSON lint.
+pub(super) static PARSER: LazyLock<Parser> =
+    LazyLock::new(|| Parser::from_raw(codemirror_syntax::Parser::stock_json()));
+
+/// Parse the full JSON source without editor line normalization. Ranges use
+/// UTF-8 bytes. Strict mode stops when no branch can advance. Both modes are
+/// bounded and may fail without producing a tree. This is not JSON lint.
+///
+/// The tree has grammar bracket roles, highlight tags, and bidi isolation,
+/// but no CodeMirror fold, indent, or language data properties.
 pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    if strict {
+    let tree = if strict {
         PARSER.parse_editor_strict(source)
     } else {
         PARSER.parse_incremental_json_recovering(source, &[])
-    }
+    }?;
+    Ok(with_grammar_node_types(tree))
 }
 
-const JSON: SerializedTables<'_> = SerializedTables {
-    version: 14,
-    states: "$bOVQPOOOOQO'#Cb'#CbOnQPO'#CeOvQPO'#ClOOQO'#Cr'#CrQOQPOOOOQO'#Cg'#CgO}QPO'#CfO!SQPO'#CtOOQO,59P,59PO![QPO,59PO!aQPO'#CuOOQO,59W,59WO!iQPO,59WOVQPO,59QOqQPO'#CmO!nQPO,59`OOQO1G.k1G.kOVQPO'#CnO!vQPO,59aOOQO1G.r1G.rOOQO1G.l1G.lOOQO,59X,59XOOQO-E6k-E6kOOQO,59Y,59YOOQO-E6l-E6l",
-    state_data: "#O~OeOS~OQSORSOSSOTSOWQO_ROgPO~OVXOgUO~O^[O~PVO[^O~O]_OVhX~OVaO~O]bO^iX~O^dO~O]_OVha~O]bO^ia~O",
-    goto: "!kjPPPPPPkPPkqwPPPPk{!RPPP!XP!e!hXSOR^bQWQRf_TVQ_Q`WRg`QcZRicQTOQZRQe^RhbRYQR]R",
-    token_data: "(|~RaXY!WYZ!W]^!Wpq!Wrs!]|}$u}!O$z!Q!R%T!R![&c![!]&t!}#O&y#P#Q'O#Y#Z'T#b#c'r#h#i(Z#o#p(r#q#r(w~!]Oe~~!`Wpq!]qr!]rs!xs#O!]#O#P!}#P;'S!];'S;=`$o<%lO!]~!}Og~~#QXrs!]!P!Q!]#O#P!]#U#V!]#Y#Z!]#b#c!]#f#g!]#h#i!]#i#j#m~#pR!Q![#y!c!i#y#T#Z#y~#|R!Q![$V!c!i$V#T#Z$V~$YR!Q![$c!c!i$c#T#Z$c~$fR!Q![!]!c!i!]#T#Z!]~$rP;=`<%l!]~$zO]~~$}Q!Q!R%T!R![&c~%YRT~!O!P%c!g!h%w#X#Y%w~%fP!Q![%i~%nRT~!Q![%i!g!h%w#X#Y%w~%zR{|&T}!O&T!Q![&Z~&WP!Q![&Z~&`PT~!Q![&Z~&hST~!O!P%c!Q![&c!g!h%w#X#Y%w~&yO[~~'OO_~~'TO^~~'WP#T#U'Z~'^P#`#a'a~'dP#g#h'g~'jP#X#Y'm~'rOR~~'uP#i#j'x~'{P#`#a(O~(RP#`#a(U~(ZOS~~(^P#f#g(a~(dP#i#j(g~(jP#X#Y(m~(rOQ~~(wOW~~(|OV~",
-};
+/// Parse disjoint parts of the original bytes with the bare grammar. Check
+/// nonoverlapping, ordered ranges with both endpoints on scalar boundaries.
+/// Tree positions count from the first range and retain gaps. Errors use
+/// absolute bytes. A recovery position inside a pair maps to its scalar's
+/// first byte. No line breaks are normalized. Work limits still apply.
+pub fn parse_raw_ranges(
+    source: &str,
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    super::parse_byte_ranges(source, ranges, |units, ranges| {
+        parse_raw_utf16_ranges(units, ranges, strict)
+    })
+}
 
-const JSON_GRAMMAR: GrammarSpec<'_> = GrammarSpec {
-    tables: JSON,
-    node_names: "⚠ JsonText True False Null Number String } { Object Property PropertyName : , ] [ Array",
-    max_term: 25,
-    repeat_node_count: 2,
-    tokenizers: &[0],
-    top_rule: [0, 1],
-    token_prec: 0,
-};
+/// Parse the full sequence of UTF-16 units, including lone surrogates. Node
+/// ranges and error offsets use code units. This path does not reuse fragments.
+/// Ordinary parses use the pinned packed layout only when it preserves exact
+/// UTF-16 offsets and keeps lookahead records out of the named tree.
+/// The tree has the same grammar properties as [`parse_raw`].
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_json_units(source, strict)
+        .map(|tree| with_grammar_node_types(SyntaxTree::from_raw(tree)))
+}
+
+pub(crate) fn parse_unit_fragments(
+    source: Vec<u16>,
+    strict: bool,
+    fragments: &[codemirror_syntax::TreeFragment<'_>],
+    revision: Option<(&SyntaxTree, &crate::utf16::Text, &crate::utf16::ChangeDesc)>,
+) -> Result<SyntaxTree, ParseError> {
+    let parser = PARSER.raw();
+    let result = if !strict
+        && let Some((tree, before, changes)) = revision
+        && tree.raw().has_json_recovery_candidate()
+    {
+        parser.parse_json_unit_attachment_revision(
+            source,
+            strict,
+            fragments,
+            (tree.raw(), &before.to_units(), changes),
+        )
+    } else {
+        parser.parse_incremental_json_units(source, strict, fragments)
+    };
+    result.map(SyntaxTree::from_raw)
+}
+
+/// Parse only the selected ranges of a UTF-16 input with the bare grammar.
+/// Skipped units are not tokenized. Tree positions count from the start of
+/// the first range and include gaps. Errors use absolute input offsets.
+/// Ranges must be ordered, nonoverlapping, and within the input. An empty
+/// list selects an empty input. Work limits still apply.
+pub fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_json_unit_ranges(source, ranges, strict)
+        .map(|tree| with_grammar_node_types(SyntaxTree::from_raw(tree)))
+}
+
+fn with_grammar_node_types(tree: SyntaxTree) -> SyntaxTree {
+    tree.with_grammar_rows(grammar_node_types().clone())
+}
 
 const KINDS: [JsonNodeKind; 17] = {
     use JsonNodeKind::*;
@@ -66,51 +127,70 @@ const KINDS: [JsonNodeKind; 17] = {
 };
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(super::editor_language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(super::editor_language_data()),
+            Some(super::unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
-pub(crate) fn stock_node_types() -> &'static NodeTypes {
+fn grammar_node_types() -> &'static NodeTypes {
     static TYPES: LazyLock<NodeTypes> = LazyLock::new(|| {
-        let top = JSON_GRAMMAR.top_rule[1];
-        let [object, array] = stock_json_indent();
         NodeTypes::new(
-            JSON_GRAMMAR.node_names,
-            JSON_GRAMMAR.repeat_node_count,
-            top,
+            STOCK_JSON_GRAMMAR.node_names,
+            STOCK_JSON_GRAMMAR.repeat_node_count,
+            STOCK_JSON_GRAMMAR.top_rule[1],
             &[0],
             |term, _, props| {
-                match term {
-                    6 | 11 => props.insert(&ISOLATE, Some(Isolation::Auto)),
-                    7 => props.insert(&OPENED_BY, vec!["{".into()]),
-                    8 => props.insert(&CLOSED_BY, vec!["}".into()]),
-                    9 | 16 => {
-                        props.insert(&FOLD, Some(stock_fold()));
-                        props.insert(
-                            &INDENT,
-                            Some(if term == 9 {
-                                object.clone()
-                            } else {
-                                array.clone()
-                            }),
-                        );
-                    }
-                    14 => props.insert(&OPENED_BY, vec!["[".into()]),
-                    15 => props.insert(&CLOSED_BY, vec!["]".into()]),
-                    _ if term == top => {
-                        props.insert(&LANGUAGE_DATA, Some(stock_data_facet().clone()))
-                    }
+                let Some(&kind) = KINDS.get(usize::from(term)) else {
+                    return;
+                };
+                use JsonNodeKind::*;
+                match kind {
+                    CloseBrace => props.insert(&OPENED_BY, vec!["{".into()]),
+                    OpenBrace => props.insert(&CLOSED_BY, vec!["}".into()]),
+                    CloseBracket => props.insert(&OPENED_BY, vec!["[".into()]),
+                    OpenBracket => props.insert(&CLOSED_BY, vec!["]".into()]),
                     _ => (),
                 }
-                if let Some(tags) = KINDS
-                    .get(usize::from(term))
-                    .and_then(|kind| kind.highlight())
-                {
+                if kind.isolates_direction() {
+                    props.insert(&ISOLATE, Some(Isolation::Auto));
+                }
+                if let Some(tags) = kind.highlight() {
                     props.insert(&STYLE_RULES, StyleRules::normal(tags));
                 }
             },
         )
+    });
+    &TYPES
+}
+
+pub(crate) fn stock_node_types() -> &'static NodeTypes {
+    static TYPES: LazyLock<NodeTypes> = LazyLock::new(|| {
+        let indent = stock_json_indent();
+        let unit_indent = super::unit_syntax::stock_indent_rules();
+        let mounted_indent = super::unit_syntax::stock_lr_indent_rules();
+        let unit_fold: super::JsonUnitFold = Arc::new(|node, _| node.fold_inside());
+        let container_index = |name: &str| match name {
+            "Object" => Some(0),
+            "Array" => Some(1),
+            _ => None,
+        };
+        grammar_node_types().extend(&[
+            LANGUAGE_DATA.add(|row| row.is_top().then(|| Some(stock_data_facet().clone()))),
+            FOLD.add(move |row| container_index(row.name()).map(|_| Some(stock_fold()))),
+            INDENT.add(move |row| container_index(row.name()).map(|i| Some(indent[i].clone()))),
+            super::UNIT_FOLD
+                .add(move |row| container_index(row.name()).map(|_| Some(unit_fold.clone()))),
+            super::UNIT_INDENT
+                .add(move |row| container_index(row.name()).map(|i| Some(unit_indent[i].clone()))),
+            UNIT_FOLD.add(move |row| container_index(row.name()).map(|_| Some(stock_unit_fold()))),
+            UNIT_INDENT.add(move |row| {
+                container_index(row.name()).map(|i| Some(mounted_indent[i].clone()))
+            }),
+        ])
     });
     &TYPES
 }

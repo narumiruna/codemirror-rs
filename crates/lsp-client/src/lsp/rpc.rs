@@ -106,12 +106,78 @@ pub enum RpcMessage {
     },
 }
 
+#[cfg(unix)]
+pub(in crate::lsp) enum RawPayload<'a> {
+    Result(&'a str),
+    Notification(&'a str),
+}
+
 impl RpcMessage {
-    /// Decode a complete UTF-8 JSON body with no framing headers. The
-    /// transport must enforce the body size limit before calling this method.
+    /// Decode a complete UTF-8 JSON body with no framing headers. This scalar
+    /// JSON path rejects isolated surrogate escapes in strings. The transport
+    /// must enforce the body size limit before calling this method.
     pub fn from_json(body: &[u8]) -> Result<Self, RpcError> {
         let value: Value = serde_json::from_slice(body).map_err(|_| RpcError::InvalidJson)?;
         value.try_into()
+    }
+
+    /// Validate a complete envelope without scalar-decoding its result or,
+    /// on the lossless poll, the params of supported notifications. The
+    /// returned message has a placeholder in place of the borrowed text.
+    #[cfg(unix)]
+    pub(in crate::lsp) fn with_raw_payload(
+        body: &[u8],
+        include_notifications: bool,
+    ) -> Result<Option<(Self, RawPayload<'_>)>, RpcError> {
+        use std::collections::BTreeMap;
+
+        use serde_json::value::RawValue;
+
+        let text = std::str::from_utf8(body).map_err(|_| RpcError::InvalidJson)?;
+        let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(text) else {
+            // Let the scalar parser distinguish malformed JSON from non-objects.
+            return Ok(None);
+        };
+        let Some(result) = fields.remove("result") else {
+            if !include_notifications
+                || fields.contains_key("id")
+                || !fields.get("method").is_some_and(|raw| {
+                    serde_json::from_str::<String>(raw.get()).is_ok_and(|method| {
+                        matches!(
+                            method.as_str(),
+                            super::diagnostics::PUBLISH_METHOD
+                                | super::window::SHOW_METHOD
+                                | super::window::LOG_METHOD
+                        )
+                    })
+                })
+            {
+                return Ok(None);
+            }
+            let params = fields
+                .get("params")
+                .map(|raw| raw.get())
+                .filter(|params| params.starts_with('{'))
+                .ok_or(RpcError::InvalidMessage("params"))?;
+            // Replace only this borrowed slice of the input. The scalar parser
+            // still sees every other field, including repeated field names.
+            let start = params.as_ptr().addr() - text.as_ptr().addr();
+            let envelope = [&text[..start], "{}", &text[start + params.len()..]].concat();
+            return Ok(Some((
+                Self::from_json(envelope.as_bytes())?,
+                RawPayload::Notification(params),
+            )));
+        };
+        let mut envelope = Map::new();
+        for (key, value) in fields {
+            let value = serde_json::from_str(value.get()).map_err(|_| RpcError::InvalidJson)?;
+            envelope.insert(key, value);
+        }
+        envelope.insert("result".into(), Value::Null);
+        Ok(Some((
+            Value::Object(envelope).try_into()?,
+            RawPayload::Result(result.get()),
+        )))
     }
 
     pub fn request(

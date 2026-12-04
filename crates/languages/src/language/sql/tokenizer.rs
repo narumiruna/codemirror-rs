@@ -161,7 +161,7 @@ fn scan(
             && (!d.space_after_dashes || input.peek(1)? == Some(u16::from(b' ')))
     {
         // The pinned tokenizer stops at LF, including LF in line content.
-        // Native raw parsing also stops at CR to exclude the raw break bytes.
+        // Only raw byte parsing also stops at CR.
         input.eat_while(|c| {
             c != u16::from(b'\n') && !(comment_breaks_on_cr && c == u16::from(b'\r'))
         })?;

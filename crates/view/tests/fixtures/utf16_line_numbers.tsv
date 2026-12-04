@@ -1,0 +1,16 @@
+inactive	off
+empty	cm-lineNumbers	0039	1:0:=0031
+stored	cm-lineNumbers	0039	1:0:=0031,local=-,cm-activeLineGutter=-	2:7:empty=,cm-activeLineGutter=-	3:8:early=-,first=dc00,second=d800,cm-activeLineGutter=-	4:13:=0034,cm-activeLineGutter=-
+requested	cm-lineNumbers	0039	2:7:empty=,cm-activeLineGutter=-	3:8:early=-,first=dc00,second=d800,cm-activeLineGutter=-
+spacer-only	cm-lineNumbers	0039
+custom-first	cm-lineNumbers	d800003a0039002f00340000d83dde00dc00	1:0:=,local=-,cm-activeLineGutter=-	2:7:empty=,cm-activeLineGutter=-	3:8:early=-,first=dc00,second=d800,cm-activeLineGutter=-	4:13:=d800003a0034002f00340000d83dde00dc00,cm-activeLineGutter=-
+default-first	cm-lineNumbers	d800003a0039002f00340000d83dde00dc00	1:0:=,local=-,cm-activeLineGutter=-	2:7:empty=,cm-activeLineGutter=-	3:8:early=-,first=dc00,second=d800,cm-activeLineGutter=-	4:13:=d800003a0034002f00340000d83dde00dc00,cm-activeLineGutter=-
+removed	cm-lineNumbers	0039	1:0:=0031,local=-,cm-activeLineGutter=-	2:7:empty=,cm-activeLineGutter=-	3:8:early=-,first=dc00,second=d800,cm-activeLineGutter=-	4:13:=0034,cm-activeLineGutter=-
+calls	9	1	4	9	1	4
+conflict	true
+width-9	cm-lineNumbers	0039	9:8:=0039
+width-10	cm-lineNumbers	00390039	10:9:=00310030
+width-down-to-9	cm-lineNumbers	0039	9:8:=0039
+width-99	cm-lineNumbers	00390039	99:98:=00390039
+width-100	cm-lineNumbers	003900390039	100:99:=003100300030
+width-down-to-99	cm-lineNumbers	00390039	99:98:=00390039

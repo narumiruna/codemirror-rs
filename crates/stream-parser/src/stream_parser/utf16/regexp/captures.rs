@@ -8,7 +8,9 @@ use std::{
 
 use regress::{Error, Flags, Regex};
 
-use super::compat::{Rewrite, after_braces, after_digits, ascii, hex, legacy_decimal_escape};
+use super::compat::{
+    Rewrite, after_braces, after_digits, ascii, decimal_value, hex, legacy_decimal_escape,
+};
 
 #[derive(Debug)]
 pub(super) struct NamedCapture {
@@ -159,10 +161,7 @@ pub(super) fn resolve(pattern: &[u16], flags: Flags) -> Result<CapturePattern<'_
                 rewrite.replace(start, end, reference.encode_utf16());
             }
             Token::Decimal { start, end } => {
-                let number = pattern[start + 1..end].iter().fold(0usize, |n, digit| {
-                    n.saturating_mul(10)
-                        .saturating_add(usize::from(*digit - u16::from(b'0')))
-                });
+                let number = decimal_value(&pattern[start + 1..end]);
                 if number > capture_count {
                     if flags.unicode {
                         return Err(pattern_error("Invalid decimal backreference"));

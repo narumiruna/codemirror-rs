@@ -12,17 +12,20 @@ try {
     const {lezerLanguage} = await load('@codemirror/lang-lezer');
     const {EditorState, Text} = await load('@codemirror/state');
     const {ensureSyntaxTree, foldable, getIndentation, indentOnInput} = await load('@codemirror/language');
+    Date.now = () => 0;
 
     function create(source, separator, strict, extra = []) {
-        // The native text already has LF/CRLF line boundaries. An explicit
-        // separator keeps each lone CR inside its current line.
-        const doc = separator === null ? source : Text.of(source.split(/\r?\n/));
+        // Native raw text has LF/CRLF caret boundaries. With explicit LF,
+        // syntax still reads CR before LF as content.
+        const doc = separator === null || separator === '\n' ? source : Text.of(source.split(/\r?\n/));
         return EditorState.create({doc, extensions: [lezerLanguage.configure({strict}),
             separator === null ? [] : EditorState.lineSeparator.of(separator), extra]});
     }
 
-    function snapshot(state, source) {
-        const {units, byteAt} = projectedOffsets(source);
+    function snapshot(state, source, separator) {
+        const {units, byteAt} = separator === '\n'
+            ? {units: source.length, byteAt: at => Buffer.byteLength(source.slice(0, at))}
+            : projectedOffsets(source);
         const tree = ensureSyntaxTree(state, units, 5000);
         assert.equal(tree?.length, units);
         const nodes = [], lines = [];
@@ -31,8 +34,9 @@ try {
             leave() { --depth; }});
         for (let number = 1; number <= state.doc.lines; number++) {
             const {from, to} = state.doc.line(number);
-            const fold = foldable(state, from, to);
-            lines.push([byteAt(from), byteAt(to), getIndentation(state, from),
+            const caretEnd = to - Number(separator === '\n' && source.slice(to - 1, to + 1) === '\r\n');
+            const fold = foldable(state, from, caretEnd);
+            lines.push([byteAt(from), byteAt(caretEnd), getIndentation(state, from),
                 fold ? [byteAt(fold.from), byteAt(fold.to)] : null]);
         }
         return {nodes, lines};
@@ -46,16 +50,16 @@ try {
         const from = source.indexOf(needle);
         const to = from + needle.length;
         const byteEdit = [Buffer.byteLength(source.slice(0, from)), Buffer.byteLength(source.slice(0, to)), replacement];
-        const edit = {from: source.slice(0, from).replace(/\r\n/g, '\n').length,
-            to: source.slice(0, to).replace(/\r\n/g, '\n').length, insert: replacement};
+        const unitAt = at => (separator === '\n' ? source.slice(0, at) : source.slice(0, at).replace(/\r\n/g, '\n')).length;
+        const edit = {from: unitAt(from), to: unitAt(to), insert: replacement};
         const editedSource = source.slice(0, from) + replacement + source.slice(to);
         const base = create(source, separator, false);
-        const before = snapshot(base, source);
-        const after = snapshot(base.update({changes: edit}).state, editedSource);
+        const before = snapshot(base, source, separator);
+        const after = snapshot(base.update({changes: edit}).state, editedSource, separator);
         const strict = create(source, separator, true);
-        assert.deepEqual(snapshot(strict, source), before, name);
-        assert.deepEqual(snapshot(strict.update({changes: edit}).state, editedSource), after, name);
-        assert.deepEqual(snapshot(create(editedSource, separator, false), editedSource), after, name);
+        assert.deepEqual(snapshot(strict, source, separator), before, name);
+        assert.deepEqual(snapshot(strict.update({changes: edit}).state, editedSource, separator), after, name);
+        assert.deepEqual(snapshot(create(editedSource, separator, false), editedSource, separator), after, name);
         console.log(JSON.stringify({name, separator, source, byteEdit, editedSource, before, after}));
     }
     for (const [name, source] of [

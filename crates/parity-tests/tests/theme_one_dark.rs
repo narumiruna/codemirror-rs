@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use codemirror_rs::{
-    language::{HighlightTag, TagModifier},
+    language::{HighlightTag, TagModifier, static_highlight_style},
     theme_one_dark::{
         COLOR, Color, EditorSurfaceColors, HighlightLayer, HighlightStyle, ONE_DARK,
         ONE_DARK_THEME, Stroke, TextDecoration, editor_surface_colors, highlight_style,
@@ -240,6 +240,17 @@ fn style(value: &Value) -> HighlightStyle {
             "line-through" => TextDecoration::LineThrough,
             _ => panic!("unexpected decoration: {line}"),
         }),
+        ..HighlightStyle::EMPTY
+    }
+}
+
+// This fixture records the line, not the other decoration properties.
+fn line_only(style: HighlightStyle) -> HighlightStyle {
+    HighlightStyle {
+        text_decoration_style: None,
+        text_decoration_color: None,
+        text_decoration_thickness: None,
+        ..style
     }
 }
 
@@ -265,7 +276,7 @@ fn every_highlight_rule_matches_the_upstream_direct_selectors() {
         } else {
             tag(selector, 0)
         };
-        assert_eq!(highlight_style(&[tag]), expected, "{selector}");
+        assert_eq!(line_only(highlight_style(&[tag])), expected, "{selector}");
     }
 }
 
@@ -302,9 +313,10 @@ fn standard_tag_fallbacks_match_in_light_and_dark_editors() {
                     b'T' => Some(TextDecoration::LineThrough),
                     _ => None,
                 },
+                ..HighlightStyle::EMPTY
             };
             let tags = [tag(name, mask.try_into().unwrap())];
-            assert_eq!(highlight_style(&tags), expected, "{name} {mask}");
+            assert_eq!(line_only(highlight_style(&tags)), expected, "{name} {mask}");
         }
     }
 }
@@ -320,9 +332,9 @@ fn multiple_tags_cascade_by_property_independent_of_tag_order() {
             .map(|item| tag(item[0].as_str().unwrap(), item[1].as_u64().unwrap()))
             .collect();
         let expected = style(&case["style"]);
-        assert_eq!(highlight_style(&tags), expected, "{tags:?}");
+        assert_eq!(line_only(highlight_style(&tags)), expected, "{tags:?}");
         tags.reverse();
-        assert_eq!(highlight_style(&tags), expected, "{tags:?}");
+        assert_eq!(line_only(highlight_style(&tags)), expected, "{tags:?}");
     }
 }
 
@@ -438,7 +450,11 @@ fn stock_presets_match_active_highlighter_layering() {
                 style(&layering["bareFallback"][token])
             };
             assert_eq!(
-                layered_highlight_style(&[HighlightTag::new(token)], active, fallback),
+                line_only(layered_highlight_style(
+                    &[HighlightTag::new(token)],
+                    active,
+                    fallback
+                )),
                 style(&expected[token]),
                 "{name}: {token}"
             );
@@ -550,33 +566,26 @@ fn installed_view_and_highlight_channels_follow_chromium_reconfiguration() {
         view::EditorView,
     };
 
-    const DARK: NativeStyle<'static> = NativeStyle::define(&[HighlightRule::new(
+    const DARK: NativeStyle<'static> = static_highlight_style!(&[HighlightRule::new(
         &[Tag::new("keyword"), Tag::new("punctuation")],
         HighlightStyle {
             foreground: Some(Color::from_rgba32(0x0080_80ff)),
-            bold: false,
             italic: true,
-            text_decoration: None,
+            ..HighlightStyle::EMPTY
         },
     )])
     .with_theme(HighlightTheme::Dark);
-    const SCOPED: NativeStyle<'static> = NativeStyle::define(&[HighlightRule::new(
+    const SCOPED: NativeStyle<'static> = static_highlight_style!(&[HighlightRule::new(
         &[Tag::new("keyword")],
         HighlightStyle {
             foreground: Some(Color::from_rgba32(0x0099_66ff)),
             bold: true,
-            italic: false,
-            text_decoration: None,
+            ..HighlightStyle::EMPTY
         },
     )]);
-    const PUNCTUATION: NativeStyle<'static> = NativeStyle::define(&[HighlightRule::new(
+    const PUNCTUATION: NativeStyle<'static> = static_highlight_style!(&[HighlightRule::new(
         &[Tag::new("punctuation")],
-        HighlightStyle {
-            foreground: Some(Color::from_rgba32(0x1122_33ff)),
-            bold: false,
-            italic: false,
-            text_decoration: None,
-        },
+        HighlightStyle::color(Color::from_rgba32(0x1122_33ff)),
     )]);
 
     static SCOPE: LazyLock<HighlightTag> = LazyLock::new(|| HighlightTag::new("Section"));
@@ -663,7 +672,7 @@ fn installed_view_and_highlight_channels_follow_chromium_reconfiguration() {
             ("otherScope", "keyword", Some(&other_scope)),
         ] {
             assert_eq!(
-                highlighting_for(state, &[HighlightTag::new(tag)], scope),
+                line_only(highlighting_for(state, &[HighlightTag::new(tag)], scope)),
                 style(&step[key]),
                 "{name}: {key}"
             );

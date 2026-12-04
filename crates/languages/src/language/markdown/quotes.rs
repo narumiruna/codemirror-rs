@@ -37,9 +37,7 @@ impl<'a> MountedQuotes<'a> {
                 let (doc, node_count): (&dyn CloseBracketSyntax, _) = match mount.syntax() {
                     NativeSyntax::Json(doc) => (doc, doc.nodes().len()),
                     NativeSyntax::Python(doc) => (doc, doc.nodes().len()),
-                    NativeSyntax::LezerGrammar(doc) if mount.source_ranges().len() == 1 => {
-                        (doc, doc.nodes().len())
-                    }
+                    NativeSyntax::LezerGrammar(doc) => (doc, doc.nodes().len()),
                     _ => return None,
                 };
                 let body = Body {

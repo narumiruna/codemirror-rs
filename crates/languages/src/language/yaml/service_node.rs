@@ -61,24 +61,44 @@ pub(super) fn indent_stream(cx: &LrIndentContext<'_>) -> Option<usize> {
     let lines = cx.line_context();
     let at = lines.position();
     let inner = cx.node().resolve_before(at);
-    for node in std::iter::successors(Some(inner), |node| node.parent()) {
-        let range = node.range();
-        let column = |at| {
+    stream_indentation(
+        std::iter::successors(Some(inner), |node| node.parent())
+            .map(|node| (node.name(), node.range(), node)),
+        at,
+        lines.unit(),
+        |node| Some(node.children().next()?.range().start),
+        |at| {
             lines
                 .column(at, Assoc::After)
-                .map(|value| value.max(0) as usize)
-        };
-        match node.name() {
-            "BlockLiteralContent" if !range.is_empty() => return cx.base_indent_for(node),
-            "BlockLiteral" => return Some(cx.base_indent_for(node)?.saturating_add(lines.unit())),
+                .map(|value| value.max(0) as i128)
+        },
+        |at| lines.line_indent(at, Assoc::After),
+        |node| cx.base_indent_for(node),
+    )
+}
+
+pub(super) fn stream_indentation<'a, N>(
+    nodes: impl Iterator<Item = (&'a str, Range<usize>, N)>,
+    at: usize,
+    unit: usize,
+    first_child_start: impl Fn(N) -> Option<usize>,
+    column: impl Fn(usize) -> Option<i128>,
+    line_indent: impl Fn(usize) -> Option<usize>,
+    base_indent: impl Fn(N) -> Option<usize>,
+) -> Option<usize> {
+    for (name, range, node) in nodes {
+        match name {
+            "BlockLiteralContent" if !range.is_empty() => return base_indent(node),
+            "BlockLiteral" => return Some(base_indent(node)?.saturating_add(unit)),
             "BlockMapping" | "BlockSequence" => {
-                return column(node.children().next()?.range().start);
+                return usize::try_from(column(first_child_start(node)?)?).ok();
             }
             "QuotedLiteral" => return None,
             "Literal" => {
                 let column = column(range.start)?;
-                if column == lines.line_indent(range.start, Assoc::After)? {
-                    return Some(column);
+                let indent = line_indent(range.start)?;
+                if column == indent as i128 {
+                    return Some(indent);
                 }
                 if at < range.end {
                     return None;

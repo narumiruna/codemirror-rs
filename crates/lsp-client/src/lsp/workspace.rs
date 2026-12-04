@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use crate::{Assoc, ChangeDesc, ChangeSet, EditorState, MapMode, Text, view::ViewUpdate};
 
 use super::{
-    DocumentSnapshot, LspError, Position, SyncKind, features::PositionLines,
+    DocumentSnapshot, LspError, Position, SyncKind,
+    anchors::{AnchorKind, DraftAnchor, DraftAnchors},
+    features::PositionLines,
     sync::did_change_with_editor_draft,
 };
 
@@ -26,25 +28,8 @@ pub struct WorkspaceFile {
     draft: Text,
     pending: ChangeSet,
     editor_state: Option<EditorState>,
-    draft_anchors: Mutex<Vec<Weak<AnchorOffset>>>,
+    draft_anchors: DraftAnchors,
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum AnchorKind {
-    Request,
-    Tooltip,
-}
-
-#[derive(Debug)]
-struct AnchorOffset {
-    kind: AnchorKind,
-    offset: Mutex<usize>,
-}
-
-/// A signature position mapped through accepted edits. Requests use each
-/// composed view update, whereas shown tooltips use each transaction.
-#[derive(Clone)]
-pub(super) struct DraftAnchor(Arc<AnchorOffset>);
 
 impl WorkspaceFile {
     pub fn uri(&self) -> &str {
@@ -82,54 +67,20 @@ impl WorkspaceFile {
     }
 
     pub(super) fn track_draft_anchor(&self, offset: usize, kind: AnchorKind) -> DraftAnchor {
-        let anchor = Arc::new(AnchorOffset {
-            kind,
-            offset: Mutex::new(offset),
-        });
-        let mut anchors = self.draft_anchors.lock().expect("draft anchor list lock");
-        anchors.retain(|anchor| anchor.strong_count() != 0);
-        anchors.push(Arc::downgrade(&anchor));
-        DraftAnchor(anchor)
+        let supersedes = kind == AnchorKind::Request && self.editor_state.is_some();
+        self.draft_anchors.track(offset, kind, supersedes)
     }
 
     pub(super) fn draft_anchor_offset(&self, anchor: &DraftAnchor) -> Option<usize> {
-        let anchors = self.draft_anchors.lock().expect("draft anchor list lock");
-        if !anchors
-            .iter()
-            .any(|entry| entry.as_ptr() == Arc::as_ptr(&anchor.0))
-        {
-            return None;
-        }
-        Some(*anchor.0.offset.lock().expect("draft anchor offset lock"))
+        self.draft_anchors.offset(anchor)
     }
 
     fn map_draft_anchors(&mut self, changes: &ChangeDesc, kind: Option<AnchorKind>) {
-        self.draft_anchors
-            .get_mut()
-            .expect("draft anchor list lock")
-            .retain(|anchor| {
-                let Some(anchor) = anchor.upgrade() else {
-                    return false;
-                };
-                if kind.is_none_or(|kind| anchor.kind == kind) {
-                    let mut offset = anchor.offset.lock().expect("draft anchor offset lock");
-                    *offset = changes
-                        .map_pos(*offset, Assoc::Before, MapMode::Simple)
-                        .expect("draft anchor is within the document");
-                }
-                true
-            });
-    }
-
-    fn invalidate_request_anchors(&mut self) {
-        self.draft_anchors
-            .get_mut()
-            .expect("draft anchor list lock")
-            .retain(|anchor| {
-                anchor
-                    .upgrade()
-                    .is_some_and(|anchor| anchor.kind != AnchorKind::Request)
-            });
+        self.draft_anchors.map(kind, |offset| {
+            changes
+                .map_pos(offset, Assoc::Before, MapMode::Simple)
+                .expect("draft anchor is within the document")
+        });
     }
 
     /// The version and bytes of the document against which the server works.
@@ -272,7 +223,7 @@ impl DocumentWorkspace {
             draft: doc,
             pending: ChangeSet::default(),
             editor_state: None,
-            draft_anchors: Mutex::default(),
+            draft_anchors: DraftAnchors::default(),
         };
         let message = file.did_open();
         self.files.push(file);
@@ -340,10 +291,7 @@ impl DocumentWorkspace {
 
     pub(super) fn invalidate_mappings(&mut self) {
         for file in &mut self.files {
-            file.draft_anchors
-                .get_mut()
-                .expect("draft anchor list lock")
-                .clear();
+            file.draft_anchors = DraftAnchors::default();
         }
         for mapping in self
             .mappings
@@ -375,13 +323,30 @@ impl DocumentWorkspace {
         uri: &str,
         update: &ViewUpdate<'_>,
     ) -> Result<(), LspError> {
-        // The composed update can move the anchor differently than the
-        // transaction steps, or omit steps whose edits cancel out.
-        for step in update.transactions {
-            let changes = step.transaction.changes();
-            if !changes.is_empty() {
-                self.record_change_inner(uri, changes, Some(AnchorKind::Tooltip))?;
-            }
+        let file = self
+            .file(uri)
+            .ok_or_else(|| LspError::MissingDocument(uri.into()))?;
+        if &file.draft != update.start_state.text() {
+            return Err(LspError::InvalidChangeSet);
+        }
+        let mut edits = update
+            .transactions
+            .iter()
+            .map(|step| step.transaction.changes())
+            .filter(|changes| !changes.is_empty())
+            .peekable();
+        if let Some(&first) = edits.peek() {
+            // Group pending sync once per view update. Grouping can change
+            // diagnostic positions. Still retain the individual steps for
+            // stale replies and visible anchors, even when edits cancel.
+            let composed = edits
+                .clone()
+                .skip(1)
+                .try_fold(first.clone(), |changes, next| {
+                    changes.compose(next, update.start_state.text().len())
+                })
+                .map_err(|_| LspError::InvalidChangeSet)?;
+            self.record_changes(uri, edits, Some(AnchorKind::Tooltip), &composed)?;
         }
         if update.selection_set || update.doc_changed() {
             let file = self
@@ -390,7 +355,7 @@ impl DocumentWorkspace {
                 .find(|file| file.uri == uri)
                 .expect("the editor's file is attached");
             if update.selection_set {
-                file.invalidate_request_anchors();
+                file.draft_anchors.invalidate_requests();
             } else {
                 file.map_draft_anchors(update.changes, Some(AnchorKind::Request));
             }
@@ -402,14 +367,15 @@ impl DocumentWorkspace {
     /// Record edits against the current draft as one update. Invalid UTF-8
     /// ranges or edits leave the file, pending changes, and mappings unchanged.
     pub fn record_change(&mut self, uri: &str, changes: &ChangeSet) -> Result<(), LspError> {
-        self.record_change_inner(uri, changes, None)
+        self.record_changes(uri, std::iter::once(changes), None, changes)
     }
 
-    fn record_change_inner(
+    fn record_changes<'a>(
         &mut self,
         uri: &str,
-        changes: &ChangeSet,
+        edits: impl Iterator<Item = &'a ChangeSet>,
         anchor_kind: Option<AnchorKind>,
+        pending_update: &ChangeSet,
     ) -> Result<(), LspError> {
         let file = self
             .files
@@ -417,15 +383,19 @@ impl DocumentWorkspace {
             .find(|file| file.uri == uri)
             .ok_or_else(|| LspError::MissingDocument(uri.into()))?;
         let mut draft = file.draft.clone();
-        changes
-            .apply_to(&mut draft)
-            .map_err(|_| LspError::InvalidChangeSet)?;
+        let mut steps = Vec::new();
+        for changes in edits {
+            let desc = changes
+                .desc(draft.len())
+                .map_err(|_| LspError::InvalidChangeSet)?;
+            changes
+                .apply_to(&mut draft)
+                .map_err(|_| LspError::InvalidChangeSet)?;
+            steps.push(desc);
+        }
         let pending = file
             .pending
-            .compose(changes, file.synced.len())
-            .map_err(|_| LspError::InvalidChangeSet)?;
-        let desc = changes
-            .desc(file.draft.len())
+            .compose(pending_update, file.synced.len())
             .map_err(|_| LspError::InvalidChangeSet)?;
         let mut mapped = Vec::new();
         self.mappings
@@ -439,7 +409,11 @@ impl DocumentWorkspace {
                     .read()
                     .expect("workspace mapping lock is valid")
                     .get(uri)
-                    .map(|entry| entry.changes.compose(&desc));
+                    .map(|entry| {
+                        steps
+                            .iter()
+                            .try_fold(entry.changes.clone(), |changes, step| changes.compose(step))
+                    });
                 if let Some(updated) = updated {
                     mapped.push((mapping, updated));
                 }
@@ -455,12 +429,15 @@ impl DocumentWorkspace {
             .collect::<Result<Vec<_>, _>>()?;
         file.draft = draft;
         file.pending = pending;
-        file.map_draft_anchors(&desc, anchor_kind);
+        let edited = steps.iter().any(|step| !step.is_empty());
+        for step in &steps {
+            file.map_draft_anchors(step, anchor_kind);
+        }
         for (mapping, changes) in mapped {
             let mut entries = mapping.write().expect("workspace mapping lock is valid");
             let entry = entries.get_mut(uri).expect("mapped document is open");
             entry.changes = changes;
-            entry.edited |= !desc.is_empty();
+            entry.edited |= edited;
         }
         Ok(())
     }
@@ -512,4 +489,41 @@ impl DocumentWorkspace {
 
 fn notification(method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Change;
+
+    #[test]
+    fn failed_batch_keeps_pending_changes_and_mappings() {
+        let uri = "file:///memory/document.txt";
+        let mut workspace = DocumentWorkspace::default();
+        workspace
+            .open_file(uri, "plaintext", Text::new("abc"))
+            .unwrap();
+        let prefix = ChangeSet::single(Change::new(0..0, "Y")).unwrap();
+        workspace.record_change(uri, &prefix).unwrap();
+        let file = workspace.file(uri).unwrap();
+        let anchor = file.track_draft_anchor(2, AnchorKind::Tooltip);
+        let mapping = workspace.workspace_mapping();
+        let initial = mapping.get_mapping(uri).unwrap();
+        let first = ChangeSet::single(Change::new(0..0, "X")).unwrap();
+        let invalid = ChangeSet::single(Change::new(6..7, "")).unwrap();
+        assert!(matches!(
+            workspace.record_changes(
+                uri,
+                [&first, &invalid].into_iter(),
+                Some(AnchorKind::Tooltip),
+                &first
+            ),
+            Err(LspError::InvalidChangeSet),
+        ));
+        let file = workspace.file(uri).unwrap();
+        assert_eq!(file.draft().as_str(), "Yabc");
+        assert_eq!(file.pending_desc(), prefix.desc(3).unwrap());
+        assert_eq!(file.draft_anchor_offset(&anchor), Some(2));
+        assert_eq!(mapping.get_mapping(uri), Some(initial));
+    }
 }

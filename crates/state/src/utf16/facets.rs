@@ -1,6 +1,12 @@
 //! Typed facet definitions and providers for lossless editor states.
 
-use std::{fmt, marker::PhantomData, ops::Deref, sync::Arc};
+use std::{
+    fmt,
+    marker::PhantomData,
+    num::NonZeroUsize,
+    ops::Deref,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{
     ConfigurationError, StateFieldReader,
@@ -8,6 +14,13 @@ use crate::{
 };
 
 use super::{Extension, StateContext};
+
+/// The first input sets the command read-only policy. Direct edits still apply.
+pub static READ_ONLY: LazyLock<Facet<bool, bool>> = LazyLock::new(|| Facet::first(false));
+
+/// The first input sets the tab width in columns. The default is four.
+pub static TAB_SIZE: LazyLock<Facet<NonZeroUsize, NonZeroUsize>> =
+    LazyLock::new(|| Facet::first(NonZeroUsize::new(4).unwrap()));
 
 type Combine = dyn Fn(&[Value]) -> Result<Value, ConfigurationError> + Send + Sync;
 type Equal = dyn Fn(&Value, &Value) -> bool + Send + Sync;
@@ -53,8 +66,6 @@ pub(super) enum Dependency {
 pub(super) enum StockDependency {
     LineSeparator,
     MultipleSelections,
-    ReadOnly,
-    TabSize,
     Phrases,
 }
 
@@ -82,11 +93,11 @@ impl FacetDependencies {
     }
 
     pub fn read_only(&mut self) {
-        self.0.push(Dependency::Stock(StockDependency::ReadOnly));
+        self.facet(&READ_ONLY);
     }
 
     pub fn tab_size(&mut self) {
-        self.0.push(Dependency::Stock(StockDependency::TabSize));
+        self.facet(&TAB_SIZE);
     }
 
     /// Invalidate when the ordered translation map identities change.
@@ -191,25 +202,39 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
             enable: None,
         };
         configure(&mut options);
+        Self::from_combiner(
+            Arc::new(combine(&[])),
+            Box::new(move |inputs| {
+                let values = inputs
+                    .iter()
+                    .map(|input| {
+                        input
+                            .downcast_ref::<I>()
+                            .ok_or(ConfigurationError::InvalidValueType)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Arc::new(combine(&values)))
+            }),
+            options,
+            compare_inputs,
+        )
+    }
+
+    fn from_combiner(
+        default: Arc<O>,
+        combine: Box<Combine>,
+        options: FacetOptions<'_, I, O>,
+        compare_inputs: bool,
+    ) -> Self {
         let reader = FacetReader {
             key: next_key(),
-            default: Arc::new(combine(&[])),
+            default,
         };
         Self {
             definition: Arc::new(Definition {
                 key: reader.key,
                 default: reader.default.clone(),
-                combine: Box::new(move |inputs| {
-                    let values = inputs
-                        .iter()
-                        .map(|input| {
-                            input
-                                .downcast_ref::<I>()
-                                .ok_or(ConfigurationError::InvalidValueType)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(Arc::new(combine(&values)))
-                }),
+                combine,
                 compare_input: options.input.map(erase_compare),
                 compare_output: options.output.map(erase_compare),
                 compare_inputs,
@@ -222,6 +247,10 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
 
     /// Contribute a static value in extension precedence order.
     pub fn of(&self, input: I) -> Extension {
+        Extension::facet(self.static_input(input))
+    }
+
+    pub(super) fn static_input(&self, input: I) -> Arc<Provider> {
         self.provider(Source::Static(Arc::new(vec![Arc::new(input) as Value])))
     }
 
@@ -246,7 +275,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
     ) -> Extension {
         let mut deps = FacetDependencies::default();
         declare(&mut deps);
-        self.provider(Source::Dynamic {
+        Extension::facet(self.provider(Source::Dynamic {
             deps,
             compute: Box::new(move |state| {
                 Ok(compute(state)?
@@ -254,7 +283,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
                     .map(|value| Arc::new(value) as Value)
                     .collect())
             }),
-        })
+        }))
     }
 
     /// Compute from one field. The field must be installed whenever this
@@ -275,12 +304,40 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         )
     }
 
-    fn provider(&self, source: Source) -> Extension {
-        Extension::facet(Arc::new(Provider {
+    fn provider(&self, source: Source) -> Arc<Provider> {
+        Arc::new(Provider {
             key: next_key(),
             definition: self.definition.clone(),
             source,
-        }))
+        })
+    }
+}
+
+impl<T: Eq + Send + Sync + 'static> Facet<T, T> {
+    fn first(default: T) -> Self {
+        let default = Arc::new(default);
+        let absent = default.clone();
+        Self::from_combiner(
+            default,
+            Box::new(move |inputs| {
+                if let Some(input) = inputs.first() {
+                    let value = input
+                        .downcast_ref::<T>()
+                        .ok_or(ConfigurationError::InvalidValueType)?;
+                    if value != absent.as_ref() {
+                        return Ok(input.clone());
+                    }
+                }
+                // Removing an explicit default must not invalidate its dependents.
+                Ok(absent.clone())
+            }),
+            FacetOptions {
+                input: Some(Box::new(PartialEq::eq)),
+                output: Some(Box::new(PartialEq::eq)),
+                enable: None,
+            },
+            false,
+        )
     }
 }
 

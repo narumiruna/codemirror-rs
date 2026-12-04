@@ -44,7 +44,9 @@ pub(super) fn with_context(
         let closed = last.kind() == closer
             && scope.source(last.data().range.start) == at + leading
             && !(cx.options().simulate_double_break && cx.simulated_break() == Some(at));
-        if let Some(aligned) = alignment(open, children, scope) {
+        // In the pinned parser, the same-line closer can trigger alignment
+        // even if no content follows the opener before it.
+        if let Some(aligned) = alignment(open, children.chain([last]), scope) {
             let at = if closed {
                 scope.source(open.data().range.start)
             } else {
@@ -90,7 +92,7 @@ fn enter_unfinished(mut node: LessNode<'_>, position: usize) -> LessNode<'_> {
 
 fn alignment<'a>(
     open: LessNode<'a>,
-    mut interior: impl Iterator<Item = LessNode<'a>>,
+    mut following: impl Iterator<Item = LessNode<'a>>,
     scope: StylesheetIndent<'_>,
 ) -> Option<usize> {
     let cx = scope.context;
@@ -101,7 +103,7 @@ fn alignment<'a>(
         .simulated_break()
         .filter(|&at| at > line.range.start)
         .map_or(line.range.end, |at| at.min(line.range.end));
-    let next = interior.find(|next| {
+    let next = following.find(|next| {
         next.data().range.end > range.end && !matches!(next.kind(), Comment | LineComment | Error)
     })?;
     if scope.source(next.data().range.start) >= end {

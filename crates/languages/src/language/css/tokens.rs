@@ -154,3 +154,10 @@ pub(super) fn is_color(text: &str) -> bool {
             .strip_prefix('#')
             .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
+
+pub(super) fn is_color_utf16(text: &[u16]) -> bool {
+    COLOR_LENGTHS.contains(&text.len())
+        && text
+            .strip_prefix(&[u16::from(b'#')])
+            .is_some_and(|digits| digits.iter().copied().all(hex))
+}

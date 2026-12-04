@@ -88,30 +88,42 @@ try {
         ['call argument after a comment in a Unicode line',
          '// 😀\r\n@base: 1px;\r\n.a { width: fn(@theme["舟" /* fake ], */\r\n  ¦], 2px); color: @ba; }'],
         ['existing subscript recovery at EOF', '@base: 1px;\n@x: @theme[key'],
+        ['two declaration subscripts in one block',
+         '@base: 1px;\n.a { width: @theme[key¦]; color: @other[key¦]; height: @ba; }'],
+        ['two subscripts in separate blocks with mixed endings',
+         '// 😀\r\n@base: 1px;\r.a { width: @theme["舟"¦]; }\n.b { width: @other[key¦]; color: @ba; }'],
+        ['three subscripts across argument, declaration and media boundaries',
+         '@base: 1px;\n.a { width: fn(@x[key¦], 2px); color: @y[key¦]; }\n@media (@z[key¦]) { .b { width: @ba; } }'],
     ]) {
-        const cut = marked.indexOf('¦');
-        const source = marked.replace('¦', '');
+        const cuts = [...marked.matchAll(/¦/g)].map(({index}, removed) => index - removed);
+        const source = marked.replaceAll('¦', '');
         const base = create(source);
         const before = snapshot(base, source);
-        if (cut === -1) {
+        if (!cuts.length) {
             console.log(JSON.stringify({name, source, before}));
             continue;
         }
-        assert.equal(source[cut], ']');
-        const {units: from, byteAt} = projectedOffsets(source.slice(0, cut));
-        const after = source.slice(0, cut) + source.slice(cut + 1);
-        const editedState = base.update({changes: {from, to: from + 1}}).state;
+        const {byteAt} = projectedOffsets(source);
+        const from = cuts.map(cut => {
+            assert.equal(source[cut], ']');
+            return projectedOffsets(source.slice(0, cut)).units;
+        });
+        const after = marked.replaceAll('¦]', '');
+        const editedState = base.update({changes: from.map(from => ({from, to: from + 1}))}).state;
         const edited = snapshot(editedState, after);
         assert.deepEqual(edited, snapshot(create(after), after), name);
-        const at = byteAt(from);
+        const positions = from.map(byteAt);
         const errors = edited.nodes.filter(([kind]) => kind === '⚠');
-        assert.deepEqual(errors.map(row => row.slice(0, 3)), [['⚠', at, at]], name);
-        const next = edited.nodes[edited.nodes.indexOf(errors[0]) + 1];
-        const delimiter = next[0] === 'Block' ? edited.nodes[edited.nodes.indexOf(next) + 1] : next;
-        assert.equal(delimiter[0], after[cut], name);
-        const restored = editedState.update({changes: {from, insert: ']'}}).state;
+        assert.deepEqual(errors.map(row => row.slice(0, 3)), positions.map((at, i) => ['⚠', at - i, at - i]), name);
+        for (const [i, error] of errors.entries()) {
+            const next = edited.nodes[edited.nodes.indexOf(error) + 1];
+            const delimiter = next[0] === 'Block' ? edited.nodes[edited.nodes.indexOf(next) + 1] : next;
+            assert.equal(delimiter[0], after[cuts[i] - i], name);
+        }
+        const restored = editedState.update({changes: from.map((at, i) => ({from: at - i, insert: ']'}))}).state;
         assert.deepEqual(snapshot(restored, source), before, name);
-        console.log(JSON.stringify({name, source, before, cut: at, edited}));
+        const edit = positions.length === 1 ? {cut: positions[0]} : {cuts: positions};
+        console.log(JSON.stringify({name, source, before, ...edit, edited}));
     }
 } finally {
     rmSync(root, {recursive: true, force: true});

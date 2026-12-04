@@ -33,7 +33,7 @@ pub enum JavascriptScopeValue<'a> {
 }
 
 impl<'a> JavascriptScope<'a> {
-    fn levels(self) -> impl Iterator<Item = &'a [JavascriptScopeProperty<'a>]> {
+    pub(super) fn levels(self) -> impl Iterator<Item = &'a [JavascriptScopeProperty<'a>]> {
         iter::once(self.properties).chain(self.prototypes.iter().copied())
     }
 }
@@ -100,7 +100,7 @@ pub fn scope_completion_source<'a>(
     }
 }
 
-fn property_name(text: &str) -> bool {
+pub(super) fn property_name(text: &str) -> bool {
     let letter = |ch: char| {
         ch.is_ascii_alphabetic()
             || matches!(ch, '_' | '$' | '\u{aa}'..='\u{ffdc}')

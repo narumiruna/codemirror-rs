@@ -120,6 +120,7 @@ fn site_selection(
     match site.grammar {
         Grammar::Html(doc) => tree!(doc),
         Grammar::Css(doc) => tree!(doc),
+        Grammar::Json(doc) => tree!(doc),
         Grammar::Javascript(doc, _) => tree!(doc),
         Grammar::Native(syntax) => match syntax {
             NativeSyntax::Angular(doc) => tree!(doc.html()),

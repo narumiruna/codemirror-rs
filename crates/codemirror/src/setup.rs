@@ -14,6 +14,7 @@ use crate::{
     autocomplete::{
         AutocompleteCommand,
         brackets::{close_brackets, close_brackets_enabled, delete_bracket_pair, insert_bracket},
+        completion_paint_extension,
         session::{CompletionSession, CompletionStep},
     },
     commands::{
@@ -60,6 +61,7 @@ mod completion;
 mod editor_commands;
 mod render;
 pub use bindings::{SetupCommand, basic_setup_keymap, minimal_setup_keymap};
+pub(crate) use bindings::{close_bracket_bindings, fold_bindings, map as map_binding};
 pub use render::SetupDecorations;
 
 type SetupBindings = Vec<KeyBinding<SetupCommand>>;
@@ -225,6 +227,7 @@ fn basic<M: Clone>(
             ALLOW_MULTIPLE_SELECTIONS.of(true),
             indent_on_input,
             close_brackets(),
+            completion_paint_extension(),
             completion::commit_characters(),
             rectangular_selection(Default::default()),
             setup_keymap(bindings::highest_setup_bindings().collect())
@@ -551,6 +554,7 @@ fn dispatch<M: Clone>(
             &mut visual_selection,
         )?,
         Markdown(command) => plan_catalog_markdown_markup(state, command)?,
+        Snippet(_) => return Ok(false),
         Search(action) => match action.run(state, context.search_panel_input) {
             SearchActionResult::Unhandled => None,
             SearchActionResult::Update(transaction) => {

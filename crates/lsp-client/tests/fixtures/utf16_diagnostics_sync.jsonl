@@ -1,0 +1,17 @@
+{"package":"@codemirror/lsp-client@6.3.1","integrity":"sha512-8uCLbozDGJKxEHKkPy3np4dNOvN1sLkRogsFkqm9QSK5nWwPktiqIeh+c9PWD1P3PUwnCgwfS1YWWNuuyts/dw==","docs":[["file:///a",[[65,55357,56832,55296,13],[116,97,105,108]]],["file:///b",[[56320,120]]]]}
+{"step":"open-two","time":0,"open":[0,1],"scheduled":[],"syncs":0,"wire":["{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"languageId\":\"plaintext\",\"text\":\"A😀\\ud800\\r\\ntail\",\"version\":0}}}","{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///b\",\"languageId\":\"plaintext\",\"text\":\"\\udc00x\",\"version\":0}}}"]}
+{"step":"split-pair-and-insert-a-stored-line","time":10,"edit":[0,2,3,[56327,124,124,81]],"scheduled":[500],"syncs":0,"wire":[]}
+{"step":"selection-preserves-timer","time":20,"select":0,"scheduled":[],"syncs":0,"wire":[]}
+{"step":"other-file-timer","time":50,"edit":[1,1,1,[55296]],"scheduled":[500],"syncs":0,"wire":[]}
+{"step":"replace-first-timer","time":100,"edit":[0,0,1,[65]],"scheduled":[500],"syncs":0,"wire":[]}
+{"step":"old-deadline-skips","time":510,"scheduled":[],"syncs":0,"wire":[]}
+{"step":"other-timer-flushes-both-files","time":550,"scheduled":[],"syncs":1,"wire":["{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":1},\"contentChanges\":[{\"text\":\"A🐇\\nQ\\ud800\\r\\ntail\"}]}}","{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///b\",\"version\":1},\"contentChanges\":[{\"text\":\"\\udc00\\ud800x\"}]}}"]}
+{"step":"first-timer-still-fires","time":600,"scheduled":[],"syncs":2,"wire":[]}
+{"step":"manual-flush-keeps-timer","time":650,"edit":[1,2,3,[120]],"manual":true,"scheduled":[500],"syncs":3,"wire":["{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///b\",\"version\":2},\"contentChanges\":[{\"text\":\"\\udc00\\ud800x\"}]}}"]}
+{"step":"equal-text-edit-timer-still-fires","time":1150,"scheduled":[],"syncs":4,"wire":[]}
+{"step":"pending-at-close","time":1200,"edit":[0,0,0,[63]],"scheduled":[500],"syncs":4,"wire":[]}
+{"step":"close-without-flush","time":1210,"close":0,"scheduled":[],"syncs":4,"wire":["{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\"}}}"]}
+{"step":"reopen-same-uri","time":1220,"open":[0],"scheduled":[],"syncs":4,"wire":["{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"languageId\":\"plaintext\",\"text\":\"A😀\\ud800\\r\\ntail\",\"version\":2}}}"]}
+{"step":"closed-lifetime-timer-does-not-fire","time":1700,"scheduled":[],"syncs":4,"wire":[]}
+{"step":"reopened-edit-gets-a-new-timer","time":1720,"edit":[0,0,0,[56320]],"scheduled":[500],"syncs":4,"wire":[]}
+{"step":"reopened-timer-flushes-only-new-edit","time":2220,"scheduled":[],"syncs":5,"wire":["{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"contentChanges\":[{\"text\":\"\\udc00A😀\\ud800\\r\\ntail\"}]}}"]}

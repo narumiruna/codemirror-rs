@@ -17,8 +17,10 @@ mod factory;
 mod scanner;
 mod spec;
 
+use factory::LegacyClikeIndentKind as Kind;
 pub use factory::{
-    LegacyClike, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult, LegacyClikeState,
+    LegacyClike, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult,
+    LegacyClikeIndentContext, LegacyClikeIndentHook, LegacyClikeIndentKind, LegacyClikeState,
     LegacyClikeTokenHook, LegacyClikeWords, clike,
 };
 use scanner::{Scan, base};
@@ -100,13 +102,6 @@ pub(super) struct State {
 enum Previous {
     Style(&'static str),
     Punctuation(char),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Kind {
-    Top,
-    Statement,
-    Delimiter(char),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -284,13 +279,29 @@ impl State {
         while self.context[index].skip_indent {
             index -= 1;
         }
+        let context = self.context[index];
+        if let Some(hook) = config.indent_hook {
+            let indented = if context.kind == Kind::Top {
+                isize::try_from(self.top_indent_unit).map_or(isize::MIN, |unit| -unit)
+            } else {
+                isize::try_from(context.indented).unwrap_or(isize::MAX)
+            };
+            let selected = LegacyClikeIndentContext {
+                kind: context.kind,
+                indented,
+                column: context.column,
+                align: context.align,
+            };
+            if let Some(column) = hook(selected, text_after, unit) {
+                return Some(column);
+            }
+        }
         if config.allman_indentation && matches!(first, Some('{' | '(')) {
             while !matches!(self.context[index].kind, Kind::Top | Kind::Delimiter('}')) {
                 index -= 1;
             }
             return Some(self.context[index].indented);
         }
-        let context = self.context[index];
         if self.mode == Some(LegacyMode::Kotlin) {
             let after_close = matches!(self.prev, Some(Previous::Punctuation('}' | ')')));
             if after_close && text_after.is_empty() {

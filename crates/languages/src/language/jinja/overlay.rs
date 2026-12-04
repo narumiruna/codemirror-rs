@@ -5,7 +5,10 @@ use crate::{Assoc, Text};
 use super::{
     super::{
         IndentContext,
-        html::{HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions, projected_html_fold},
+        html::{
+            HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions, OriginalSource,
+            projected_html_fold, projected_source_ranges,
+        },
     },
     HighlightSpan, IndentOptions, Node, StreamSettings,
 };
@@ -69,11 +72,18 @@ impl JinjaHtml {
                     ..last.source.start + range.end - last.projected.start,
             )
         };
+        let pieces = |range| {
+            projected_source_ranges(&segments, range, |s| (&s.projected, &s.source)).collect()
+        };
         let document = HtmlDocument::parse_projected(
             Text::new(projected),
             options,
             nesting,
-            (text.as_str(), &original),
+            OriginalSource {
+                text,
+                envelope: &original,
+                pieces: &pieces,
+            },
         );
         Some(Self { document, segments })
     }
@@ -99,19 +109,8 @@ impl JinjaHtml {
     /// Map a valid projected range into the original ranges it covers.
     pub fn source_ranges(&self, projected: Range<usize>) -> Option<Vec<Range<usize>>> {
         self.document.text().slice(projected.clone())?;
-        let start = self
-            .segments
-            .partition_point(|s| s.projected.end <= projected.start);
         Some(
-            self.segments[start..]
-                .iter()
-                .take_while(|s| !projected.is_empty() && s.projected.start < projected.end)
-                .map(|s| {
-                    let base = s.projected.start;
-                    let from = s.source.start + (projected.start.max(base) - base);
-                    let to = s.source.start + (projected.end.min(s.projected.end) - base);
-                    from..to
-                })
+            projected_source_ranges(&self.segments, projected, |s| (&s.projected, &s.source))
                 .collect(),
         )
     }

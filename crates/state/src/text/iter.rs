@@ -14,11 +14,20 @@ struct Span {
 struct LeafCursor<'a> {
     text: &'a Text,
     chunk: Option<Chunk<'a>>,
+    join_crlf: bool,
 }
 
 impl<'a> LeafCursor<'a> {
     fn new(text: &'a Text) -> Self {
-        Self { text, chunk: None }
+        Self::with_crlf(text, true)
+    }
+
+    fn with_crlf(text: &'a Text, join_crlf: bool) -> Self {
+        Self {
+            text,
+            chunk: None,
+            join_crlf,
+        }
     }
 
     fn chunk_at(&mut self, position: usize) -> Option<Chunk<'a>> {
@@ -53,7 +62,8 @@ impl<'a> LeafCursor<'a> {
 
     fn ending_start(&mut self, lf: usize) -> usize {
         lf - usize::from(
-            self.chunk_at(lf).is_some_and(|chunk| chunk.joins_cr_at(lf))
+            self.join_crlf
+                && self.chunk_at(lf).is_some_and(|chunk| chunk.joins_cr_at(lf))
                 && lf.checked_sub(1).and_then(|cr| self.byte(cr)) == Some(b'\r'),
         )
     }
@@ -469,10 +479,10 @@ pub(super) struct Chunks<'a> {
 }
 
 impl<'a> Chunks<'a> {
-    pub(super) fn new(text: &'a Text, range: Range<usize>) -> Self {
+    pub(super) fn new(text: &'a Text, range: Range<usize>, join_crlf: bool) -> Self {
         Self {
-            front: LeafCursor::new(text),
-            back: LeafCursor::new(text),
+            front: LeafCursor::with_crlf(text, join_crlf),
+            back: LeafCursor::with_crlf(text, join_crlf),
             range,
         }
     }

@@ -1,0 +1,11 @@
+{"name":"none","reconfigured":false,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"annotation-only","reconfigured":false,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"nonconfig-effect","reconfigured":false,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"edit","reconfigured":false,"docChanged":true,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"same-slot","reconfigured":true,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"inactive-slot","reconfigured":true,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"replace-same-root","reconfigured":true,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"replace-and-edit","reconfigured":true,"docChanged":true,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"append-empty","reconfigured":true,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"filtered-effect","reconfigured":false,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}
+{"name":"extender-effect","reconfigured":true,"docChanged":false,"updates":[0,1,1],"slotPresent":true,"inactivePresent":false}

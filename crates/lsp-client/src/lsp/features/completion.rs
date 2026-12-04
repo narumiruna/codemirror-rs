@@ -169,21 +169,25 @@ impl CompletionItem {
     /// The option type used by CodeMirror's stock completion icon. An absent
     /// or unmapped LSP kind has no icon type.
     pub fn option_kind(&self) -> Option<&'static str> {
-        Some(match self.kind? {
-            1 => "text",
-            2 => "method",
-            3 => "function",
-            4 | 7 | 22 => "class",
-            5 | 10 => "property",
-            6 => "variable",
-            8 => "interface",
-            9 => "namespace",
-            11 | 14 => "keyword",
-            12 | 13 | 16 | 20 | 21 => "constant",
-            25 => "type",
-            _ => return None,
-        })
+        self.kind.and_then(option_kind)
     }
+}
+
+pub(super) fn option_kind(kind: u32) -> Option<&'static str> {
+    Some(match kind {
+        1 => "text",
+        2 => "method",
+        3 => "function",
+        4 | 7 | 22 => "class",
+        5 | 10 => "property",
+        6 => "variable",
+        8 => "interface",
+        9 => "namespace",
+        11 | 14 => "keyword",
+        12 | 13 | 16 | 20 | 21 => "constant",
+        25 => "type",
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -420,10 +424,11 @@ impl CompletionList {
     /// method does not insert or consume the key, change the selection, or
     /// install snippet state.
     ///
-    /// The item must use the shared insert range. An untouched range can be
-    /// used immediately, even for an incomplete list. If the range changed,
-    /// require the same checks as [`Self::plan_reused_insert`]. Text edits
-    /// use [`Self::plan`]'s side-edit checks. A snippet returns a template
+    /// Like the stock picker, replace the list's shared filter range, not the
+    /// item's own insert or replace range. An untouched range can be used
+    /// immediately, even for an incomplete list. If it changed, test the
+    /// mapped boundaries and text with the complete list's reuse rule. Text
+    /// edits use [`Self::plan`]'s side-edit checks. A snippet returns a template
     /// as in [`Self::plan_snippet`], without side edits.
     pub fn plan_commit(
         &self,
@@ -440,11 +445,6 @@ impl CompletionList {
             || !characters.is_some_and(|characters| characters.iter().any(|value| value == key))
         {
             return Ok(None);
-        }
-        if selected.ranges.insert != self.request_range {
-            return Err(FeatureError::Unsupported(
-                "completion commit without a shared insert range",
-            ));
         }
         match selected.insert_text_format {
             InsertTextFormat::PlainText => self
@@ -539,7 +539,7 @@ impl CompletionList {
         if let PrimaryRange::Exact(mode) = primary {
             return map_edit_range(changes, index, item.ranges.for_mode(mode));
         }
-        if item.ranges.insert != self.request_range {
+        if matches!(primary, PrimaryRange::Reused) && item.ranges.insert != self.request_range {
             return None;
         }
         if matches!(primary, PrimaryRange::Commit)
@@ -726,8 +726,9 @@ fn decode_item(
         .get("textEdit")
         .map(|edit| string_field(edit, "newText", "CompletionItem.textEdit.newText"))
         .transpose()?;
+    // Skip empty optional text fields, but keep an explicit empty edit.
     let insert_text = edit_text
-        .or(field("textEditText")?)
+        .or(field("textEditText")?.filter(|text| !text.is_empty()))
         .or(field("insertText")?.filter(|text| !text.is_empty()))
         .unwrap_or(label);
     let kind = item

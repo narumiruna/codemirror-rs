@@ -4,7 +4,7 @@ use std::{
 };
 
 use codemirror_rs::{
-    Assoc, ConfigurationError, EditError, MapMode, Transaction as ByteTransaction,
+    Assoc, ConfigurationError, EditError, MapMode, Precedence, Transaction as ByteTransaction,
     utf16::{
         ChangeSet, Compartment, EditorSelection, EditorState, Extension, StateEffectType, Text,
         TextInput, TransactionChanges, TransactionSpec,
@@ -135,7 +135,7 @@ fn keeps_start_policy_and_maps_the_handoff_like_pinned_collab() {
         let remote = tx.annotation(ByteTransaction::remote_annotation()) == Some(&true);
         assert_eq!(
             json!({"kind": "step", "action": action, "client": replica.client_id(), "version": replica.synced_version(),
-            "queue": stamped, "doc": replica.text().to_json(), "authority": replica.synced_text().to_json(),
+            "queue": stamped, "doc": replica.text().to_json(), "authority": replica.synced_text().unwrap().to_json(),
             "head": tx.state.selection().main().head(), "effects": observed, "events": std::mem::take(&mut *calls.lock().unwrap()), "remote": remote}),
             row
         );
@@ -144,7 +144,10 @@ fn keeps_start_policy_and_maps_the_handoff_like_pinned_collab() {
     let end = collab_state(&state).unwrap().unwrap();
     assert!(end.sendable_updates().is_empty());
     for old_id in ["old", "new"] {
-        let unexpected = Update::new(old_id, ChangeSet::of(end.synced_text().len(), []).unwrap());
+        let unexpected = Update::new(
+            old_id,
+            ChangeSet::of(end.synced_text().unwrap().len(), []).unwrap(),
+        );
         assert!(matches!(
             receive_updates(&state, end.synced_version(), &[unexpected]),
             Err(ReplicaError::UnexpectedAcknowledgement)
@@ -160,7 +163,7 @@ fn keeps_start_policy_and_maps_the_handoff_like_pinned_collab() {
             revision
                 .sendable_updates()
                 .iter()
-                .map(|update| update.client_id().to_owned())
+                .map(|update| update.client_id().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -276,9 +279,9 @@ fn a_prepared_receipt_cannot_cross_an_id_handoff() {
         ))
     ));
     let after = collab_state(&handoff).unwrap().unwrap();
-    assert_eq!(after.client_id(), "new");
+    assert_eq!(after.client_id(), Some("new"));
     assert_eq!(after.synced_version(), 3);
-    assert_eq!(after.sendable_updates()[0].client_id(), "old");
+    assert_eq!(after.sendable_updates()[0].client_id(), Some("old"));
 }
 
 #[test]
@@ -314,8 +317,8 @@ fn partially_specified_configurations_merge_and_generated_ids_are_stable() {
         .unwrap();
     let second = collab_state(&state(generated).unwrap()).unwrap().unwrap();
     let merged = collab_state(&merged).unwrap().unwrap();
-    let id = first.client_id();
-    assert_eq!(id, second.client_id());
+    let id = first.client_id().unwrap();
+    assert_eq!(Some(id), second.client_id());
     let in_range = (1..=6).contains(&id.len())
         && id
             .bytes()
@@ -326,4 +329,62 @@ fn partially_specified_configurations_merge_and_generated_ids_are_stable() {
         "version": first.synced_version(), "generatedRange": in_range}),
         row
     );
+}
+
+#[test]
+fn configuration_precedence_and_appends_preserve_the_existing_queue() {
+    let first = collab(CollabConfig::default().with_start_version(5));
+    let second = collab(CollabConfig::default());
+    let initial = |extension| {
+        EditorState::new_with_extensions(
+            TextInput::Units(&[b'a'.into()]),
+            EditorSelection::single(0, 0),
+            extension,
+        )
+        .unwrap()
+    };
+    let ids = [&first, &second]
+        .map(|extension| get_client_id(initial(extension.clone()).context()).unwrap());
+    let mut state = initial(first.clone())
+        .update(&ChangeSet::from_json(r#"[1,[0,"!"]]"#).unwrap(), None)
+        .unwrap()
+        .state;
+    let initial_queue = collab_state(&state)
+        .unwrap()
+        .unwrap()
+        .sendable_update_snapshot();
+    // The native generator is random. A collision does not distinguish order.
+    let label = |id: &str| ids.iter().position(|known| known == id).unwrap();
+    for row in rows("extension-order") {
+        let effect = match row["name"].as_str().unwrap() {
+            "append" => second.clone().append(),
+            "prepend by precedence" => second.clone().with_precedence(Precedence::Highest).append(),
+            "replace in reverse order" => {
+                Extension::group([second.clone(), first.clone()]).reconfigure()
+            }
+            "replace and discard appends" => first.clone().reconfigure(),
+            name => panic!("unexpected step: {name}"),
+        };
+        state = state
+            .resolve_transaction(&[TransactionSpec {
+                effects: &[effect],
+                ..TransactionSpec::default()
+            }])
+            .unwrap()
+            .apply(&state)
+            .unwrap()
+            .state;
+        let replica = collab_state(&state).unwrap().unwrap();
+        let queue = replica.sendable_update_snapshot();
+        let expected_id = row["id"].as_u64().unwrap() as usize;
+        assert_eq!(
+            replica.client_id(),
+            Some(ids[expected_id].as_str()),
+            "{}",
+            row["name"]
+        );
+        assert_eq!(json!(replica.synced_version()), row["version"]);
+        assert_eq!(json!(label(queue[0].client_id().unwrap())), row["owner"]);
+        assert_eq!(json!(Arc::ptr_eq(&queue, &initial_queue)), row["same"]);
+    }
 }

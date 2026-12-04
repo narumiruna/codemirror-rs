@@ -1,0 +1,9 @@
+repeat		1	65,55357,55296,67/120,65,55357,55296,67	0:4:4:-1,10:10:-1	1	input.type	1
+exact		1	65,55357,56320,13/113,67/120,121,122	0:4:2:1,7:9:-1	1	input.type	1
+map		1	65,55357,56320,13/113,66,67/120,121,122	0:8:0:1,10:12:-1	0	input.type	1
+reparse		1	65,66/55296,68	0:5:5:-1	1	input.type	1
+atomic		1	97,98,99,33	0:4:4:0	1	input.type	1
+consume	high	0	65,55357,56489,66,67/120,121,122	0:5:0:1,7:9:-1	0	-	0
+default	high,changes,filter,extend,middle	1	65,55357,55296,66,67/120,121,122	0:5:0:1,7:9:-1	0	input.type	1
+pass	high,changes,filter,extend,middle,last	1	65,55357,55296,66,67/120,121,122	0:5:0:1,7:9:-1	0	input.type	1
+propose	high,changes,filter,extend,middle,changes,filter,extend	1	33,65,55357,56489,66,67/120,121,122	0:6:1:1,8:10:-1	0	custom	0

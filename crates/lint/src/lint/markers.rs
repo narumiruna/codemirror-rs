@@ -12,17 +12,19 @@ use super::{Diagnostic, LintState, LocatedDiagnostic, Severity};
 
 /// One native diagnostic marker. A point stays before insertions at its position.
 #[derive(Clone, Debug)]
-pub struct DiagnosticMarker {
-    diagnostics: Arc<[Arc<Diagnostic>]>,
+pub struct DiagnosticMarker<D = Diagnostic> {
+    diagnostics: Arc<[Arc<D>]>,
     point: bool,
     inclusive_end: bool,
 }
 
-impl DiagnosticMarker {
-    pub fn diagnostics(&self) -> &[Arc<Diagnostic>] {
+impl<D> DiagnosticMarker<D> {
+    pub fn diagnostics(&self) -> &[Arc<D>] {
         &self.diagnostics
     }
+}
 
+impl DiagnosticMarker {
     pub fn severity(&self) -> Severity {
         self.diagnostics
             .iter()
@@ -76,8 +78,9 @@ impl DiagnosticMarker {
 /// only CR as a break, even in CRLF. An explicit CRLF separator treats lone
 /// LF as content.
 /// A mark adds custom classes in the segment's diagnostic order. Its end is
-/// inclusive at a split where a diagnostic continues. A point widget uses
-/// only stock classes and stays before insertions.
+/// inclusive at a split where a diagnostic continues, or at EOF when an
+/// imported diagnostic extends past it. A point widget uses only stock
+/// classes and stays before insertions.
 /// Edits map the stored decoration layers and keep the identity of each
 /// surviving decoration. A diagnostic publication replaces the decorations.
 /// There are no decorations when lint is disabled or has no markers. Use
@@ -99,7 +102,7 @@ pub(super) fn decoration_set(
     DecorationSet::new(text, ranges, false).expect("valid diagnostic decorations")
 }
 
-impl RangeValue for DiagnosticMarker {
+impl<D> RangeValue for DiagnosticMarker<D> {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.diagnostics, &other.diagnostics)
             && self.point == other.point
@@ -131,49 +134,81 @@ pub(super) fn build<'a>(
     text: &Text,
     line_separator: Option<&str>,
     diagnostics: impl Iterator<Item = &'a Arc<Diagnostic>>,
+    imported: bool,
 ) -> RangeSet<DiagnosticMarker> {
-    let mut sorted: Vec<_> = diagnostics.collect();
-    sorted.sort_by_key(|d| (d.range.start, d.range.end));
-    let mut pending = sorted.into_iter().peekable();
-    let mut active: Vec<Arc<Diagnostic>> = Vec::new();
+    let eof = text.len();
     let mut markers = RangeSetBuilder::new();
+    split_diagnostics(
+        eof,
+        diagnostics,
+        |d: &Diagnostic| d.range.clone(),
+        |d: &Diagnostic| {
+            d.imported
+                .as_ref()
+                .filter(|range| imported && d.range.end == eof && range.clipped_end)
+                .map(|range| range.units.end)
+        },
+        |range| short_line_breaks(text, range, line_separator),
+        |from, to, marker| {
+            markers
+                .add(from, to, marker)
+                .expect("ordered diagnostic marker");
+        },
+    );
+    markers.finish()
+}
+
+pub(super) fn split_diagnostics<'a, D: 'a>(
+    eof: usize,
+    diagnostics: impl Iterator<Item = &'a Arc<D>>,
+    range: impl Fn(&D) -> Range<usize>,
+    clipped_end: impl Fn(&D) -> Option<usize>,
+    short_line_breaks: impl Fn(Range<usize>) -> bool,
+    mut add: impl FnMut(usize, usize, DiagnosticMarker<D>),
+) {
+    let mut sorted: Vec<_> = diagnostics.filter(|d| range(d).start <= eof).collect();
+    // Keep the source order by end when clipping makes distinct ends equal.
+    sorted.sort_by_key(|d| {
+        let range = range(d);
+        (range.start, range.end, clipped_end(d).unwrap_or_default())
+    });
+    let mut pending = sorted.into_iter().peekable();
+    let mut active: Vec<Arc<D>> = Vec::new();
     let mut pos = 0;
     while !active.is_empty() || pending.peek().is_some() {
         let from = if active.is_empty() {
-            pending.peek().expect("a pending diagnostic").range.start
+            range(pending.peek().expect("a pending diagnostic")).start
         } else {
             pos
         };
-        while pending.peek().is_some_and(|d| d.range.start == from) {
+        while pending.peek().is_some_and(|d| range(d).start == from) {
             active.push(pending.next().expect("a pending diagnostic").clone());
         }
         let to = active
             .iter()
-            .map(|d| d.range.end)
-            .chain(pending.peek().map(|d| d.range.start))
+            .map(|d| range(d).end)
+            .chain(pending.peek().map(|d| range(d).start))
             .min()
             .expect("an active diagnostic");
         let point = from == to
-            || active.iter().any(|d| d.range == (from..to))
-                && short_line_breaks(text, from..to, line_separator);
-        markers
-            .add(
-                from,
-                if point { from } else { to },
-                DiagnosticMarker {
-                    inclusive_end: active.iter().any(|d| d.range.end > to),
-                    diagnostics: active.as_slice().into(),
-                    point,
-                },
-            )
-            .expect("ordered diagnostic marker");
+            || active.iter().any(|d| range(d) == (from..to)) && short_line_breaks(from..to);
+        add(
+            from,
+            if point { from } else { to },
+            DiagnosticMarker {
+                inclusive_end: active
+                    .iter()
+                    .any(|d| range(d).end > to || !point && to == eof && clipped_end(d).is_some()),
+                diagnostics: active.as_slice().into(),
+                point,
+            },
+        );
         pos = to;
-        if pos == text.len() {
+        if pos == eof {
             break;
         }
-        active.retain(|d| d.range.end > pos);
+        active.retain(|d| range(d).end > pos);
     }
-    markers.finish()
 }
 
 fn short_line_breaks(text: &Text, range: Range<usize>, line_separator: Option<&str>) -> bool {
@@ -226,27 +261,35 @@ pub(super) fn find_selection(
     wanted: Option<&Arc<Diagnostic>>,
     after: usize,
 ) -> Option<LocatedDiagnostic> {
-    let mut found: Option<LocatedDiagnostic> = None;
+    let mut found = None;
     markers.between(after, usize::MAX, |marker| {
-        let diagnostics = marker.value.diagnostics();
-        if wanted.is_some_and(|diagnostic| !contains(diagnostics, diagnostic)) {
-            return true;
-        }
-        if let Some(found) = &mut found {
-            if !contains(diagnostics, &found.diagnostic) {
-                return false;
-            }
-            // A point in a later layer can set the head before the anchor.
-            found.range.end = marker.to;
-        } else {
-            found = Some(LocatedDiagnostic {
-                range: marker.from..marker.to,
-                diagnostic: wanted.unwrap_or(&diagnostics[0]).clone(),
-            });
-        }
-        true
+        collect_selection(&mut found, marker, wanted)
     });
-    found
+    found.map(|(range, diagnostic)| LocatedDiagnostic { range, diagnostic })
+}
+
+pub(super) fn collect_selection<D>(
+    found: &mut Option<(Range<usize>, Arc<D>)>,
+    marker: &StoredRange<DiagnosticMarker<D>>,
+    wanted: Option<&Arc<D>>,
+) -> bool {
+    let diagnostics = marker.value.diagnostics();
+    if wanted.is_some_and(|diagnostic| !contains(diagnostics, diagnostic)) {
+        return true;
+    }
+    if let Some((range, diagnostic)) = found {
+        if !contains(diagnostics, diagnostic) {
+            return false;
+        }
+        // A point in a later layer can set the head before the anchor.
+        range.end = marker.to;
+    } else {
+        *found = Some((
+            marker.from..marker.to,
+            wanted.unwrap_or(&diagnostics[0]).clone(),
+        ));
+    }
+    true
 }
 
 pub(super) fn find_panel_selection(
@@ -284,33 +327,38 @@ pub(super) fn for_each(
     markers: &RangeSet<DiagnosticMarker>,
     mut visit: impl FnMut(LocatedDiagnostic),
 ) {
-    let mut pending: Vec<LocatedDiagnostic> = Vec::new();
-    for marker in markers.iter(0) {
+    for_each_mapped(markers.iter(0), |range, diagnostic| {
+        visit(LocatedDiagnostic { range, diagnostic });
+    });
+}
+
+pub(super) fn for_each_mapped<'a, D: 'a>(
+    markers: impl Iterator<Item = &'a StoredRange<DiagnosticMarker<D>>>,
+    mut visit: impl FnMut(Range<usize>, Arc<D>),
+) {
+    let mut pending: Vec<(Range<usize>, Arc<D>)> = Vec::new();
+    for marker in markers {
         let diagnostics = marker.value.diagnostics();
-        pending.retain_mut(|entry| {
-            if contains(diagnostics, &entry.diagnostic) {
-                entry.range.end = marker.to;
+        pending.retain_mut(|(range, diagnostic)| {
+            if contains(diagnostics, diagnostic) {
+                range.end = marker.to;
                 true
             } else {
-                visit(entry.clone());
+                visit(range.clone(), diagnostic.clone());
                 false
             }
         });
         for diagnostic in diagnostics {
-            if !pending
-                .iter()
-                .any(|entry| Arc::ptr_eq(&entry.diagnostic, diagnostic))
-            {
-                pending.push(LocatedDiagnostic {
-                    range: marker.from..marker.to,
-                    diagnostic: diagnostic.clone(),
-                });
+            if !pending.iter().any(|(_, d)| Arc::ptr_eq(d, diagnostic)) {
+                pending.push((marker.from..marker.to, diagnostic.clone()));
             }
         }
     }
-    pending.into_iter().for_each(visit);
+    for (range, diagnostic) in pending {
+        visit(range, diagnostic);
+    }
 }
 
-fn contains(diagnostics: &[Arc<Diagnostic>], wanted: &Arc<Diagnostic>) -> bool {
+fn contains<D>(diagnostics: &[Arc<D>], wanted: &Arc<D>) -> bool {
     diagnostics.iter().any(|d| Arc::ptr_eq(d, wanted))
 }

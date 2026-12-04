@@ -6,6 +6,7 @@ use std::{
 
 use codemirror_rs::{
     Assoc, Precedence, Transaction,
+    language_data::json_language,
     utf16::{
         ChangeSet, EditorSelection, EditorState, Extension, StateConfig, Text, TextInput,
         commands::{
@@ -69,6 +70,9 @@ fn make_state(row: &Value, calls: &Arc<Mutex<Vec<Value>>>) -> EditorState {
                 .of(IndentStyle::parse(style).unwrap())
                 .with_precedence(Precedence::High),
         );
+    }
+    if row["json"] == true {
+        extensions.push(json_language().utf16_extension());
     }
     for rule in row["rules"].as_array().into_iter().flatten() {
         let precedence = match rule["prec"].as_str() {
@@ -201,30 +205,7 @@ fn lossless_indentation_context_and_commands_match_pinned_language() {
         } else {
             let (handled, plan) = match row["op"].as_str().unwrap() {
                 "enter" => {
-                    let plan = if row["json"] == true {
-                        let gap = row["gap"]
-                            .as_array()
-                            .map(|pair| pos(&pair[0])..pos(&pair[1]));
-                        insert_newline_and_indent_with(
-                            &state,
-                            |cx, at| {
-                                assert_eq!(
-                                    cx.simulated_break(),
-                                    Some(at),
-                                    "{name}: syntax callback break"
-                                );
-                                assert!(
-                                    !cx.options().simulate_double_break,
-                                    "{name}: service set the double-break column"
-                                );
-                                Some(pos(&row["syntaxColumn"]))
-                            },
-                            |_| gap.clone(),
-                        )
-                    } else {
-                        insert_newline_and_indent(&state)
-                    }
-                    .unwrap();
+                    let plan = insert_newline_and_indent(&state).unwrap();
                     (plan.is_some(), plan)
                 }
                 "blank" => {

@@ -10,7 +10,7 @@ try {
     const {load, pins} = pinnedModules(resolve(process.argv[2] ?? scratch), scratch);
     assert.equal(pins.get('@codemirror/collab').version, '6.1.1');
     assert.equal(pins.get('@codemirror/state').version, '6.7.6');
-    const {ChangeSet, Compartment, EditorSelection, EditorState, StateEffect, Text, Transaction} = await load('@codemirror/state');
+    const {ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateEffect, Text, Transaction} = await load('@codemirror/state');
     const {collab, getClientID, getSyncedVersion, receiveUpdates, sendableUpdates} = await load('@codemirror/collab');
     const slot = new Compartment();
     const marker = StateEffect.define({map: ([name, position], changes) => [name, changes.mapPos(position, 1)]});
@@ -78,6 +78,9 @@ try {
         return tr.effects.filter(effect => effect.is(marker));
     }});
     const unattached = EditorState.create({doc: Text.of(['\ud800']), selection: EditorSelection.single(1)});
+    const effectOnly = unattached.update({effects: [StateEffect.appendConfig.of(attach), marker.of(['late', 1])]}).state;
+    assert.equal(sendableUpdates(effectOnly).length, 0);
+    assert.equal(sharedCalls, 0);
     const installing = unattached.update({changes: {from: 1, insert: '\udfff'}, effects: [StateEffect.appendConfig.of(attach), marker.of(['late', 2])]});
     const attached = installing.state;
     const installed = sendableUpdates(attached)[0];
@@ -96,6 +99,32 @@ try {
     assert.equal(getClientID(profiles[0]), getClientID(profiles[1]));
     console.log(JSON.stringify({kind: 'config', emptyId: getClientID(merged), zeroVersion: getSyncedVersion(merged),
         version: getSyncedVersion(profiles[0]), generatedRange: /^[0-9a-z]{1,6}$/.test(getClientID(profiles[0])) && parseInt(getClientID(profiles[0]), 36) < 1e9}));
+    // Deterministic generated IDs make extension ordering independent of luck.
+    const random = Math.random;
+    let first, second;
+    try {
+        Math.random = () => 0.1;
+        first = collab({startVersion: 5});
+        Math.random = () => 0.2;
+        second = collab();
+    } finally {
+        Math.random = random;
+    }
+    const ids = [first, second].map(extension => getClientID(EditorState.create({extensions: extension})));
+    assert.notEqual(...ids);
+    let configured = EditorState.create({doc: 'a', extensions: first}).update({changes: {from: 1, insert: '!'}}).state;
+    const initialQueue = sendableUpdates(configured);
+    for (const [name, effect] of [
+        ['append', StateEffect.appendConfig.of(second)],
+        ['prepend by precedence', StateEffect.appendConfig.of(Prec.highest(second))],
+        ['replace in reverse order', StateEffect.reconfigure.of([second, first])],
+        ['replace and discard appends', StateEffect.reconfigure.of(first)],
+    ]) {
+        configured = configured.update({effects: effect}).state;
+        console.log(JSON.stringify({kind: 'extension-order', name, id: ids.indexOf(getClientID(configured)),
+            owner: ids.indexOf(sendableUpdates(configured)[0].clientID), version: getSyncedVersion(configured),
+            same: sendableUpdates(configured) === initialQueue}));
+    }
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

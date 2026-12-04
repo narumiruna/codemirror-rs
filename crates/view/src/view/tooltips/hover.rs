@@ -6,14 +6,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{SHOW_TOOLTIP, Tooltip, TooltipId, next_id};
+use super::{
+    SHOW_TOOLTIP, Tooltip, hover_host,
+    hover_timing::{DEFAULT_DWELL, HoverTimers, dwell, outside},
+    next_id,
+};
 use crate::{
     Assoc, EditorState, Extension, Facet, MapMode, StateEffect, StateEffectType, StateField,
     StateUpdate,
 };
-
-const HOVER_TIME: Duration = Duration::from_millis(300);
-const RESTART_TIME: Duration = Duration::from_millis(20);
 
 /// A pure transaction predicate that dismisses a programmatically opened hover.
 pub type HoverUntil = Arc<dyn Fn(&StateUpdate<'_>) -> bool + Send + Sync>;
@@ -35,13 +36,13 @@ impl Default for HoverOptions {
         Self {
             hide_on_change: false,
             hide_on: None,
-            hover_time: HOVER_TIME,
+            hover_time: DEFAULT_DWELL,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct HoverSourceId(u64);
+pub struct HoverSourceId(pub(in crate::view) u64);
 
 #[derive(Clone, Default)]
 pub struct HoverActive {
@@ -98,23 +99,8 @@ pub(super) static HOVER_SECTIONS: LazyLock<HoverSections> = LazyLock::new(|| {
     })
 });
 
-static HOVER_HOST: LazyLock<Extension> = LazyLock::new(|| {
-    SHOW_TOOLTIP.compute(|state| {
-        let sections = state.facet(&HOVER_SECTIONS)?;
-        let Some(first) = sections.first() else {
-            return Ok(None);
-        };
-        let mut host = Tooltip::with_id(TooltipId::HOVER_HOST, first.pos);
-        host.above = first.above;
-        host.pos = sections.iter().map(|section| section.pos).min().unwrap();
-        host.end = sections
-            .iter()
-            .map(|section| section.end.unwrap_or(section.pos))
-            .max();
-        host.arrow = sections.iter().any(|section| section.arrow);
-        Ok(Some(host))
-    })
-});
+static HOVER_HOST: LazyLock<Extension> =
+    LazyLock::new(|| SHOW_TOOLTIP.compute(|state| Ok(hover_host(&state.facet(&HOVER_SECTIONS)?))));
 
 type Close = StateEffectType<Option<HoverSourceId>>;
 static CLOSE: LazyLock<Close> = LazyLock::new(StateEffectType::new);
@@ -142,11 +128,7 @@ pub fn hover_tooltip(options: HoverOptions) -> HoverTooltip {
     let id = HoverSourceId(next_id());
     let set = StateEffectType::<HoverActive>::new();
     let effect = set.clone();
-    let hover_time = if options.hover_time.is_zero() {
-        HOVER_TIME
-    } else {
-        options.hover_time
-    };
+    let hover_time = dwell(options.hover_time);
     let active = StateField::new(
         |_| Ok(HoverActive::default()),
         move |previous, update| {
@@ -268,8 +250,7 @@ struct Pending {
 
 #[derive(Default)]
 struct SourceRun {
-    check_at: Option<Instant>,
-    restart_at: Option<Instant>,
+    timers: HoverTimers,
     pending: Option<Pending>,
     cancelled_pending: bool,
     watch_leave: bool,
@@ -332,7 +313,7 @@ impl HoverSession {
                 run.pending = None;
             }
             if cancelled || deferred {
-                run.restart_at = Some(now + RESTART_TIME);
+                run.timers.restart(now, 0);
             }
         }
     }
@@ -347,7 +328,7 @@ impl HoverSession {
         let mut effects = Vec::new();
         for source in self.sync(state).iter() {
             let run = self.runs.get_mut(&source.id).unwrap();
-            run.check_at.get_or_insert(now + source.hover_time);
+            run.timers.arm_dwell(now, source.hover_time, 0);
             let active = source.active(state).expect("enabled hover source");
             let first = active.tooltips.first();
             if (first.is_some() && !active.is_locked() && !pointer.over_tooltip)
@@ -359,14 +340,7 @@ impl HoverSession {
                     let pos = run.pending.as_ref().unwrap().request.target.pos;
                     (pos, pos)
                 };
-                let outside = if pos == end {
-                    pointer.position != Some(pos)
-                } else {
-                    !pointer
-                        .range_position
-                        .is_some_and(|hit| (pos..=end).contains(&hit))
-                };
-                if outside {
+                if outside(pos, end, pointer.position, pointer.range_position) {
                     effects.push(source.set.of(HoverActive::default()));
                     // Upstream dispatches before it clears the pending call;
                     // the accepted update therefore also schedules a retry.
@@ -384,7 +358,7 @@ impl HoverSession {
         let mut effects = Vec::new();
         for source in self.sync(state).iter() {
             let run = self.runs.get_mut(&source.id).unwrap();
-            run.check_at = None;
+            run.timers.check_at = None;
             let active = source.active(state).expect("enabled hover source");
             if !active.tooltips.is_empty() && !active.is_locked() {
                 if into_tooltip {
@@ -414,8 +388,9 @@ impl HoverSession {
     pub fn next_deadline(&self) -> Option<Instant> {
         self.runs
             .values()
-            .flat_map(|run| [run.check_at, run.restart_at])
+            .flat_map(|run| [run.timers.check_at, run.timers.restart_at])
             .flatten()
+            .map(|(at, _)| at)
             .min()
     }
 
@@ -429,22 +404,19 @@ impl HoverSession {
         let hit = hit.filter(|hit| state.text().is_char_boundary(hit.pos));
         for source in self.sync(state).iter() {
             let run = self.runs.get_mut(&source.id).unwrap();
-            let restart = run.restart_at.is_some_and(|at| now >= at);
-            let mut dwell = false;
-            if run.check_at.is_some_and(|at| now >= at) {
-                run.check_at = None;
+            let restart = run.timers.restart_at.is_some_and(|(at, _)| now >= at);
+            let dwell = run.timers.check_at.is_some_and(|(at, _)| now >= at) && {
                 let active = source.active(state).expect("enabled hover source");
-                if active.tooltips.is_empty() {
-                    let at = self.last_move.unwrap() + source.hover_time;
-                    if now < at {
-                        run.check_at = Some(at);
-                    } else {
-                        dwell = true;
-                    }
-                }
-            }
+                run.timers.check_dwell(
+                    now,
+                    self.last_move.unwrap(),
+                    source.hover_time,
+                    !active.tooltips.is_empty(),
+                    0,
+                )
+            };
             if restart || dwell {
-                run.restart_at = None;
+                run.timers.restart_at = None;
                 if let Some(hit) = hit {
                     requests.push(run.start(source.id, hit, None));
                 }

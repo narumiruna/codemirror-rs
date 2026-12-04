@@ -1,6 +1,9 @@
 use crate::{
     Text,
-    language::lezer::{LrParseJob, NodeTypes, ParseError},
+    language::{
+        editor_line_policy::EditorLinePolicy,
+        lezer::{LrParseJob, LrUnitParseJob, NodeTypes, ParseError, session::RecoveringSession},
+    },
     language_data::NativeLanguage,
 };
 
@@ -30,7 +33,7 @@ impl CppParseJob {
             NativeLanguage::Cpp,
             rows,
             strict,
-            lone_cr_breaks,
+            EditorLinePolicy::from_lone_cr_breaks(lone_cr_breaks),
         ))
     }
 
@@ -41,5 +44,66 @@ impl CppParseJob {
     /// Panics if the adjusted cutoff is below a previous request.
     pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<CppParseStep, ParseError> {
         self.0.advance(upto, rounds)
+    }
+}
+
+/// A caller-driven C and C++ parser over owned UTF-16 units. It uses the
+/// direct unit parser's work limits, with no line projection or editor repairs.
+pub struct CppUnitParseJob(LrUnitParseJob);
+
+impl CppUnitParseJob {
+    pub(crate) fn configured(source: Vec<u16>, rows: NodeTypes, strict: bool) -> Self {
+        Self(LrUnitParseJob::new(
+            source,
+            rows,
+            NativeLanguage::Cpp,
+            |source| RecoveringSession::new_lr_units(PARSER.raw(), source, strict),
+        ))
+    }
+
+    /// Run at most `rounds` live position rounds. The cutoff counts exact
+    /// units, including inside surrogate pairs. A round can scan past it.
+    /// Building the staged output uses a separate budget and does not advance
+    /// the live frontier. A stage error leaves it live; a live error ends it.
+    ///
+    /// # Panics
+    /// Panics if the cutoff, clamped to EOF, is below a previous request.
+    pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<CppParseStep, ParseError> {
+        self.0.advance(upto, rounds)
+    }
+
+    pub(super) fn advance_viewport(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<CppParseStep, ParseError> {
+        self.0.advance_viewport(upto, rounds)
+    }
+
+    pub(super) fn stage_exhausted(
+        &mut self,
+        step: &mut CppParseStep,
+        covered: usize,
+    ) -> Result<(), ParseError> {
+        self.0.stage_exhausted(step, covered)
+    }
+
+    pub(super) fn advance_prefix(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<Option<CppParseOutput>, ParseError> {
+        self.0.advance_prefix(upto, rounds)
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.0.is_live()
+    }
+
+    /// Keep live work only if all units read are in the verified unchanged
+    /// prefix and the prefix ends before EOF in both inputs. Reject if the
+    /// old EOF was read. A rejection leaves the input and frontier unchanged.
+    pub fn rebind_unread_tail(&mut self, source: Vec<u16>, unchanged_prefix: usize) -> bool {
+        self.0.rebind_unread_tail(source, unchanged_prefix)
     }
 }

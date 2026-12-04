@@ -7,8 +7,10 @@
 use codemirror_rs::{
     Change, ChangeSet, Text,
     commands::CommentTokens,
-    language::{LanguageData, StreamSettings},
-    legacy_modes::{LegacyClikeConfig, LegacyClikeHookResult, LegacyClikeWords, clike},
+    language::{LanguageData, StreamDocument, StreamSettings},
+    legacy_modes::{
+        LegacyClikeConfig, LegacyClikeHookResult, LegacyClikeIndentKind, LegacyClikeWords, clike,
+    },
     stream_parser::{StreamParser, StringStream, Tokenizer},
 };
 use regex::Regex;
@@ -82,6 +84,16 @@ fn config(options: &Value) -> LegacyClikeConfig {
             "removeme" => Unstyled,
             _ => Continue,
         });
+    } else if options["hooks"] == "indent" {
+        use LegacyClikeIndentKind::{Delimiter, Top};
+        config.indent_hook = Some(|ctx, text, unit| match (text, ctx.kind) {
+            ("value", Delimiter(')')) if ctx.align == Some(true) => Some(ctx.column + unit * 2),
+            ("value", _) => Some(9),
+            (")", Delimiter(')')) => Some(0),
+            ("}", Delimiter('}')) => usize::try_from(ctx.indented + 2 * unit as isize).ok(),
+            ("{", Top) => usize::try_from(ctx.indented + unit as isize + 7).ok(),
+            _ => None,
+        });
     }
     if options["languageData"] == "sample" {
         config.language_data = Some(|data: LanguageData| {
@@ -103,13 +115,30 @@ fn config(options: &Value) -> LegacyClikeConfig {
     config
 }
 
+const ORACLE: &str = include_str!("fixtures/legacy_clike_factory.jsonl");
+
+fn cases() -> impl Iterator<Item = Value> {
+    ORACLE
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+}
+
+fn indents(doc: &StreamDocument<'_, impl StreamParser>) -> Value {
+    let starts =
+        std::iter::once(0).chain(doc.text().as_str().match_indices('\n').map(|(i, _)| i + 1));
+    json!(
+        starts
+            .map(|pos| doc.indentation(pos, Default::default()).unwrap())
+            .collect::<Vec<_>>()
+    )
+}
+
 #[test]
 fn matches_pinned_clike_factory_cases() {
-    let mut lines = include_str!("fixtures/legacy_clike_factory.jsonl").lines();
-    let inputs: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let inputs: Value = serde_json::from_str(ORACLE.lines().next().unwrap()).unwrap();
     let settings = StreamSettings::default();
-    for line in lines {
-        let case: Value = serde_json::from_str(line).unwrap();
+    for case in cases() {
         let title = case["title"].as_str().unwrap();
         let source = case["source"].as_str().unwrap();
         let mode = clike(config(&case["options"]));
@@ -134,11 +163,7 @@ fn matches_pinned_clike_factory_cases() {
         assert!(expected.next().is_none(), "{title}: missing tokens");
 
         let doc = language.parse(Text::new(source), settings).unwrap();
-        let starts = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1));
-        let indents: Vec<_> = starts
-            .map(|pos| doc.indentation(pos, Default::default()).unwrap())
-            .collect();
-        assert_eq!(json!(indents), case["indents"], "{title}: indentation");
+        assert_eq!(indents(&doc), case["indents"], "{title}: indentation");
         let last_indents: Vec<_> = inputs["afterInputs"]
             .as_array()
             .unwrap()
@@ -178,6 +203,27 @@ fn matches_pinned_clike_factory_cases() {
             .map(|input| trigger(input.as_str().unwrap()))
             .collect();
         assert_eq!(json!(triggered), case["trigger"], "{title}: indentOnInput");
+    }
+}
+
+#[test]
+fn replays_pinned_indent_hook_after_edit_and_repair() {
+    let case = |title: &str| cases().find(|row| row["title"] == title).unwrap();
+    let before = case("indent hook call before edit");
+    let after = case("indent hook call after edit");
+    let language = clike(config(&before["options"])).language();
+    let source = before["source"].as_str().unwrap();
+    let mut doc = language
+        .parse(Text::new(source), StreamSettings::default())
+        .unwrap();
+    let start = source.find('β').unwrap();
+    assert_eq!(indents(&doc), before["indents"]);
+    for (old, new, expected) in [("β", "🧪", &after), ("🧪", "β", &before)] {
+        let change = Change::new(start..start + old.len(), new);
+        doc.apply_changes(&ChangeSet::single(change).unwrap())
+            .unwrap();
+        assert_eq!(doc.text().as_str(), expected["source"].as_str().unwrap());
+        assert_eq!(indents(&doc), expected["indents"]);
     }
 }
 

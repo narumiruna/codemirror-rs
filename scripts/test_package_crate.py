@@ -29,6 +29,17 @@ class ModuleSourceTests(unittest.TestCase):
             expected,
         )
 
+    def test_component_visibility_does_not_expand_to_the_package(self):
+        source = "pub(crate) struct Work;\npub(in crate) fn stage() {}\n"
+        expected = (
+            "pub(in crate::__bundled::codemirror_syntax) struct Work;\n"
+            "pub(in crate::__bundled::codemirror_syntax) fn stage() {}\n"
+        )
+        self.assertEqual(
+            module_source(source, {"codemirror_syntax"}, "codemirror_syntax"), expected
+        )
+        self.assertEqual(module_source(source, {"codemirror_syntax"}), source)
+
     def test_public_paths(self):
         source = "pub use codemirror_state::*;\nuse crate::EditorState;\n"
         expected = (
@@ -53,6 +64,19 @@ use crate::EditorState;
         self.assertEqual(
             module_source(source, {"codemirror_state"}, "codemirror_state"), expected
         )
+
+    def test_exported_macro_keeps_the_public_hygienic_paths(self):
+        source = r'''// #[macro_export] macro_rules! hidden {}
+const DOC: &str = r"#[macro_export] macro_rules! literal {}";
+#[macro_export]
+macro_rules! style { () => { $crate::language::HighlightStyle }; }
+'''
+        exports = set()
+        bundled = module_source(
+            source, {"codemirror_language"}, "codemirror_language", exported_macros=exports
+        )
+        self.assertEqual(exports, {"style"})
+        self.assertEqual(bundled, source)
 
     def test_component_manifest_dir(self):
         source = 'include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/example.jsonl"));'
@@ -108,6 +132,16 @@ class StandaloneCrateTests(unittest.TestCase):
                 self.assertIn(
                     path.read_text().removeprefix(project).lstrip("\n"), licenses
                 )
+
+    def test_package_relays_exported_macros_to_component_paths(self):
+        with prepared_crate(ROOT) as crate:
+            language = crate / "components/language/src/lib.rs"
+            self.assertIn("pub use crate::static_highlight_style;", language.read_text())
+            uses = crate / "components/theme-one-dark/src/theme_one_dark/highlight.rs"
+            self.assertIn(
+                "crate::__bundled::codemirror_language::static_highlight_style!",
+                uses.read_text(),
+            )
 
     def test_package_inputs_are_reproducible(self):
         def snapshot(crate):

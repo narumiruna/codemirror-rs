@@ -4,9 +4,47 @@ use std::{fmt, sync::Arc};
 
 use crate::{Annotation, AnnotationType};
 
-use super::ChangeDesc;
+use super::{ChangeDesc, ChangeSet};
 
-type Mapper = dyn Fn(&Annotation, &ChangeDesc) -> Option<Annotation> + Send + Sync;
+type Mapper = dyn Fn(&Annotation, EffectMapping<'_>) -> Option<Annotation> + Send + Sync;
+
+/// The edit used to map an effect into its new coordinates.
+#[derive(Clone, Copy, Debug)]
+pub enum EffectMapping<'a> {
+    /// An edit with its exact inserted UTF-16 text.
+    Full(&'a ChangeSet),
+    /// Only the edit geometry is available to the mapper.
+    Description(&'a ChangeDesc),
+}
+
+impl<'a> EffectMapping<'a> {
+    /// The edit geometry, with or without inserted text.
+    pub fn desc(self) -> &'a ChangeDesc {
+        match self {
+            Self::Full(changes) => changes.desc(),
+            Self::Description(desc) => desc,
+        }
+    }
+
+    /// Map effects in input order, even for an identity edit. Omit dropped effects.
+    pub fn map_effects(self, effects: &[StateEffect]) -> Vec<StateEffect> {
+        effects
+            .iter()
+            .filter_map(|effect| effect.map_with(self))
+            .collect()
+    }
+}
+
+/// The result of mapping a typed effect into new coordinates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EffectMap<T> {
+    /// Keep the original value and its allocation identity.
+    Keep,
+    /// Use a new value with a distinct allocation.
+    Replace(T),
+    /// Remove the effect.
+    Drop,
+}
 
 /// A key with an optional mapper that reads UTF-16 unit coordinates.
 pub struct StateEffectType<T> {
@@ -23,15 +61,45 @@ impl<T: Send + Sync + 'static> StateEffectType<T> {
         }
     }
 
-    /// Define a positional effect. Return `None` to drop the effect.
+    /// Define a positional effect. Return a new value or `None` to drop it.
     pub fn with_mapping(
         map: impl Fn(&T, &ChangeDesc) -> Option<T> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_mapping_result(move |value, changes| {
+            map(value, changes).map_or(EffectMap::Drop, EffectMap::Replace)
+        })
+    }
+
+    /// Define a positional effect that can keep its value's allocation.
+    pub fn with_mapping_result(
+        map: impl Fn(&T, &ChangeDesc) -> EffectMap<T> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_effect_mapping_result(move |value, mapping| map(value, mapping.desc()))
+    }
+
+    /// Define an effect that can inspect inserted text when a full edit is
+    /// available. Return a new value or `None` to drop it.
+    pub fn with_effect_mapping(
+        map: impl Fn(&T, EffectMapping<'_>) -> Option<T> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_effect_mapping_result(move |value, mapping| {
+            map(value, mapping).map_or(EffectMap::Drop, EffectMap::Replace)
+        })
+    }
+
+    /// Define a full-aware mapper that can keep the original value allocation.
+    pub fn with_effect_mapping_result(
+        map: impl Fn(&T, EffectMapping<'_>) -> EffectMap<T> + Send + Sync + 'static,
     ) -> Self {
         let key = AnnotationType::new();
         let mapper = {
             let key = key.clone();
-            Arc::new(move |value: &Annotation, changes: &ChangeDesc| {
-                map(value.get(&key)?, changes).map(|value| key.of(value))
+            Arc::new(move |value: &Annotation, changes: EffectMapping<'_>| {
+                match map(value.get(&key)?, changes) {
+                    EffectMap::Keep => Some(value.clone()),
+                    EffectMap::Replace(new_value) => Some(key.of(new_value)),
+                    EffectMap::Drop => None,
+                }
             })
         };
         Self {
@@ -63,7 +131,7 @@ impl<T> Clone for StateEffectType<T> {
     }
 }
 
-/// A typed value that can map through a lossless change description.
+/// A typed value that can map through a lossless edit.
 #[derive(Clone)]
 pub struct StateEffect {
     value: Annotation,
@@ -77,20 +145,23 @@ impl StateEffect {
 
     /// Run the mapper even for an empty change description.
     pub fn map(&self, changes: &ChangeDesc) -> Option<Self> {
+        self.map_with(EffectMapping::Description(changes))
+    }
+
+    /// Map through a full edit or a description. Run the mapper even for an
+    /// identity edit.
+    pub fn map_with(&self, mapping: EffectMapping<'_>) -> Option<Self> {
         let Some(mapper) = &self.mapper else {
             return Some(self.clone());
         };
         Some(Self {
-            value: mapper(&self.value, changes)?,
+            value: mapper(&self.value, mapping)?,
             mapper: self.mapper.clone(),
         })
     }
 
     pub fn map_all(effects: &[Self], changes: &ChangeDesc) -> Vec<Self> {
-        effects
-            .iter()
-            .filter_map(|effect| effect.map(changes))
-            .collect()
+        EffectMapping::Description(changes).map_effects(effects)
     }
 
     /// Check whether both effects share one type and value allocation.

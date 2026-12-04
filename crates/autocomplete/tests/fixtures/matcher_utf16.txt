@@ -1,0 +1,184 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+# Node v26.10.0, Unicode 17.0
+# mode group pattern; each result row: score ranges label (hex UTF-16 units, *repeat)
+
+fuzzy empty -
+-100 - -
+-100 - 61,d83d
+
+strict empty -
+0 0:0 -
+-100 0:0 61,d83d
+
+fuzzy lone-high d83d
+none - d83d,de00
+0 0:1 d83d
+-100 0:1 d83d,78
+-100 0:1 d83d*2
+none - de00
+none - fffd
+none - 78,d83d
+
+fuzzy lone-low de00
+none - d83d,de00
+0 0:1 de00
+-100 0:1 de00,78
+none - fffd
+
+fuzzy replacement fffd
+none - d83d
+none - de00
+0 0:1 fffd
+
+fuzzy paired d83d,de00
+none - d83d
+none - d83d,78
+0 0:2 d83d,de00
+-100 0:2 d83d,de00,78
+none - 78,d83d,de00
+
+strict lone-high d83d
+-100 0:1 d83d,de00
+0 0:1 d83d
+-100 0:1 d83d,78
+none - de00
+none - fffd
+
+strict lone-low de00
+none - d83d,de00
+0 0:1 de00
+-100 0:1 de00,78
+none - fffd
+
+strict paired d83d,de00
+none - d83d
+0 0:2 d83d,de00
+-100 0:2 d83d,de00,78
+
+fuzzy literal-clips-high 61,d83d
+-100 0:2 61,d83d,de00
+-704 1:3 7a,61,d83d,de00
+-903 200:202 78*200,61,d83d,de00
+
+fuzzy literal-starts-at-low de00,62
+-703 1:3 d83d,de00,62
+-100 0:2 de00,62,21
+
+fuzzy folded-scan-distinguishes-high 41,d83d
+none - 61,d83d,de00
+-202 0:2 61,d83d
+none - d83d,61
+
+strict clipped-prefix-fold 41,d83d
+-100 0:2 41,d83d,de00
+-300 0:2 61,d83d,de00
+-200 0:2 61,d83d
+none - 61
+
+fuzzy astral-adjacent-end 41,d83d,de00
+-303 0:2 61,d83d,de00
+-904 1:3 7a,61,d83d,de00
+0 0:3 41,d83d,de00
+
+fuzzy astral-word-ranges d801,dc28,62
+-306 0:2,3:4 d801,dc00,2d,42,61,72
+-306 0:2,3:4 d801,dc00,2d,62,61,72
+0 0:3 d801,dc28,62
+
+fuzzy split-astral-and-lone d83d,de00,d83d,42
+-1306 0:2,3:4,5:6 d83d,de00,78,d83d,2d,62
+
+fuzzy upper-expansion-first-point df
+-300 0:1 53*2
+none - 1e9e
+0 0:1 df
+
+fuzzy lower-expansion-first-point 130
+-300 0:1 69,74,65,6d
+0 0:1 130
+
+fuzzy latin-folds 63,61,66,e9
+-309 0:4 43,41,46,c9,54,69,74,6c,65
+none - 63,61,66,65,301,54,69,74,6c,65
+
+fuzzy below-word-type-boundary e9,3b2
+none - 78,2d,e9,2d,392
+-303 0:1,2:3 e9,2d,392
+
+fuzzy at-word-type-boundary ff,3b2
+-1005 2:3,4:5 78,2d,ff,2d,392
+-303 0:1,2:3 ff,2d,392
+
+strict lower-expansion-not-truncated 130
+none - 69
+none - 69,307
+-100 0:1 130,74,61,69,6c
+
+strict lower-expansion-in-prefix 130,41,d83d
+-300 0:3 130,61,d83d,de00
+none - 69,61,d83d,de00
+none - 130,61,de00
+
+strict lowercase-final-sigma 39f,3a3
+-300 0:2 3bf,3c2,391
+none - 3bf,3c3,391
+
+strict lowercase-across-ignorable 39f,3a3,301,391
+-200 0:4 3bf,3c3,301,3b1
+none - 3bf,3c2,301,3b1
+
+strict lowercase-lone-surrogate-boundary 39f,3a3,d83d,391
+-300 0:4 3bf,3c2,d83d,3b1,21
+none - 3bf,3c3,d83d,3b1,21
+
+strict astral-lowercase d801,dc28
+-300 0:2 d801,dc00,21
+-100 0:2 d801,dc28,21
+none - d83d
+
+fuzzy scan-limit 41,42
+-1100 198:200 78*198,61,62
+none - 78*199,61,62
+none - 78*200,61,62
+-902 200:202 78*200,41,42
+
+fuzzy pair-crosses-limit 41,d83d,de00
+-1101 198:200 78*198,61,d83d,de00
+none - 78*199,61,d83d,de00
+
+fuzzy pair-takes-two-units d83d,de00,42
+-1100 197:200 78*197,d83d,de00,62
+none - 78*198,d83d,de00,62
+
+fuzzy lone-takes-one-unit 41,d83d
+-1100 198:200 78*198,61,d83d
+none - 78*199,61,d83d
+
+fuzzy word-limit 66,62
+-300 0:1,199:200 66,78*197,2d,62
+none - 66,78*198,2d,62
+
+fuzzy lowercase-test-past-limit 66,62
+none - 46,4f*2,42,41,52
+-2302 0:1,3:4 46,4f*2,42,41,52,21*195,78
+
+strict strict-past-limit 78*200,41
+-300 0:201 78*200,61,21
+0 0:201 78*200,41
+
+fuzzy word-buffer-fresh-after-precheck 66,62
+none - 66,6f*2
+-100 0:2 66,62,45,78,61,63,74
+-813 6:7,10:11 70,61,72,73,65,5f,66,6f*2,5f,62,61,72
+
+fuzzy word-buffer-retained-after-no-result 66,62
+none - 66,72,6f,62
+-1913 6:7,10:11 70,61,72,73,65,5f,66,6f*2,5f,62,61,72
+
+fuzzy word-buffer-retained-after-direct 66,62
+-706 4:6 66,6f*2,2d,66,62
+-1913 6:7,10:11 70,61,72,73,65,5f,66,6f*2,5f,62,61,72
+
+fuzzy word-buffer-reset-for-new-source 66,62
+-813 6:7,10:11 70,61,72,73,65,5f,66,6f*2,5f,62,61,72

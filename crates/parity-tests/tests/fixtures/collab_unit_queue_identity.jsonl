@@ -1,0 +1,10 @@
+{"name":"selection","same":true,"repeated":true,"version":7,"wire":[]}
+{"name":"empty receipt with empty queue","same":true,"repeated":true,"version":7,"wire":[]}
+{"name":"peer edit with empty queue","same":true,"repeated":true,"version":8,"wire":[]}
+{"name":"local edit","same":false,"repeated":true,"version":8,"wire":[[1,[1,"X"],3]]}
+{"name":"empty receipt with pending local","same":true,"repeated":true,"version":8,"wire":[[1,[1,"X"],3]]}
+{"name":"peer identity edit with pending local","same":false,"repeated":true,"version":9,"wire":[[1,[1,"X"],3]]}
+{"name":"second local edit","same":false,"repeated":true,"version":9,"wire":[[1,[1,"X"],3],[2,[1,"Y"],2]]}
+{"name":"prefix echo","same":false,"repeated":true,"version":10,"wire":[[2,[1,"Y"],2]]}
+{"name":"final echo","same":false,"repeated":true,"version":11,"wire":[]}
+{"name":"empty receipt after final echo","same":true,"repeated":true,"version":11,"wire":[]}

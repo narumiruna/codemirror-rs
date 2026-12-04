@@ -20,6 +20,9 @@ use super::{DocumentWorkspace, LspError, PositionIndex, Range, WorkspaceFile, Wo
 
 mod completion;
 mod jump;
+mod utf16_completion;
+mod utf16_hover;
+mod utf16_navigation;
 
 pub use completion::{
     CompletionCommitPlan, CompletionEditMode, CompletionEditPlan, CompletionItem, CompletionList,
@@ -29,6 +32,20 @@ pub use completion::{
 pub use jump::{
     NavigationJump, jump_to_declaration, jump_to_definition, jump_to_implementation,
     jump_to_type_definition,
+};
+pub use utf16_completion::{
+    Utf16CompletionDocumentation, Utf16CompletionEdit, Utf16CompletionEditRange,
+    Utf16CompletionItem, Utf16CompletionList, Utf16CompletionRequest, Utf16CompletionTrigger,
+    Utf16ServerCompletionItem, Utf16ServerCompletionList, completion_request_utf16,
+    completion_valid_for_utf16,
+};
+pub use utf16_hover::{
+    Utf16Documentation, Utf16Hover, Utf16HoverExchange, Utf16HoverPublication, Utf16HoverRequest,
+    Utf16ServerHover, hover_exchange_utf16, hover_request_utf16, hover_tooltips_utf16,
+};
+pub use utf16_navigation::{
+    Utf16NavigationDisplayJump, Utf16NavigationJump, Utf16NavigationKind, Utf16NavigationLocation,
+    Utf16NavigationRange, Utf16NavigationRequest, navigation_request_utf16,
 };
 
 /// The feature could not use the request snapshot or response data.

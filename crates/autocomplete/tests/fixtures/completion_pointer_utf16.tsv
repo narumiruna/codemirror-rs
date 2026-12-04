@@ -1,0 +1,13 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+# @codemirror/view 6.44.0 sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ==
+# case initial_range disabled keyboard current_origin_range replaced consumed edit_range caret doc event label detail apply
+early	4:5	0	0	4:5	0	1	4:5	6	d800.d83d.de00.20.dc01.50.21	input.complete	66.d801	d803	dc01.50
+mapped	4:5	1	0	4:6	0	1	4:6	6	d800.d83d.de00.20.dc01.50.21	input.complete	66.d801	d803	dc01.50
+updated	4:5	1	0	5:6	0	1	5:6	7	d800.d83d.de00.20.66.dc01.50.21	input.complete	66.d801	d803	dc01.50
+empty-rank	4:5	1	0	5:6	0	1	5:6	7	d800.d83d.de00.20.66.dc01.50.21	input.complete	66.d801	d803	dc01.50
+pending	4:5	1	0	-	0	1	-	6	d800.d83d.de00.20.66.6f.21	-	-	-	-
+shared-live	3:5	0	0	3:5	0	1	3:5	5	d800.d83d.de00.dc01.50.21	input.complete	66.d801	d803	dc01.50
+shared-pending	3:5	1	0	-	0	1	-	6	d800.d83d.de00.20.66.6f.21	-	-	-	-
+stale	4:5	0	0	4:6	1	0	-	6	d800.d83d.de00.20.66.6f.21	-	-	-	-
+read-only	4:5	1	0	4:6	0	1	4:6	6	d800.d83d.de00.20.dc01.50.21	input.complete	66.d801	d803	dc01.50

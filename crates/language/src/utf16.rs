@@ -1,7 +1,7 @@
-//! Headless indentation and bracket services in lossless UTF-16 coordinates.
+//! Headless folding, indentation, and bracket services in UTF-16 units.
 //!
-//! The context and service order follow CodeMirror Language 6.13.1. A host
-//! can supply a syntax fallback for its current tree. No parse work occurs here.
+//! The context and service order follow CodeMirror Language 6.13.1. A
+//! language or host can supply its current syntax. These queries do not parse.
 
 use std::{
     collections::BTreeMap,
@@ -14,15 +14,70 @@ use codemirror_state::{
     utf16::{Change, ChangeSet, EditorState, Extension, Facet, Line, Text, count_column},
 };
 
+mod bracket_marks;
 mod brackets;
+mod fold;
+mod indent_input;
 
 pub use crate::indent_service::{IndentDecision, IndentStyle};
-pub use brackets::{
-    BracketConfig, BracketMatch, bracket_near, match_brackets, match_brackets_with,
+pub use bracket_marks::{
+    BracketMatchRender, BracketMatchingOptions, bracket_decorations, bracket_matching,
 };
+pub use brackets::{
+    BracketConfig, BracketMatch, BracketSyntax, bracket_near, bracket_syntax_provider,
+    match_brackets, match_brackets_with,
+};
+pub use fold::{
+    FOLD_GUTTER_CLASS, Fold, FoldCommand, FoldGutterConfig, FoldGutterMarker, FoldGutterProjection,
+    FoldGutterRow, FoldGutterState, FoldMarkerFormatter, FoldSyntax, code_folding, fold_all,
+    fold_code, fold_effect, fold_gutter, fold_gutter_projection, fold_gutter_projection_for_blocks,
+    fold_json, fold_keymap, fold_service, fold_state, fold_syntax_provider, foldable,
+    folded_ranges, plan_fold_gutter_click, toggle_fold, unfold_all, unfold_code, unfold_effect,
+};
+pub use indent_input::indent_on_input;
 
 type Provider = Arc<dyn Fn(&IndentContext<'_>, usize) -> IndentDecision + Send + Sync>;
 static SERVICES: LazyLock<Facet<Provider, Vec<Provider>>> = LazyLock::new(Facet::collect);
+
+type SyntaxProvider = Arc<dyn Fn(&EditorState) -> Option<Arc<dyn IndentSyntax>> + Send + Sync>;
+static SYNTAX: LazyLock<Facet<SyntaxProvider, Vec<SyntaxProvider>>> = LazyLock::new(Facet::collect);
+
+/// Indentation and delimiter queries on a current lossless syntax snapshot.
+pub trait IndentSyntax: Send + Sync {
+    fn indentation(&self, context: &IndentContext<'_>, position: usize) -> Option<usize>;
+    fn bracket_gap(&self, position: usize) -> Option<Range<usize>>;
+}
+
+/// Supply syntax for the default lossless indentation queries and commands.
+/// Use the first provider that returns a snapshot. Regular indent services
+/// still run before syntax rules.
+pub fn indent_syntax_provider(
+    provider: impl Fn(&EditorState) -> Option<Arc<dyn IndentSyntax>> + Send + Sync + 'static,
+) -> Extension {
+    SYNTAX.of(Arc::new(provider))
+}
+
+fn indent_syntax(state: &EditorState) -> Option<Arc<dyn IndentSyntax>> {
+    state
+        .facet(&SYNTAX)
+        .expect("typed indentation syntax providers")
+        .iter()
+        .find_map(|provider| provider(state))
+}
+
+/// Query the attached tree without running regular indentation services.
+/// Without a tree, return zero at the start of the document only.
+pub fn syntax_indentation(context: &IndentContext<'_>, pos: usize) -> Option<usize> {
+    match indent_syntax(context.state()) {
+        Some(syntax) => syntax.indentation(context, pos),
+        None => (pos == 0).then_some(0),
+    }
+}
+
+/// Query the attached tree for matching delimiters around a position.
+pub fn syntax_bracket_gap(state: &EditorState, pos: usize) -> Option<Range<usize>> {
+    indent_syntax(state)?.bracket_gap(pos)
+}
 
 /// The first indentation style in extension precedence order wins. The
 /// default is two spaces. Tab width comes from the lossless editor state.
@@ -173,13 +228,13 @@ impl<'a> IndentContext<'a> {
     }
 }
 
-/// Run the configured services. Without a syntax tree, return zero only at
-/// position zero when all services defer, as for the empty upstream tree.
+/// Run the configured services, then query the attached syntax when they defer.
+/// Without a tree, return zero only at position zero.
 pub fn get_indentation(
     context: &IndentContext<'_>,
     pos: usize,
 ) -> Result<Option<usize>, EditError> {
-    get_indentation_with(context, pos, |_, pos| (pos == 0).then_some(0))
+    get_indentation_with(context, pos, syntax_indentation)
 }
 
 /// Like [`get_indentation`], but invoke a host syntax rule after all
@@ -207,7 +262,7 @@ pub fn get_indentation_with(
 /// line is cleared only if the service returns a column. This helper does not
 /// check read-only; apply it only in an authorized edit.
 pub fn indent_range(state: &EditorState, range: Range<usize>) -> Result<ChangeSet, EditError> {
-    indent_range_with(state, range, |_, pos| (pos == 0).then_some(0))
+    indent_range_with(state, range, syntax_indentation)
 }
 
 /// Like [`indent_range`], with a host syntax rule after configured services.

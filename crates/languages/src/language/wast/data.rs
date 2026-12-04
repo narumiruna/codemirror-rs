@@ -1,5 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
+use codemirror_commands::utf16::CommentTokens as UnitCommentTokens;
+
 use crate::{
     Assoc, EditorState,
     commands::CommentTokens,
@@ -8,15 +10,16 @@ use crate::{
 };
 
 use super::{
-    BLOCK_COMMENT, LINE_COMMENT, Node, SUBLANGUAGES, WastDocument, WastNode, WastNodeType,
-    WastNodeTypes, parser,
+    BLOCK_COMMENT, CLOSE_BRACKETS, LINE_COMMENT, Node, SUBLANGUAGES, WastDocument, WastNode,
+    WastNodeType, WastNodeTypes, parser,
 };
 
 pub use crate::language::lezer::LanguageFacet as WastDataFacet;
 
 pub(crate) fn stock_data_facet() -> &'static WastDataFacet {
-    static STOCK: LazyLock<WastDataFacet> =
-        LazyLock::new(|| WastDataFacet::new(Some(stock_data())));
+    static STOCK: LazyLock<WastDataFacet> = LazyLock::new(|| {
+        WastDataFacet::with_utf16_default(Some(stock_data()), Some(stock_unit_data()))
+    });
     &STOCK
 }
 
@@ -161,6 +164,25 @@ impl WastDataNodes {
     pub(crate) fn resolve_at(&self, position: usize, side: Assoc) -> WastNode<'_> {
         self.root().resolve_at(position, Some(side))
     }
+}
+
+fn stock_unit_data() -> LanguageData {
+    let units = |token: &str| token.encode_utf16().collect();
+    LanguageData::default()
+        .with(
+            "commentTokens",
+            UnitCommentTokens {
+                line: Some(units(LINE_COMMENT)),
+                block: Some((units(BLOCK_COMMENT.0), units(BLOCK_COMMENT.1))),
+            },
+        )
+        .with(
+            "closeBrackets",
+            crate::autocomplete::brackets::utf16::CloseBracketData {
+                brackets: Some(CLOSE_BRACKETS.map(|ch| vec![ch as u16]).into()),
+                ..Default::default()
+            },
+        )
 }
 
 fn stock_data() -> LanguageData {

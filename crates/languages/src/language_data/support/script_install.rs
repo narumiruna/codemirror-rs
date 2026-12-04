@@ -1,8 +1,9 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use crate::{
     Assoc, EditorState, Extension, Transaction,
     autocomplete::session::SourceResult,
+    commands::CommentTokens,
     language::{
         LanguageData,
         html::HtmlEmbeddedDocument,
@@ -23,10 +24,10 @@ use super::{
 pub type ScriptCompletionSource =
     Arc<dyn Fn(&EditorState, usize, bool) -> Option<SourceResult> + Send + Sync>;
 
-static PYTHON_DATA: LazyLock<LrDataFacet> =
+pub(super) static PYTHON_DATA: LazyLock<LrDataFacet> =
     LazyLock::new(|| LrDataFacet::new(Some(metadata(NativeLanguage::Python))));
 // Both dialects use the same language data, but install distinct fixed lists.
-static JAVASCRIPT_DATA: LazyLock<LrDataFacet> = LazyLock::new(|| {
+pub(super) static JAVASCRIPT_DATA: LazyLock<LrDataFacet> = LazyLock::new(|| {
     LrDataFacet::new(Some(metadata(NativeLanguage::Javascript(
         JavascriptOptions::default(),
     ))))
@@ -38,11 +39,33 @@ pub(super) fn configured_data(
     position: usize,
     side: Assoc,
 ) -> Vec<Arc<LanguageData>> {
-    match document.language_at(position, side) {
-        Some(NativeLanguage::Python) => PYTHON_DATA.read(state),
-        Some(NativeLanguage::Javascript(_)) => javascript_data(state),
+    let Some(site) = document.site(position, side) else {
+        return Vec::new();
+    };
+    match site.language {
+        NativeLanguage::Python => PYTHON_DATA.read(state),
+        NativeLanguage::Javascript(_) => {
+            let mut rows = javascript_data(state);
+            if route::in_jsx(&site) {
+                rows.insert(0, jsx_comment_data());
+            }
+            rows
+        }
         _ => document.data_at(position, side),
     }
+}
+
+pub(super) fn jsx_comment_data() -> Arc<LanguageData> {
+    static JSX: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
+        Arc::new(LanguageData::default().with(
+            "commentTokens",
+            CommentTokens {
+                line: None,
+                block: Some(javascript::JSX_BLOCK_COMMENT),
+            },
+        ))
+    });
+    Arc::clone(&JSX)
 }
 
 pub(super) fn javascript_data(state: &EditorState) -> Vec<Arc<LanguageData>> {
@@ -51,8 +74,20 @@ pub(super) fn javascript_data(state: &EditorState) -> Vec<Arc<LanguageData>> {
 
 pub(super) fn python_extension() -> Extension {
     static BUNDLE: LazyLock<Extension> = LazyLock::new(|| {
-        install(
-            NativeLanguage::Python,
+        Extension::group([python_language_extension(), python_support_extension()])
+    });
+    BUNDLE.clone()
+}
+
+pub(super) fn python_language_extension() -> Extension {
+    static LANGUAGE: LazyLock<Extension> =
+        LazyLock::new(|| NativeLanguage::Python.support().tracked_syntax_extension());
+    LANGUAGE.clone()
+}
+
+pub(super) fn python_support_extension() -> Extension {
+    static SUPPORT: LazyLock<Extension> = LazyLock::new(|| {
+        Extension::group(source_inputs(
             &PYTHON_DATA,
             [
                 Arc::new(|state, at, explicit| {
@@ -62,33 +97,57 @@ pub(super) fn python_extension() -> Extension {
                     complete_python(state, at, explicit, python::global_completion_source)
                 }),
             ],
-        )
+        ))
     });
-    BUNDLE.clone()
+    SUPPORT.clone()
 }
 
 pub(super) fn javascript_extension(language: NativeLanguage) -> Extension {
+    static BUNDLES: [OnceLock<Extension>; 4] = [const { OnceLock::new() }; 4];
+    let (_, index) = javascript_variant(language);
+    BUNDLES[index]
+        .get_or_init(|| {
+            Extension::group([
+                javascript_language_extension(language),
+                javascript_support_extension(language),
+            ])
+        })
+        .clone()
+}
+
+pub(super) fn javascript_language_extension(language: NativeLanguage) -> Extension {
+    static LANGUAGES: [OnceLock<Extension>; 4] = [const { OnceLock::new() }; 4];
+    let (_, index) = javascript_variant(language);
+    LANGUAGES[index]
+        .get_or_init(|| language.support().tracked_syntax_extension())
+        .clone()
+}
+
+pub(super) fn javascript_support_extension(language: NativeLanguage) -> Extension {
+    static SUPPORTS: [OnceLock<Extension>; 4] = [const { OnceLock::new() }; 4];
+    let (options, index) = javascript_variant(language);
+    SUPPORTS[index]
+        .get_or_init(|| {
+            let completion = javascript_support(options.typescript);
+            if options.jsx {
+                Extension::group([completion, jsx_input_handler()])
+            } else {
+                completion
+            }
+        })
+        .clone()
+}
+
+fn javascript_variant(language: NativeLanguage) -> (JavascriptOptions, usize) {
     let NativeLanguage::Javascript(options) = language else {
         unreachable!("stock JavaScript-family catalog bundle");
     };
-    static BUNDLES: LazyLock<[Extension; 4]> = LazyLock::new(|| {
-        [(false, false), (true, false), (false, true), (true, true)].map(|(typescript, jsx)| {
-            let language = NativeLanguage::Javascript(JavascriptOptions { typescript, jsx });
-            let support = Extension::group([
-                language.support().tracked_syntax_extension(),
-                javascript_support(typescript),
-            ]);
-            if jsx {
-                Extension::group([support, jsx_input_handler()])
-            } else {
-                support
-            }
-        })
-    });
-    BUNDLES[usize::from(options.typescript) + 2 * usize::from(options.jsx)].clone()
+    let index = usize::from(options.typescript) + 2 * usize::from(options.jsx);
+    (options, index)
 }
 
-// Each factory owns a fixed list input and a local input with a shared callable.
+// Each call owns a fixed list input and a local input with a shared callable.
+// HTML factories use fresh inputs instead of the stock JavaScript ones.
 pub(super) fn javascript_support(typescript: bool) -> Extension {
     let fixed: ScriptCompletionSource = Arc::new(move |state, at, explicit| {
         complete_javascript(state, at, |doc, at| {
@@ -136,15 +195,6 @@ fn jsx_input_handler() -> Extension {
         })
     });
     CLOSE_TAGS.clone()
-}
-
-fn install(
-    language: NativeLanguage,
-    data: &LrDataFacet,
-    sources: [ScriptCompletionSource; 2],
-) -> Extension {
-    let [first, second] = source_inputs(data, sources);
-    Extension::group([language.support().tracked_syntax_extension(), first, second])
 }
 
 fn source_inputs(data: &LrDataFacet, sources: [ScriptCompletionSource; 2]) -> [Extension; 2] {

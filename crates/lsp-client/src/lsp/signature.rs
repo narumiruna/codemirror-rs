@@ -2,11 +2,14 @@
 //! See `docs/licenses/codemirror-lsp-client.txt`.
 //!
 //! The host owns debounce and RPC. Sync the document and send its notifications
-//! before sending a request. Discard a reply if a newer request has started.
-//! An attached editor invalidates pending replies when it sets a selection.
-//! Without an attachment, the host must discard replies after a selection is
-//! set. Use the matching RPC ID and the same workspace when resolving.
-//! This module does not send requests or render server text.
+//! before sending a request. Match the RPC ID and use the same workspace to
+//! resolve. This module does not send requests or render server text.
+//!
+//! For byte text, attached editors invalidate older replies when a new request
+//! starts or a selection is set. Without an attachment, the host does this.
+//! For lossless text, use [`signature_request_utf16`] and record accepted view
+//! updates with [`super::Utf16DocumentWorkspace::record_view_update`]. Each
+//! open lifetime tracks one editor's pending request and shown anchors.
 
 use std::{fmt, ops::Range, sync::Arc};
 
@@ -14,14 +17,21 @@ use serde_json::{Value, json};
 
 use super::{
     DocumentWorkspace, LspError,
+    anchors::{AnchorKind, DraftAnchor},
     features::{FeatureError, PositionLines},
-    workspace::{AnchorKind, DraftAnchor},
 };
 
 mod data;
+mod utf16;
 
 use data::SignatureData;
 pub use data::{SignatureInformation, SignatureParameter};
+pub use utf16::{
+    Utf16ServerSignatureHelp, Utf16SignatureContext, Utf16SignatureDocumentation,
+    Utf16SignatureEffect, Utf16SignatureInformation, Utf16SignatureParameter,
+    Utf16SignatureParameterLabel, Utf16SignaturePlan, Utf16SignatureRequest,
+    Utf16SignatureScheduler, Utf16SignatureStart, Utf16SignatureTrigger, signature_request_utf16,
+};
 
 const METHOD: &str = "textDocument/signatureHelp";
 const CAPABILITY: &str = "signatureHelpProvider";
@@ -111,7 +121,10 @@ pub struct SignatureRequest {
 /// Prepare a signature help request from a synchronized document. Pass the
 /// currently displayed plan, if any, to send the server its prior response.
 /// Use stored lines for explicitly indexed attached documents. Otherwise use
-/// protocol line endings. The host checks the capability and matches the RPC ID.
+/// protocol line endings. For an attached editor, successful preparation
+/// invalidates older pending signature replies for that editor. It does not
+/// close the displayed tooltip or send RPC cancellation. Prepare when ready to
+/// send. The host checks the capability and matches the RPC ID.
 /// The upstream debounce for a `ContentChange` request is 250 milliseconds.
 pub fn signature_request(
     workspace: &DocumentWorkspace,
@@ -169,10 +182,10 @@ impl SignatureRequest {
 
     /// Compare the result with the plan currently shown by the host, if any.
     /// The current overload may have changed since the request was prepared.
-    /// Return `StaleResponse` if the attached editor explicitly set a selection
-    /// after preparation, even at the same position. Leave the current tooltip
-    /// unchanged on a stale reply. The host must discard canceled or superseded
-    /// replies.
+    /// Return `StaleResponse` if the attached editor started a newer request
+    /// or explicitly set a selection, even at the same position. Leave the
+    /// current tooltip unchanged on a stale reply. The host discards canceled
+    /// replies and handles supersession for unattached documents.
     pub fn resolve(
         &self,
         workspace: &DocumentWorkspace,
@@ -183,32 +196,35 @@ impl SignatureRequest {
         if let Some(current) = current {
             current.location.check_uri(workspace, &self.location.uri)?;
         }
-        let Some((data, mut active)) = SignatureData::parse(result)? else {
+        let Some((data, active)) = SignatureData::parse(result)? else {
             return Ok(if current.is_some() {
                 SignatureEffect::Clear
             } else {
                 SignatureEffect::Keep
             });
         };
-        let location =
+        let (location, active) =
             if let Some(current) = current.filter(|current| current.data.same_labels(&data)) {
-                if self.trigger == SignatureTrigger::ContentChange {
-                    active = current.active;
-                }
-                // Upstream compares the parameter index at the chosen overload,
-                // not documentation or the previous overload index.
-                if current.data.parameter_index(active) == data.parameter_index(active) {
+                let Some(active) = same_label_update(
+                    active,
+                    current.active,
+                    self.trigger == SignatureTrigger::ContentChange,
+                    |n| current.data.parameter_index(n) == data.parameter_index(n),
+                ) else {
                     return Ok(SignatureEffect::Keep);
-                }
-                current.location.clone()
+                };
+                (current.location.clone(), active)
             } else {
                 let file = workspace
                     .file(&self.location.uri)
                     .expect("the request anchor's file is open");
-                SignatureLocation {
-                    anchor: file.track_draft_anchor(anchor, AnchorKind::Tooltip),
-                    ..self.location.clone()
-                }
+                (
+                    SignatureLocation {
+                        anchor: file.track_draft_anchor(anchor, AnchorKind::Tooltip),
+                        ..self.location.clone()
+                    },
+                    active,
+                )
             };
         Ok(SignatureEffect::Show(SignaturePlan {
             location,
@@ -292,6 +308,28 @@ impl SignaturePlan {
             ..self.clone()
         }
     }
+}
+
+// Upstream compares the parameter index at the chosen overload, not the
+// documentation, spans, or the previously displayed overload index.
+fn same_label_update(
+    server_active: usize,
+    shown_active: usize,
+    content_change: bool,
+    same_parameter: impl FnOnce(usize) -> bool,
+) -> Option<usize> {
+    let active = if content_change {
+        shown_active
+    } else {
+        server_active
+    };
+    (!same_parameter(active)).then_some(active)
+}
+
+// The LSP fallback also covers an out-of-range index. Upstream expects a
+// valid index when given one.
+fn active_signature_index(index: Option<usize>, count: usize) -> usize {
+    index.filter(|&index| index < count).unwrap_or(0)
 }
 
 #[derive(Clone)]

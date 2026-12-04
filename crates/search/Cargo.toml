@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 codemirror-state.workspace = true
+codemirror-stream-parser.workspace = true
 codemirror-view.workspace = true
 regex = "1"
 regex-syntax = "0.8"

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use codemirror_language::utf16::{
-    IndentContext, IndentOptions, get_indentation_with, whitespace_prefix,
+    IndentContext, IndentOptions, get_indentation_with, syntax_indentation, whitespace_prefix,
 };
 use codemirror_state::{
     Assoc, EditError, MapMode,
@@ -115,7 +115,7 @@ pub enum IndentSelection {
 /// selection ending at a line start does not select that line. Keep an
 /// identical replacement if the selection starts inside that indentation.
 pub fn indent_selection(state: &EditorState) -> Result<IndentSelection, EditError> {
-    indent_selection_with(state, |_, pos| (pos == 0).then_some(0))
+    indent_selection_with(state, syntax_indentation)
 }
 
 /// Like [`indent_selection`], with a host syntax rule when services defer.

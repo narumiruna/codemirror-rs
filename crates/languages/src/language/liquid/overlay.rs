@@ -3,7 +3,10 @@ use std::ops::Range;
 use crate::{Assoc, Text};
 
 use super::{
-    super::html::{HtmlDocument, HtmlNesting, HtmlOptions, projected_html_fold},
+    super::html::{
+        HtmlDocument, HtmlNesting, HtmlOptions, OriginalSource, projected_html_fold,
+        projected_source_ranges,
+    },
     HighlightSpan, IndentOptions,
     LiquidNodeKind::*,
     Node, StreamSettings,
@@ -25,11 +28,12 @@ pub struct LiquidHtmlMount {
 
 impl LiquidHtmlMount {
     pub(super) fn new(
-        source: &str,
+        text: &Text,
         nodes: &[Node],
         options: HtmlOptions,
         nesting: HtmlNesting<'_>,
     ) -> Option<Self> {
+        let source = text.as_str();
         let mut compact = String::new();
         let mut ranges: Vec<LiquidHtmlRange> = Vec::new();
         for node in nodes
@@ -61,11 +65,17 @@ impl LiquidHtmlMount {
                     ..last.source.start + range.end - last.html.start,
             )
         };
+        let pieces =
+            |range| projected_source_ranges(&ranges, range, |s| (&s.html, &s.source)).collect();
         let document = HtmlDocument::parse_projected(
             Text::new(compact),
             options,
             nesting,
-            (source, &original),
+            OriginalSource {
+                text,
+                envelope: &original,
+                pieces: &pieces,
+            },
         );
         Some(Self { document, ranges })
     }
@@ -109,18 +119,9 @@ impl LiquidHtmlMount {
         range: Range<usize>,
     ) -> Option<impl Iterator<Item = Range<usize>> + '_> {
         self.document.text().slice(range.clone())?;
-        let Range { start, end } = range;
-        let first = self.ranges.partition_point(|r| r.html.end <= start);
-        Some(
-            self.ranges[first..]
-                .iter()
-                .take_while(move |r| start < end && r.html.start < end)
-                .map(move |r| {
-                    let start = r.html.start.max(start);
-                    let end = r.html.end.min(end);
-                    (r.source.start + start - r.html.start)..(r.source.start + end - r.html.start)
-                }),
-        )
+        Some(projected_source_ranges(&self.ranges, range, |s| {
+            (&s.html, &s.source)
+        }))
     }
 
     // Collapse gaps to their shared boundary. Used for covering or clipping queries,

@@ -17,10 +17,10 @@ use codemirror_rs::{
     language::{
         LanguageData,
         brackets::bracket_matching_options,
-        java::JavaDocument,
+        java::{JavaDocument, parse_raw_utf16},
         lezer::{
-            CLOSED_BY, GROUP, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, OPENED_BY,
-            ParseError, ReuseStats, SyntaxTree,
+            CLOSED_BY, GROUP, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, LrStateExt,
+            OPENED_BY, ParseError, ReuseStats, SyntaxTree,
         },
         markdown::{
             MarkdownCodeLanguages, MarkdownConfig, MarkdownParserConfig, markdown_with_parser,
@@ -31,6 +31,7 @@ use codemirror_rs::{
         NativeLanguageSupport, NativeSyntax, SupportedDocument, attached_language_snapshot,
         java_extension, java_language,
     },
+    view::{EditorView, LrViewportExt},
 };
 use serde_json::{Value, json};
 
@@ -169,11 +170,6 @@ fn stock_rows_and_configured_identities_match_the_pin() {
     }
 }
 
-fn strict_frontier(row: &Value) -> bool {
-    let name = row["name"].as_str().unwrap();
-    name.starts_with("adjacent ") && !name.starts_with("adjacent 11 ")
-}
-
 #[test]
 fn raw_and_attached_parses_match_the_scoped_pin_in_original_bytes() {
     for row in fixture("parse") {
@@ -191,9 +187,6 @@ fn raw_and_attached_parses_match_the_scoped_pin_in_original_bytes() {
             (&strict, "strictRaw", "strictEditor"),
             (&relaxed, "rawStock", "editorStock"),
         ] {
-            if raw == "strictRaw" && strict_frontier(&row) {
-                continue;
-            }
             let actual_raw = match handle.parse(source) {
                 Ok(tree) => {
                     assert!(ptr::eq(tree.root().node_type().unwrap(), root));
@@ -218,71 +211,135 @@ fn raw_and_attached_parses_match_the_scoped_pin_in_original_bytes() {
     }
 }
 
+fn resume_to_end(handle: &JavaLanguage, source: &str) -> Result<SyntaxTree, ParseError> {
+    let mut job = handle.parse_job(Text::new(source));
+    for _ in 0..source.len().max(1024) {
+        let step = job.advance(source.len(), 1)?;
+        assert!(step.rounds <= 1);
+        if let Some(output) = step.output {
+            assert!(output.complete);
+            assert_eq!(output.parsed_to, source.len());
+            return Ok(output.tree);
+        }
+        assert_eq!(step.output_work, 0);
+    }
+    panic!("unfinished Java parse job for {} bytes", source.len());
+}
+
 #[test]
-fn strict_java_keeps_its_native_generic_error_offsets() {
-    for row in fixture("parse").filter(strict_frontier) {
+fn resumed_java_jobs_match_the_pinned_generic_frontier() {
+    for row in fixture("parse") {
+        let name = row["name"].as_str().unwrap();
+        if !name.starts_with("adjacent ") && !name.starts_with("spaced ") {
+            continue;
+        }
         let source = row["source"].as_str().unwrap();
-        let top = top(&row["top"]);
-        let handle = java_language().configure(Some(top), Some(true), None);
-        let raw = handle.parse(source).unwrap_err();
-        let Some(ConfigurationError::StrictSyntax(editor)) =
-            EditorState::with_extensions(source, handle.extension()).err()
-        else {
-            panic!("expected strict Java rejection");
+        for (strict, expected) in [(false, "editorStock"), (true, "strictEditor")] {
+            let handle = java_language().configure(Some(top(&row["top"])), Some(strict), None);
+            let actual = resume_to_end(&handle, source)
+                .map(|tree| raw_rows(source, &tree))
+                .unwrap_or_else(failure);
+            assert_eq!(actual, row[expected], "{name} {expected}");
+        }
+    }
+}
+
+fn check_deep_spaced(mode: JavaTop) {
+    let permissive = java_language().configure(Some(mode), None, None);
+    let strict = permissive.configure(None, Some(true), None);
+    for row in fixture("deep").filter(|row| top(&row["top"]) == mode) {
+        let source = row["source"].as_str().unwrap();
+        let name = row["name"].as_str().unwrap();
+        let check = |actual: Result<Value, ParseError>, expected: &str, path: &str| {
+            let actual = match actual {
+                Ok(rows) => rows,
+                Err(error) if matches!(error, ParseError::UnexpectedToken { .. }) => failure(error),
+                Err(error) => panic!("{name} {path}: {error}"),
+            };
+            assert_eq!(actual, row[expected], "{name} {path}");
         };
-        // Native GLR reports these adjacent generic errors three bytes later.
-        for (key, error) in [("strictRaw", raw), ("strictEditor", editor)] {
-            assert_eq!(
-                failure(error),
-                json!({"offset": byte(&row[key]["offset"]) + 3}),
-                "{} {key}",
-                row["name"],
-            );
+        let complete = row["strictRaw"].get("rows").is_some();
+        for handle in [&strict, &permissive] {
+            let recovered = handle == &permissive && !complete;
+            if recovered && row["rawStock"].is_null() {
+                continue;
+            }
+            let raw_key = if recovered { "rawStock" } else { "strictRaw" };
+            let editor_key = if recovered {
+                "editorStock"
+            } else {
+                "strictEditor"
+            };
+            let raw = handle.parse(source).map(|tree| raw_rows(source, &tree));
+            check(raw, raw_key, "raw");
+            let attached = match EditorState::with_extensions(source, handle.extension()) {
+                Ok(state) => {
+                    let snapshot = snapshot(&state);
+                    let doc = java(&snapshot);
+                    assert_eq!(
+                        doc.parse_error().map(failure),
+                        recovered.then(|| row["strictEditor"].clone())
+                    );
+                    assert_eq!(doc.text().as_str(), source);
+                    Ok(editor_rows(doc))
+                }
+                Err(ConfigurationError::StrictSyntax(error)) => Err(error),
+                Err(error) => panic!("unexpected configuration error: {error:?}"),
+            };
+            check(attached, editor_key, "attached");
+            let resumed = resume_to_end(handle, source).map(|tree| raw_rows(source, &tree));
+            check(resumed, editor_key, "resumed");
         }
     }
 }
 
 #[test]
-fn java_reports_native_work_limits_without_retry() {
-    for row in fixture("budget") {
+fn deep_spaced_program_matches_the_pin() {
+    check_deep_spaced(JavaTop::Program);
+}
+
+#[test]
+fn deep_spaced_class_content_matches_the_pin() {
+    check_deep_spaced(JavaTop::ClassContent);
+}
+
+#[test]
+fn depth_512_spaced_generics_match_the_pin_in_bytes_and_units() {
+    for row in fixture("deepExact") {
         let top = top(&row["top"]);
         let source = row["source"].as_str().unwrap();
-        let (offset, upstream_rows) = match top {
-            JavaTop::Program => (84, 117),
-            JavaTop::ClassContent => (103, 87),
-        };
-        assert_eq!(row["count"], upstream_rows);
-        let permissive = java_language().configure(Some(top), None, None);
-        let strict = permissive.configure(None, Some(true), None);
-        let limit = ParseError::LimitExceeded { offset };
-        assert_eq!(strict.parse(source).unwrap_err(), limit);
-        assert_eq!(permissive.parse(source).unwrap_err(), limit);
-        // CRLF projection cannot move the reported offset into normalized bytes.
-        let ParseError::LimitExceeded { offset } =
-            strict.parse(&format!("\n\n{source}")).unwrap_err()
-        else {
-            panic!("expected a work limit after the normalized prefix");
-        };
-        let source = format!("\r\n\r\n{source}");
-        let limit = ParseError::LimitExceeded { offset: offset + 2 };
-        assert_eq!(
-            EditorState::with_extensions(&source, strict.extension())
-                .err()
-                .unwrap(),
-            ConfigurationError::StrictSyntax(limit),
-        );
-        let state = EditorState::with_extensions(&source, permissive.extension()).unwrap();
-        let doc = snapshot(&state);
-        let doc = java(&doc);
-        assert_eq!(doc.parse_error(), Some(limit));
-        let [marker] = doc
-            .root()
-            .children()
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap();
-        assert_eq!(marker.term(), 0);
-        assert_eq!(marker.range(), 0..source.len());
+        assert!(source.is_ascii()); // Byte and unit ranges are the same.
+        let units: Vec<_> = source.encode_utf16().collect();
+        let expected = &row["expected"];
+        for strict in [true, false] {
+            let handle = java_language().configure(Some(top), Some(strict), None);
+            let check = |tree: Result<SyntaxTree, ParseError>, path| {
+                let tree =
+                    tree.unwrap_or_else(|error| panic!("{top:?} strict={strict} {path}: {error}"));
+                assert_eq!(
+                    &raw_rows(source, &tree),
+                    expected,
+                    "{top:?} strict={strict} {path}"
+                );
+            };
+            check(handle.parse(source), "raw bytes");
+            check(parse_raw_utf16(top, &units, strict), "raw units");
+            check(handle.parse_utf16(&units), "configured units");
+            check(resume_to_end(&handle, source), "byte job");
+            let step = handle
+                .parse_job_utf16(units.clone())
+                .advance(units.len(), units.len())
+                .unwrap();
+            let output = step.output.unwrap();
+            assert!(output.complete);
+            assert_eq!(output.parsed_to, units.len());
+            check(Ok(output.tree), "unit job");
+            let state = EditorState::with_extensions(source, handle.extension()).unwrap();
+            let doc = snapshot(&state);
+            let doc = java(&doc);
+            assert_eq!(doc.parse_error(), None);
+            assert_eq!(&editor_rows(doc), expected);
+        }
     }
 }
 
@@ -304,6 +361,82 @@ fn reject(state: &mut EditorState, transaction: Transaction, expected: &Value) {
     assert_eq!(state.selection(), &selection);
     assert_eq!(JavaLanguage::active_name(state), name);
     assert!(Arc::ptr_eq(&snapshot(state), &old));
+}
+
+#[test]
+fn deep_spaced_warm_edits_match_the_pin_without_changing_retained_trees() {
+    for row in fixture("deepEdit") {
+        let top = top(&row["top"]);
+        let source = row["source"].as_str().unwrap();
+        let at = byte(&row["at"]);
+        assert_eq!(&source[at..at + 1], "x");
+        for strict in [true, false] {
+            let handle = java_language().configure(Some(top), Some(strict), None);
+            let mut state = EditorState::with_extensions(source, handle.extension()).unwrap();
+            let retained = state.clone();
+            let before = snapshot(&state);
+            assert_eq!(editor_rows(java(&before)), row["before"]);
+            if strict {
+                let closer = source.rfind('>').unwrap();
+                reject(
+                    &mut state,
+                    replace(closer - 1..closer + 1, ""),
+                    &row["rejected"],
+                );
+            }
+            state.update(replace(at..at + 1, "café")).unwrap();
+            assert_eq!(editor_rows(java(&snapshot(&state))), row["after"]);
+            assert_eq!(editor_rows(java(&before)), row["before"]);
+            assert!(Arc::ptr_eq(&snapshot(&retained), &before));
+        }
+    }
+}
+
+#[test]
+fn deep_spaced_viewport_stages_then_publishes_the_pinned_tree() {
+    const JAVA: NativeLanguage = NativeLanguage::Java;
+    for row in fixture("deepEdit") {
+        let top = top(&row["top"]);
+        // Put the viewport bootstrap cutoff among the ambiguous openers.
+        let source = " ".repeat(2800) + row["source"].as_str().unwrap();
+        let len = source.len();
+        for strict in [true, false] {
+            let handle = java_language().configure(Some(top), Some(strict), None);
+            let state = EditorState::with_extensions(&source, handle.viewport_extension()).unwrap();
+            let mut view = EditorView::<()>::new(state);
+            let retained = view.state().clone();
+            let prefix = retained.lr_syntax_tree(JAVA, 0).unwrap();
+            assert!(!prefix.complete);
+            assert!(prefix.parsed_to > source.find("A<").unwrap());
+            assert!(prefix.parsed_to < source.find("B >").unwrap());
+            let prefix_rows = raw_rows(&source[..prefix.tree.root().range().end], &prefix.tree);
+            assert!(!view.lr_syntax_tree_available(JAVA, len));
+            assert!(view.ensure_lr_syntax_tree(JAVA, len, 0).unwrap().is_none());
+            let staged = view
+                .ensure_lr_syntax_tree(JAVA, len, 1024)
+                .unwrap()
+                .unwrap();
+            assert!(staged.complete);
+            assert_eq!(raw_rows(&source, &staged.tree), row["staged"]);
+            assert!(view.lr_syntax_tree_available(JAVA, len));
+            assert!(view.lr_syntax_tree(JAVA, len).is_none());
+            assert!(Arc::ptr_eq(&prefix, &view.lr_syntax_tree(JAVA, 0).unwrap()));
+            assert!(view.force_lr_parsing(JAVA, len, 0).unwrap());
+            assert!(Arc::ptr_eq(
+                &staged,
+                &view.lr_syntax_tree(JAVA, len).unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                &prefix,
+                &retained.lr_syntax_tree(JAVA, 0).unwrap()
+            ));
+            assert!(retained.lr_syntax_tree(JAVA, len).is_none());
+            assert_eq!(
+                raw_rows(&source[..prefix.tree.root().range().end], &prefix.tree),
+                prefix_rows
+            );
+        }
+    }
 }
 
 #[test]

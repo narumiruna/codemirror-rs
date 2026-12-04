@@ -1,0 +1,11 @@
+{"name":"plain transaction","calls":[["first",false,false,["test"],[55296]],["sink","listener problem"],["last",false,false,["test"],[55296]]],"lines":[[55296,97]],"phraseMaps":0}
+{"name":"replace listener","calls":[["replacement",false,false,[null],[55296]]],"lines":[[55296,97]],"phraseMaps":0}
+{"name":"restore listeners","calls":[["first",false,false,[null],[55296]],["sink","listener problem"],["last",false,false,[null],[55296]]],"lines":[[55296,97]],"phraseMaps":0}
+{"name":"install phrase map","calls":[],"lines":[[55296,97]],"phraseMaps":1}
+{"name":"replace registration with same map","calls":[["first",false,false,[null],[55296]],["sink","listener problem"],["last",false,false,[null],[55296]]],"lines":[[55296,97]],"phraseMaps":1}
+{"name":"add another registration for same map","calls":[],"lines":[[55296,97]],"phraseMaps":2}
+{"name":"swap two identical inputs","calls":[["first",false,false,[null],[55296]],["sink","listener problem"],["last",false,false,[null],[55296]]],"lines":[[55296,97]],"phraseMaps":2}
+{"name":"remove duplicate registration","calls":[],"lines":[[55296,97]],"phraseMaps":1}
+{"name":"set state","calls":[],"lines":[[55296,97]],"phraseMaps":1}
+{"name":"accepted edit","calls":[["first",true,false,["input.type"],[56320]],["sink","listener problem"],["last",true,false,["input.type"],[56320]]],"lines":[[56320,97]],"phraseMaps":1}
+{"name":"empty batch","calls":[],"lines":[[56320,97]],"phraseMaps":1}

@@ -225,17 +225,34 @@ pub(super) fn build_collapsed_ranges(
     side: Side,
     config: CollapseConfig,
 ) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
+    build_collapsed_ranges_by(
+        chunks.iter().map(|chunk| chunk.range(side)),
+        config,
+        |start, next| GapSide::new(doc, start, next).lines,
+        |line| line_range(doc, line),
+    )
+}
+
+pub(super) fn build_collapsed_ranges_by(
+    chunks: impl Iterator<Item = Range<usize>>,
+    config: CollapseConfig,
+    gap_lines: impl Fn(usize, Option<usize>) -> Range<usize>,
+    line_range: impl Fn(usize) -> Range<usize>,
+) -> Vec<Range<usize>> {
     let mut start = 0;
-    for i in 0..=chunks.len() {
-        let next = chunks.get(i).map(|chunk| chunk.range(side));
-        let gap = GapSide::new(doc, start, next.as_ref().map(|range| range.start));
-        ranges.extend(gap.collapse(doc, i == 0, next.is_none(), config));
-        if let Some(next) = next {
-            start = next.end;
-        }
-    }
-    ranges
+    chunks
+        .map(Some)
+        .chain(std::iter::once(None))
+        .enumerate()
+        .filter_map(|(i, next)| {
+            let lines = gap_lines(start, next.as_ref().map(|range| range.start));
+            let last = next.is_none();
+            if let Some(next) = next {
+                start = next.end;
+            }
+            collapse_gap(lines, i == 0, last, config, &line_range)
+        })
+        .collect()
 }
 
 pub(super) fn map_collapsed_range(
@@ -246,35 +263,50 @@ pub(super) fn map_collapsed_range(
     let Some(changes) = changes else {
         return Some(range.clone());
     };
+    let mapped = map_collapsed_range_by(range, |at, assoc, mode| changes.map_pos(at, assoc, mode))?;
+    (boundary(doc.as_str(), mapped.start) && boundary(doc.as_str(), mapped.end)).then_some(mapped)
+}
+
+pub(super) fn map_collapsed_range_by(
+    range: &Range<usize>,
+    map_pos: impl Fn(usize, Assoc, MapMode) -> Option<usize>,
+) -> Option<Range<usize>> {
     // The pinned block replacement includes insertions at either edge.
     let mode = if range.is_empty() {
         MapMode::TrackBefore
     } else {
         MapMode::Simple
     };
-    let start = changes.map_pos(range.start, Assoc::Before, mode)?;
-    let end = changes.map_pos(range.end, Assoc::After, MapMode::Simple)?;
-    (boundary(doc.as_str(), start) && boundary(doc.as_str(), end)).then_some(start..end)
+    let start = map_pos(range.start, Assoc::Before, mode)?;
+    let end = map_pos(range.end, Assoc::After, MapMode::Simple)?;
+    Some(start..end)
 }
 
 pub(super) fn prune_collapsed_ranges(ranges: &mut Vec<Range<usize>>, chunks: &[Chunk], side: Side) {
+    prune_collapsed_ranges_by(ranges, chunks, |chunk| chunk.range(side));
+}
+
+pub(super) fn prune_collapsed_ranges_by<T>(
+    ranges: &mut Vec<Range<usize>>,
+    chunks: &[T],
+    chunk_range: impl Fn(&T) -> Range<usize>,
+) {
+    let touches_chunk = |range: &Range<usize>| {
+        let i = chunks.partition_point(|chunk| chunk_range(chunk).end < range.start);
+        chunks
+            .get(i)
+            .is_some_and(|chunk| chunk_range(chunk).start <= range.end)
+    };
     // The pin prunes by start, not by range identity. Mapping keeps starts
     // ordered, but several ranges can map to the same start.
     let touched: Vec<_> = ranges
         .chunk_by(|a, b| a.start == b.start)
-        .filter(|group| group.iter().any(|range| touches_chunk(chunks, side, range)))
+        .filter(|group| group.iter().any(touches_chunk))
         .map(|group| group[0].start)
         .collect();
     if !touched.is_empty() {
         ranges.retain(|range| touched.binary_search(&range.start).is_err());
     }
-}
-
-fn touches_chunk(chunks: &[Chunk], side: Side, range: &Range<usize>) -> bool {
-    let i = chunks.partition_point(|chunk| chunk.range(side).end < range.start);
-    chunks
-        .get(i)
-        .is_some_and(|chunk| chunk.range(side).start <= range.end)
 }
 
 #[derive(Clone, Debug)]
@@ -310,17 +342,27 @@ impl GapSide {
         last: bool,
         config: CollapseConfig,
     ) -> Option<Range<usize>> {
-        let from = self
-            .lines
-            .start
-            .saturating_add(if first { 0 } else { config.margin });
-        let to = self
-            .lines
-            .end
-            .saturating_sub(if last { 0 } else { config.margin });
-        (to.saturating_sub(from) >= config.min_size.max(1))
-            .then(|| line_range(doc, from).start..line_range(doc, to - 1).end)
+        collapse_gap(self.lines.clone(), first, last, config, |line| {
+            line_range(doc, line)
+        })
     }
+}
+
+fn collapse_gap(
+    lines: Range<usize>,
+    first: bool,
+    last: bool,
+    config: CollapseConfig,
+    line_range: impl Fn(usize) -> Range<usize>,
+) -> Option<Range<usize>> {
+    let from = lines
+        .start
+        .saturating_add(if first { 0 } else { config.margin });
+    let to = lines
+        .end
+        .saturating_sub(if last { 0 } else { config.margin });
+    (to.saturating_sub(from) >= config.min_size.max(1))
+        .then(|| line_range(from).start..line_range(to - 1).end)
 }
 
 #[derive(Clone, Debug)]

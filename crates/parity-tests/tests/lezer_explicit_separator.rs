@@ -136,6 +136,9 @@ fn synchronous_lezer_rebuilds_only_on_a_line_policy_change() {
     let explicit = cases()
         .find(|case| case["name"] == "line comment" && case["separator"] == "||")
         .unwrap();
+    let explicit_lf = cases()
+        .find(|case| case["name"] == "line comment" && case["separator"] == "\n")
+        .unwrap();
     let source = default["source"].as_str().unwrap();
     let slot = Compartment::new();
     let mut state = EditorState::with_extensions(
@@ -158,11 +161,22 @@ fn synchronous_lezer_rebuilds_only_on_a_line_policy_change() {
         "old default snapshot",
     );
     verify(&state, source, &explicit["before"], "explicit snapshot");
-    state.update(change_separator("\n")).unwrap();
+    state.update(change_separator("\r\n")).unwrap();
     assert!(Arc::ptr_eq(
         &after,
         &attached_language_snapshot(&state).unwrap()
     ));
+    state.update(change_separator("\n")).unwrap();
+    assert!(!Arc::ptr_eq(
+        &after,
+        &attached_language_snapshot(&state).unwrap()
+    ));
+    verify(
+        &state,
+        source,
+        &explicit_lf["before"],
+        "explicit LF snapshot",
+    );
     state.update(change_separator("")).unwrap();
     verify(
         &state,

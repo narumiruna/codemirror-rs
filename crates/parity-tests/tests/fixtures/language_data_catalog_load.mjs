@@ -46,25 +46,52 @@ async function assertRecipes(source, owner, commonJs) {
             .replace(/^exports\.languages = languages;$/m, 'languages;')
         : source.replace(/^import .* from '@codemirror\/language';$/m, '')
             .replace(/^export \{ languages \};$/m, 'languages;');
+    const imports = [];
+    const unavailable = new Error('fixture import rejection');
+    let rejectNext = false;
     const catalog = runInNewContext(body.replaceAll('import(', 'recordImport('), {
         ...language, language,
-        recordImport: async module => new Proxy({}, {
-            get(_, name) {
-                if (name === 'then') return undefined;
-                const call = (...args) => [module, name, encode(args)];
-                call.exportId = [module, name, null];
-                return call;
-            },
-        }),
+        recordImport: async module => {
+            imports.push(module);
+            if (rejectNext) {
+                rejectNext = false;
+                throw unavailable;
+            }
+            return new Proxy({}, {
+                get(_, name) {
+                    if (name === 'then') return undefined;
+                    const call = (...args) => [module, name, encode(args)];
+                    call.exportId = [module, name, null];
+                    return call;
+                },
+            });
+        },
     });
+    assert.equal(catalog.length, oracle.catalog.length);
+    assert.deepEqual(imports, [], 'catalog construction must not import any recipe');
+
+    // Reject the first C import without changing its source or its C++ sibling.
+    const [c, cpp] = catalog;
+    rejectNext = true;
+    const failed = c.load();
+    assert.equal(c.load(), failed);
+    await assert.rejects(failed, error => error === unavailable);
+    assert.equal(c.support, undefined);
+    assert.equal(cpp.support, undefined);
+    assert.deepEqual(imports.splice(0), [oracle.catalog[0][4][0]]);
+
     for (const [i, description] of catalog.entries()) {
-        const loaded = await description.load();
         const expected = oracle.catalog[i][4];
+        const attempt = description.load();
+        if (description === c) assert.notEqual(attempt, failed);
+        assert.equal(description.load(), attempt, description.name);
+        const loaded = await attempt;
+        assert.equal(description.load(), attempt, description.name);
+        assert.deepEqual(imports.splice(0), [expected[0]], description.name);
         assert.equal(loaded instanceof Support, expected[0].startsWith('@codemirror/legacy-modes/'),
             description.name);
         assert.equal(JSON.stringify(loaded.recipe ?? loaded), JSON.stringify(expected), description.name);
     }
-    assert.equal(catalog.length, oracle.catalog.length);
 }
 
 async function capture(namespace, owner, esmOwner, statePackage, esmState) {

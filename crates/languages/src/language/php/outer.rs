@@ -6,8 +6,8 @@ use super::{
     super::{
         HighlightSpan, IndentContext, IndentOptions, StreamSettings,
         html::{
-            HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions, indentation_with_source,
-            projected_html_fold,
+            HtmlDocument, HtmlNesting, HtmlNodeKind, HtmlOptions, OriginalSource,
+            indentation_with_source, projected_html_fold, projected_source_ranges,
         },
     },
     PhpDocument,
@@ -60,11 +60,18 @@ impl PhpHtml {
             let end = last.source.start + (range.end - last.projected.start);
             Some(start..end)
         };
+        let pieces = |range| {
+            projected_source_ranges(&segments, range, |s| (&s.projected, &s.source)).collect()
+        };
         let document = HtmlDocument::parse_projected(
             Text::new(text),
             options,
             nesting,
-            (php.text().as_str(), &original),
+            OriginalSource {
+                text: php.text(),
+                envelope: &original,
+                pieces: &pieces,
+            },
         );
         Some(Self { document, segments })
     }
@@ -92,22 +99,10 @@ impl PhpHtml {
     /// or more PHP gaps. The returned ranges include no PHP bytes.
     pub fn source_ranges(&self, projected: Range<usize>) -> Option<Vec<Range<usize>>> {
         self.document.text().slice(projected.clone())?;
-        if projected.is_empty() {
-            return Some(Vec::new());
-        }
-        let first = self
-            .segments
-            .partition_point(|s| s.projected.end <= projected.start);
-        let ranges = self.segments[first..]
-            .iter()
-            .take_while(|s| s.projected.start < projected.end)
-            .map(|s| {
-                let base = s.projected.start;
-                let start = s.source.start + (projected.start.max(base) - base);
-                let end = s.source.start + (projected.end.min(s.projected.end) - base);
-                start..end
-            });
-        Some(ranges.collect())
+        Some(
+            projected_source_ranges(&self.segments, projected, |s| (&s.projected, &s.source))
+                .collect(),
+        )
     }
 
     pub(super) fn highlights<'a>(

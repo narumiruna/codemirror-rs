@@ -10,9 +10,9 @@ mod syntax;
 
 pub use extension::{
     BracketMatchContext, BracketMatchDecision, BracketMatchRender, BracketMatchingOptions,
-    bracket_match_decorations, bracket_match_provider, bracket_matching, bracket_matching_options,
-    configured_bracket_matches, configured_bracket_matches_in, state_bracket_match_decorations,
-    state_bracket_matches,
+    FOCUSED_BRACKET_BACKGROUNDS, FocusedBracketBackgrounds, bracket_match_decorations,
+    bracket_match_provider, bracket_matching, bracket_matching_options, configured_bracket_matches,
+    configured_bracket_matches_in, state_bracket_match_decorations, state_bracket_matches,
 };
 pub use syntax::{
     BracketMates, directional_bracket_near, directional_bracket_near_text, match_named_siblings,
@@ -183,30 +183,41 @@ pub fn match_configured_editor_text_in(
         direction,
         config,
         |_, at| same_syntax(at),
-        ScanPolicy::Editor {
-            logical_lines: true,
-        },
+        ScanPolicy::Editor(ScanLines::Default),
     )
 }
 
 #[derive(Clone, Copy)]
 enum ScanPolicy {
     Scalar,
-    Editor { logical_lines: bool },
+    Editor(ScanLines),
+}
+
+#[derive(Clone, Copy)]
+enum ScanLines {
+    Default,
+    ExplicitLf,
+    ExplicitCrLf,
+    Explicit,
 }
 
 impl ScanPolicy {
     fn scan_units(self, text: &Text, base: usize, chunk: &str) -> usize {
         match self {
             Self::Scalar => chunk.len(),
-            Self::Editor { logical_lines } => editor_scan_units(text, base, logical_lines, chunk),
+            Self::Editor(lines) => editor_scan_units(
+                text,
+                base,
+                matches!(lines, ScanLines::Default | ScanLines::ExplicitCrLf),
+                chunk,
+            ),
         }
     }
 
     fn pair_index(self, pairs: &str, ch: char) -> Option<usize> {
         match self {
             Self::Scalar => pairs.chars().position(|candidate| candidate == ch),
-            Self::Editor { .. } => editor_pair_position(pairs, ch).map(|(_, index)| index),
+            Self::Editor(_) => editor_pair_position(pairs, ch).map(|(_, index)| index),
         }
     }
 }
@@ -238,6 +249,14 @@ fn supplementary_pair(pairs: &str, ch: char) -> Option<(usize, &str)> {
     (mate.len_utf16() == 2).then(|| (index, &pairs[at..at + mate.len_utf8()]))
 }
 
+fn raw_crlf_byte(text: &Text, at: usize, ch: char) -> bool {
+    match ch {
+        '\r' => text.splits_raw_crlf(at + 1),
+        '\n' => text.splits_raw_crlf(at),
+        _ => false,
+    }
+}
+
 fn match_in(
     text: &Text,
     scope: Range<usize>,
@@ -261,7 +280,7 @@ fn match_in(
         slice.chars().next_back()?
     };
     let native_pair =
-        matches!(policy, ScanPolicy::Editor { .. }) && supplementary_pair(pairs, first).is_some();
+        matches!(policy, ScanPolicy::Editor(_)) && supplementary_pair(pairs, first).is_some();
     let bracket_at = |ch| {
         if native_pair {
             ScanPolicy::Scalar.pair_index(pairs, ch)
@@ -279,12 +298,22 @@ fn match_in(
     } else {
         pos - first.len_utf8()..pos
     };
+    // With explicit LF, CR is part of the preceding chunk for the budget.
+    // Neither explicit scan policy can return part of a raw CRLF delimiter.
+    let split_crlf = matches!(policy, ScanPolicy::Editor(ScanLines::ExplicitLf));
+    let preserve_crlf = matches!(
+        policy,
+        ScanPolicy::Editor(ScanLines::ExplicitLf | ScanLines::ExplicitCrLf)
+    );
+    if preserve_crlf && raw_crlf_byte(text, start.start, first) {
+        return None;
+    }
     let limit = if config.max_scan_distance == 0 {
         10_000
     } else {
         config.max_scan_distance
     };
-    let mut chunks = text.iter_range(range)?;
+    let mut chunks = text.iter_range_with_crlf(range, !split_crlf)?;
     let mut bytes = 0;
     let mut distance = 0;
     let mut depth = 0_i64;
@@ -311,7 +340,7 @@ fn match_in(
                 continue;
             };
             let at = base + offset;
-            if !same_syntax(start.start, at) {
+            if (preserve_crlf && raw_crlf_byte(text, at, ch)) || !same_syntax(start.start, at) {
                 continue;
             }
             if opening_side(index) {

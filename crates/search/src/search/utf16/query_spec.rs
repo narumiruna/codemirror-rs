@@ -17,8 +17,8 @@ use super::{
 type Callback = dyn Fn(&[u16], &EditorState, Range<usize>) -> bool + Send + Sync;
 
 /// Original unit strings, query options, and an optional candidate test.
-/// Validity is limited to the native bounded regex compiler, not ECMAScript
-/// in general. A query retains the input even when it cannot run.
+/// Validity is limited to the syntax supported by [`super::RegExpCursor`], not
+/// ECMAScript in general. A query retains the input even when it cannot run.
 #[derive(Clone)]
 pub struct SearchQuery {
     search: Arc<[u16]>,

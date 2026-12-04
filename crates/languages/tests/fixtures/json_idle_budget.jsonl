@@ -1,0 +1,7 @@
+{"name":"slice","target":7,"done":false,"frontier":[3,null],"work":[[0,1,null,null],[1,2,null,null],[2,3,null,null]],"flush":[],"stops":[],"before":[1,2,2,null],"after":[1,2,2,3],"stateTree":2,"publications":0,"pending":true,"chunkLeft":2899,"clockElapsed":101}
+{"name":"input","target":7,"done":false,"frontier":[3,null],"work":[[0,1,null,null],[1,2,null,null],[2,3,null,null]],"flush":[],"stops":[],"before":[1,2,2,null],"after":[1,2,2,3],"stateTree":2,"publications":0,"pending":true,"chunkLeft":3000,"clockElapsed":0}
+{"name":"chunk","target":7,"done":false,"frontier":[3,null],"work":[[0,1,null,null],[1,2,null,null],[2,3,null,null]],"flush":[[3,4,3,null],[4,4,3,4]],"stops":[["flush",null,3]],"before":[1,2,2,null],"after":[3,4,4,null],"stateTree":4,"publications":1,"pending":true,"chunkLeft":0,"clockElapsed":3014}
+{"name":"after chunk","target":null,"done":null,"frontier":null,"work":[],"flush":[],"stops":[],"publications":0,"pending":false,"chunkLeft":0}
+{"name":"stop 2","target":2,"done":false,"frontier":[3,2],"work":[[0,1,2,null],[1,2,2,null],[2,3,2,null]],"flush":[[3,3,2,3]],"stops":[["work",null,2]],"after":[3,3,3,null]}
+{"name":"stop 3","target":3,"done":false,"frontier":[3,3],"work":[[0,1,3,null],[1,2,3,null],[2,3,3,null]],"flush":[[3,4,3,null],[4,4,3,4]],"stops":[["work",null,3]],"after":[3,4,4,null]}
+{"name":"stop 5","target":5,"done":false,"frontier":[3,5],"work":[[0,1,5,null],[1,2,5,null],[2,3,5,null]],"flush":[[3,4,3,null],[4,4,3,4]],"stops":[["work",null,5],["flush",5,3]],"after":[3,4,4,null]}

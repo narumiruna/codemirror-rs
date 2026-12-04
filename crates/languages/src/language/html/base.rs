@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use crate::Text;
+use crate::{Text, language_data::JsonLanguage};
 
 use super::{
     CompletionSchema, HtmlAttributes, HtmlCompletionConfig, HtmlCustomDocument,
     HtmlNestedAttribute, HtmlNestedLanguage, HtmlNestedParser, HtmlNesting, HtmlOptions,
+    json_mount::ConfiguredJsonMount,
 };
 
 type Parse = dyn Fn(Text) -> Box<dyn HtmlCustomDocument> + Send + Sync;
@@ -27,6 +28,23 @@ impl HtmlMountParser {
             name,
             parse: Arc::new(move |text| Box::new(parse(text))),
         }
+    }
+
+    /// Mount a configured JSON parser, including its node properties and root
+    /// data facet. Register it with [`HtmlBase::with_body`] to override a stock
+    /// script route. The stock JSON MIME route still parses a JavaScript
+    /// expression. This adapter installs no JSON editor extensions.
+    ///
+    /// In projected HTML, a body across template gaps retains the original
+    /// positions in [`super::HtmlMount::json_ranged_tree`]. The compact syntax
+    /// services exclude the gaps. Permissive parsing can fall back to compact
+    /// syntax if the ranged parser cannot finish within its limits.
+    ///
+    /// An invalid strict mount rejects an attachment or edit in root HTML and
+    /// in HTML projected from Jinja, Liquid, or PHP. The error uses original
+    /// source bytes. Other HTML hosts leave the invalid mount unparsed.
+    pub fn json(language: JsonLanguage) -> Self {
+        Self::new("json", move |_| ConfiguredJsonMount::new(language.clone()))
     }
 
     fn borrowed(&self) -> HtmlNestedParser<'_> {

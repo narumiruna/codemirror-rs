@@ -1,0 +1,30 @@
+{"from":"json","to":"java","preinstalled":false,"doc":"[]","insert":"class A {}","hook":null,"root":"Program","resultDoc":"class A {}"}
+{"from":"json","to":"java","preinstalled":false,"doc":"[]","insert":"class A {} []","hook":null,"phase":"state","offset":11}
+{"from":"json","to":"java","preinstalled":false,"doc":"[]","insert":null,"hook":null,"phase":"state","offset":0}
+{"from":"json","to":"java","preinstalled":false,"doc":"[]","insert":"class A {}","hook":"reject-change","phase":"state","offset":0}
+{"from":"json","to":"java","preinstalled":false,"doc":"[]","insert":"class A {}","hook":"read-state","root":"Program","resultDoc":"class A {}"}
+{"from":"json","to":"java","preinstalled":false,"doc":"[]","insert":"class A {} []","hook":"read-state","phase":"prepare","offset":11}
+{"from":"java","to":"json","preinstalled":false,"doc":"class A {}","insert":"[]","hook":null,"root":"JsonText","resultDoc":"[]"}
+{"from":"java","to":"json","preinstalled":false,"doc":"class A {}","insert":"[1, ]","hook":null,"phase":"state","offset":4}
+{"from":"java","to":"json","preinstalled":false,"doc":"class A {}","insert":null,"hook":null,"phase":"state","offset":0}
+{"from":"java","to":"json","preinstalled":false,"doc":"class A {}","insert":"[]","hook":"reject-change","phase":"state","offset":0}
+{"from":"java","to":"json","preinstalled":false,"doc":"class A {}","insert":"[]","hook":"read-state","root":"JsonText","resultDoc":"[]"}
+{"from":"java","to":"json","preinstalled":false,"doc":"class A {}","insert":"[1, ]","hook":"read-state","phase":"prepare","offset":4}
+{"from":"json","to":"java","preinstalled":true,"doc":"[]","insert":"class A {}","hook":null,"root":"Program","resultDoc":"class A {}"}
+{"from":"json","to":"java","preinstalled":true,"doc":"[]","insert":"class A {} []","hook":null,"phase":"state","offset":11}
+{"from":"json","to":"java","preinstalled":true,"doc":"[]","insert":null,"hook":null,"phase":"state","offset":0}
+{"from":"json","to":"java","preinstalled":true,"doc":"[]","insert":"class A {}","hook":"reject-change","phase":"state","offset":0}
+{"from":"json","to":"java","preinstalled":true,"doc":"[]","insert":"class A {}","hook":"read-state","root":"Program","resultDoc":"class A {}"}
+{"from":"json","to":"java","preinstalled":true,"doc":"[]","insert":"class A {} []","hook":"read-state","phase":"prepare","offset":11}
+{"from":"java","to":"json","preinstalled":true,"doc":"class A {}","insert":"[]","hook":null,"root":"JsonText","resultDoc":"[]"}
+{"from":"java","to":"json","preinstalled":true,"doc":"class A {}","insert":"[1, ]","hook":null,"phase":"state","offset":4}
+{"from":"java","to":"json","preinstalled":true,"doc":"class A {}","insert":null,"hook":null,"phase":"state","offset":0}
+{"from":"java","to":"json","preinstalled":true,"doc":"class A {}","insert":"[]","hook":"reject-change","phase":"state","offset":0}
+{"from":"java","to":"json","preinstalled":true,"doc":"class A {}","insert":"[]","hook":"read-state","root":"JsonText","resultDoc":"[]"}
+{"from":"java","to":"json","preinstalled":true,"doc":"class A {}","insert":"[1, ]","hook":"read-state","phase":"prepare","offset":4}
+{"from":"bare","to":"java","preinstalled":false,"doc":"[]","insert":"class A {}","hook":null,"phase":"state","offset":0}
+{"from":"bare","to":"java","preinstalled":false,"doc":"[]","insert":"class A {} []","hook":null,"phase":"state","offset":0}
+{"from":"bare","to":"java","preinstalled":false,"doc":"[]","insert":"class A {}","hook":"read-state","phase":"prepare","offset":0}
+{"from":"bare","to":"java","preinstalled":false,"doc":"","insert":"class A {}","hook":null,"root":"Program","resultDoc":"class A {}"}
+{"from":"bare","to":"java","preinstalled":false,"doc":"","insert":"class A {} []","hook":null,"phase":"state","offset":11}
+{"from":"java","to":"java","preinstalled":false,"doc":"class A {}","insert":"class A {} []","hook":null,"phase":"state","offset":11}

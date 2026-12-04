@@ -10,6 +10,11 @@ use crate::{
 
 use super::matcher::{CompletionMatcher, MatchMode};
 
+pub(super) mod utf16;
+
+const UNFILTERED_BASE_SCORE: i64 = 1_000_000_000;
+const SECTION_SCORE_STEP: i64 = 100_000;
+
 /// The text and metadata for one completion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Completion<'a> {
@@ -174,7 +179,7 @@ pub(super) fn rank<'a, S: AsRef<str>>(
                 (found.score + i64::from(completion.boost), ranges)
             } else {
                 (
-                    1_000_000_000 - options.len() as i64,
+                    UNFILTERED_BASE_SCORE - options.len() as i64,
                     highlights(completion, None),
                 )
             };
@@ -188,10 +193,7 @@ pub(super) fn rank<'a, S: AsRef<str>>(
                     index
                 });
                 if result.filter && section.rank == SectionRank::Dynamic {
-                    let best = &mut sections[index].best;
-                    // The upstream fallback applies to a missing or zero score.
-                    *best =
-                        Some(score.max(best.filter(|&value| value != 0).unwrap_or(-1_000_000_000)));
+                    record_dynamic_score(&mut sections[index].best, score);
                 }
             }
             options.push(RankedCompletion {
@@ -203,13 +205,20 @@ pub(super) fn rank<'a, S: AsRef<str>>(
         }
     }
     if !sections.is_empty() {
-        sort_sections(&mut sections);
+        sort_sections_by(&mut sections, |a, b| {
+            compare_section_ranks(a.section.rank, a.best, b.section.rank, b.best).then_with(|| {
+                a.section
+                    .name
+                    .encode_utf16()
+                    .cmp(b.section.name.encode_utf16())
+            })
+        });
         for (index, section) in sections.iter().enumerate() {
             section_indices.insert(section.section.name, index);
         }
         for option in &mut options {
             if let Some(section) = option.completion.section {
-                option.score -= (section_indices[section.name] as i64 + 1) * 100_000;
+                option.score -= (section_indices[section.name] as i64 + 1) * SECTION_SCORE_STEP;
             }
         }
     }
@@ -294,48 +303,60 @@ struct SectionScore<'a> {
     best: Option<i64>,
 }
 
-impl SectionScore<'_> {
-    fn compare(&self, other: &Self) -> Ordering {
-        let a = self.section;
-        let b = other.section;
-        if a.rank == SectionRank::Dynamic
-            && b.rank == SectionRank::Dynamic
-            && let (Some(a), Some(b)) = (self.best, other.best)
-            && a != b
-        {
-            return b.cmp(&a);
-        }
-        let number = |rank| match rank {
-            SectionRank::Fixed(value) => value,
-            _ => 1_000_000_000,
-        };
-        number(a.rank)
-            .cmp(&number(b.rank))
-            .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
-    }
+fn record_dynamic_score(best: &mut Option<i64>, score: i64) {
+    // The upstream fallback applies to a missing or zero score.
+    *best = Some(score.max(best.filter(|&value| value != 0).unwrap_or(-1_000_000_000)));
 }
 
-fn sort_sections(sections: &mut [SectionScore<'_>]) {
+fn compare_section_ranks(
+    a_rank: SectionRank,
+    a_best: Option<i64>,
+    b_rank: SectionRank,
+    b_best: Option<i64>,
+) -> Ordering {
+    if a_rank == SectionRank::Dynamic
+        && b_rank == SectionRank::Dynamic
+        && let (Some(a), Some(b)) = (a_best, b_best)
+        && a != b
+    {
+        return b.cmp(&a);
+    }
+    let number = |rank| match rank {
+        SectionRank::Fixed(value) => value,
+        _ => 1_000_000_000,
+    };
+    number(a_rank).cmp(&number(b_rank))
+}
+
+fn sort_sections_by<T>(sections: &mut [T], compare: impl Fn(&T, &T) -> Ordering) {
     let [first, second, ..] = sections else {
         return;
     };
     // Mixed dynamic and unranked sections can form comparison cycles. Use
     // the initial run and stable insertion used by JavaScript for short
     // lists rather than a Rust sort that requires a total order.
-    let descending = first.compare(second).is_gt();
+    let descending = compare(first, second).is_gt();
     let end = sections
         .windows(2)
-        .take_while(|pair| pair[0].compare(&pair[1]).is_gt() == descending)
+        .take_while(|pair| compare(&pair[0], &pair[1]).is_gt() == descending)
         .count()
         + 1;
     if descending {
         sections[..end].reverse();
     }
-    for index in end..sections.len() {
+    binary_insertion_sort_by(sections, end, compare);
+}
+
+fn binary_insertion_sort_by<T>(
+    sections: &mut [T],
+    start: usize,
+    compare: impl Fn(&T, &T) -> Ordering,
+) {
+    for index in start..sections.len() {
         let (mut lo, mut hi) = (0, index);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if sections[index].compare(&sections[mid]).is_lt() {
+            if compare(&sections[index], &sections[mid]).is_lt() {
                 hi = mid;
             } else {
                 lo = mid + 1;

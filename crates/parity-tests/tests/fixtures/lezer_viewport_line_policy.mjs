@@ -15,6 +15,7 @@ try {
     const {EditorState, Text} = await load('@codemirror/state');
     const {EditorView, Direction} = await load('@codemirror/view');
     const {bidiIsolates, foldNodeProp, foldable, forceParsing, getIndentation, indentNodeProp, syntaxTree} = await load('@codemirror/language');
+    Date.now = () => 0;
     const isolation = bidiIsolates({alwaysIsolate: true});
     const [plugin] = isolation;
 
@@ -38,14 +39,17 @@ try {
         }}),
     ];
     function open(source, separator, strict, custom) {
-        // Native Text retains LF and CRLF as breaks even in explicit mode.
-        const doc = separator === null ? source : Text.of(source.split(/\r?\n/));
+        // Explicit LF keeps CR in the parser input, but native caret geometry
+        // still treats CRLF as one break.
+        const doc = separator === null || separator === '\n' ? source : Text.of(source.split(/\r?\n/));
         return EditorState.create({doc, extensions: [lezerLanguage.configure({strict, props: custom ? configured : []}), isolation,
             separator === null ? [] : EditorState.lineSeparator.of(separator)]});
     }
 
-    function capture(state, source) {
-        const {units, byteAt} = projectedOffsets(source);
+    function capture(state, source, separator) {
+        const {units, byteAt} = separator === '\n'
+            ? {units: source.length, byteAt: at => Buffer.byteLength(source.slice(0, at))}
+            : projectedOffsets(source);
         const view = {state, dispatch(spec) { this.state = this.state.update(spec).state; }};
         assert(forceParsing(view, units, 5000));
         state = view.state;
@@ -54,8 +58,9 @@ try {
         const lines = [];
         for (let number = 1; number <= state.doc.lines; number++) {
             const {from, to} = state.doc.line(number);
-            const fold = foldable(state, from, to);
-            lines.push([byteAt(from), byteAt(to), getIndentation(state, from),
+            const caretEnd = to - Number(separator === '\n' && source.slice(to - 1, to + 1) === '\r\n');
+            const fold = foldable(state, from, caretEnd);
+            lines.push([byteAt(from), byteAt(caretEnd), getIndentation(state, from),
                 fold ? [byteAt(fold.from), byteAt(fold.to)] : null]);
         }
         const marksView = {...view, textDirection: Direction.LTR, visibleRanges: [{from: 0, to: units}],
@@ -77,17 +82,17 @@ try {
     ]) {
         const from = source.indexOf(old), to = from + old.length, insert = 'changed';
         const byte = at => Buffer.byteLength(source.slice(0, at));
-        const unit = at => source.slice(0, at).replaceAll('\r\n', '\n').length;
+        const unit = (at, separator) => (separator === '\n' ? source.slice(0, at) : source.slice(0, at).replaceAll('\r\n', '\n')).length;
         const edit = [byte(from), byte(to), insert];
         const edited = source.slice(0, from) + insert + source.slice(to);
         const raw = nodes(lezerLanguage.parser.configure({strict: true}).parse(source), byte);
         for (const separator of [null, '\n', '\r\n', '||']) for (const custom of [false, true]) {
             let expected;
             for (const strict of [false, true]) {
-                const [base, before] = capture(open(source, separator, strict, custom), source);
-                const change = base.update({changes: {from: unit(from), to: unit(to), insert}});
-                const [, after] = capture(change.state, edited);
-                assert.deepEqual(after, capture(open(edited, separator, strict, custom), edited)[1]);
+                const [base, before] = capture(open(source, separator, strict, custom), source, separator);
+                const change = base.update({changes: {from: unit(from, separator), to: unit(to, separator), insert}});
+                const [, after] = capture(change.state, edited, separator);
+                assert.deepEqual(after, capture(open(edited, separator, strict, custom), edited, separator)[1]);
                 assert(!before.nodes.some(([, , type]) => type === '⚠'));
                 assert(!after.nodes.some(([, , type]) => type === '⚠'));
                 if (strict) assert.deepEqual([before, after], expected);

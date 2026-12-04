@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{Change, ChangeSet, Text};
 
-use super::super::{SqlDialect, SqlDocument};
+use super::super::{SqlDialect, SqlDocument, SqlNodeKind};
 
 fn nodes(doc: &SqlDocument) -> Vec<Value> {
     doc.nodes()
@@ -40,4 +40,21 @@ fn a_semicolon_in_a_closed_group_keeps_the_following_statements() {
         assert!(malformed.is_recovered());
         assert_eq!(nodes(&malformed), nodes(&doc));
     }
+}
+
+#[test]
+fn leading_name_retry_stays_within_the_single_error_and_size_limits() {
+    let paths = |source: String| {
+        let doc = SqlDocument::parse(Text::new(source));
+        assert!(doc.is_recovered());
+        doc.nodes()
+            .filter(|node| node.kind() == SqlNodeKind::CompositeIdentifier)
+            .count()
+    };
+    let input = "SELECT * FROM ..users;";
+    let capped = format!("{input:width$}", width = super::MAX_RETRY_BYTES);
+    assert_eq!(paths(capped.clone()), 1);
+    assert_eq!(paths(capped + " "), 2);
+    assert_eq!(paths("SELECT * FROM ..app.users;".into()), 2);
+    assert_eq!(paths("SELECT * FROM ...users;".into()), 3);
 }

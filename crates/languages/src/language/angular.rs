@@ -1,5 +1,7 @@
 //! Native Angular template support from `@codemirror/lang-angular` 0.1.4.
-//! See `docs/licenses/codemirror-lang-angular.txt`. Ranges use UTF-8 bytes.
+//! See `docs/licenses/codemirror-lang-angular.txt`. [`AngularDocument`] uses
+//! UTF-8 byte ranges. Use [`angular_utf16_extension`] for typed editor snapshots
+//! or [`parse_raw_utf16`] for the unmounted grammar in UTF-16 code units.
 //!
 //! Angular regions use the published grammar and mount JavaScript expressions
 //! and statements. The outer HTML parser supplies existing HTML services.
@@ -20,9 +22,19 @@ use super::{
     lezer::ReuseStats,
 };
 
+mod completion;
 mod highlight;
 mod parser;
 mod tables;
+mod unit_syntax;
+
+pub use completion::angular_extension;
+pub use parser::parse_raw_utf16;
+pub use unit_syntax::{
+    AngularUnitRegion, AngularUnitScript, AngularUnitSyntax, angular_syntax_utf16,
+    angular_utf16_extension,
+};
+pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
 
 pub const NAME: &str = "angular";
 pub const CLOSE_BRACKETS: [char; 3] = ['[', '{', '"'];
@@ -46,7 +58,7 @@ fn trim_space(text: &str) -> &str {
     text.trim_start_matches(|ch: char| (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}')
 }
 
-/// The two roots used by Angular inside an HTML document.
+/// The two Angular grammar roots, also used for regions inside HTML.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AngularRegionKind {
     Content,
@@ -288,21 +300,38 @@ impl AngularDocument {
         Some(highlight::collect(self, range).into_iter())
     }
 
+    /// Get a fold that starts on this line and continues past it.
+    /// If Angular's JavaScript can fold, only an enclosing HTML element
+    /// that starts on the queried line can take precedence.
     pub fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.text().slice(line_start..line_end)?;
+        if let Some(fold) = self.script_fold(line_start, line_end) {
+            // The HTML path excludes child parsers. Its first eligible fold
+            // is the outermost one that can replace the script fold.
+            return self
+                .html
+                .path(line_end, Some(Assoc::After))
+                .filter(|node| node.range().start >= line_start)
+                .filter_map(|node| node.fold_range())
+                .find(|range| {
+                    (line_start..=line_end).contains(&range.start) && range.end > line_end
+                })
+                .or(Some(fold));
+        }
         // Still allow an outer HTML fold, but do not ask the replaced mount.
         let host_end = self.replaced_value_start(line_end).unwrap_or(line_end);
         self.html
             .foldable(line_start, host_end)
             .filter(|fold| fold.end > line_end)
-            .or_else(|| {
-                let script = self.script_at(line_end)?;
-                let offset = script.range.start;
-                let fold = script
-                    .document
-                    .foldable(line_start.saturating_sub(offset), line_end - offset)?;
-                Some(offset + fold.start..offset + fold.end)
-            })
+    }
+
+    fn script_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+        let script = self.script_at(line_end)?;
+        let offset = script.range.start;
+        let fold = script
+            .document
+            .foldable(line_start.saturating_sub(offset), line_end - offset)?;
+        Some(offset + fold.start..offset + fold.end)
     }
 
     pub fn indentation(

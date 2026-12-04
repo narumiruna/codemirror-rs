@@ -9,6 +9,10 @@
 //! This does not reproduce Lezer's full recovery. The HTML parse uses a
 //! separate, mapped projection with optional HTML dialects and nesting rules.
 //! Fold and indentation queries use both native trees.
+//!
+//! For lossless editor state, use [`PhpLanguage::utf16_extension`]. It parses
+//! with [`parse_raw_utf16`] and keeps template text unmounted by default.
+//! Use [`PhpLanguage::with_stock_html_overlay`] for the stock `Template` base.
 
 use std::ops::Range;
 
@@ -26,8 +30,16 @@ mod outer;
 mod parser;
 mod tables;
 mod tokens;
+mod unit_html;
+mod unit_rows;
+mod unit_syntax;
 
 pub use outer::PhpHtml;
+pub use parser::{PhpTop, parse_raw_utf16};
+pub use unit_html::PhpUnitHtml;
+pub use unit_rows::{PhpLanguage, php_language, php_utf16_extension};
+pub use unit_syntax::{PhpUnitSyntax, php_syntax_utf16};
+pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
 
 pub const NAME: &str = "php";
 pub const LINE_COMMENT: &str = "//";

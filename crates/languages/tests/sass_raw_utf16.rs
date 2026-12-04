@@ -1,0 +1,92 @@
+use std::num::NonZeroUsize;
+
+use codemirror_languages::language::{
+    lezer::{ParseError, SyntaxTree},
+    sass::{
+        SassDialect, SassTop, SassUnitViewport, SassUnitViewportError, parse_raw_utf16,
+        sass_language,
+    },
+};
+use codemirror_state::utf16::{EditorSelection, EditorState, Text, TextInput};
+use serde_json::{Value, json};
+
+#[test]
+fn both_dialects_match_pinned_raw_ranges_and_error_offsets() {
+    let mut failures = Vec::new();
+    for line in include_str!("fixtures/sass_raw_utf16.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let dialect = match row["dialect"].as_str().unwrap() {
+            "scss" => SassDialect::Scss,
+            "indented" => SassDialect::Indented,
+            name => panic!("unknown Sass dialect: {name}"),
+        };
+        let top = match row["top"].as_str().unwrap() {
+            "StyleSheet" => SassTop::Sheet,
+            "Styles" => SassTop::Styles,
+            name => panic!("unknown Sass top: {name}"),
+        };
+        let units: Vec<u16> = serde_json::from_value(row["units"].clone()).unwrap();
+        for (strict, key) in [(true, "strict"), (false, "recovering")] {
+            let parsed = parse_raw_utf16(dialect, top, &units, strict);
+            if let Ok(tree) = &parsed {
+                assert!(!tree.has_incremental_state());
+                assert!(tree.configured_node_types().is_none());
+                assert!(tree.highlight_context().is_none());
+            }
+            let raw = snapshot(parsed.as_ref().map_err(|err| *err));
+            // Keep embedded CR and LF units as content. An owned job uses the
+            // same actions, including synthetic indents in mixed-block recovery.
+            let doc = Text::from_lines(&[&units]).unwrap();
+            let language = sass_language(dialect).configure(Some(top), Some(strict));
+            let state = EditorState::new_with_extensions(
+                TextInput::Text(&doc),
+                EditorSelection::single(0, 0),
+                language.stock_viewport_extension_utf16(NonZeroUsize::MIN),
+            )
+            .unwrap();
+            let result = SassUnitViewport::default().ensure(&state, units.len(), 512);
+            let label = row["name"].as_str().unwrap();
+            let staged = match result {
+                Ok((_, Some(syntax))) => {
+                    assert!(syntax.complete());
+                    snapshot(Ok(syntax.tree()))
+                }
+                Err(SassUnitViewportError::Parse(error)) => snapshot(Err(error)),
+                _ => panic!("no viewport result: {dialect:?}/{top:?}: {label} ({key})"),
+            };
+            for (mode, actual) in [("raw", raw), ("viewport", staged)] {
+                if actual != row[key] {
+                    failures.push(format!(
+                        "{dialect:?}/{top:?}: {label} ({key}, {mode})\nwant: {}\n got: {actual}",
+                        row[key]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn snapshot(parsed: Result<&SyntaxTree, ParseError>) -> Value {
+    match parsed {
+        Ok(tree) => {
+            let mut pending = vec![(0, tree.root())];
+            let mut nodes = Vec::new();
+            while let Some((depth, node)) = pending.pop() {
+                let range = node.range();
+                nodes.push(json!([
+                    depth,
+                    node.term(),
+                    node.name(),
+                    range.start,
+                    range.end,
+                    node.is_error()
+                ]));
+                pending.extend(node.children().rev().map(|child| (depth + 1, child)));
+            }
+            json!({"nodes": nodes})
+        }
+        Err(ParseError::UnexpectedToken { offset, .. }) => json!({"offset": offset}),
+        Err(error) => json!({"native error": error.to_string()}),
+    }
+}

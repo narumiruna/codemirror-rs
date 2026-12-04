@@ -73,12 +73,18 @@ fn pair_interior_matching_does_not_bypass_syntax_or_work_limits() {
         r"\B+".into(),
         r"\B{1}".into(),
         r"[\B]".into(),
-        r"(?:\Ba)*".into(),
+        r"(?:\B|a){768,}".into(),
         r"\B(?=a{1,})".into(),
         r"(\B)(?:a|b){17}".into(),
         r"(?:\B|a){16}".into(),
-        r"\B(a)\1".into(),
-        r"\B(?<name>a)\k<name>".into(),
+        r"\B(a)?\2".into(),
+        r"\B(?<name>a)?\k<missing>".into(),
+        r"(\B\2)(a)|(\B)".into(),
+        r"(\B)\1+|(\B)".into(),
+        // The guarded source fits; the pair-lead branch exceeds the byte cap.
+        format!(r"(\B)\1|(\B)|{}", "a".repeat(280)),
+        // The guarded source fits; the pair-lead branch exceeds the work cap.
+        format!(r"(\B)(\1)|(\B)|(?:a{{16}}){{10}}{}", "a".repeat(30)),
         format!(r"\B{}a{}", "(?:".repeat(13), ")".repeat(13)),
         format!(r"\B{}", "a".repeat(383)),
         // The source fits, but the extra pair-lead branch would exceed the size cap.
@@ -100,6 +106,15 @@ fn pair_interior_matching_does_not_bypass_syntax_or_work_limits() {
     // A consuming `\B` pattern with similar work does not need the extra branch.
     let ordinary_empty: Vec<_> = format!("()|{}", "a".repeat(381)).encode_utf16().collect();
     assert!(RegExpCursor::new(&doc, &ordinary_empty).is_ok());
+
+    // Without an interior fallback, the guarded programs fit both limits.
+    for pattern in [
+        format!(r"(\B)\1|(\b)|{}", "a".repeat(280)),
+        format!(r"(\B)(\1)|(\b)|(?:a{{16}}){{10}}{}", "a".repeat(30)),
+    ] {
+        let guarded: Vec<_> = pattern.encode_utf16().collect();
+        assert!(RegExpCursor::new(&doc, &guarded).is_ok(), "{pattern}");
+    }
 
     let consuming: Vec<_> = format!(r"\B(?:a{{16}}){{12}}{}", "a".repeat(35))
         .encode_utf16()

@@ -3,13 +3,23 @@
 //! Adapted from `@codemirror/merge` 6.13.0. See
 //! `docs/licenses/codemirror-merge.txt` for the upstream MIT notice.
 //!
-//! Offsets are UTF-8 bytes. Chunk bounds follow the document's recorded lines,
-//! preserve LF and CRLF endings, and stop at real EOF.
+//! [`diff_utf16`] and [`presentable_diff_utf16`] take literal UTF-16 code units
+//! and return code-unit ranges. [`Utf16Chunk`] builds and updates chunks in
+//! those coordinates with CodeMirror's virtual end positions. Use
+//! [`Utf16MergeSession`] for accepted edits, checked reverts, and collapsed
+//! unchanged ranges in two lossless editor states. Use
+//! [`unified_merge_deleted_block_utf16`] for plaintext unified deletion rows or
+//! [`Utf16UnifiedMergeDeletionState`] to also track large deletion gap expansion.
+//! The byte-based [`Chunk`] and merge
+//! sessions follow the document's recorded lines, preserve LF and CRLF endings,
+//! and stop at real EOF.
 //! The diff uses a bounded work budget and UTF-16 alignment in its main search.
 //! Merge sessions join adjacent edit sections before adding 1,000 UTF-16 units
 //! of context on each side. A recorded CRLF counts as one separator. A session
 //! rebuilds from the full documents if a window would split a scalar or CRLF
-//! separator, or cannot be grouped on paired lines.
+//! separator, or cannot be grouped on paired lines. Disjoint diff windows can
+//! use the same line as grouping context only when that line is unchanged by
+//! the edits and has the same bytes and line endings on both sides.
 //! During a windowed session update, newly built chunks stay separate from
 //! retained chunks, even if they are adjacent. A retained chunk keeps its
 //! relative change identity when its bounds move. Standalone chunk updates use
@@ -28,14 +38,16 @@
 //! Chunk grouping and precision can differ from upstream.
 //!
 //! Unified merge exposes control metadata, commands, and plaintext deleted
-//! block plans, not a rendered view. Use [`UnifiedMergeDeletionState`] to
+//! block and gutter plans, not a rendered view. Use [`UnifiedMergeDeletionState`] to
 //! track expansion of large deleted blocks per view without a transaction.
 //! Expansion follows retained changes, not a byte position or chunk index.
 //! Navigation sends a reversed scroll range covering the destination chunk.
 //! In side-by-side merge, hosts can plan visible revert controls from viewport
-//! endpoints and aligned block tops. Use [`MergeSpacer::map`] to carry installed
-//! alignment spacers through edits before measuring again. There are no custom
-//! widget or button callbacks.
+//! endpoints and aligned block tops. [`MergeRevertControlState`] tracks reuse by
+//! visible chunk index across measurements. Use [`MergeSpacer::map`] to carry
+//! installed alignment spacers through byte edits before measuring again. Use
+//! [`Utf16MergeSession::plan_alignment`] and [`MergeSpacer::map_utf16`] for
+//! lossless panes. There are no custom widget or button callbacks.
 
 use std::{convert::Infallible, ops::Range, sync::Arc, time::Duration};
 
@@ -45,25 +57,61 @@ mod alignment;
 mod diff;
 mod paint;
 mod projection;
+mod revert_controls;
 mod session;
 mod side_by_side;
 mod update;
+mod utf16_block;
+mod utf16_chunk;
+mod utf16_collapse;
+mod utf16_deleted;
+mod utf16_gutter;
+mod utf16_inline;
+mod utf16_navigation;
+mod utf16_pane_paint;
+mod utf16_session;
+mod utf16_unified;
 
 pub use alignment::{MergePaneGeometry, MergeSpacer};
 pub use diff::{
-    Diff, DiffChange, DiffConfig, DiffOverride, InvalidDiffOverride, diff, presentable_diff,
+    Diff, DiffChange, DiffConfig, DiffOverride, InvalidDiffOverride, Utf16Diff, Utf16DiffChange,
+    diff, diff_utf16, presentable_diff, presentable_diff_utf16,
 };
-pub use paint::{MergeChangePaint, merge_change_paint};
+pub use paint::{
+    MergeChangePaint, MergeChangeStyle, UNIFIED_DELETED_TEXT_RGBA, merge_change_paint,
+    merge_change_style,
+};
 pub use projection::{CollapseConfig, MergeProjection, ProjectionRow};
+pub use revert_controls::{Utf16MeasuredRevertControl, Utf16RevertControlId};
 pub use session::{
     InlineMergeChunk, InlineMergeDeletion, MergeChunks, MergeControl, MergeControlKind,
     MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, UnifiedMerge, UnifiedMergeConfig,
-    UnifiedMergeDeletionState, accept_chunk, get_chunks, get_original_doc, go_to_next_chunk,
-    go_to_previous_chunk, inline_merge_chunk, original_doc_change_effect, reject_chunk,
-    unified_merge_deleted_block, unified_merge_expanded_deleted_block, unified_merge_state,
+    UnifiedMergeDeletionState, UnifiedMergeGutterKind, UnifiedMergeGutterMarker, accept_chunk,
+    get_chunks, get_original_doc, go_to_next_chunk, go_to_previous_chunk, inline_merge_chunk,
+    original_doc_change_effect, reject_chunk, unified_merge_deleted_block,
+    unified_merge_expanded_deleted_block, unified_merge_gutter, unified_merge_state,
     unified_merge_view, unified_merge_view_with_override, unified_merge_view_with_timeout,
 };
-pub use side_by_side::{MeasuredRevertControl, MergeView, MergeViewConfig, RevertControl};
+pub use side_by_side::{
+    MeasuredRevertControl, MergeRevertControlState, MergeView, MergeViewConfig, RevertControl,
+    RevertControlUpdate,
+};
+pub use utf16_block::{Utf16UnifiedMergeBlockPaint, unified_merge_block_paint_utf16};
+pub use utf16_chunk::{Utf16Chunk, Utf16ChunkChange};
+pub use utf16_deleted::{
+    Utf16MergeDeletedBlock, Utf16MergeDeletedGap, Utf16MergeDeletedLine,
+    Utf16UnifiedMergeDeletionState, unified_merge_deleted_block_utf16,
+    unified_merge_expanded_deleted_block_utf16,
+};
+pub use utf16_gutter::{Utf16UnifiedMergeGutterMarker, unified_merge_gutter_utf16};
+pub use utf16_inline::{Utf16InlineMergeChunk, Utf16InlineMergeDeletion, inline_merge_chunk_utf16};
+pub use utf16_navigation::{go_to_next_chunk_utf16, go_to_previous_chunk_utf16};
+pub use utf16_pane_paint::Utf16MergePanePaint;
+pub use utf16_session::{Utf16MergeRevert, Utf16MergeSession};
+pub use utf16_unified::{
+    Utf16UnifiedMerge, accept_chunk_utf16, original_doc_change_effect_utf16, reject_chunk_utf16,
+    unified_merge_state_utf16, unified_merge_view_utf16, unified_merge_view_utf16_with_collapse,
+};
 
 #[derive(Clone, Debug, Default)]
 struct SessionDiff {

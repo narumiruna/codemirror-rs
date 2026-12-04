@@ -28,14 +28,15 @@ pub struct MergeDeletedGap {
     /// One-based line numbers in the original document, with an exclusive end.
     pub original_lines: Range<usize>,
     /// Translated `$ more lines` phrase. Like upstream, it counts one more
-    /// line than the number of hidden rows.
+    /// line than the number of hidden original lines.
     pub label: String,
 }
 
 /// A row in a unified merge deletion widget.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MergeDeletedLine {
-    /// UTF-8 byte range in the original, excluding LF or CRLF. An empty range is a blank row.
+    /// UTF-8 byte range in the original. Excludes recorded line endings and
+    /// content LF, but keeps content CR. An empty range is a blank row.
     pub range: Range<usize>,
     /// Changed text spans within this row, in original document bytes.
     pub changed: Vec<Range<usize>>,
@@ -115,10 +116,12 @@ impl UnifiedMergeDeletionState {
 /// hides the block's rows if [`super::inline_merge_chunk`] can show them inline.
 /// The anchor remains available for insertions and inline chunks. Use
 /// [`super::UnifiedMerge::controls`] to get the separate accept and reject controls.
-/// Blocks with more than 2,001 rows show the first and last 1,000 rows and an
-/// expansion control. The gap uses whole original lines even when the block
-/// starts after the beginning of the document. Use [`UnifiedMergeDeletionState`]
-/// to save gap activations. The plan does not render or apply syntax highlighting.
+/// Content LF also starts a new widget row, without changing the original's
+/// line count. Blocks with more than 2,001 original lines show the first and
+/// last 1,000 original lines and an expansion control. The gap uses whole
+/// original lines even when the block starts after the beginning of the document.
+/// Use [`UnifiedMergeDeletionState`] to save gap activations. The plan does not
+/// render or apply syntax highlighting.
 pub fn unified_merge_deleted_block(
     state: &EditorState,
     index: usize,
@@ -179,7 +182,7 @@ fn plan(
         let visible = [first..hidden.start, hidden.end..last + 1];
         let count = (hidden.len() + 1).to_string();
         block.gap = Some(MergeDeletedGap {
-            index: EDGE_ROWS,
+            index: 0,
             original_lines: hidden,
             label: state.phrase("$ more lines", &[&count]),
         });
@@ -187,7 +190,7 @@ fn plan(
     } else {
         [first..last + 1, 0..0]
     };
-    block.lines = deleted_lines(original, chunk, highlight_changes, visible)?;
+    fill_deleted_lines(&mut block, original, chunk, highlight_changes, visible)?;
     Ok(Some(block))
 }
 
@@ -210,32 +213,50 @@ fn has_gap(first: usize, last: usize) -> bool {
     last - first > EDGE_ROWS * 2
 }
 
-fn deleted_lines(
+fn fill_deleted_lines(
+    block: &mut MergeDeletedBlock,
     original: &Text,
     chunk: &Chunk,
     highlight_changes: bool,
     visible: [Range<usize>; 2],
-) -> Result<Vec<MergeDeletedLine>, ConfigurationError> {
+) -> Result<(), ConfigurationError> {
     let invalid = ConfigurationError::InvalidFieldData;
     let mut changes = chunk.absolute_changes().map(|change| change.a).peekable();
-    let mut lines = Vec::new();
-    for number in visible.into_iter().flatten() {
-        let range = original.line(number).ok_or(invalid)?.range;
-        let mut changed = Vec::new();
-        if highlight_changes {
-            while let Some(span) = changes.peek() {
-                let start = range.start.max(span.start);
-                let end = range.end.min(span.end);
-                if start < end {
-                    changed.push(start..end);
+    for (group, numbers) in visible.into_iter().enumerate() {
+        if group == 1
+            && let Some(gap) = &mut block.gap
+        {
+            gap.index = block.lines.len();
+        }
+        for number in numbers {
+            let line = original.line(number).ok_or(invalid)?;
+            let text = original.slice(line.range.clone()).ok_or(invalid)?;
+            let mut from = line.range.start;
+            // The pinned widget splits the displayed string on LF, including
+            // LF inside a recorded line. Recorded CRLF has already been excluded.
+            for row in text.split('\n') {
+                let to = from + row.len();
+                let mut changed = Vec::new();
+                if highlight_changes {
+                    while let Some(span) = changes.peek() {
+                        let start = from.max(span.start);
+                        let end = to.min(span.end);
+                        if start < end {
+                            changed.push(start..end);
+                        }
+                        if span.end > to {
+                            break;
+                        }
+                        changes.next();
+                    }
                 }
-                if span.end > range.end {
-                    break;
-                }
-                changes.next();
+                block.lines.push(MergeDeletedLine {
+                    range: from..to,
+                    changed,
+                });
+                from = to + 1;
             }
         }
-        lines.push(MergeDeletedLine { range, changed });
     }
-    Ok(lines)
+    Ok(())
 }

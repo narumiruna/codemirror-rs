@@ -6,9 +6,7 @@ use codemirror_language::indent_service::{self as generic, IndentSource};
 
 use crate::{
     ChangeSet, EditError, EditorState, Text,
-    language_data::{
-        NativeSyntax, SupportedDocument, attached_language_snapshot, indent_catalog_markdown_html,
-    },
+    language_data::{NativeSyntax, SupportedDocument, attached_language_snapshot},
 };
 
 use super::{
@@ -169,7 +167,7 @@ impl IndentSource for StockIndent<'_> {
             NativeSyntax::Markdown(_) => self
                 .tracked
                 .as_deref()
-                .and_then(|doc| indent_catalog_markdown_html(state, doc, context))
+                .and_then(|doc| doc.markdown_html_indentation(context))
                 .or_else(|| syntax.indentation(position, settings, options)),
             _ => syntax.indentation(position, settings, options),
         };

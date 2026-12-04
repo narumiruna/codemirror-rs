@@ -1,0 +1,4 @@
+{"step":"A opens, theme first","a":["rgba(0, 0, 0, 0)","rgb(221, 221, 221)","0px"]}
+{"step":"B joins same root, stock first","a":["rgb(238, 238, 238)","rgb(136, 136, 136)","1px"],"b":["rgb(238, 238, 238)","rgb(136, 136, 136)","1px"]}
+{"step":"B closes","a":["rgb(238, 238, 238)","rgb(136, 136, 136)","1px"]}
+{"step":"C alone in shadow root","a":["rgb(238, 238, 238)","rgb(136, 136, 136)","1px"],"c":["rgba(0, 0, 0, 0)","rgb(221, 221, 221)","0px"]}

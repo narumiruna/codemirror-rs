@@ -2,11 +2,14 @@
 
 use std::ops::Range;
 
-use crate::{Annotation, AnnotationType, Assoc, EditError, Transaction as ByteTransaction};
+use crate::{
+    Annotation, AnnotationType, Assoc, EditError, Transaction as ByteTransaction,
+    change::utf16_changes::ChangePart,
+};
 
 use super::{
-    ChangeDesc, ChangeSet, EditorSelection, EditorState, StateEffect, Text, Transaction,
-    input::ChangeSpec,
+    ChangeDesc, ChangeSet, EditorSelection, EditorState, EffectMapping, PreparedTransaction,
+    StateEffect, Text, Transaction, input::ChangeSpec,
 };
 
 /// A change filter's decision about the proposed document changes.
@@ -31,6 +34,9 @@ pub enum TransactionChanges<'a> {
     Specs(&'a [ChangeSpec<'a>]),
     /// Use an existing change set without parsing its inserted text.
     Prepared(&'a ChangeSet),
+    /// Process nested raw specifications and prepared sets in input order.
+    /// All parts use the same original length, including after a prepared set.
+    Group(&'a [TransactionChanges<'a>]),
 }
 
 /// One part of a headless transaction. The selection is in the document
@@ -83,6 +89,17 @@ impl TransactionPlan {
             .find_map(|annotation| annotation.get(key))
     }
 
+    /// Whether the plan's change description is nonempty.
+    pub fn doc_changed(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    /// Match the first user event or one of its dot-separated subtypes.
+    pub fn is_user_event(&self, event: &str) -> bool {
+        self.annotation(crate::Transaction::user_event_annotation())
+            .is_some_and(|actual| crate::transaction_meta::event_matches(actual, event))
+    }
+
     /// Borrow a prepared plan as a spec for normal hook resolution or for
     /// composition with other specs. This does not apply the plan.
     pub fn as_spec(&self) -> TransactionSpec<'_> {
@@ -113,7 +130,13 @@ impl TransactionPlan {
     /// in its effects. Return the new snapshot, metadata, and text inverse
     /// without running transaction hooks again.
     pub fn apply(self, state: &EditorState) -> Result<Transaction, EditError> {
-        state.apply_plan(self)
+        self.prepare(state).apply()
+    }
+
+    /// Bind an already resolved plan to a source without running hooks.
+    /// Result evaluation and validation are deferred until read or apply.
+    pub fn prepare(self, state: &EditorState) -> PreparedTransaction<'_> {
+        PreparedTransaction::new(state, self)
     }
 
     /// Deny edits within protected original-document unit ranges. Keep the
@@ -172,23 +195,24 @@ impl TransactionPlan {
     pub(super) fn merge(mut self, next: Self, sequential: bool) -> Result<Self, EditError> {
         let (later, before_next) = if sequential {
             let identity = ChangeSet::of(next.changes.length(), [])?;
-            (next.changes, identity.desc().clone())
+            (next.changes, identity)
         } else {
             let later = next.changes.map(&self.changes, false)?;
-            let before_next = self.changes.mapped_desc(next.changes.desc(), true)?;
+            // The pin's ChangeSet.mapDesc retains text and maps even over an identity.
+            let before_next = self.changes.map_sections(next.changes.desc(), true)?;
             (later, before_next)
         };
         self.selection = match next.selection {
             Some(selection) if sequential => Some(selection),
-            Some(selection) => Some(selection.map_desc(&before_next, Assoc::Before)?),
+            Some(selection) => Some(selection.map(&before_next, Assoc::Before)?),
             None => self
                 .selection
                 .map(|selection| selection.map(&later, Assoc::Before))
                 .transpose()?,
         };
-        self.effects = StateEffect::map_all(&self.effects, later.desc());
+        self.effects = EffectMapping::Full(&later).map_effects(&self.effects);
         self.effects
-            .extend(StateEffect::map_all(&next.effects, &before_next));
+            .extend(EffectMapping::Full(&before_next).map_effects(&next.effects));
         self.changes = self.changes.compose(&later)?;
         self.annotations.extend(next.annotations);
         self.scroll_into_view |= next.scroll_into_view;
@@ -197,26 +221,58 @@ impl TransactionPlan {
 }
 
 impl EditorState {
-    /// Merge specs in order, then resolve the configured hooks. The last
-    /// explicit selection wins, mapped over other edits; effects retain
-    /// their order and use each spec's result coordinates. Prepared changes
-    /// must match the input length of their spec. The returned plan does not
-    /// change this state or update fields. Any spec can bypass filters for
-    /// the whole plan.
+    /// Merge specs in order and resolve hooks to produce a read-only
+    /// candidate tied to this state. The last explicit selection wins,
+    /// mapped over other edits. Effects retain their order and use each
+    /// spec's result coordinates. Prepared changes must match the input
+    /// length of their spec. Any unfiltered spec bypasses all filters.
+    ///
+    /// Field and facet evaluation waits until a hook or caller reads the
+    /// result, or until the caller applies the candidate. The final
+    /// candidate retains any cached result from the hooks.
+    pub fn prepare_transaction(
+        &self,
+        specs: &[TransactionSpec<'_>],
+    ) -> Result<PreparedTransaction<'_>, EditError> {
+        self.prepare_transaction_adjusting_annotations(specs, |_, _| {})
+    }
+
+    /// Prepare a transaction that binds caller-owned annotations to each
+    /// checked candidate's changes before hooks can read its result.
+    ///
+    /// The adjustment runs after length and selection checks, including when
+    /// a filter or extender creates a replacement candidate. It can change
+    /// annotations only. It does not run again on a kept candidate or at
+    /// application. Preserve annotations that belong to other producers.
+    pub fn prepare_transaction_adjusting_annotations(
+        &self,
+        specs: &[TransactionSpec<'_>],
+        adjust: impl Fn(&ChangeSet, &mut [Annotation]),
+    ) -> Result<PreparedTransaction<'_>, EditError> {
+        let plan = self.combine_specs(specs)?;
+        self.resolve_hooks(plan, !specs.iter().any(|spec| spec.unfiltered), &adjust)
+    }
+
+    /// Resolve like [`Self::prepare_transaction`], but return a mutable
+    /// draft. If an opt-in hook read the result, discard its cache. Applying
+    /// the draft evaluates fields and facets again against the supplied
+    /// starting state.
     pub fn resolve_transaction(
         &self,
         specs: &[TransactionSpec<'_>],
     ) -> Result<TransactionPlan, EditError> {
-        let plan = self.combine_specs(specs)?;
-        self.resolve_hooks(plan, !specs.iter().any(|spec| spec.unfiltered))
+        self.prepare_transaction(specs)
+            .map(PreparedTransaction::into_plan)
     }
 
-    /// Merge specs and run extenders without calling change or transaction filters.
+    /// Resolve a mutable draft without calling change or transaction filters.
+    /// Extenders still run. Discard any result cached by an opt-in extender.
     pub fn resolve_transaction_unfiltered(
         &self,
         specs: &[TransactionSpec<'_>],
     ) -> Result<TransactionPlan, EditError> {
-        self.resolve_hooks(self.combine_specs(specs)?, false)
+        self.resolve_hooks(self.combine_specs(specs)?, false, &|_, _| {})
+            .map(PreparedTransaction::into_plan)
     }
 
     fn combine_specs(&self, specs: &[TransactionSpec<'_>]) -> Result<TransactionPlan, EditError> {
@@ -229,6 +285,7 @@ impl EditorState {
                     changes.clone()
                 }
                 Some(TransactionChanges::Prepared(_)) => return Err(EditError::MismatchedLength),
+                Some(TransactionChanges::Group(parts)) => self.changes_from_group(length, parts)?,
             };
             let mut annotations = spec.annotations.to_vec();
             if let Some(event) = spec.user_event.filter(|event| !event.is_empty()) {
@@ -254,5 +311,32 @@ impl EditorState {
             result = result.merge(resolve(spec, length)?, sequential)?;
         }
         Ok(result)
+    }
+
+    fn changes_from_group(
+        &self,
+        length: usize,
+        group: &[TransactionChanges<'_>],
+    ) -> Result<ChangeSet, EditError> {
+        let mut pending = vec![group.iter()];
+        let mut raw: std::slice::Iter<'_, ChangeSpec<'_>> = [].iter();
+        let parts = std::iter::from_fn(|| {
+            loop {
+                if let Some(spec) = raw.next() {
+                    return Some(spec.parse(self.config()).map(ChangePart::Edit));
+                }
+                match pending.last_mut()?.next() {
+                    Some(TransactionChanges::Specs(specs)) => raw = specs.iter(),
+                    Some(TransactionChanges::Prepared(set)) => {
+                        return Some(Ok(ChangePart::Prepared(set)));
+                    }
+                    Some(TransactionChanges::Group(parts)) => pending.push(parts.iter()),
+                    None => {
+                        pending.pop();
+                    }
+                }
+            }
+        });
+        ChangeSet::from_parts(length, parts)
     }
 }

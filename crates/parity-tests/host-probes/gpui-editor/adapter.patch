@@ -1,0 +1,126 @@
+--- a/crates/app/Cargo.toml
++++ b/crates/app/Cargo.toml
+@@ -18 +18 @@
+-gpui-editor-codemirror = { package = "codemirror-rs", version = "0.1.5" }
++gpui-editor-codemirror = { package = "codemirror-rs", path = "../../../codemirror-rs" }
+--- a/crates/app/src/editor.rs
++++ b/crates/app/src/editor.rs
+@@ -271,0 +272 @@
++                gpui_editor_codemirror::ALLOW_MULTIPLE_SELECTIONS.of(true),
+@@ -818 +819 @@
+-        let check = preserve_markdown_edit(&transaction, None);
++        let check = preserve_markdown_edit(&transaction, self.source().len(), None);
+@@ -904 +905 @@
+-        let check = preserve_markdown_edit(&transaction, receipt);
++        let check = preserve_markdown_edit(&transaction, self.source().len(), receipt);
+@@ -1301,0 +1303 @@
++    start_len: usize,
+@@ -1308 +1310,3 @@
+-        if &changes != resolved.changes() {
++        let (changes, _) = changes.into_scoped(start_len)?;
++        let (resolved_changes, _) = resolved.changes().clone().into_scoped(start_len)?;
++        if changes != resolved_changes {
+--- a/crates/app/src/editor/code_exit.rs
++++ b/crates/app/src/editor/code_exit.rs
+@@ -114 +114 @@
+-        let check = preserve_markdown_edit(&transaction, None);
++        let check = preserve_markdown_edit(&transaction, self.source().len(), None);
+--- a/crates/app/src/editor/document_find.rs
++++ b/crates/app/src/editor/document_find.rs
+@@ -337 +337 @@
+-        let check = super::preserve_markdown_edit(&transaction, None);
++        let check = super::preserve_markdown_edit(&transaction, self.source().len(), None);
+@@ -475 +475 @@
+-        let check = super::preserve_markdown_edit(&transaction, None);
++        let check = super::preserve_markdown_edit(&transaction, self.source().len(), None);
+--- a/crates/app/src/editor/layout/blocks/preview_highlight_tests.rs
++++ b/crates/app/src/editor/layout/blocks/preview_highlight_tests.rs
+@@ -31,0 +32 @@
++            ..HighlightProperties::EMPTY
+@@ -37 +38 @@
+-    HighlightStyle::define(&[rule(&[HighlightSelector::new("string")], CUSTOM_STRING)]);
++    gpui_editor_codemirror::language::static_highlight_style!(&[rule(&[HighlightSelector::new("string")], CUSTOM_STRING)]);
+@@ -39 +40 @@
+-    HighlightStyle::define(&[rule(&[HighlightSelector::new("number")], CUSTOM_NUMBER)]);
++    gpui_editor_codemirror::language::static_highlight_style!(&[rule(&[HighlightSelector::new("number")], CUSTOM_NUMBER)]);
+--- a/crates/app/src/editor/merge_review/tests.rs
++++ b/crates/app/src/editor/merge_review/tests.rs
+@@ -278,0 +279 @@
++            ..HighlightProperties::EMPTY
+@@ -389,0 +391 @@
++            ..HighlightProperties::EMPTY
+@@ -522,0 +525 @@
++            ..HighlightProperties::EMPTY
+@@ -670,0 +674 @@
++            ..HighlightProperties::EMPTY
+@@ -765,0 +770 @@
++            ..HighlightProperties::EMPTY
+--- a/crates/app/src/editor/one_dark_tests.rs
++++ b/crates/app/src/editor/one_dark_tests.rs
+@@ -421 +421 @@
+-    const AUX: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
++    const AUX: HighlightStyle<'static> = gpui_editor_codemirror::language::static_highlight_style!(&[HighlightRule::new(
+@@ -427,0 +428 @@
++            ..HighlightProperties::EMPTY
+@@ -434,0 +436 @@
++        ..HighlightProperties::EMPTY
+@@ -438 +440 @@
+-    const SEPARATOR_RESET: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
++    const SEPARATOR_RESET: HighlightStyle<'static> = gpui_editor_codemirror::language::static_highlight_style!(&[HighlightRule::new(
+@@ -444,0 +447 @@
++            ..HighlightProperties::EMPTY
+@@ -715,0 +719 @@
++            ..HighlightProperties::EMPTY
+@@ -842,0 +847 @@
++                ..HighlightProperties::EMPTY
+--- a/crates/app/src/editor/one_dark_tests/standalone_syntax.rs
++++ b/crates/app/src/editor/one_dark_tests/standalone_syntax.rs
+@@ -242 +242 @@
+-    const SCOPED: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
++    const SCOPED: HighlightStyle<'static> = gpui_editor_codemirror::language::static_highlight_style!(&[HighlightRule::new(
+@@ -248,0 +249 @@
++            ..HighlightProperties::EMPTY
+@@ -255,0 +257 @@
++        ..HighlightProperties::EMPTY
+--- a/crates/app/src/editor/source_completion/sql_tests.rs
++++ b/crates/app/src/editor/source_completion/sql_tests.rs
+@@ -144 +144,2 @@
+-        executor.advance_clock(Duration::from_millis(75));
++        executor.advance_clock(Duration::from_millis(100));
++        cx.run_until_parked();
+--- a/crates/app/src/editor/source_fence.rs
++++ b/crates/app/src/editor/source_fence.rs
+@@ -5 +5,2 @@
+-    Change, ChangeSet, EditorSelection, EditorState, TAB_SIZE, Text, Transaction,
++    ALLOW_MULTIPLE_SELECTIONS, Change, ChangeSet, EditorSelection, EditorState, Extension, TAB_SIZE,
++    Text, Transaction,
+@@ -215,2 +216,6 @@
+-        EditorState::create_from_text(text, Some(local), TAB_SIZE.of(self.view.state().tab_size()))
+-            .ok()
++        let start = self.view.state();
++        let policies = Extension::group([
++            TAB_SIZE.of(start.tab_size()),
++            ALLOW_MULTIPLE_SELECTIONS.of(start.allows_multiple_selections()),
++        ]);
++        EditorState::create_from_text(text, Some(local), policies).ok()
+--- a/crates/app/src/editor/source_fence/tests.rs
++++ b/crates/app/src/editor/source_fence/tests.rs
+@@ -54,0 +55 @@
++            ..HighlightProperties::EMPTY
+--- a/crates/app/src/editor/source_fence/tests/deferred.rs
++++ b/crates/app/src/editor/source_fence/tests/deferred.rs
+@@ -43,0 +44 @@
++            ..HighlightProperties::EMPTY
+--- a/crates/app/src/editor/source_fence/tests/lr.rs
++++ b/crates/app/src/editor/source_fence/tests/lr.rs
+@@ -495,0 +496 @@
++                ..HighlightProperties::EMPTY
+@@ -645,0 +647 @@
++                ..HighlightProperties::EMPTY
+@@ -654,0 +657 @@
++                ..HighlightProperties::EMPTY
+--- a/crates/app/src/editor/source_markdown.rs
++++ b/crates/app/src/editor/source_markdown.rs
+@@ -171 +171 @@
+-        let check = super::preserve_markdown_edit(&transaction, receipt);
++        let check = super::preserve_markdown_edit(&transaction, self.source().len(), receipt);

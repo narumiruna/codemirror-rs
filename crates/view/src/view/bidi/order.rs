@@ -29,9 +29,21 @@ impl Kind {
 const LOW_TYPES: &[u8; 0xf8] = b"88888888888888888888888888888888888666888888787833333333337888888000000000000000000000000008888880000000000000000000000000088888888888888888888888888888888888887866668888088888663380888308888800000000000000000000000800000000000000000000000000000008";
 const ARABIC_TYPES: &[u8; 0xfa] = b"4444448826627288999999999992222222222222222222222222222222222222222222222229999999999999999999994444444444644222822222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222999999949999999229989999223333333333";
 
-fn char_type(ch: char) -> Kind {
+trait BidiChar: Copy + Into<u32> {
+    const EXACT_NEUTRAL_BACKFILL: bool;
+}
+
+impl BidiChar for char {
+    const EXACT_NEUTRAL_BACKFILL: bool = false;
+}
+
+impl BidiChar for u16 {
+    const EXACT_NEUTRAL_BACKFILL: bool = true;
+}
+
+fn char_type(ch: impl BidiChar) -> Kind {
     const TYPES: [Kind; 10] = [L, R, Al, En, An, Ni, Et, Cs, Ni, Nsm];
-    match ch as usize {
+    match ch.into() as usize {
         c @ 0..=0xf7 => TYPES[(LOW_TYPES[c] - b'0') as usize],
         0x590..=0x5f4 => R,
         c @ 0x600..=0x6f9 => TYPES[(ARABIC_TYPES[c - 0x600] - b'0') as usize],
@@ -41,9 +53,16 @@ fn char_type(ch: char) -> Kind {
     }
 }
 
-fn has_bidi(line: &str) -> bool {
-    line.chars()
-        .any(|ch| matches!(ch as u32, 0x590..=0x5f4 | 0x600..=0x8ac | 0xfb50..=0xfdff))
+fn is_bidi(ch: u32) -> bool {
+    matches!(ch, 0x590..=0x5f4 | 0x600..=0x8ac | 0xfb50..=0xfdff)
+}
+
+pub(super) fn trivial(len: usize, direction: Direction) -> Vec<BidiSpan> {
+    vec![BidiSpan {
+        from: 0,
+        to: len,
+        level: usize::from(direction == Direction::Rtl),
+    }]
 }
 
 struct Isolate {
@@ -53,44 +72,69 @@ struct Isolate {
     inner: Vec<Self>,
 }
 
-pub(super) fn compute(
+pub(super) fn compute_bytes(
     line: &str,
     direction: Direction,
     isolates: &[BidiIsolate],
 ) -> Result<Vec<BidiSpan>, EditError> {
-    if isolates.is_empty() && (line.is_empty() || direction == Direction::Ltr && !has_bidi(line)) {
-        return Ok(vec![BidiSpan {
-            from: 0,
-            to: line.len(),
-            level: usize::from(direction == Direction::Rtl),
-        }]);
+    if isolates.is_empty()
+        && (line.is_empty()
+            || direction == Direction::Ltr && !line.chars().map(u32::from).any(is_bidi))
+    {
+        return Ok(trivial(line.len(), direction));
     }
 
-    // The pinned classifier treats both UTF-16 surrogates as L. One L per
-    // supplementary character produces the same run on valid UTF-8 boundaries.
+    // Keep scalar indexing for the byte path. Both halves of a supplementary
+    // character are L in the pinned classifier, so byte spans need no split.
     let (mut bytes, chars): (Vec<_>, Vec<_>) = line.char_indices().unzip();
     bytes.push(line.len());
-    let len = chars.len();
-    let isolates = resolve_isolates(&bytes, &chars, 0..len, isolates, super::MAX_ISOLATE_DEPTH)?;
+    let mut spans = compute(&chars, direction, isolates, &|at| {
+        bytes.binary_search(&at).ok()
+    })?;
+    for span in &mut spans {
+        span.from = bytes[span.from];
+        span.to = bytes[span.to];
+    }
+    Ok(spans)
+}
+
+pub(super) fn compute_units(
+    line: &[u16],
+    direction: Direction,
+    isolates: &[BidiIsolate],
+) -> Result<Vec<BidiSpan>, EditError> {
+    if isolates.is_empty()
+        && (line.is_empty()
+            || direction == Direction::Ltr && !line.iter().copied().map(u32::from).any(is_bidi))
+    {
+        return Ok(trivial(line.len(), direction));
+    }
+    compute(line, direction, isolates, &Some)
+}
+
+fn compute<C: BidiChar>(
+    line: &[C],
+    direction: Direction,
+    isolates: &[BidiIsolate],
+    index_at: &impl Fn(usize) -> Option<usize>,
+) -> Result<Vec<BidiSpan>, EditError> {
+    let len = line.len();
+    let isolates = resolve_isolates(index_at, line, 0..len, isolates, super::MAX_ISOLATE_DEPTH)?;
     let base = usize::from(direction == Direction::Rtl);
     let mut ordering = Ordering {
-        line: &chars,
+        line,
         kinds: vec![Ni; len],
         brackets: Vec::new(),
         base,
         spans: Vec::new(),
     };
     ordering.section(0..len, base, &isolates.iter().collect::<Vec<_>>());
-    for span in &mut ordering.spans {
-        span.from = bytes[span.from];
-        span.to = bytes[span.to];
-    }
     Ok(ordering.spans)
 }
 
-fn resolve_isolates(
-    bytes: &[usize],
-    line: &[char],
+fn resolve_isolates<C: BidiChar>(
+    index_at: &impl Fn(usize) -> Option<usize>,
+    line: &[C],
     region: Range<usize>,
     isolates: &[BidiIsolate],
     remaining_depth: usize,
@@ -102,18 +146,19 @@ fn resolve_isolates(
     isolates
         .iter()
         .map(|isolate| {
-            let from = bytes
-                .binary_search(&isolate.from)
-                .map_err(|_| EditError::InvalidRange)?;
-            let to = bytes
-                .binary_search(&isolate.to)
-                .map_err(|_| EditError::InvalidRange)?;
+            let from = index_at(isolate.from).ok_or(EditError::InvalidRange)?;
+            let to = index_at(isolate.to).ok_or(EditError::InvalidRange)?;
             if from < end || from >= to || to > region.end {
                 return Err(EditError::InvalidRange);
             }
             end = to;
-            let inner =
-                resolve_isolates(bytes, line, from..to, &isolate.inner, remaining_depth - 1)?;
+            let inner = resolve_isolates(
+                index_at,
+                line,
+                from..to,
+                &isolate.inner,
+                remaining_depth - 1,
+            )?;
             let direction = isolate.direction.unwrap_or_else(|| {
                 gaps(from..to, inner.iter())
                     .flatten()
@@ -154,19 +199,19 @@ const MAX_BRACKETS: usize = 63;
 #[derive(Clone, Copy)]
 struct Bracket {
     index: usize,
-    close: char,
+    close: u8,
     flags: u8,
 }
 
-struct Ordering<'a> {
-    line: &'a [char],
+struct Ordering<'a, C> {
+    line: &'a [C],
     kinds: Vec<Kind>,
     brackets: Vec<Bracket>,
     base: usize,
     spans: Vec<BidiSpan>,
 }
 
-impl Ordering<'_> {
+impl<C: BidiChar> Ordering<'_, C> {
     fn section(&mut self, region: Range<usize>, level: usize, isolates: &[&Isolate]) {
         let outer = level_type(level);
         self.compute_types(region.clone(), isolates, outer);
@@ -239,11 +284,11 @@ impl Ordering<'_> {
         // N0: match (), [] and {} across the outer text, skipping isolates.
         for gap in gaps(region, isolates.iter().copied()) {
             for i in gap {
-                let ch = self.line[i];
+                let ch = u8::try_from(self.line[i].into()).unwrap_or(0);
                 let close = match ch {
-                    '(' => Some(')'),
-                    '[' => Some(']'),
-                    '{' => Some('}'),
+                    b'(' => Some(b')'),
+                    b'[' => Some(b']'),
+                    b'{' => Some(b'}'),
                     _ => None,
                 };
                 if let Some(close) = close {
@@ -261,7 +306,7 @@ impl Ordering<'_> {
                         self.brackets[open] = bracket;
                     }
                     open += 1;
-                } else if matches!(ch, ')' | ']' | '}') {
+                } else if matches!(ch, b')' | b']' | b'}') {
                     if let Some(j) = self.brackets[..open].iter().rposition(|b| b.close == ch) {
                         let Bracket { index, flags, .. } = self.brackets[j];
                         let replace = if flags & EMBED_INSIDE != 0 {
@@ -302,23 +347,44 @@ impl Ordering<'_> {
     }
 
     fn resolve_neutrals(&mut self, region: Range<usize>, isolates: &[&Isolate], outer: Kind) {
-        let mut indices = gaps(region, isolates.iter().copied()).flatten().peekable();
+        let mut indices = gaps(region.clone(), isolates.iter().copied())
+            .enumerate()
+            .flat_map(|(gap, range)| range.map(move |i| (i, gap)))
+            .peekable();
         let mut prev = outer;
         // N1–N2: resolve neutrals from surrounding directions, treating digits
         // as R. If those directions differ, use the embedding direction.
-        while let Some(i) = indices.next() {
+        while let Some((i, _)) = indices.next() {
             if self.kinds[i] == Ni {
                 let mut rest = indices.clone();
-                while rest.next_if(|&j| self.kinds[j] == Ni).is_some() {}
-                let after = rest.peek().map_or(outer, |&j| self.kinds[j]);
+                while rest.next_if(|&(j, _)| self.kinds[j] == Ni).is_some() {}
+                let after = rest.peek().map_or(outer, |&(j, _)| self.kinds[j]);
                 let replace = match (prev == L, after == L) {
                     (true, true) => L,
                     (false, false) => R,
                     _ => outer,
                 };
-                self.kinds[i] = replace;
-                while let Some(j) = indices.next_if(|&j| self.kinds[j] == Ni) {
-                    self.kinds[j] = replace;
+                if C::EXACT_NEUTRAL_BACKFILL {
+                    let (mut end, mut gap) =
+                        rest.peek().copied().unwrap_or((region.end, isolates.len()));
+                    // Pinned processNeutrals skips at most one isolate per backward
+                    // step. For adjacent isolates it can write to the preceding
+                    // isolate's slots, which the reverse span scan can read.
+                    while end > i {
+                        if gap > 0 && end == isolates[gap - 1].to {
+                            gap -= 1;
+                            end = isolates[gap].from;
+                        }
+                        end -= 1;
+                        self.kinds[end] = replace;
+                    }
+                    indices = rest;
+                } else {
+                    // Keep the byte API's gap-only writes.
+                    self.kinds[i] = replace;
+                    while let Some((j, _)) = indices.next_if(|&(j, _)| self.kinds[j] == Ni) {
+                        self.kinds[j] = replace;
+                    }
                 }
             } else {
                 prev = self.kinds[i];

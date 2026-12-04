@@ -1,5 +1,6 @@
 //! Callback slices and chunk ranges from the SHA-512-verified merge 6.13.0 pin.
-//! Regenerate with `tests/fixtures/merge_update_windows.mjs`.
+//! Regenerate with `tests/fixtures/merge_update_windows.mjs` and
+//! `tests/fixtures/merge_unchanged_window_overlap.mjs`.
 
 use std::{
     collections::VecDeque,
@@ -10,7 +11,7 @@ use std::{
 use codemirror_merge::{
     Chunk, DiffChange, DiffConfig, DiffOverride, MergeView, MergeViewConfig, Side,
     UnifiedMergeConfig, diff, get_chunks, get_original_doc, original_doc_change_effect,
-    unified_merge_view, unified_merge_view_with_override,
+    reject_chunk, unified_merge_view, unified_merge_view_with_override,
 };
 use codemirror_state::{
     Change, ChangeSet, ConfigurationError, EditError, EditorState, Text, Transaction,
@@ -356,6 +357,91 @@ fn editing_half_a_crlf_falls_back_and_still_checks_the_override() {
         pair.chunks(),
         Chunk::build(pair.state(Side::A).text(), pair.state(Side::B).text())
     );
+}
+
+#[test]
+fn unchanged_shared_window_context_keeps_reject_local() {
+    assert_unchanged_window_overlap("default");
+}
+
+#[test]
+fn unchanged_shared_window_context_preserves_exact_callback_windows() {
+    assert_unchanged_window_overlap("traced");
+}
+
+fn assert_unchanged_window_overlap(mode: &str) {
+    let row = include_str!("fixtures/merge_unchanged_window_overlap.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["mode"] == mode)
+        .unwrap();
+    let tail = format!("{}c\n{}\nd", "s".repeat(1000), "p".repeat(1999));
+    let mut docs = [
+        Text::new(format!("A\n{tail}")),
+        Text::new(format!("B\n{tail}")),
+    ];
+    let [build, edit, reject] = array(&row["steps"]) else {
+        panic!("expected build, edit, and reject");
+    };
+    let calls = Calls::default();
+    let config = UnifiedMergeConfig::new(docs[0].clone());
+    let extension = if mode == "traced" {
+        prepare(&calls, build, &docs);
+        unified_merge_view_with_override(config, callback(&calls, mode))
+    } else {
+        unified_merge_view(config)
+    };
+    let mut state = EditorState::with_extensions(docs[1].as_str(), extension).unwrap();
+    let (initial, _) = get_chunks(&state).unwrap().unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+
+    let changes = ChangeSet::new(
+        array(&row["edits"])
+            .iter()
+            .map(|edit| {
+                let pos = |i: usize| edit[i].as_u64().unwrap().try_into().unwrap();
+                Change::new(pos(0)..pos(1), string(&edit[2]))
+            })
+            .collect(),
+    )
+    .unwrap();
+    changes.apply_to(&mut docs[1]).unwrap();
+    prepare(&calls, edit, &docs);
+    state.update(Transaction::new(changes)).unwrap();
+    let (after_edit, _) = get_chunks(&state).unwrap().unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(state.text(), &docs[1]);
+
+    docs[1] = docs[1].replace(0..1, "A").unwrap();
+    prepare(&calls, reject, &docs);
+    let transaction = reject_chunk(&state, Some(0)).unwrap().unwrap();
+    state.update(transaction).unwrap();
+    let (after_reject, _) = get_chunks(&state).unwrap().unwrap();
+    let sample: String = array(&row["sampleAt"])
+        .iter()
+        .map(|pos| {
+            let pos = usize::try_from(pos.as_u64().unwrap()).unwrap();
+            state.text().slice(pos..pos + 1).unwrap()
+        })
+        .collect();
+    assert_eq!(sample, row["sample"], "{mode}: reject at 0");
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(state.text(), &docs[1]);
+
+    let mut previous: &[Chunk] = &[];
+    for (step, chunks) in
+        [build, edit, reject]
+            .into_iter()
+            .zip([&initial, &after_edit, &after_reject])
+    {
+        assert_eq!(snapshot(chunks), step["chunks"], "{mode}: chunk geometry");
+        let retained: Vec<_> = chunks
+            .iter()
+            .map(|chunk| previous.iter().any(|old| old.shares_changes_with(chunk)))
+            .collect();
+        assert_eq!(json!(retained), step["retained"], "{mode}: chunk identity");
+        previous = chunks;
+    }
 }
 
 #[test]

@@ -100,7 +100,9 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
                     && previous.markdown_mounts().any(|mount| {
                         matches!(
                             mount.language(),
-                            NativeLanguage::Python | NativeLanguage::Wast
+                            NativeLanguage::LezerGrammar
+                                | NativeLanguage::Python
+                                | NativeLanguage::Wast
                         )
                     }))
             {
@@ -110,8 +112,8 @@ static DOCUMENT: LazyLock<StateField<SupportedDocument>> = LazyLock::new(|| {
             if changes.is_empty() {
                 Ok(Arc::clone(previous))
             } else if previous_policy != policy {
-                // An edit can add WAST to a snapshot kept across equivalent
-                // separator settings. Use the current policy for the new mount.
+                // An edit can add a mount that needs the full policy to a
+                // snapshot kept across equivalent separator settings.
                 parse(update.state(), next).map(Arc::new)
             } else {
                 previous

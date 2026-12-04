@@ -1,0 +1,30 @@
+publish	-	-	-	-	-
+configure	-	-	-	-	-
+prefix before pointer entry	-	-	-	-	-
+retained empty capture	-	-	-	-	-
+open retained capture	45	7	inner,span,span,cross	-	-
+retained	-	7	inner,span,span,cross	inner:10..12:1	-
+copy	-	7	inner,span,span,cross	-	-
+original	-	7	inner,span,span,cross	span:7..13:1	-
+paired	-	7	inner,span,span,cross	-	-
+other line	-	7	inner,span,span,cross	cross:14..18:1	-
+edit outside anchor line	-	8	inner,span,span,cross	-	-
+mapped	-	8	inner,span,span,cross	span:8..14:1	-
+replace	-	8	inner,span,span,cross	-	-
+stale	-	8	inner,span,span,cross	-	-
+restore identity	-	8	inner,span,span,cross	-	-
+stale event still throttles	-	8	inner,span,span,cross	-	-
+restored action	-	8	inner,span,span,cross	span:6..12:1	-
+edit after literal LF on anchor line	-	-	-	-	-
+explicit close	45	-	-	-	-
+open rebuilt marker	45	8	cross,hidden,inner	-	-
+body-filtered action	-	8	cross,hidden,inner	-	-
+configure only	-	8	cross,hidden,inner	-	-
+keep at anchor insertion	-	8	cross,hidden,inner	-	keep:8..8
+selection only	-	8	cross,hidden,inner	-	-
+publication only	-	8	cross,hidden,inner	-	-
+keep beats edit with publication	-	9	cross,hidden,inner	-	keep:8..8
+new policy in edit result	-	-	-	-	hide:9..9
+reset	-	-	-	-	-
+reopen for joined update	45	10	cross,hidden,inner	-	-
+edit and publish	-	-	-	-	-

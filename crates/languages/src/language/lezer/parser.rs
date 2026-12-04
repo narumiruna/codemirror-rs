@@ -83,6 +83,10 @@ impl Parser {
         Self(self.0.with_pruned_recovery())
     }
 
+    pub(in crate::language) fn with_go_glr_profile(self) -> Self {
+        Self(self.0.with_go_glr_profile())
+    }
+
     pub fn tables(&self) -> &Tables {
         self.0.tables()
     }
@@ -173,6 +177,21 @@ impl Parser {
     ) -> Result<SyntaxTree, ParseError> {
         self.0
             .parse_incremental_json_recovering(source, &runtime_fragments(fragments))
+            .map(SyntaxTree::from_raw)
+    }
+
+    pub(crate) fn parse_json_attachment_revision(
+        &self,
+        source: &str,
+        fragments: &[TreeFragment<'_>],
+        (tree, before, changes): (&SyntaxTree, &str, &codemirror_state::ChangeDesc),
+    ) -> Result<SyntaxTree, ParseError> {
+        self.0
+            .parse_json_attachment_revision(
+                source,
+                &runtime_fragments(fragments),
+                (tree.raw(), before, changes),
+            )
             .map(SyntaxTree::from_raw)
     }
 }

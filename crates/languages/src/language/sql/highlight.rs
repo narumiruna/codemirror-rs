@@ -37,11 +37,15 @@ static TAGS: LazyLock<[Option<[HighlightTag; 1]>; 31]> = LazyLock::new(|| {
     })
 });
 
+pub(super) fn stock_tags(kind: SqlNodeKind) -> Option<&'static [HighlightTag]> {
+    TAGS[kind as usize].as_ref().map(|tags| tags.as_slice())
+}
+
 pub(super) fn collect(nodes: &[Node]) -> Vec<HighlightSpan<'static>> {
     nodes
         .iter()
         .filter_map(|node| {
-            let tags = TAGS[node.kind as usize].as_ref()?;
+            let tags = stock_tags(node.kind)?;
             Some(HighlightSpan {
                 range: node.range.clone(),
                 tags,

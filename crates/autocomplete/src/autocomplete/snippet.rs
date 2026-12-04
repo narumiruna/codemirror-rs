@@ -1,6 +1,6 @@
 //! Snippet parsing and byte-coordinate insertion. See [`utf16`] for unit edits.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use crate::{
     Assoc, Change, ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, LINE_SEPARATOR,
@@ -12,14 +12,23 @@ pub mod utf16;
 /// A parsed template with named, numbered, or anonymous fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Snippet {
-    lines: Vec<SnippetLine>,
+    lines: SnippetLines,
     stops: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct SnippetLine {
-    text: String,
-    fields: Vec<(usize, Range<usize>)>,
+enum SnippetLines {
+    Bytes(Vec<ByteLine>),
+    Units(Vec<UnitLine>),
+}
+
+type ByteLine = SnippetLine<String, usize>;
+type UnitLine = SnippetLine<Vec<u16>, isize>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SnippetLine<T, P> {
+    text: T,
+    fields: Vec<(usize, Range<P>)>,
 }
 
 #[derive(Debug)]
@@ -56,12 +65,14 @@ impl Snippet {
             while let Some(ch) = line.chars().next() {
                 if matches!(ch, '$' | '#')
                     && let Some(body) = line[1..].strip_prefix('{')
-                    && let Some((number, raw_name, consumed)) = marker(body)
+                    && let Some(matched) = marker(body.as_bytes())
                 {
-                    let name = raw_name.replace("\\{", "{").replace("\\}", "}");
-                    let number = number.map(|digits| match digits.trim_start_matches('0') {
-                        "" => "1000000000",
-                        number => number,
+                    let name = body[matched.name].replace("\\{", "{").replace("\\}", "}");
+                    let number = (matched.digits > 0).then(|| {
+                        match body[..matched.digits].trim_start_matches('0') {
+                            "" => "1000000000",
+                            number => number,
+                        }
                     });
                     let existing = fields.iter().rfind(|field| {
                         if number.is_some() {
@@ -86,7 +97,7 @@ impl Snippet {
                         id
                     };
                     rendered.fields.push((id, start..rendered.text.len()));
-                    line = &body[consumed..];
+                    line = &body[matched.len..];
                 } else if ch == '\\' && matches!(line.as_bytes().get(1), Some(b'{' | b'}')) {
                     rendered.text.push(char::from(line.as_bytes()[1]));
                     line = &line[2..];
@@ -107,7 +118,7 @@ impl Snippet {
             }
         }
         Self {
-            lines,
+            lines: SnippetLines::Bytes(lines),
             stops: fields.len(),
         }
     }
@@ -124,6 +135,7 @@ impl Snippet {
     /// Insert template breaks as LF without rewriting the surrounding text.
     /// In documents with stored lines or a nonempty configured separator,
     /// inherited CR and LF stay line content, even next to a template break.
+    /// See [`Self::insert_with_line_ending`] for UTF-16 template restrictions.
     pub fn insert(
         &self,
         state: &EditorState,
@@ -135,6 +147,9 @@ impl Snippet {
 
     /// Like [`Self::insert`], but use the specified LF or CRLF line ending.
     /// The CRLF option uses raw line endings instead of stored breaks.
+    /// For a template from [`Self::parse_utf16`], return `InvalidRange` if a
+    /// rendered line has a lone surrogate, or `InvalidSelection` if a field
+    /// boundary falls outside its line or inside a surrogate pair.
     pub fn insert_with_line_ending(
         &self,
         state: &EditorState,
@@ -151,7 +166,13 @@ impl Snippet {
         if range.end == selected.start {
             range.end = selected.end;
         }
-        let line_view = if self.lines.len() > 1 {
+        let lines = match &self.lines {
+            SnippetLines::Bytes(lines) => Cow::Borrowed(lines.as_slice()),
+            SnippetLines::Units(lines) => {
+                Cow::Owned(lines.iter().map(to_byte_line).collect::<Result<_, _>>()?)
+            }
+        };
+        let line_view = if lines.len() > 1 {
             logical_editor_line_view(&state.context())?
         } else {
             None
@@ -164,7 +185,7 @@ impl Snippet {
         let base =
             &line.text[..line.text.len() - line.text.trim_start_matches(js_whitespace).len()];
         let store_lines = line_ending == "\n"
-            && self.lines.len() > 1
+            && lines.len() > 1
             && (text.has_explicit_lines()
                 || state
                     .context()
@@ -175,7 +196,7 @@ impl Snippet {
         let mut sites = Vec::new();
         let mut output = String::new();
         let mut stored_lines = Vec::new();
-        for (index, line) in self.lines.iter().enumerate() {
+        for (index, line) in lines.iter().enumerate() {
             if index > 0 {
                 output.push_str(line_ending);
             }
@@ -240,46 +261,96 @@ impl Snippet {
     }
 }
 
+fn to_byte_line(line: &UnitLine) -> Result<ByteLine, EditError> {
+    let text = String::from_utf16(&line.text).map_err(|_| EditError::InvalidRange)?;
+    let mut offsets = vec![None; line.text.len() + 1];
+    let mut unit = 0;
+    for (byte, ch) in text.char_indices() {
+        offsets[unit] = Some(byte);
+        unit += ch.len_utf16();
+    }
+    offsets[unit] = Some(text.len());
+    let byte_at = |pos| {
+        usize::try_from(pos)
+            .ok()
+            .and_then(|pos| offsets.get(pos).copied().flatten())
+            .ok_or(EditError::InvalidSelection)
+    };
+    let fields = line
+        .fields
+        .iter()
+        .map(|(id, range)| Ok((*id, byte_at(range.start)?..byte_at(range.end)?)))
+        .collect::<Result<_, EditError>>()?;
+    Ok(ByteLine { text, fields })
+}
+
 fn js_whitespace(ch: char) -> bool {
     ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
 }
 
+struct Marker {
+    digits: usize,
+    name: Range<usize>,
+    len: usize,
+}
+
 // Input starts after `${` or `#{`. The returned length includes the closing brace.
-fn marker(body: &str) -> Option<(Option<&str>, &str, usize)> {
-    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+// Only ASCII units are syntax; all others remain in the original name slice.
+fn marker<T: Copy + Into<u16>>(body: &[T]) -> Option<Marker> {
+    let syntax = |unit: T| u8::try_from(unit.into()).ok();
+    let digits = body
+        .iter()
+        .take_while(|&&unit| syntax(unit).is_some_and(|b| b.is_ascii_digit()))
+        .count();
     if digits > 0 {
-        let number = Some(&body[..digits]);
-        let tail = &body[digits..];
-        if tail.starts_with('}') {
-            return Some((number, "", digits + 1));
-        }
-        if let Some(name) = tail.strip_prefix(':')
-            && let Some(end) = name.find(['{', '}'])
-            && name.as_bytes()[end] == b'}'
+        let name_start = match body.get(digits).copied().and_then(syntax) {
+            Some(b'}') => Some(digits),
+            Some(b':') => Some(digits + 1),
+            _ => None,
+        };
+        if let Some(start) = name_start
+            && let Some((end, Some(b'}'))) = body
+                .iter()
+                .copied()
+                .map(syntax)
+                .enumerate()
+                .skip(start)
+                .find(|(_, byte)| matches!(byte, Some(b'{' | b'}')))
         {
-            return Some((number, &name[..end], digits + end + 2));
+            return Some(Marker {
+                digits,
+                name: start..end,
+                len: end + 1,
+            });
         }
     }
-    let mut bytes = body.bytes().enumerate().peekable();
-    let mut escaped_end = None;
-    while let Some((index, byte)) = bytes.next() {
+    let mut units = body.iter().copied().map(syntax).enumerate().peekable();
+    let mut closing = None;
+    while let Some((index, byte)) = units.next() {
         match byte {
-            b'{' => break,
-            b'}' => return Some((None, &body[..index], index + 1)),
-            b'\\' => match bytes.peek() {
-                Some(&(at, b'}')) => {
-                    escaped_end = Some(at);
-                    bytes.next();
+            Some(b'{') => break,
+            Some(b'}') => {
+                closing = Some(index);
+                break;
+            }
+            Some(b'\\') => match units.peek() {
+                Some(&(at, Some(b'}'))) => {
+                    closing = Some(at);
+                    units.next();
                 }
-                Some((_, b'{')) => {
-                    bytes.next();
+                Some((_, Some(b'{'))) => {
+                    units.next();
                 }
                 _ => {}
             },
             _ => {}
         }
     }
-    escaped_end.map(|end| (None, &body[..end], end + 1))
+    closing.map(|end| Marker {
+        digits: 0,
+        name: 0..end,
+        len: end + 1,
+    })
 }
 
 /// Byte ranges in the document after inserting a snippet. Each field can

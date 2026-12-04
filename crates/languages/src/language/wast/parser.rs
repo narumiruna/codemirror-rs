@@ -1,17 +1,18 @@
 use std::{ops::Range, sync::LazyLock};
 
 use super::{
-    Node, WastLinePolicy,
+    Node, PublishedTree, WastDocument, WastLinePolicy,
     WastNodeKind::{self, *},
     WastNodeTypes,
     lexer::Lexer,
     tables,
 };
-#[cfg(test)]
-use crate::language::line_projection::NormalizedInput;
 use crate::{
-    Text,
-    language::lezer::{NormalizedEdges, ParseError, Parser, ReuseStats, SyntaxTree, TreeFragment},
+    ChangeSet, Text,
+    language::{
+        lezer::{NormalizedEdges, ParseError, Parser, ReuseStats, SyntaxTree, TreeFragment},
+        line_projection::NormalizedInput,
+    },
 };
 
 pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
@@ -25,6 +26,57 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
 /// Editor services use [`super::WastDocument`].
 pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     parse_raw_with_node_types(source, strict, WastNodeTypes::stock())
+}
+
+/// Parse raw WAST with exact UTF-16 units. Line breaks are not normalized.
+/// Node ranges and error offsets count units. Both modes apply the WAST
+/// stack cut. Strict mode does not recover after a stall. There is no local
+/// fallback or fragment reuse.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    parse_raw_utf16_with_node_types(source, strict, WastNodeTypes::stock())
+}
+
+pub(crate) fn parse_raw_utf16_with_node_types(
+    source: &[u16],
+    strict: bool,
+    node_types: WastNodeTypes,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_wast_units(source, strict)
+        .map(|tree| configured_unit_tree(tree, node_types))
+}
+
+pub(crate) fn parse_utf16_ranges_with_node_types(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+    node_types: WastNodeTypes,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_wast_unit_ranges(source, ranges, strict)
+        .map(|tree| configured_unit_tree(tree, node_types))
+}
+
+pub(crate) fn parse_incremental_utf16_with_node_types(
+    source: Vec<u16>,
+    strict: bool,
+    fragments: &[codemirror_syntax::TreeFragment<'_>],
+    node_types: WastNodeTypes,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_incremental_wast_units(source, strict, fragments)
+        .map(|tree| configured_unit_tree(tree, node_types))
+}
+
+fn configured_unit_tree(
+    tree: codemirror_syntax::SyntaxTree,
+    node_types: WastNodeTypes,
+) -> SyntaxTree {
+    SyntaxTree::from_raw(tree)
+        .with_node_types(crate::language_data::NativeLanguage::Wast, node_types.0)
 }
 
 pub(crate) fn parse_raw_with_node_types(
@@ -48,16 +100,28 @@ fn parse_tree(
     }
 }
 
-pub(super) fn parse_strict(source: &Text, policy: WastLinePolicy) -> Result<Vec<Node>, ParseError> {
+pub(super) fn parse_strict(
+    source: &Text,
+    reuse: Option<(&WastDocument, &ChangeSet)>,
+    policy: WastLinePolicy,
+) -> Result<(Vec<Node>, Option<SyntaxTree>), ParseError> {
     let input = policy.input(source);
-    let tree = parse_tree(&input.text, &[], true)
+    let fragments = reuse.map_or_else(Vec::new, |(previous, changes)| {
+        fragments(previous, changes, source, &input, true)
+    });
+    let fragments: Vec<_> = fragments.into_iter().map(Into::into).collect();
+    let tree = PARSER
+        .raw()
+        .parse_incremental_wast_strict(&input.text, &fragments)
+        .map(SyntaxTree::from_raw)
         .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
-    Ok(convert(&tree, |at| input.original_byte(at)))
+    let nodes = convert(&tree, |at| input.original_byte(at));
+    Ok((nodes, tree.has_incremental_state().then_some(tree)))
 }
 
 pub(super) fn parse(
     source: &Text,
-    reuse: Option<NormalizedEdges<'_>>,
+    reuse: Option<(&WastDocument, &ChangeSet)>,
     policy: WastLinePolicy,
 ) -> (Vec<Node>, Option<SyntaxTree>, ReuseStats) {
     parse_published(source, reuse, policy).unwrap_or_else(|| {
@@ -72,20 +136,67 @@ pub(super) fn parse(
 
 fn parse_published(
     source: &Text,
-    reuse: Option<NormalizedEdges<'_>>,
+    reuse: Option<(&WastDocument, &ChangeSet)>,
     policy: WastLinePolicy,
 ) -> Option<(Vec<Node>, Option<SyntaxTree>, ReuseStats)> {
     let input = policy.input(source);
-    let fragments = reuse.map_or_else(Vec::new, |edges| {
-        edges.fragments(source.as_str(), input.text.len(), |at| {
-            input.normalized_byte(at)
-        })
+    let fragments = reuse.map_or_else(Vec::new, |(previous, changes)| {
+        fragments(previous, changes, source, &input, false)
     });
     let tree = parse_tree(&input.text, &fragments, false).ok()?;
     let mut stats = tree.reuse_stats();
     stats.resumed_at = input.original_byte(stats.resumed_at);
     let nodes = convert(&tree, |at| input.original_byte(at));
     Some((nodes, tree.has_incremental_state().then_some(tree), stats))
+}
+
+fn fragments<'a>(
+    previous: &'a WastDocument,
+    changes: &ChangeSet,
+    source: &Text,
+    input: &NormalizedInput<'_>,
+    strict: bool,
+) -> Vec<TreeFragment<'a>> {
+    let tree = match (&previous.published, strict) {
+        (Some(PublishedTree::Strict(tree)), true)
+        | (Some(PublishedTree::Permissive(tree)), false) => tree,
+        _ => return Vec::new(),
+    };
+    let mut fragments = NormalizedEdges::new(tree, previous.text.len(), changes).fragments(
+        source.as_str(),
+        input.text.len(),
+        |at| input.normalized_byte(at),
+    );
+    let mut edits = changes.changes().peekable();
+    let Some((first, insert)) = edits.next() else {
+        return fragments;
+    };
+    if edits.peek().is_none() {
+        return fragments;
+    }
+
+    let old_input = previous.line_policy.input(&previous.text);
+    let mut old_start = first.end;
+    let mut new_start = first.start + insert.len();
+    for (edit, insert) in edits {
+        let new_end = new_start + (edit.start - old_start);
+        let gap = &source.as_str()[new_start..new_end];
+        // Leave seam bytes out when an edit can join or split a CRLF.
+        let left = usize::from(gap.starts_with('\n'));
+        let right = usize::from(gap.ends_with('\r'));
+        if gap.len() > left + right {
+            fragments.push(TreeFragment {
+                tree,
+                old_range: old_input.normalized_byte(old_start + left)
+                    ..old_input.normalized_byte(edit.start - right),
+                new_range: input.normalized_byte(new_start + left)
+                    ..input.normalized_byte(new_end - right),
+            });
+        }
+        old_start = edit.end;
+        new_start = new_end + insert.len();
+    }
+    fragments
 }
 
 pub(super) fn convert(tree: &SyntaxTree, original_byte: impl Fn(usize) -> usize) -> Vec<Node> {
@@ -198,6 +309,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ranged_tokens_cross_seams_without_reading_excluded_units() {
+        use crate::language_data::wast_language;
+
+        // Split the opener, a surrogate pair, and the closer. The gaps
+        // contain an earlier closer and an isolated surrogate, neither read.
+        let source = [41, 40, 59, 41, 59, 0xd83d, 0xd800, 0xde00, 59, 40, 41, 41];
+        let ranges = [1..2, 4..6, 7..9, 10..11];
+        let strict = wast_language().configure(Some(true), None);
+        let tree = strict.parse_utf16_ranges(&source, &ranges).unwrap();
+        let root = tree.root_at(1).unwrap();
+        assert_eq!(root.range(), 1..11);
+        let comment = root.children().next().unwrap();
+        assert_eq!((comment.name(), comment.range()), ("BlockComment", 1..11));
+        assert_eq!(root.children().len(), 1);
+
+        let mut broken = source;
+        broken[7] = 0xfffd;
+        assert!(matches!(
+            strict.parse_utf16_ranges(&broken, &ranges),
+            Err(ParseError::UnexpectedToken { offset: 4, .. })
+        ));
+        // EOF is the end of the last selected range, not of the input.
+        assert!(matches!(
+            strict.parse_utf16_ranges(&source, &[1..2, 10..10]),
+            Err(ParseError::InvalidInputRange {
+                offset: 10,
+                end: 10
+            })
+        ));
+        assert!(matches!(
+            strict.parse_utf16_ranges(&source, std::slice::from_ref(&(1..2))),
+            Err(ParseError::UnexpectedToken { offset: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn ranged_failed_comment_memo_accepts_openers_split_at_seams() {
+        // The selected input is 4096 `(;` pairs without a comment closer.
+        // Every opener crosses a gap that contains an excluded `;)`. Close
+        // the fallback Apps in batches to isolate tokenizer work from depth.
+        let mut source = vec![u16::from(b')')];
+        let mut ranges = Vec::new();
+        for _ in 0..64 {
+            for _ in 0..64 {
+                let start = source.len();
+                source.extend("(;);".encode_utf16());
+                ranges.extend([start..start + 1, start + 3..start + 4]);
+            }
+            let start = source.len();
+            source.push(u16::from(b' '));
+            source.extend(std::iter::repeat_n(u16::from(b')'), 64));
+            ranges.push(start..source.len());
+        }
+        let tree =
+            parse_utf16_ranges_with_node_types(&source, &ranges, false, WastNodeTypes::stock())
+                .unwrap();
+        assert_eq!(tree.root().range(), 0..source.len() - 1);
+        let nodes = convert(&tree, |pos| pos + 1);
+        assert!(!nodes.iter().any(|node| node.kind == BlockComment));
+        assert_eq!(
+            nodes.iter().filter(|node| node.kind == OpenParen).count(),
+            4096
+        );
+    }
+
+    #[test]
     fn published_tables_handle_complete_and_recovered_input() {
         let complete = "(module ;; 🦀\r\n  (func (result funcref)))";
         let input = NormalizedInput::new(complete);
@@ -302,6 +479,144 @@ mod tests {
                     reparse(&baseline, &shifted, 1).reused_suffix_actions()
                 );
             }
+        }
+    }
+
+    fn deep_app(body: &str) -> std::string::String {
+        format!("{}{body}{}", "(".repeat(2_699), ")".repeat(2_699))
+    }
+
+    #[test]
+    fn synchronous_wrap_shares_the_normalized_app_records() {
+        use crate::Change;
+
+        let prefix = "(func)\r;; 🦀\r\n";
+        let source = format!("{prefix}{}", deep_app("(i32 \"😀\r\n尾\")"));
+        let original = WastDocument::parse(Text::new(&source));
+        let opening = "(".repeat(400) + "\r\n";
+        let changes = ChangeSet::new(vec![
+            Change::new(prefix.len()..prefix.len(), &opening),
+            Change::new(source.len()..source.len(), ")".repeat(400)),
+        ])
+        .unwrap();
+        let wrapped = original.reparse(&changes).unwrap();
+        assert!(wrapped.nodes().all(|node| node.kind() != Error));
+        let (Some(PublishedTree::Permissive(old_tree)), Some(PublishedTree::Permissive(new_tree))) =
+            (&original.published, &wrapped.published)
+        else {
+            panic!("expected two permissive LR trees");
+        };
+        let old_tree = old_tree.raw();
+        let new_tree = new_tree.raw();
+        assert_eq!(new_tree.reused_subtrees(), 1);
+
+        let old = old_tree.root().children().next_back().unwrap();
+        let mut shared = new_tree.root().children().next_back().unwrap();
+        assert!(!old.shares_record(shared));
+        for _ in 0..400 {
+            shared = shared.children().nth(1).unwrap();
+        }
+        assert_eq!(old.name(), "App");
+        let delta = opening.len() - 1; // CRLF has one parser position.
+        let mut pairs = vec![(old, shared)];
+        while let Some((old, new)) = pairs.pop() {
+            assert!(old.shares_record(new));
+            let range = old.range();
+            assert_eq!(new.range(), range.start + delta..range.end + delta);
+            assert_eq!(old.children().len(), new.children().len());
+            pairs.extend(old.children().zip(new.children()));
+        }
+    }
+
+    fn assert_wast_cut(tree: &SyntaxTree) {
+        assert_eq!(tree.raw().reused_subtrees(), 0);
+        assert!(
+            convert(tree, std::convert::identity)
+                .iter()
+                .filter(|node| node.kind == Error)
+                .count()
+                > 1
+        );
+    }
+
+    #[test]
+    fn stale_short_and_foreign_fragments_leave_the_wast_cut_in_place() {
+        let source = deep_app("(i32 0)");
+        let original = parse_tree(&source, &[], false).unwrap();
+        let opening = "(".repeat(400);
+        let closing = ")".repeat(400);
+        let wrapped = format!("{opening}{source}{closing}");
+        let fragment = TreeFragment {
+            tree: &original,
+            old_range: 0..source.len(),
+            new_range: opening.len()..opening.len() + source.len(),
+        };
+        let hot = parse_tree(&wrapped, std::slice::from_ref(&fragment), false).unwrap();
+        assert_eq!(hot.raw().reused_subtrees(), 1);
+        assert_wast_cut(&parse_tree(&wrapped, &[], false).unwrap());
+        assert_wast_cut(
+            &tables::parser()
+                .parse_incremental_wast_recovering(&wrapped, std::slice::from_ref(&fragment))
+                .unwrap(),
+        );
+        let stale = wrapped.replace('0', "1");
+        assert_wast_cut(&parse_tree(&stale, std::slice::from_ref(&fragment), false).unwrap());
+
+        let mut short = fragment;
+        // Leave out the closing tokens of all four recorded candidates.
+        short.old_range.end -= 4;
+        short.new_range.end -= 4;
+        assert_wast_cut(&parse_tree(&wrapped, &[short], false).unwrap());
+    }
+
+    #[test]
+    fn real_eof_lookahead_cannot_seed_a_wast_graft() {
+        // Each recorded App includes a failed block comment scan that reads
+        // through EOF before falling back to '(' and a line comment.
+        let source = deep_app("(;; line comment\n i32)");
+        let original = parse_tree(&source, &[], false).unwrap();
+        assert!(
+            convert(&original, std::convert::identity)
+                .iter()
+                .all(|node| node.kind != Error)
+        );
+        let wrapped = format!("{}{source}{}", "(".repeat(400), ")".repeat(400));
+        assert_wast_cut(
+            &parse_tree(
+                &wrapped,
+                &[TreeFragment {
+                    tree: &original,
+                    old_range: 0..source.len(),
+                    new_range: 400..400 + source.len(),
+                }],
+                false,
+            )
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn actual_wast_frames_still_reach_the_cut_and_recovery_discards_grafts() {
+        let source = deep_app("(i32 0)");
+        let original = parse_tree(&source, &[], false).unwrap();
+        for (depth, extra_close) in [(2_798, ""), (400, ")")] {
+            let wrapped = format!(
+                "{}{source}{}{extra_close}",
+                "(".repeat(depth),
+                ")".repeat(depth)
+            );
+            assert_wast_cut(
+                &parse_tree(
+                    &wrapped,
+                    &[TreeFragment {
+                        tree: &original,
+                        old_range: 0..source.len(),
+                        new_range: depth..depth + source.len(),
+                    }],
+                    false,
+                )
+                .unwrap(),
+            );
         }
     }
 

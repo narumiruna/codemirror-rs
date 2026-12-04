@@ -1,0 +1,7 @@
+{"name":"closing fence","parser":"xml","doc":"---\nv: 😀\n---\n<ns:r/>","pos":12,"explicit":true,"owner":[[],[]],"direct":null}
+{"name":"body start","parser":"xml","doc":"---\nv: 😀\n---\n<ns:r/>","pos":14,"explicit":false,"owner":[[],["body"]],"direct":null}
+{"name":"tag name in body","parser":"xml","doc":"---\nv: 😀\n---\n<ns:r/>","pos":19,"explicit":false,"owner":[["body"],["body"]],"direct":[15,null,["ns:root"]]}
+{"name":"body end","parser":"xml","doc":"---\nv: 😀\n---\n<ns:r","pos":19,"explicit":false,"owner":[["body"],[]],"direct":[15,null,["ns:root"]]}
+{"name":"empty XML body","parser":"xml","doc":"---\nv: 😀\n---\n","pos":14,"explicit":false,"owner":[[],[]],"direct":null}
+{"name":"non-XML body","parser":"yaml","doc":"---\nv: 😀\n---\n<ns:r/>","pos":19,"explicit":true,"owner":[["body"],["body"]],"direct":null}
+{"name":"bare editor","parser":"bare","doc":"---\nv: 😀\n---\n<ns:r/>","pos":19,"explicit":true,"owner":[[],[]],"direct":null}

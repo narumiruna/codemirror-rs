@@ -1,8 +1,11 @@
-use crate::{ChangeDesc, Text};
+use crate::{ChangeDesc, Text, language_data::NativeLanguage};
 
 use super::{
     super::{
-        lezer::{ParseError, SyntaxTree, rebind_normalized_tail, session::RecoveringSession},
+        lezer::{
+            LrParseOutput, LrParseStep, LrUnitParseJob, ParseError, SyntaxTree,
+            rebind_normalized_tail, session::RecoveringSession,
+        },
         line_projection::{NormalizedInput, NormalizedOffsets},
     },
     WastLinePolicy, WastNodeTypes,
@@ -160,5 +163,66 @@ impl WastParseJob {
             output_work,
             output,
         })
+    }
+}
+
+/// A caller-driven WAST parse over raw UTF-16 code units. The job does not
+/// publish syntax or save completed checkpoints.
+pub struct WastUnitParseJob(LrUnitParseJob);
+
+impl WastUnitParseJob {
+    pub(crate) fn with_config(source: Vec<u16>, rows: WastNodeTypes, strict: bool) -> Self {
+        Self(LrUnitParseJob::new(
+            source,
+            rows.0,
+            NativeLanguage::Wast,
+            |source| RecoveringSession::new_wast_units(PARSER.raw(), source, strict),
+        ))
+    }
+
+    /// Run at most `rounds` live position rounds and stage the cutoff when
+    /// reached. Cutoffs, ranges, and errors count exact units. A token can
+    /// extend past the cutoff. Staging uses a separate work budget and leaves
+    /// live work unchanged. A live error ends the job. `upto` is clamped to EOF.
+    ///
+    /// # Panics
+    /// Panics if the clamped cutoff is below a previous request.
+    pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<LrParseStep, ParseError> {
+        self.0.advance(upto, rounds)
+    }
+
+    pub(super) fn advance_viewport(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<LrParseStep, ParseError> {
+        self.0.advance_viewport(upto, rounds)
+    }
+
+    pub(super) fn advance_prefix(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<Option<LrParseOutput>, ParseError> {
+        self.0.advance_prefix(upto, rounds)
+    }
+
+    pub(super) fn stage_exhausted(
+        &mut self,
+        step: &mut LrParseStep,
+        covered: usize,
+    ) -> Result<(), ParseError> {
+        self.0.stage_exhausted(step, covered)
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.0.is_live()
+    }
+
+    /// Keep the live frontier only when the claimed unchanged prefix matches
+    /// in exact units and contains all observed input. The prefix length must
+    /// be before EOF in both inputs. Rejection leaves the old job unchanged.
+    pub fn rebind_unread_tail(&mut self, source: Vec<u16>, unchanged_prefix: usize) -> bool {
+        self.0.rebind_unread_tail(source, unchanged_prefix)
     }
 }

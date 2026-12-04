@@ -1,0 +1,455 @@
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
+
+use crate::{
+    Assoc, ConfigurationError, LanguageData,
+    language_data::NativeLanguage,
+    utf16::{EditorState, Extension, Facet, StateContext, StateField, Text},
+};
+
+use super::{
+    html::{HtmlLanguage, html_language},
+    jinja,
+    lezer::{
+        LanguageFacet, LrUnitIndent, LrUnitIndentContext, NodePropSource, NodeType, NodeTypes,
+        ParseError, SyntaxNode, SyntaxTree, UnitNode, fold_unit_node, unit_bracket_provider,
+        unit_indent,
+    },
+    liquid,
+    template_html_overlay::TemplateHtmlOverlay,
+    unit_language,
+    utf16::{
+        FoldSyntax, IndentContext, IndentSyntax, fold_syntax_provider, indent_syntax_provider,
+        is_indent_whitespace,
+    },
+};
+
+/// An installable Jinja or Liquid grammar for exact UTF-16 units.
+/// Clones share one configuration and attachment identity. Use
+/// [`Self::with_html_overlay`] to add HTML syntax to the typed snapshot.
+#[derive(Clone, Debug)]
+pub struct TemplateLanguage {
+    config: Arc<Config>,
+    extension: Extension,
+}
+
+#[derive(Clone, Debug)]
+struct Config {
+    kind: NativeLanguage,
+    name: Arc<str>,
+    strict: bool,
+    rows: NodeTypes,
+    html_base: Option<HtmlLanguage>,
+}
+
+/// The stock permissive Jinja outer grammar, without HTML mounts.
+pub fn jinja_language() -> &'static TemplateLanguage {
+    static LANGUAGE: LazyLock<TemplateLanguage> = LazyLock::new(|| {
+        TemplateLanguage::new(Config {
+            kind: NativeLanguage::Jinja,
+            name: jinja::NAME.into(),
+            strict: false,
+            rows: jinja::unit_rows::stock_rows(),
+            html_base: None,
+        })
+    });
+    &LANGUAGE
+}
+
+/// The stock permissive Liquid outer grammar, without HTML mounts.
+pub fn liquid_language() -> &'static TemplateLanguage {
+    static LANGUAGE: LazyLock<TemplateLanguage> = LazyLock::new(|| {
+        TemplateLanguage::new(Config {
+            kind: NativeLanguage::Liquid,
+            name: liquid::NAME.into(),
+            strict: false,
+            rows: liquid::unit_rows::stock_rows(),
+            html_base: None,
+        })
+    });
+    &LANGUAGE
+}
+
+impl TemplateLanguage {
+    fn new(config: Config) -> Self {
+        static FOLDS: LazyLock<Extension> = LazyLock::new(|| {
+            fold_syntax_provider(|state| {
+                syntax_utf16(state)
+                    .expect("resolved template unit syntax")
+                    .map(|syntax| syntax as Arc<dyn FoldSyntax>)
+            })
+        });
+        static INDENTATION: LazyLock<Extension> = LazyLock::new(|| {
+            indent_syntax_provider(|state| {
+                syntax_utf16(state)
+                    .expect("resolved template unit syntax")
+                    .map(|syntax| syntax as Arc<dyn IndentSyntax>)
+            })
+        });
+        let config = Arc::new(config);
+        let extension = Extension::group([
+            unit_language::register(config.kind, None),
+            ACTIVE.of(config.clone()),
+            unit_language::metadata_provider(),
+            FOLDS.clone(),
+            INDENTATION.clone(),
+            if config.html_base.is_some() {
+                unit_bracket_provider()
+            } else {
+                Extension::default()
+            },
+        ]);
+        Self { config, extension }
+    }
+
+    /// Create a distinct identity. `None` keeps the setting; an empty name also keeps the name.
+    pub fn configure(&self, strict: Option<bool>, name: Option<&str>) -> Self {
+        Self::new(Config {
+            name: name
+                .filter(|name| !name.is_empty())
+                .map_or_else(|| self.config.name.clone(), Arc::from),
+            strict: strict.unwrap_or(self.config.strict),
+            ..self.config.as_ref().clone()
+        })
+    }
+
+    /// Create a distinct identity with updated node rows. Parse rules do not change.
+    pub fn with_node_props(&self, sources: &[NodePropSource]) -> Self {
+        Self::new(Config {
+            rows: self.config.rows.extend(sources),
+            ..self.config.as_ref().clone()
+        })
+    }
+
+    /// Add the stock permissive HTML base and its stock CSS and script mounts.
+    /// This does not install completion or input handlers.
+    pub fn with_html_overlay(&self) -> Self {
+        self.with_html_base(&html_language().with_stock_mounts())
+    }
+
+    /// Parse the template's `Text` and `RawText` ranges with the given HTML
+    /// dialect, root rows, strict policy, and nested routes. A strict base or
+    /// configured JSON child error rejects the state change. This does not
+    /// install the base's support extensions or change direct parsing.
+    pub fn with_html_base(&self, base: &HtmlLanguage) -> Self {
+        Self::new(Config {
+            html_base: Some(base.clone()),
+            ..self.config.as_ref().clone()
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.config.name
+    }
+
+    /// Grammar rows in term order, including skipped and anonymous rows.
+    pub fn node_types(&self) -> impl ExactSizeIterator<Item = &NodeType> {
+        self.config.rows.iter()
+    }
+
+    /// Parse only the outer template grammar, without line normalization.
+    /// Native parse limits apply in both modes; permissive parsing uses bounded LR recovery.
+    pub fn parse_utf16(&self, source: &[u16]) -> Result<SyntaxTree, ParseError> {
+        self.config.parse(source)
+    }
+
+    /// Attach synchronous syntax and root metadata. The winner parses the
+    /// accepted text with one LF per stored break and unchanged line content.
+    /// Parse errors reject state changes. A first install into a state without
+    /// a registered unit language also checks the starting text.
+    /// This does not install completion sources or input handlers.
+    pub fn utf16_extension(&self) -> Extension {
+        self.extension.clone()
+    }
+
+    /// The stock outer grammar facet shared by all configurations of this language.
+    pub fn data_facet(&self) -> &'static LanguageFacet {
+        match self.config.kind {
+            NativeLanguage::Jinja => jinja::unit_rows::stock_facet(),
+            NativeLanguage::Liquid => liquid::unit_rows::stock_facet(),
+            _ => unreachable!("outer template language"),
+        }
+    }
+
+    pub fn utf16_data(&self, data: LanguageData) -> Extension {
+        self.data_facet().of_utf16(data)
+    }
+
+    /// Test for the stock facet, including at positions inside surrogate pairs.
+    pub fn is_active_at_utf16(
+        &self,
+        state: &EditorState,
+        position: usize,
+        side: Assoc,
+    ) -> Result<bool, ConfigurationError> {
+        unit_language::is_active_at(state, self.data_facet(), position, side)
+    }
+
+    /// Return the whole document when this grammar wins, even if its root facet changed.
+    pub fn find_regions_utf16(
+        &self,
+        state: &EditorState,
+    ) -> Result<Vec<Range<usize>>, ConfigurationError> {
+        unit_language::find_regions(state, self.config.kind, self.data_facet())
+    }
+}
+
+impl Config {
+    fn parse(&self, source: &[u16]) -> Result<SyntaxTree, ParseError> {
+        let parse = match self.kind {
+            NativeLanguage::Jinja => jinja::parse_raw_utf16,
+            NativeLanguage::Liquid => liquid::parse_raw_utf16,
+            _ => unreachable!("outer template language"),
+        };
+        parse(source, self.strict)
+            .map(|tree| tree.with_node_types(self.kind.highlight_id(), self.rows.clone()))
+    }
+}
+
+static ACTIVE: LazyLock<Facet<Arc<Config>, Option<Arc<Config>>>> = LazyLock::new(|| {
+    Facet::new(|inputs: &[&Arc<Config>]| inputs.first().map(|value| (*value).clone()))
+});
+
+static SYNTAX: LazyLock<StateField<Option<Arc<TemplateUnitSyntax>>>> = LazyLock::new(|| {
+    StateField::new(
+        |state| {
+            active(state)?
+                .map(|config| TemplateUnitSyntax::parse(config, state.text()))
+                .transpose()
+        },
+        |previous: &Option<Arc<TemplateUnitSyntax>>, update| {
+            let state = update.state();
+            let Some(config) = active(state)? else {
+                return Ok(None);
+            };
+            if update.changes().is_empty()
+                && let Some(previous) = previous
+                && Arc::ptr_eq(&previous.config, &config)
+            {
+                return Ok(Some(previous.clone()));
+            }
+            TemplateUnitSyntax::parse(config, state.text()).map(Some)
+        },
+    )
+});
+
+fn active(state: &StateContext<'_>) -> Result<Option<Arc<Config>>, ConfigurationError> {
+    let config = state.facet(&ACTIVE)?;
+    match config.as_ref() {
+        Some(config) if unit_language::is_active(state, config.kind)? => Ok(Some(config.clone())),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn unit_syntax_field() -> Extension {
+    (&*SYNTAX).into()
+}
+
+pub(super) fn syntax_utf16(
+    state: &EditorState,
+) -> Result<Option<Arc<TemplateUnitSyntax>>, ConfigurationError> {
+    syntax_in_context(&state.context())
+}
+
+pub(super) fn syntax_in_context(
+    state: &StateContext<'_>,
+) -> Result<Option<Arc<TemplateUnitSyntax>>, ConfigurationError> {
+    Ok(state
+        .field(&SYNTAX)?
+        .and_then(|value| value.as_ref().clone()))
+}
+
+/// Read the published Jinja snapshot without parsing. Returns `None` if Jinja did not win.
+pub fn jinja_syntax_utf16(
+    state: &EditorState,
+) -> Result<Option<Arc<TemplateUnitSyntax>>, ConfigurationError> {
+    Ok(syntax_utf16(state)?.filter(|syntax| syntax.config.kind == NativeLanguage::Jinja))
+}
+
+/// Read the published Liquid snapshot without parsing. Returns `None` if Liquid did not win.
+pub fn liquid_syntax_utf16(
+    state: &EditorState,
+) -> Result<Option<Arc<TemplateUnitSyntax>>, ConfigurationError> {
+    Ok(syntax_utf16(state)?.filter(|syntax| syntax.config.kind == NativeLanguage::Liquid))
+}
+
+/// A synchronous template snapshot with exact UTF-16 positions.
+pub struct TemplateUnitSyntax {
+    config: Arc<Config>,
+    text: Text,
+    tree: SyntaxTree,
+    html_overlay: Option<TemplateHtmlOverlay>,
+}
+
+impl TemplateUnitSyntax {
+    fn parse(config: Arc<Config>, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+        let units = text.to_units();
+        let tree = config
+            .parse(&units)
+            .map_err(ConfigurationError::StrictSyntax)?;
+        let html_overlay = if let Some(base) = &config.html_base {
+            TemplateHtmlOverlay::parse(&tree, text, &units, base)
+                .map_err(ConfigurationError::StrictSyntax)?
+        } else {
+            None
+        };
+        Ok(Arc::new(Self {
+            config,
+            text: text.clone(),
+            tree,
+            html_overlay,
+        }))
+    }
+
+    /// The name of the winning parser configuration.
+    pub fn name(&self) -> &str {
+        &self.config.name
+    }
+
+    /// The original structured editor text.
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// The outer template tree. The HTML overlay does not change this tree.
+    pub fn tree(&self) -> &SyntaxTree {
+        &self.tree
+    }
+
+    /// The stock HTML overlay, if enabled and at least one range was included.
+    pub fn html_overlay(&self) -> Option<&TemplateHtmlOverlay> {
+        self.html_overlay.as_ref()
+    }
+
+    pub(super) fn has_html_services(&self) -> bool {
+        self.config.html_base.is_some()
+    }
+
+    pub(super) fn data_facet_at(&self, position: usize, side: Assoc) -> Option<&LanguageFacet> {
+        match self
+            .html_overlay()
+            .filter(|html| html.contains(position, side))
+        {
+            Some(html) => html.0.data_facet_at(position, side),
+            None => self.tree.root().node_type().and_then(NodeType::data_facet),
+        }
+    }
+
+    pub(super) fn data_at(
+        &self,
+        state: &StateContext<'_>,
+        position: usize,
+        side: Assoc,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        if let Some(html) = self
+            .html_overlay()
+            .filter(|html| html.contains(position, side))
+        {
+            return html.0.data_at(state, position, side);
+        }
+        match self.tree.root().node_type().and_then(NodeType::data_facet) {
+            Some(facet) => facet.read_utf16(state),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+impl FoldSyntax for TemplateUnitSyntax {
+    fn foldable(&self, state: &EditorState, line: Range<usize>) -> Option<Range<usize>> {
+        fold_unit_node(UnitNode::template(self), state, line, true, self.text.len())
+    }
+}
+
+impl IndentSyntax for TemplateUnitSyntax {
+    fn indentation(&self, context: &IndentContext<'_>, position: usize) -> Option<usize> {
+        unit_indent::indent_template(self, context, position)
+    }
+
+    fn bracket_gap(&self, position: usize) -> Option<Range<usize>> {
+        unit_indent::node_bracket_gap(UnitNode::template(self), position)
+    }
+}
+
+fn trim_space(units: &[u16]) -> &[u16] {
+    let first = units
+        .iter()
+        .take_while(|&&unit| is_indent_whitespace(unit))
+        .count();
+    &units[first..]
+}
+
+fn after_tag_start(units: &[u16]) -> Option<&[u16]> {
+    let after = trim_space(units).strip_prefix(&[b'{' as u16, b'%' as u16])?;
+    Some(trim_space(
+        after.strip_prefix(&[b'-' as u16]).unwrap_or(after),
+    ))
+}
+
+pub(super) fn indent_trigger(prefix: &[u16], words: &[&[u8]]) -> bool {
+    let Some(after) = after_tag_start(prefix) else {
+        return false;
+    };
+    words.iter().any(|word| {
+        after
+            .iter()
+            .copied()
+            .eq(word.iter().copied().map(u16::from))
+    })
+}
+
+pub(super) fn tag_indent(cx: &LrUnitIndentContext<'_, '_>) -> Option<usize> {
+    let after = cx.context().text_after_pos(cx.position(), Assoc::After)?;
+    let closed = trim_space(&after).starts_with(&[b'%' as u16, b'}' as u16]);
+    let node = cx.node();
+    let open = node
+        .children()
+        .find(|child| child.range().end > node.range().start)?;
+    cx.delimited_indent(open, closed)
+}
+
+pub(super) fn block_indent(closers: &'static [&'static [u8]]) -> LrUnitIndent {
+    Arc::new(move |cx| {
+        let context = cx.context();
+        let after = context.text_after_pos(cx.position(), Assoc::After)?;
+        let after = after_tag_start(&after).unwrap_or_else(|| trim_space(&after));
+        let word = |unit| {
+            u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        };
+        let starts = |token: &[u8]| {
+            after.get(..token.len()).is_some_and(|head| {
+                head.iter()
+                    .copied()
+                    .eq(token.iter().copied().map(u16::from))
+            })
+        };
+        // A generic block uses end\w; named clauses use a word boundary.
+        let closed = if closers.is_empty() {
+            starts(b"end") && after.get(3).copied().is_some_and(word)
+        } else {
+            closers
+                .iter()
+                .any(|token| starts(token) && !after.get(token.len()).copied().is_some_and(word))
+        };
+        Some(
+            context
+                .line_indent(cx.node().range().start, Assoc::After)?
+                .saturating_add(if closed { 0 } else { context.unit() }),
+        )
+    })
+}
+
+pub(super) fn block_fold(node: SyntaxNode<'_>, comment: bool) -> Option<Range<usize>> {
+    let first = node.children().next()?;
+    if first.name() != "Tag" && !(comment && first.name() == "{#") {
+        return None;
+    }
+    let last = node.children().next_back()?;
+    let end = if last.name() == "EndTag" || (comment && last.name() == "#}") {
+        last.range().start
+    } else {
+        node.range().end
+    };
+    Some(first.range().end..end)
+}

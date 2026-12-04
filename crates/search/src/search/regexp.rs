@@ -4,6 +4,7 @@ mod split_input;
 mod translate;
 
 pub(super) use bounded::{MAX_PATTERN_BYTES, compile_utf16};
+pub(super) use translate::{CaptureNames, ScopedModifiers, capture_name, scoped_modifiers};
 
 use std::{borrow::Cow, iter::FusedIterator, ops::Range, sync::Arc};
 

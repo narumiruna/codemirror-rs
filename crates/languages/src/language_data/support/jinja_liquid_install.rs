@@ -18,7 +18,7 @@ use super::{
     attached_language_snapshot, html_install, metadata, tracked::html_base_attachment,
 };
 
-fn facet(language: NativeLanguage) -> &'static LrDataFacet {
+pub(super) fn facet(language: NativeLanguage) -> &'static LrDataFacet {
     static JINJA: LazyLock<LrDataFacet> =
         LazyLock::new(|| LrDataFacet::new(Some(metadata(NativeLanguage::Jinja))));
     static LIQUID: LazyLock<LrDataFacet> =
@@ -30,15 +30,34 @@ fn facet(language: NativeLanguage) -> &'static LrDataFacet {
     }
 }
 
-pub(super) fn data(state: &EditorState, language: NativeLanguage) -> Vec<Arc<LanguageData>> {
-    facet(language).read(state)
+pub(super) fn extension(language: NativeLanguage) -> Extension {
+    static JINJA: LazyLock<Extension> = LazyLock::new(|| {
+        Extension::group([jinja_language_extension(), support(NativeLanguage::Jinja)])
+    });
+    static LIQUID: LazyLock<Extension> = LazyLock::new(|| {
+        Extension::group([liquid_language_extension(), support(NativeLanguage::Liquid)])
+    });
+    match language {
+        NativeLanguage::Jinja => JINJA.clone(),
+        NativeLanguage::Liquid => LIQUID.clone(),
+        _ => unreachable!("stock Jinja or Liquid bundle"),
+    }
 }
 
-pub(super) fn extension(language: NativeLanguage) -> Extension {
-    static JINJA: LazyLock<Extension> =
-        LazyLock::new(|| install(TemplateSource::jinja(&[], &[], None)));
-    static LIQUID: LazyLock<Extension> =
-        LazyLock::new(|| install(TemplateSource::liquid(&[], &[], &[], None)));
+/// Install the stock HTML and template completion and input extensions, without a parser.
+pub(super) fn support(language: NativeLanguage) -> Extension {
+    static JINJA: LazyLock<Extension> = LazyLock::new(|| {
+        install_support(
+            TemplateSource::jinja(&[], &[], None),
+            html_install::support(),
+        )
+    });
+    static LIQUID: LazyLock<Extension> = LazyLock::new(|| {
+        install_support(
+            TemplateSource::liquid(&[], &[], &[], None),
+            html_install::support(),
+        )
+    });
     match language {
         NativeLanguage::Jinja => JINJA.clone(),
         NativeLanguage::Liquid => LIQUID.clone(),
@@ -185,18 +204,10 @@ impl TemplateSource {
 fn with_base(source: TemplateSource, base: HtmlBase) -> Extension {
     let html_support = html_install::support_for_base(&base);
     let parser = html_base_attachment(source.language(), base);
-    install_with(source, parser, html_support)
+    Extension::group([parser, install_support(source, html_support)])
 }
 
-fn install(source: TemplateSource) -> Extension {
-    let parser = match source {
-        TemplateSource::Jinja(..) => jinja_language_extension(),
-        TemplateSource::Liquid(..) => liquid_language_extension(),
-    };
-    install_with(source, parser, html_install::support())
-}
-
-fn install_with(source: TemplateSource, parser: Extension, html_support: Extension) -> Extension {
+fn install_support(source: TemplateSource, html_support: Extension) -> Extension {
     let language = source.language();
     let source: ScriptCompletionSource = Arc::new(move |state, at, explicit| {
         let active = attached_language_snapshot(state)?;
@@ -211,7 +222,6 @@ fn install_with(source: TemplateSource, parser: Extension, html_support: Extensi
             .then_some(result)
     });
     Extension::group([
-        parser,
         html_support,
         facet(language).of(LanguageData::default().with("autocomplete", source)),
         html_install::data_input(LanguageData::default().with(

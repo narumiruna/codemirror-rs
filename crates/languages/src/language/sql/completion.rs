@@ -5,6 +5,9 @@ mod context;
 mod keyword;
 mod native;
 mod schema;
+mod unit_context;
+mod unit_keyword;
+mod unit_schema;
 
 pub use keyword::{SqlKeywordCompletionSource, keyword_completion_source};
 pub use native::NativeSqlSchemaExtension;
@@ -12,6 +15,11 @@ pub use schema::{
     SqlNamespace, SqlSchemaCompletionSource, SqlSchemaConfig, SqlSchemaOption,
     schema_completion_source,
 };
+pub use unit_keyword::{
+    keyword_completion_source_utf16, keyword_completion_source_with_utf16,
+    keyword_completion_support_utf16,
+};
+pub use unit_schema::{schema_completion_source_utf16, schema_completion_support_utf16};
 
 fn word(unit: u16) -> bool {
     u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')

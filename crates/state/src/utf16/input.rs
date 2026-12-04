@@ -3,11 +3,12 @@ use std::{collections::BTreeMap, num::NonZeroUsize, ops::Range, sync::Arc};
 use crate::{EditError, field_value::Key};
 
 use super::{
-    Change, ChangePermission, ChangeSet, EditorSelection, EditorState, Extension,
-    FieldRegistration, PhraseMap, StateEffect, Text, Transaction, TransactionChanges,
-    TransactionExtension, TransactionFilterResult, TransactionPlan, TransactionSpec,
+    CandidateFilterResult, Change, ChangePermission, ChangeSet, EditorSelection, EditorState,
+    Extension, FieldRegistration, PhraseMap, PreparedTransaction, READ_ONLY, StateEffect, TAB_SIZE,
+    Text, Transaction, TransactionChanges, TransactionExtension, TransactionFilterResult,
+    TransactionPlan, TransactionSpec,
     facets::{FacetGroup, Provider},
-    hooks::{Callback, ChangeFilterFn, ExtenderFn, FilterFn},
+    hooks::{Callback, ChangeFilter, Extender, Filter},
     phrases::Phrases,
     word::WordCharacters,
 };
@@ -23,13 +24,11 @@ const CR: u16 = b'\r' as u16;
 /// with this config creates fresh fields.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StateConfig {
-    line_separator: Arc<[u16]>,
+    line_separator: Option<Arc<[u16]>>,
     allow_multiple_selections: bool,
-    read_only: Option<bool>,
-    tab_size: Option<NonZeroUsize>,
-    pub(super) change_filters: Vec<Callback<ChangeFilterFn>>,
-    pub(super) filters: Vec<Callback<FilterFn>>,
-    pub(super) extenders: Vec<Callback<ExtenderFn>>,
+    pub(super) change_filters: Vec<ChangeFilter>,
+    pub(super) filters: Vec<Filter>,
+    pub(super) extenders: Vec<Extender>,
     pub(super) word_characters: Vec<Callback<WordCharacters>>,
     pub(super) fields: Vec<FieldRegistration>,
     pub(super) facets: BTreeMap<Key, FacetGroup>,
@@ -37,12 +36,13 @@ pub struct StateConfig {
 }
 
 impl StateConfig {
-    /// A nonempty separator is a literal sequence of UTF-16 units. An empty
-    /// separator splits raw input on CRLF, CR, and LF, and writes breaks as LF.
+    /// Configure a nonempty separator as a literal sequence of UTF-16 units.
+    /// An empty input leaves the separator unspecified. Use
+    /// [`Self::with_line_separator`] to supply an explicit empty value.
     /// If `allow_multiple_selections` is false, keep only the main range.
     pub fn new(line_separator: &[u16], allow_multiple_selections: bool) -> Self {
         Self {
-            line_separator: line_separator.into(),
+            line_separator: (!line_separator.is_empty()).then(|| line_separator.into()),
             allow_multiple_selections,
             ..Self::default()
         }
@@ -65,8 +65,8 @@ impl StateConfig {
         Extension::from(self).reconfigure()
     }
 
-    /// Append settings and field registrations. The first explicit tab size,
-    /// read-only policy, and nonempty line separator win. Any config can
+    /// Append settings and field registrations. The first supplied tab size,
+    /// read-only policy, and line separator win. Any config can
     /// enable multiple selections. Duplicate field definitions and callback
     /// identities retain their first position; the first custom initializer wins.
     /// A later root replacement discards this append.
@@ -82,17 +82,23 @@ impl StateConfig {
     }
 
     pub(super) fn append_settings(&mut self, added: &Self) {
-        if self.line_separator.is_empty() {
+        if self.line_separator.is_none() {
             self.line_separator.clone_from(&added.line_separator);
         }
         self.allow_multiple_selections |= added.allow_multiple_selections;
-        self.read_only = self.read_only.or(added.read_only);
-        self.tab_size = self.tab_size.or(added.tab_size);
         append_unique(&mut self.change_filters, &added.change_filters);
         append_unique(&mut self.filters, &added.filters);
         append_unique(&mut self.extenders, &added.extenders);
         append_unique(&mut self.word_characters, &added.word_characters);
-        append_unique(&mut self.phrases, &added.phrases);
+        for input in &added.phrases {
+            if !self
+                .phrases
+                .iter()
+                .any(|prior| prior.registration == input.registration)
+            {
+                self.phrases.push(input.clone());
+            }
+        }
         for group in added.facets.values() {
             for provider in &group.providers {
                 self.add_provider(provider.clone());
@@ -119,13 +125,22 @@ impl StateConfig {
 
     /// Set the read-only policy for commands. Direct updates still apply.
     pub fn with_read_only(mut self, read_only: bool) -> Self {
-        self.read_only = Some(read_only);
+        self.facets.remove(&READ_ONLY.key);
+        self.add_provider(READ_ONLY.static_input(read_only));
         self
     }
 
     /// Set the tab stop width used by commands. The default is four columns.
     pub fn with_tab_size(mut self, tab_size: NonZeroUsize) -> Self {
-        self.tab_size = Some(tab_size);
+        self.facets.remove(&TAB_SIZE.key);
+        self.add_provider(TAB_SIZE.static_input(tab_size));
+        self
+    }
+
+    /// Supply a literal line separator. An explicit empty value takes
+    /// precedence over later separators, but uses default splitting and LF output.
+    pub fn with_line_separator(mut self, separator: &[u16]) -> Self {
+        self.line_separator = Some(separator.into());
         self
     }
 
@@ -139,17 +154,43 @@ impl StateConfig {
     }
 
     /// Append a filter that reads the starting state and the merged, unfiltered
-    /// proposal. Filters run in registration order during transaction resolution.
+    /// proposal. Runs in registration order with candidate change filters.
     pub fn with_change_filter(
         mut self,
         filter: impl Fn(&EditorState, &TransactionPlan) -> ChangePermission + Send + Sync + 'static,
     ) -> Self {
-        self.change_filters.push(Callback(Arc::new(filter)));
+        self.change_filters
+            .push(ChangeFilter::Draft(Callback(Arc::new(filter))));
         self
     }
 
-    /// Append a filter that can replace the transaction or resolve fresh
-    /// specs. Transaction filters run in reverse registration order.
+    /// Append a read-only change filter. All change filters see the same
+    /// merged, unfiltered proposal in registration order. Reading
+    /// [`PreparedTransaction::state`] evaluates the result without notifying
+    /// fields. Returning an error stops transaction resolution.
+    ///
+    /// If all change filters return [`ChangePermission::Allow`], the first
+    /// transaction filter receives the same candidate and cache. A
+    /// [`ChangePermission::Protect`] result, even with no ranges, or a
+    /// [`ChangePermission::Reject`] result creates a fresh candidate before
+    /// transaction filters run. Rejection skips the remaining change filters
+    /// only. Unfiltered specs skip change and transaction filters, but not
+    /// extenders.
+    pub fn with_candidate_change_filter(
+        mut self,
+        filter: impl Fn(&PreparedTransaction<'_>) -> Result<ChangePermission, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.change_filters
+            .push(ChangeFilter::Candidate(Callback(Arc::new(filter))));
+        self
+    }
+
+    /// Append a filter that receives a mutable draft. This discards any
+    /// cached result, even when the filter returns the same draft. All
+    /// transaction filters run together in reverse registration order.
     pub fn with_transaction_filter(
         mut self,
         filter: impl Fn(&EditorState, TransactionPlan) -> Result<TransactionFilterResult, EditError>
@@ -157,7 +198,22 @@ impl StateConfig {
         + Sync
         + 'static,
     ) -> Self {
-        self.filters.push(Callback(Arc::new(filter)));
+        self.filters.push(Filter::Draft(Callback(Arc::new(filter))));
+        self
+    }
+
+    /// Append a read-only transaction filter. Return
+    /// [`CandidateFilterResult::Keep`] to preserve the candidate and its
+    /// result cache. Runs in the same order as other transaction filters.
+    pub fn with_candidate_filter(
+        mut self,
+        filter: impl Fn(&PreparedTransaction<'_>) -> Result<CandidateFilterResult, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.filters
+            .push(Filter::Candidate(Callback(Arc::new(filter))));
         self
     }
 
@@ -168,7 +224,42 @@ impl StateConfig {
         mut self,
         extend: impl Fn(&EditorState, &TransactionPlan) -> TransactionExtension + Send + Sync + 'static,
     ) -> Self {
-        self.extenders.push(Callback(Arc::new(extend)));
+        self.extenders
+            .push(Extender::Draft(Callback(Arc::new(extend))));
+        self
+    }
+
+    /// Append a metadata-only hook that can read the candidate's cached
+    /// result state. Runs in the same order as other extenders and reads
+    /// the same candidate for the entire pass. Any nonempty addition
+    /// creates a fresh candidate after that pass.
+    pub fn with_candidate_extender(
+        self,
+        extend: impl Fn(&PreparedTransaction<'_>) -> Result<TransactionExtension, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.with_optional_candidate_extender(move |candidate| {
+            let extra = extend(candidate)?;
+            Ok((!extra.is_empty()).then_some(extra))
+        })
+    }
+
+    /// Append a read-only extender that can return an explicit empty addition.
+    /// Return `None` to keep the candidate. Return `Some` to add metadata and
+    /// create a new candidate after the pass, even if the addition is empty.
+    /// This matches CodeMirror's distinction between an empty spec and an
+    /// explicit empty effects or annotations list.
+    pub fn with_optional_candidate_extender(
+        mut self,
+        extend: impl Fn(&PreparedTransaction<'_>) -> Result<Option<TransactionExtension>, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.extenders
+            .push(Extender::Candidate(Callback(Arc::new(extend))));
         self
     }
 
@@ -183,19 +274,18 @@ impl StateConfig {
         self
     }
 
-    /// Register an ordered translation map. For each phrase, the first
-    /// registered map that has a value wins. Clones share the same identity.
+    /// Register an ordered translation map. For each phrase, the first map
+    /// with a value wins. Calling this twice creates two registrations, even
+    /// for the same map. Cloning the configuration keeps its registrations.
     pub fn with_phrases(mut self, phrases: Arc<PhraseMap>) -> Self {
-        append_unique(&mut self.phrases, &[Phrases(phrases)]);
+        self.phrases.push(Phrases::new(phrases));
         self
     }
 
-    pub(super) fn read_only(&self) -> bool {
-        self.read_only.unwrap_or(false)
-    }
-
-    pub(super) fn tab_size(&self) -> NonZeroUsize {
-        self.tab_size.unwrap_or(NonZeroUsize::new(4).unwrap())
+    /// Read the registered phrase maps in resolution order, including maps
+    /// used by multiple registrations. Each handle retains the map's identity.
+    pub fn phrase_maps(&self) -> impl ExactSizeIterator<Item = &Arc<PhraseMap>> {
+        self.phrases.iter().map(|input| &input.map)
     }
 
     pub(super) fn line_break(&self) -> &[u16] {
@@ -208,7 +298,12 @@ impl StateConfig {
     }
 
     pub fn line_separator(&self) -> &[u16] {
-        &self.line_separator
+        self.configured_line_separator().unwrap_or_default()
+    }
+
+    /// Distinguish an absent separator from an explicit empty value.
+    pub fn configured_line_separator(&self) -> Option<&[u16]> {
+        self.line_separator.as_deref()
     }
 
     pub fn allow_multiple_selections(&self) -> bool {
@@ -249,15 +344,21 @@ pub struct ChangeSpec<'a> {
     pub insert: TextInput<'a>,
 }
 
+impl ChangeSpec<'_> {
+    pub(super) fn parse(&self, config: &StateConfig) -> Result<Change, EditError> {
+        Ok(Change::new(self.range.clone(), self.insert.parse(config)?))
+    }
+}
+
 impl EditorState {
     /// The read-only command policy. This does not prevent direct updates.
     pub fn read_only(&self) -> bool {
-        self.config().read_only()
+        *self.facet(&READ_ONLY).expect("resolved read-only policy")
     }
 
     /// The configured tab stop width in columns.
     pub fn tab_size(&self) -> NonZeroUsize {
-        self.config().tab_size()
+        *self.facet(&TAB_SIZE).expect("resolved tab width")
     }
 
     /// The unit separator used to write a stored break, or LF by default.
@@ -289,12 +390,7 @@ impl EditorState {
     ) -> Result<ChangeSet, EditError> {
         let changes = specs
             .iter()
-            .map(|spec| {
-                Ok(Change::new(
-                    spec.range.clone(),
-                    spec.insert.parse(self.config())?,
-                ))
-            })
+            .map(|spec| spec.parse(self.config()))
             .collect::<Result<Vec<_>, EditError>>()?;
         ChangeSet::of(length, changes)
     }
@@ -302,19 +398,19 @@ impl EditorState {
     /// Parse, resolve, and apply these changes as a single filtered transaction.
     /// Pass an explicit selection in the proposed document, or `None` to map
     /// the current selection through the accepted changes. To skip filters,
-    /// use [`Self::resolve_transaction_unfiltered`]. To skip filters and
-    /// extenders but still update fields, use the low-level [`Self::update`].
+    /// use [`Self::prepare_transaction`] with an unfiltered spec. To skip
+    /// filters and extenders, use the low-level [`Self::update`].
     pub fn update_specs(
         &self,
         specs: &[ChangeSpec<'_>],
         selection: Option<EditorSelection>,
     ) -> Result<Transaction, EditError> {
-        self.resolve_transaction(&[TransactionSpec {
+        self.prepare_transaction(&[TransactionSpec {
             changes: Some(TransactionChanges::Specs(specs)),
             selection: selection.as_ref(),
             ..TransactionSpec::default()
         }])?
-        .apply(self)
+        .apply()
     }
 }
 

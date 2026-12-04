@@ -1,12 +1,17 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{Text, language::line_projection::NormalizedInput};
 
 use super::{
     super::lezer::{
         BRACKET_MATCHING_HANDLE, CLOSED_BY, FOLD, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
-        LanguageFacet, LrBracketHandle, LrFoldCallback, LrIndentStrategy, LrSyntaxNode, NodeTypes,
-        OPENED_BY, ParseError, Parser, ReuseStats, SyntaxNode, SyntaxTree, TreeFragment,
+        LanguageFacet, LrBracketHandle, LrFoldCallback, LrIndentStrategy, LrSyntaxNode,
+        LrUnitBracketHandle, LrUnitFold, LrUnitIndent, NodeTypes, OPENED_BY, ParseError, Parser,
+        ReuseStats, SyntaxNode, SyntaxTree, TreeFragment, UNIT_BRACKET_MATCHING_HANDLE, UNIT_FOLD,
+        UNIT_INDENT,
     },
     Node,
     XmlNodeKind::{self, *},
@@ -16,8 +21,12 @@ use super::{
 pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(super::language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(super::language_data()),
+            Some(super::unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
@@ -29,9 +38,26 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
             Arc::new(|cx| super::element_indentation(cx.line_context(), cx.node().range().start));
         let tag: LrIndentStrategy =
             Arc::new(|cx| super::tag_indentation(cx.line_context(), cx.node().range().start));
+        let unit_fold: LrUnitFold = Arc::new(|node, _| {
+            let first = node
+                .children()
+                .next()
+                .filter(|child| child.name() == "OpenTag")?;
+            let last = node.children().next_back()?;
+            let to = if last.name() == "CloseTag" {
+                last.range().start
+            } else {
+                node.range().end
+            };
+            Some(first.range().end..to)
+        });
+        let unit_element: LrUnitIndent = Arc::new(super::unit_syntax::element_indentation);
+        let unit_tag: LrUnitIndent = Arc::new(super::unit_syntax::tag_indentation);
         let handle: LrBracketHandle = Arc::new(|node: LrSyntaxNode<'_>| {
             node.children().find(|child| child.name() == "TagName")
         });
+        let unit_handle: LrUnitBracketHandle =
+            Arc::new(|node| node.children().find(|child| child.name() == "TagName"));
         NodeTypes::new(
             tables::NODE_NAMES,
             tables::REPEAT_NODE_COUNT,
@@ -44,11 +70,15 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 if term == 11 {
                     props.insert(&FOLD, Some(fold.clone()));
                     props.insert(&INDENT, Some(element.clone()));
+                    props.insert(&UNIT_FOLD, Some(unit_fold.clone()));
+                    props.insert(&UNIT_INDENT, Some(unit_element.clone()));
                 } else if matches!(term, 13 | 19 | 21) {
                     props.insert(&INDENT, Some(tag.clone()));
+                    props.insert(&UNIT_INDENT, Some(unit_tag.clone()));
                 }
                 if matches!(term, 13 | 19) {
                     props.insert(&BRACKET_MATCHING_HANDLE, Some(handle.clone()));
+                    props.insert(&UNIT_BRACKET_MATCHING_HANDLE, Some(unit_handle.clone()));
                 }
                 match term {
                     1 => props.insert(&CLOSED_BY, vec!["SelfCloseEndTag".into(), "EndTag".into()]),
@@ -79,6 +109,24 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
             .parse(source)
             .or_else(|_| PARSER.parse_recovering(source))
     }
+}
+
+pub(crate) fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+pub(crate) fn parse_unit_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 #[derive(Debug)]

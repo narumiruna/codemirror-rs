@@ -1,10 +1,15 @@
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
 use codemirror_state::extension::FacetId;
 
 use crate::{LanguageId, LanguageRootId};
 
+mod shared_root;
+pub use shared_root::{HighlightPaintRoot, PaintModule};
+
 use super::{
     Color, HighlightProperties, HighlightTag, TagKey, TagModifier, TextDecoration,
-    modifiers::ModifierPattern,
+    TextDecorationColor, TextDecorationStyle, TextDecorationThickness, modifiers::ModifierPattern,
 };
 
 /// A native tag selector. `new` matches named tags. Use `From<&HighlightTag>`
@@ -48,7 +53,7 @@ pub struct HighlightResets {
     pub normal_weight: bool,
     /// Set font style to normal.
     pub normal_style: bool,
-    /// Set text decoration to none.
+    /// Clear the decoration line. Does not set the other decoration properties.
     pub no_decoration: bool,
 }
 
@@ -131,18 +136,43 @@ impl HighlightContext {
 
 /// An ordered set of native syntax highlight rules for one span.
 ///
-/// This resolves foreground, bold, italic, and a single text decoration. It
-/// does not generate CSS classes or traverse a syntax tree. Resets cancel
-/// competing highlight declarations on this span only. A winning reset is
-/// returned as `false` or `None`, like an unset property. It does not reset
-/// the host's base style.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// This resolves foreground, bold, italic, and the line, style, color, and
+/// thickness of a single text decoration. It does not generate CSS classes or
+/// traverse a syntax tree. [`HighlightResets`] cancel competing highlight
+/// declarations on this span only. A winning reset is returned as `false` or
+/// `None`, like an unset property. It does not reset the host's base style.
+#[derive(Clone, Copy, Debug)]
 pub struct HighlightStyle<'a> {
+    identity: StyleIdentity,
     rules: &'a [HighlightRule<'a>],
     scope: Option<Scope<'a>>,
     all: HighlightProperties,
     all_resets: HighlightResets,
     theme: Option<HighlightTheme>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StyleIdentity {
+    Runtime(usize),
+    Static(&'static AtomicU8),
+}
+
+impl PartialEq for StyleIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Runtime(a), Self::Runtime(b)) => a == b,
+            (Self::Static(a), Self::Static(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for HighlightStyle<'_> {}
+
+impl PartialEq for HighlightStyle<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.rules == other.rules && self.same_configuration(other)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,14 +207,48 @@ impl Scope<'_> {
 }
 
 impl<'a> HighlightStyle<'a> {
-    pub const fn define(rules: &'a [HighlightRule<'a>]) -> Self {
+    /// Create a distinct style definition, even if its rules equal or share
+    /// storage with the rules of another style. Copies retain this identity.
+    /// For a constant definition, use [`crate::static_highlight_style!`].
+    pub fn define(rules: &'a [HighlightRule<'a>]) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("highlight style identities exhausted");
+        Self::new(rules, StyleIdentity::Runtime(id))
+    }
+
+    #[doc(hidden)]
+    pub const fn define_static(rules: &'a [HighlightRule<'a>], key: &'static AtomicU8) -> Self {
+        Self::new(rules, StyleIdentity::Static(key))
+    }
+
+    const fn new(rules: &'a [HighlightRule<'a>], identity: StyleIdentity) -> Self {
         Self {
+            identity,
             rules,
             scope: None,
             all: HighlightProperties::EMPTY,
             all_resets: HighlightResets::NONE,
             theme: None,
         }
+    }
+
+    fn same_configuration(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.all == other.all
+            && self.all_resets == other.all_resets
+            && self.theme == other.theme
+    }
+
+    fn same_definition(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.same_configuration(other)
+            && (std::ptr::eq(self.rules, other.rules) || self.rules == other.rules)
+    }
+
+    fn active_in(&self, theme: HighlightTheme) -> bool {
+        self.theme.is_none_or(|value| value == theme)
     }
 
     /// Check whether both styles refer to the same nonempty slice of rules.
@@ -304,6 +368,9 @@ impl<'a> HighlightStyle<'a> {
         let mut bold = None;
         let mut italic = None;
         let mut decoration = None;
+        let mut decoration_style = None;
+        let mut decoration_color = None;
+        let mut decoration_thickness = None;
         for tag in tags {
             let Some(index) = self.matching_rule(tag) else {
                 continue;
@@ -314,6 +381,21 @@ impl<'a> HighlightStyle<'a> {
             keep_later(&mut bold, index, declarations.bold);
             keep_later(&mut italic, index, declarations.italic);
             keep_later(&mut decoration, index, declarations.text_decoration);
+            keep_later(
+                &mut decoration_style,
+                index,
+                declarations.text_decoration_style,
+            );
+            keep_later(
+                &mut decoration_color,
+                index,
+                declarations.text_decoration_color,
+            );
+            keep_later(
+                &mut decoration_thickness,
+                index,
+                declarations.text_decoration_thickness,
+            );
         }
         let mut style = Declarations::new(self.all, self.all_resets);
         style.apply(Declarations {
@@ -321,6 +403,9 @@ impl<'a> HighlightStyle<'a> {
             bold: bold.map(|(_, value)| value),
             italic: italic.map(|(_, value)| value),
             text_decoration: decoration.map(|(_, value)| value),
+            text_decoration_style: decoration_style.map(|(_, value)| value),
+            text_decoration_color: decoration_color.map(|(_, value)| value),
+            text_decoration_thickness: decoration_thickness.map(|(_, value)| value),
         });
         style
     }
@@ -377,6 +462,9 @@ struct Declarations {
     bold: Option<bool>,
     italic: Option<bool>,
     text_decoration: Option<Option<TextDecoration>>,
+    text_decoration_style: Option<TextDecorationStyle>,
+    text_decoration_color: Option<TextDecorationColor>,
+    text_decoration_thickness: Option<TextDecorationThickness>,
 }
 
 impl Declarations {
@@ -390,6 +478,9 @@ impl Declarations {
             } else {
                 properties.text_decoration.map(Some)
             },
+            text_decoration_style: properties.text_decoration_style,
+            text_decoration_color: properties.text_decoration_color,
+            text_decoration_thickness: properties.text_decoration_thickness,
         }
     }
 
@@ -398,6 +489,11 @@ impl Declarations {
         self.bold = higher.bold.or(self.bold);
         self.italic = higher.italic.or(self.italic);
         self.text_decoration = higher.text_decoration.or(self.text_decoration);
+        self.text_decoration_style = higher.text_decoration_style.or(self.text_decoration_style);
+        self.text_decoration_color = higher.text_decoration_color.or(self.text_decoration_color);
+        self.text_decoration_thickness = higher
+            .text_decoration_thickness
+            .or(self.text_decoration_thickness);
     }
 
     fn properties(&self) -> HighlightProperties {
@@ -406,6 +502,9 @@ impl Declarations {
             bold: self.bold.unwrap_or(false),
             italic: self.italic.unwrap_or(false),
             text_decoration: self.text_decoration.flatten(),
+            text_decoration_style: self.text_decoration_style,
+            text_decoration_color: self.text_decoration_color,
+            text_decoration_thickness: self.text_decoration_thickness,
         }
     }
 }
@@ -415,19 +514,37 @@ impl Declarations {
 pub enum HighlightLayer<'a> {
     Active(HighlightStyle<'a>),
     Fallback(HighlightStyle<'a>),
-    /// An active highlighter resolved by the host, for example One Dark.
+    /// An active highlighter with host-supplied properties and no module identity.
     Resolved(HighlightProperties),
+}
+
+impl HighlightLayer<'_> {
+    fn is_active(self, theme: HighlightTheme) -> bool {
+        match self {
+            Self::Active(style) => style.active_in(theme),
+            Self::Resolved(_) => true,
+            Self::Fallback(_) => false,
+        }
+    }
+}
+
+fn first_fallback<'a>(layers: &[HighlightLayer<'a>]) -> Option<HighlightStyle<'a>> {
+    layers.iter().find_map(|layer| match *layer {
+        HighlightLayer::Fallback(style) => Some(style),
+        _ => None,
+    })
 }
 
 /// Resolve the native properties for one span in extension precedence order.
 ///
-/// The first active layer that sets a property wins, as with separately
-/// mounted equal-specificity style modules. Theme-mismatched active layers
-/// are inactive. Scope-mismatched and unmatched active layers still prevent
+/// The first registration of an active style sets its paint precedence,
+/// even if that registration is a fallback. Separate definitions with
+/// equal rules do not share precedence. Theme-mismatched active layers are
+/// inactive. Scope-mismatched and unmatched active layers still prevent
 /// fallback. With no active layers, only the first fallback is used, even
 /// if it has no match. A fallback's appearance restriction is ignored.
-/// Explicit resets take part in precedence; the returned properties do not
-/// distinguish a winning reset from an unset property.
+/// [`HighlightResets`] take part in precedence; the returned properties do not
+/// distinguish a winning reset of this kind from an unset property.
 #[must_use]
 pub fn highlighting_for(
     layers: &[HighlightLayer<'_>],
@@ -471,28 +588,32 @@ fn highlighting_for_scope(
     scope: ScopeInput<'_>,
     theme: HighlightTheme,
 ) -> HighlightProperties {
+    if !layers.iter().any(|layer| layer.is_active(theme)) {
+        return first_fallback(layers).map_or(HighlightProperties::EMPTY, |style| {
+            style.resolve_in(tags, scope).properties()
+        });
+    }
+
     let mut output = Declarations::default();
-    let mut has_active = false;
-    let mut fallback = None;
-    for layer in layers.iter().rev() {
+    for (index, layer) in layers.iter().enumerate().rev() {
         let declarations = match *layer {
-            HighlightLayer::Active(style) if style.theme.is_none_or(|value| value == theme) => {
+            HighlightLayer::Active(style) if style.active_in(theme) => style.resolve_in(tags, scope),
+            // The later active registration enables the style. Applying its
+            // declarations again here gives them the earlier paint rank.
+            HighlightLayer::Fallback(style)
+                if style.active_in(theme)
+                    && layers[index + 1..].iter().any(|layer| {
+                        matches!(layer, HighlightLayer::Active(active) if active.same_definition(&style))
+                    }) =>
+            {
                 style.resolve_in(tags, scope)
-            }
-            HighlightLayer::Active(_) => continue,
-            HighlightLayer::Fallback(style) => {
-                fallback = Some(style);
-                continue;
             }
             HighlightLayer::Resolved(properties) => {
                 Declarations::new(properties, HighlightResets::NONE)
             }
+            _ => continue,
         };
-        has_active = true;
         output.apply(declarations);
-    }
-    if !has_active && let Some(style) = fallback {
-        output = style.resolve_in(tags, scope);
     }
     output.properties()
 }

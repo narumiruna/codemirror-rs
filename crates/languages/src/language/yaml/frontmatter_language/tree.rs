@@ -6,10 +6,15 @@ use std::sync::LazyLock;
 use crate::{
     Text,
     language::{
-        lezer::{GrammarSpec, ParseError, Parser, SerializedTables, SyntaxTree},
+        HighlightTag,
+        lezer::{
+            GrammarSpec, NodeTypes, ParseError, Parser, SerializedTables, SyntaxTree, style_tags,
+        },
         line_projection::NormalizedInput,
     },
 };
+
+const NAMES: &str = "⚠ Document Frontmatter DashLine FrontmatterContent Body";
 
 static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize(GrammarSpec {
@@ -20,7 +25,7 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
             goto: "vWPPX[beioRUOQQOR]XRXQTTOUQWQRZWSSOURYS",
             token_data: "$z~RXOYnYZ!^Z]n]^!^^}n}!O!i!O;'Sn;'S;=`!c<%lOn~qXOYnYZ!^Z]n]^!^^;'Sn;'S;=`!c<%l~n~On~~!^~!cOY~~!fP;=`<%ln~!lZOYnYZ!^Z]n]^!^^}n}!O#_!O;'Sn;'S;=`!c<%l~n~On~~!^~#bZOYnYZ!^Z]n]^!^^}n}!O$T!O;'Sn;'S;=`!c<%l~n~On~~!^~$WXOYnYZ$sZ]n]^$s^;'Sn;'S;=`!c<%l~n~On~~$s~$zOX~Y~",
         },
-        node_names: "⚠ Document Frontmatter DashLine FrontmatterContent Body",
+        node_names: NAMES,
         max_term: 10,
         repeat_node_count: 2,
         tokenizers: &[0],
@@ -29,6 +34,20 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     })
     .expect("valid tables for the pinned YAML wrapper grammar")
 });
+
+pub(super) fn parse_utf16(source: &[u16]) -> Result<SyntaxTree, ParseError> {
+    static ROWS: LazyLock<NodeTypes> = LazyLock::new(|| {
+        NodeTypes::new(NAMES, 2, 1, &[0], |_, _, _| ()).extend(&[style_tags([(
+            "DashLine",
+            vec![HighlightTag::new("meta")],
+        )])
+        .expect("stock front matter styles")])
+    });
+    PARSER
+        .raw()
+        .parse_dfa_utf16(source, false)
+        .map(|tree| SyntaxTree::from_raw(tree).with_grammar_rows(ROWS.clone()))
+}
 
 pub(super) fn parse(source: &Text, explicit_lf: bool) -> Result<SyntaxTree, ParseError> {
     let input = if explicit_lf && !source.has_explicit_lines() {

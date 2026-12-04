@@ -6,8 +6,10 @@
 //! start from scratch. For small malformed documents, bounded Lezer recovery
 //! can retain a private strict prefix checkpoint for the next edit. A local
 //! fallback can close unfinished nodes, skip one character, or keep a prefix.
-//! C and C++ use the same grammar; no preprocessor runs. All ranges are UTF-8
-//! bytes in the original document.
+//! C and C++ use the same grammar; no preprocessor runs. Byte documents use
+//! UTF-8 byte ranges. [`CppUnitSyntax`] uses exact UTF-16 document ranges.
+//! Lossless editors can opt in to bounded state prefixes and host-driven idle
+//! work with [`crate::language_data::CppLanguage::stock_viewport_extension_utf16`].
 //!
 //! Comment folds count a recorded CRLF ending as one UTF-16 unit. A content
 //! CR before a stored LF counts separately. Configured highlights and
@@ -44,11 +46,20 @@ mod parser;
 mod recovery;
 mod tables;
 mod tokens;
+mod unit_indent;
+mod unit_syntax;
 
 pub(crate) use brackets::published_quote_syntax;
-pub use job::{CppParseJob, CppParseOutput, CppParseStep};
+pub use job::{CppParseJob, CppParseOutput, CppParseStep, CppUnitParseJob};
 pub use kind::CppNodeKind;
-pub(crate) use parser::{parse_raw, stock_data_facet, stock_node_types};
+pub use parser::parse_raw_utf16;
+pub(crate) use parser::{parse_raw, parse_raw_utf16_ranges, stock_data_facet, stock_node_types};
+pub(in crate::language) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    CppUnitClockScheduler, CppUnitIdleClock, CppUnitIdleStep, CppUnitIdleWork, CppUnitScheduler,
+    CppUnitSyntax, CppUnitViewport, CppUnitViewportError, cpp_syntax_utf16,
+};
+pub(crate) use unit_syntax::{CppUnitMode, install_cpp_utf16};
 
 /// Plan C and C++ bidi isolation marks from the published viewport syntax.
 /// Configured rows apply; private stages and uncovered nodes do not supply

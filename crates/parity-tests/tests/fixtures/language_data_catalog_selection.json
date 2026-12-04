@@ -1,0 +1,59 @@
+{
+  "source": "# 😀\r\n\r\n```[JaVaScRiPt]\t meta\r\nvalue;\r\n```\r\n\r\n```JAVASCRIPT\r\nconst name = \"λ\";\r\n```\r\n\r\n```jS\r\nconst other = \"文\";\r\n```\r\n\r\n```json5\r\n(module $excluded)\r\n```\r\n\r\n```\r\n(module $bare)\r\n```\r\n",
+  "probes": [
+    34,
+    70,
+    104,
+    145,
+    177
+  ],
+  "cases": [
+    {
+      "order": [
+        "JavaScript",
+        "Java"
+      ],
+      "pending": [
+        "JavaScript"
+      ],
+      "before": [
+        null,
+        null,
+        null,
+        "WebAssembly",
+        "WebAssembly"
+      ],
+      "after": [
+        "JavaScript",
+        "JavaScript",
+        "JavaScript",
+        "WebAssembly",
+        "WebAssembly"
+      ]
+    },
+    {
+      "order": [
+        "Java",
+        "JavaScript"
+      ],
+      "pending": [
+        "Java",
+        "JavaScript"
+      ],
+      "before": [
+        null,
+        null,
+        null,
+        "WebAssembly",
+        "WebAssembly"
+      ],
+      "after": [
+        "Java",
+        "JavaScript",
+        "JavaScript",
+        "WebAssembly",
+        "WebAssembly"
+      ]
+    }
+  ]
+}

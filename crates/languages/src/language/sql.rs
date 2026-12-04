@@ -7,17 +7,19 @@
 //! in a closed group, or one stray closing delimiter in a qualified name.
 //! In a qualified name, it can skip one opening delimiter between a dot
 //! and the next identifier, or one unrecognized character between a dot
-//! and an adjacent identifier on either side. This keeps the path for alias
-//! completion. The same retry accepts a verified deletion after one earlier
+//! and an adjacent identifier on either side. It can also keep a path such as
+//! `..users` together if the tree has just one missing name between the two
+//! leading dots. The same retry accepts a verified deletion after one earlier
 //! missing name at a dot before `FROM` or `*`. For example,
 //! `SELECT u. FROM app. _ users u;` can still offer columns from `app.users`
 //! at `u.`. Inputs that fail these checks use native recovery, which closes
 //! open groups before a semicolon.
-//! Ranges use original UTF-8 bytes. Fold endpoints inside a surrogate pair
-//! move back to the start of that scalar. The module supplies keyword and
-//! schema completion sources, an opt-in native schema registration, and
-//! optional bidirectional isolation marks. It does not allow arbitrary parser
-//! properties.
+//! Byte documents use original UTF-8 ranges. Fold endpoints inside a
+//! surrogate pair move back to the start of that scalar. For exact UTF-16
+//! input with LF-only line comments, use [`SqlLanguage::parse_raw_utf16`].
+//! The module supplies keyword and schema completion sources, an opt-in native
+//! schema registration, and optional bidirectional isolation marks. It does not
+//! allow arbitrary parser properties.
 
 use std::{
     ops::Range,
@@ -42,11 +44,18 @@ mod highlight;
 mod recovery;
 mod tables;
 mod tokenizer;
+mod unit_syntax;
+
+pub(crate) use unit_syntax::stock_data as stock_unit_data;
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{SqlUnitSyntax, sql_syntax_utf16};
 
 pub use bidi::{SqlBidiIsolate, SqlBidiIsolateOptions};
 pub use completion::{
     NativeSqlSchemaExtension, SqlKeywordCompletionSource, SqlNamespace, SqlSchemaCompletionSource,
-    SqlSchemaConfig, SqlSchemaOption, keyword_completion_source, schema_completion_source,
+    SqlSchemaConfig, SqlSchemaOption, keyword_completion_source, keyword_completion_source_utf16,
+    keyword_completion_source_with_utf16, keyword_completion_support_utf16,
+    schema_completion_source, schema_completion_source_utf16, schema_completion_support_utf16,
 };
 pub use dialect::{SqlDialect, SqlDialectSpec, SqlWord};
 
@@ -106,36 +115,69 @@ impl SqlNodeKind {
 
 /// A parser configured for one SQL dialect. Use [`SqlDialect::language`] for
 /// a bundled dialect or [`Self::define`] for a custom one.
+#[derive(Clone, Debug)]
+pub struct SqlLanguage(Arc<Language>);
+
 #[derive(Debug)]
-pub struct SqlLanguage {
+struct Language {
     raw_parser: Parser,
-    explicit_parser: OnceLock<Parser>,
+    lf_parser: OnceLock<Parser>,
     config: Arc<dialect::LexConfig>,
     case_insensitive_identifiers: bool,
+    dialect: Option<SqlDialect>,
+    unit_services: OnceLock<unit_syntax::Services>,
 }
 
 impl SqlLanguage {
     pub fn define(spec: SqlDialectSpec<'_>) -> Self {
+        Self::new(spec, None)
+    }
+
+    fn new(spec: SqlDialectSpec<'_>, dialect: Option<SqlDialect>) -> Self {
         let config = Arc::new(dialect::LexConfig::new(spec));
-        Self {
+        Self(Arc::new(Language {
             raw_parser: sql_parser(Arc::clone(&config), true),
-            explicit_parser: OnceLock::new(),
+            lf_parser: OnceLock::new(),
             config,
             case_insensitive_identifiers: spec.case_insensitive_identifiers,
-        }
+            dialect,
+            unit_services: OnceLock::new(),
+        }))
     }
 
     /// The deduplicated word table in upstream keyword completion order.
     pub fn words(&self) -> &[SqlWord] {
-        &self.config.words
+        &self.0.config.words
     }
 
     pub fn case_insensitive_identifiers(&self) -> bool {
-        self.case_insensitive_identifiers
+        self.0.case_insensitive_identifiers
     }
 
     pub fn parse(&self, text: Text) -> SqlDocument {
         self.parse_with_fragment(text, None)
+    }
+
+    /// Parse exact UTF-16 units with this dialect. Ranges and error offsets
+    /// count units, including unpaired surrogates. Line breaks are not
+    /// normalized, and only LF ends a line comment before EOF.
+    ///
+    /// The tree has no configured editor properties or checkpoints. Strict
+    /// mode skips recovery. Permissive mode uses bounded grammar recovery,
+    /// not the byte document's fallback. The native runtime can reach a
+    /// limit or recover differently from Lezer. Use [`Self::utf16_extension`]
+    /// to attach this parser and typed services to a lossless editor.
+    pub fn parse_raw_utf16(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+        self.lf_parser()
+            .raw()
+            .parse_lr_utf16(source, strict)
+            .map(SyntaxTree::from_raw)
+    }
+
+    fn lf_parser(&self) -> &Parser {
+        self.0
+            .lf_parser
+            .get_or_init(|| sql_parser(Arc::clone(&self.0.config), false))
     }
 
     /// Apply edits and parse with this dialect. Reuse the previous strict
@@ -158,10 +200,9 @@ impl SqlLanguage {
     fn parse_with_fragment(&self, text: Text, prefix: Option<(&SyntaxTree, usize)>) -> SqlDocument {
         let raw = !text.has_explicit_lines();
         let parser = if raw {
-            &self.raw_parser
+            &self.0.raw_parser
         } else {
-            self.explicit_parser
-                .get_or_init(|| sql_parser(Arc::clone(&self.config), false))
+            self.lf_parser()
         };
         // DocInput presents recorded endings as LF but keeps CR in line content.
         let input = (!raw).then(|| NormalizedInput::for_text(&text, false));
@@ -195,7 +236,7 @@ impl SqlLanguage {
             ),
             Err(error) => (
                 recovery::bounded_retry(parser, source, text.len(), error)
-                    .unwrap_or_else(|| recovery::parse(source, &self.config, raw)),
+                    .unwrap_or_else(|| recovery::parse(source, &self.0.config, raw)),
                 Some(error.map_offset(original_byte)),
                 None,
             ),
@@ -233,9 +274,9 @@ fn sql_parser(config: Arc<dialect::LexConfig>, comment_breaks_on_cr: bool) -> Pa
             tables: tables::TABLES,
             node_names: tables::NODE_NAMES,
             max_term: 38,
-            repeat_node_count: 3,
+            repeat_node_count: tables::REPEAT_NODE_COUNT,
             tokenizers: &[Tokenizer::Internal(0), Tokenizer::External(tokens)],
-            top_rule: [0, 25],
+            top_rule: tables::TOP_RULE,
             token_prec: 0,
         },
         &[],

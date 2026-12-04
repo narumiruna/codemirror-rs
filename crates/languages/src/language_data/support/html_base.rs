@@ -1,18 +1,21 @@
 use std::sync::Arc;
 
 use crate::{
-    ChangeSet, EditError, Text,
+    ChangeSet, Text,
     language::{
         StreamSettings,
         angular::AngularDocument,
         html::{HtmlBase, HtmlDocument, HtmlOptions},
         jinja::{JinjaDocument, JinjaOptions},
+        lezer::ParseError,
         liquid::{LiquidDocument, LiquidOptions},
         vue::VueDocument,
     },
 };
 
-use super::{NativeLanguage, NativeSyntax, SupportedDocument};
+use super::{
+    NativeLanguage, NativeSyntax, SupportedDocument, SyntaxUpdateError, projection::HtmlProjection,
+};
 
 impl SupportedDocument {
     pub(super) fn parse_html_base(
@@ -20,7 +23,7 @@ impl SupportedDocument {
         text: Text,
         settings: StreamSettings,
         base: Arc<HtmlBase>,
-    ) -> Self {
+    ) -> Result<Self, ParseError> {
         let options = base.options;
         let syntax = base.with_nesting(|routes| match language {
             NativeLanguage::Html => {
@@ -52,7 +55,8 @@ impl SupportedDocument {
             )),
             _ => unreachable!("only HTML-based attachments have a configured HTML base"),
         });
-        Self {
+        check_mounts(&syntax)?;
+        Ok(Self {
             language,
             syntax,
             settings,
@@ -60,16 +64,16 @@ impl SupportedDocument {
             markdown_parser: None,
             markdown_mounts: Vec::new(),
             strict_parser: None,
-        }
+        })
     }
 
     pub(super) fn reparse_html_base(
         &self,
         base: &HtmlBase,
         changes: &ChangeSet,
-    ) -> Result<NativeSyntax, EditError> {
+    ) -> Result<NativeSyntax, SyntaxUpdateError> {
         base.with_nesting(|routes| {
-            Ok(match &self.syntax {
+            let syntax = match &self.syntax {
                 NativeSyntax::Html(doc) => {
                     NativeSyntax::Html(doc.reparse_with_nesting(changes, routes)?)
                 }
@@ -89,7 +93,21 @@ impl SupportedDocument {
                     NativeSyntax::Php(Box::new(doc.reparse_with_html_nesting(changes, routes)?))
                 }
                 _ => unreachable!("an HTML base only attaches to an HTML-based document"),
-            })
+            };
+            check_mounts(&syntax).map_err(SyntaxUpdateError::StrictSyntax)?;
+            Ok(syntax)
         })
     }
+}
+
+pub(super) fn check_mounts(syntax: &NativeSyntax) -> Result<(), ParseError> {
+    let error = if let NativeSyntax::Html(doc) = syntax {
+        doc.mount_parse_error(|at, _| at)
+    } else {
+        HtmlProjection::new(syntax).and_then(|html| {
+            html.document
+                .mount_parse_error(|at, side| html.source_boundary(at, side))
+        })
+    };
+    error.map_or(Ok(()), Err)
 }

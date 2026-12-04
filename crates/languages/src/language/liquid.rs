@@ -26,14 +26,27 @@ mod recovery;
 mod services;
 mod tables;
 mod tokens;
+pub(super) mod unit_rows;
 
-pub use super::jinja::{close_percent_brace, close_percent_brace_in};
+pub use super::jinja::{
+    close_percent_brace, close_percent_brace_in, close_percent_brace_input_utf16,
+};
+pub use super::template_completion_utf16::{
+    TemplateUnitCompletionConfig, TemplateUnitProperties, liquid_completion_source_utf16,
+    liquid_completion_source_with_utf16, liquid_utf16_extension, liquid_utf16_with_completion,
+    liquid_utf16_with_html_base,
+};
+pub use super::template_html_overlay::TemplateHtmlOverlay;
+pub use super::template_units::{
+    TemplateLanguage, TemplateUnitSyntax, liquid_language, liquid_syntax_utf16,
+};
 pub(crate) use completion::has_recovered_end_tag_name;
 pub use completion::{
     LiquidCompletionConfig, LiquidPropertyCompletion, liquid_completion_source,
     liquid_completion_source_with,
 };
 pub use overlay::{LiquidHtmlMount, LiquidHtmlRange};
+pub use parser::parse_raw_utf16;
 
 pub const NAME: &str = "liquid";
 pub const LINE_COMMENT: &str = "#";
@@ -237,7 +250,7 @@ impl LiquidDocument {
     ) -> Self {
         let source = text.as_str();
         let (nodes, strict) = parser::parse(source, prefix);
-        let html = LiquidHtmlMount::new(source, &nodes, options.html, nesting);
+        let html = LiquidHtmlMount::new(&text, &nodes, options.html, nesting);
         let highlights = highlight::collect(&nodes);
         Self {
             text,

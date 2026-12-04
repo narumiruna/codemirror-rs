@@ -30,7 +30,7 @@ impl Text {
             if index != 0 {
                 out.push(',');
             }
-            write_string(&mut out, line);
+            write_json_string(&mut out, line).unwrap();
         }
         out.push(']');
         out
@@ -61,7 +61,7 @@ impl ChangeSet {
                 if !insert.is_empty() {
                     for line in insert.to_lines() {
                         out.push(',');
-                        write_string(&mut out, line);
+                        write_json_string(&mut out, line).unwrap();
                     }
                 }
                 out.push(']');
@@ -263,7 +263,7 @@ impl EditorState {
             separator
         };
         let mut out = String::from("{\"doc\":");
-        write_string(&mut out, self.text().joined_units(separator));
+        write_json_string(&mut out, self.text().joined_units(separator)).unwrap();
         out.push_str(",\"selection\":");
         self.selection().write_json(&mut out);
         out.push('}');
@@ -280,7 +280,7 @@ impl EditorState {
         for field in fields {
             if let Some(value) = (field.encode)(&context).map_err(EditError::from)? {
                 out.push(',');
-                write_string(&mut out, field.name.encode_utf16());
+                write_json_string(&mut out, field.name.encode_utf16()).unwrap();
                 out.push(':');
                 out.push_str(value.get());
             }
@@ -551,21 +551,34 @@ fn read_string(
     Ok(units)
 }
 
-fn write_string(out: &mut String, units: impl IntoIterator<Item = u16>) {
-    out.push('"');
+/// Read one quoted JSON string as UTF-16 units, including isolated surrogates.
+/// Reject a non-string value, malformed escapes, and trailing data.
+pub fn read_json_string(json: &str) -> Result<Vec<u16>, SerializationError> {
+    let invalid = SerializationError::InvalidFormat("UTF-16 JSON string");
+    read_string(raw(json, invalid)?, invalid)
+}
+
+/// Write one quoted JSON string from UTF-16 units. Valid pairs become UTF-8
+/// characters. Isolated surrogates become `\uXXXX` escapes. A sink error can
+/// leave a partial string in `out`.
+pub fn write_json_string(
+    out: &mut impl std::fmt::Write,
+    units: impl IntoIterator<Item = u16>,
+) -> std::fmt::Result {
+    out.write_char('"')?;
     for decoded in char::decode_utf16(units) {
         match decoded {
-            Ok('"') => out.push_str("\\\""),
-            Ok('\\') => out.push_str("\\\\"),
-            Ok('\x08') => out.push_str("\\b"),
-            Ok('\t') => out.push_str("\\t"),
-            Ok('\n') => out.push_str("\\n"),
-            Ok('\x0c') => out.push_str("\\f"),
-            Ok('\r') => out.push_str("\\r"),
-            Ok(ch @ '\0'..='\x1f') => write!(out, "\\u{:04x}", ch as u16).unwrap(),
-            Ok(ch) => out.push(ch),
-            Err(error) => write!(out, "\\u{:04x}", error.unpaired_surrogate()).unwrap(),
-        }
+            Ok('"') => out.write_str("\\\""),
+            Ok('\\') => out.write_str("\\\\"),
+            Ok('\x08') => out.write_str("\\b"),
+            Ok('\t') => out.write_str("\\t"),
+            Ok('\n') => out.write_str("\\n"),
+            Ok('\x0c') => out.write_str("\\f"),
+            Ok('\r') => out.write_str("\\r"),
+            Ok(ch @ '\0'..='\x1f') => write!(out, "\\u{:04x}", ch as u16),
+            Ok(ch) => out.write_char(ch),
+            Err(error) => write!(out, "\\u{:04x}", error.unpaired_surrogate()),
+        }?;
     }
-    out.push('"');
+    out.write_char('"')
 }

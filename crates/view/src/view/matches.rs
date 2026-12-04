@@ -17,14 +17,14 @@ use crate::{
     line_projection::configured_editor_lines,
 };
 
-mod special_chars;
+pub(super) mod special_chars;
 pub use special_chars::{
     SpecialChar, SpecialCharAppearance, SpecialCharConfig, SpecialCharRender, SpecialCharWidget,
     highlight_special_chars, special_char_appearance, special_char_decorations,
     special_char_extension, special_char_fallback_decorations,
 };
 
-const DEFAULT_CONTEXT: usize = 1000;
+pub(super) const DEFAULT_CONTEXT: usize = 1000;
 const UPDATE_LIMIT: usize = 1000;
 
 /// One nonempty match in a logical line or a visible fragment of a line.

@@ -1,3 +1,5 @@
+use codemirror_language::language::brackets::FocusedBracketBackgrounds;
+
 use super::{Color, ONE_DARK_THEME, Stroke};
 
 /// Select a match mark. For focus-specific bracket marks, use a `Focused`
@@ -58,18 +60,7 @@ impl MatchStyles {
         use MatchPaintRole::*;
 
         let theme = ONE_DARK_THEME;
-        self.add(
-            SearchMatch,
-            MatchPaint {
-                background: Some(theme.search_match.background),
-                outline: Some(MatchOutline::Solid(theme.search_match.outline)),
-            },
-        );
-        // The selected rule sets only the background. The outline must
-        // still come from the winning general rule unless overridden.
         for (role, background) in [
-            (SelectedSearchMatch, theme.selected_search_match.background),
-            (SelectionMatch, theme.selection_match),
             (FocusedMatchingBracket, theme.matching_bracket),
             (FocusedNonmatchingBracket, theme.nonmatching_bracket),
         ] {
@@ -95,11 +86,11 @@ impl MatchStyles {
             (false, false) => (NonmatchingBracket, None),
             (true, true) => (
                 FocusedMatchingBracket,
-                Some(Color::from_rgba32(0x328c_8252)),
+                FocusedBracketBackgrounds::STOCK.matching,
             ),
             (false, true) => (
                 FocusedNonmatchingBracket,
-                Some(Color::from_rgba32(0xbb55_5544)),
+                FocusedBracketBackgrounds::STOCK.nonmatching,
             ),
         };
         self.resolve_with_fallback(
@@ -118,7 +109,6 @@ impl MatchStyles {
         // A more specific rule wins for each property before precedence
         // decides between declarations for the same rule.
         let base = match role {
-            SelectedSearchMatch => SearchMatch,
             FocusedMatchingBracket => MatchingBracket,
             FocusedNonmatchingBracket => NonmatchingBracket,
             _ => return paint,

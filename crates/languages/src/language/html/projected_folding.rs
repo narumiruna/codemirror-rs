@@ -27,7 +27,7 @@ pub(in crate::language) fn projected_html_fold(
         // left of this seam; an implicit close can also end at the seam.
         let mut node = html.root();
         loop {
-            if let Some(fold) = node.fold_range().and_then(&lift) {
+            if let Some(fold) = node.fold_range().and_then(lift) {
                 return Some(fold);
             }
             let Some(child) = child_before_boundary(node, compact.end) else {

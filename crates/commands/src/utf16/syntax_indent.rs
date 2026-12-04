@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use codemirror_language::utf16::{
-    IndentContext, IndentOptions, get_indentation_with, is_indent_whitespace, whitespace_prefix,
+    IndentContext, IndentOptions, get_indentation_with, is_indent_whitespace, syntax_bracket_gap,
+    syntax_indentation, whitespace_prefix,
 };
 use codemirror_state::{
     Assoc, EditError,
@@ -16,7 +17,9 @@ use super::{lines::replacement, plan_with_selection};
 pub fn insert_newline_and_indent(
     state: &EditorState,
 ) -> Result<Option<TransactionPlan>, EditError> {
-    insert_newline_and_indent_with(state, |_, pos| (pos == 0).then_some(0), |_| None)
+    insert_newline_and_indent_with(state, syntax_indentation, |pos| {
+        syntax_bracket_gap(state, pos)
+    })
 }
 
 /// Like [`insert_newline_and_indent`], with host syntax rules. The syntax
@@ -32,10 +35,10 @@ pub fn insert_newline_and_indent_with(
 }
 
 /// Insert an indented line below the end of each selection. Do not split
-/// adjacent brackets. Use configured indentation services without a syntax
-/// tree. Return `None` in a read-only state.
+/// adjacent brackets. Use configured indentation services and syntax.
+/// Return `None` in a read-only state.
 pub fn insert_blank_line(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
-    insert_blank_line_with(state, |_, pos| (pos == 0).then_some(0))
+    insert_blank_line_with(state, syntax_indentation)
 }
 
 /// Like [`insert_blank_line`], with a host syntax rule after the services.

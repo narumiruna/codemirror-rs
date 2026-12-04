@@ -1,10 +1,10 @@
-use std::cell::Cell;
+use std::{cell::Cell, ops::Range};
 
-use crate::{Tokenizer, tokenize::ReadExtent};
+use crate::{Tokenizer, TreeFragment, tokenize::ReadExtent, tree::json_recovery::Projection};
 
-use super::{
-    Cow, GLR_WORK_PER_BYTE, Glr, GlrMode, ParseError, Parser, Recovery, SyntaxTree, TokenCache,
-};
+mod staged_json;
+
+use super::{Cow, Glr, GlrMode, ParseError, Parser, Recovery, Source, SyntaxTree, TokenCache};
 
 use super::completed_prefix::CompletedPrefix;
 
@@ -12,6 +12,7 @@ pub struct RecoveringSession {
     live: Option<Glr<'static, 'static>>,
     prefix: Option<Box<CompletedPrefix>>,
     keep_prefix: bool,
+    start_staged_json_tape: bool,
 }
 
 pub struct Advance {
@@ -30,8 +31,80 @@ impl RecoveringSession {
         Self::with_read_tracking(parser, source, GlrMode::EditorStrict)
     }
 
+    /// Start a raw unit job with the stock WAST tables and recovery mode.
+    #[doc(hidden)]
+    pub fn new_wast_units(parser: &'static Parser, source: Vec<u16>, strict: bool) -> Self {
+        let mode = parser.wast_unit_mode(strict);
+        Self::with_source(parser, Source::Units(Cow::Owned(source)), mode).track_reads()
+    }
+
     pub fn new_json(parser: &'static Parser, source: String) -> Self {
         Self::with_read_tracking(parser, source, GlrMode::JsonRecovering)
+    }
+
+    /// Start an exact UTF-16 job with built-in tokenizers and immutable
+    /// specialization. Use the same grammar checks as the direct unit parser.
+    #[doc(hidden)]
+    pub fn new_dfa_units(parser: &'static Parser, source: Vec<u16>, strict: bool) -> Self {
+        let mode = parser.dfa_unit_mode(strict);
+        Self::with_source(parser, Source::Units(Cow::Owned(source)), mode).track_reads()
+    }
+
+    /// Use the stock Go hooks on owned UTF-16 without saving completed prefixes.
+    #[doc(hidden)]
+    pub fn new_go_units(parser: &'static Parser, source: Vec<u16>, strict: bool) -> Self {
+        let mode = parser.go_unit_mode(strict);
+        Self::with_source(parser, Source::Units(Cow::Owned(source)), mode).track_reads()
+    }
+
+    /// Start an exact UTF-16 job for stock parsers with unit-aware hooks.
+    /// Use the same mode as the direct LR unit parser. Panic if the hooks do
+    /// not meet the read-tracking requirements or use byte specializers.
+    #[doc(hidden)]
+    pub fn new_lr_units(parser: &'static Parser, source: Vec<u16>, strict: bool) -> Self {
+        let mode = parser.lr_unit_mode(strict);
+        let session =
+            Self::with_source(parser, Source::Units(Cow::Owned(source)), mode).track_reads();
+        assert!(
+            session.live.as_ref().unwrap().tokens.reads.is_some(),
+            "LR unit jobs require deterministic hooks"
+        );
+        session
+    }
+
+    /// Use the stock JSON grammar without byte-based specializers or hooks.
+    /// A native prefix snapshot may retain an ordinary Object closure from
+    /// live actions. A staged close, projected packed output, live recovery,
+    /// or a rebound job does not provide that evidence. Ordinary advances do
+    /// not consume it; the stock viewport can opt in for a mapped edit.
+    #[doc(hidden)]
+    pub fn new_json_units(parser: &'static Parser, source: Vec<u16>, strict: bool) -> Self {
+        assert!(parser.specializers.is_empty() && parser.context_tracker.is_none());
+        let mut session = Self::with_source(
+            parser,
+            Source::Units(Cow::Owned(source)),
+            GlrMode::stock_json(strict),
+        )
+        .track_reads();
+        session.keep_prefix = true;
+        session.start_staged_json_tape = true;
+        session
+    }
+
+    /// Start a range-relative JSON job without retaining source checkpoints.
+    #[doc(hidden)]
+    pub fn new_json_unit_ranges(
+        parser: &'static Parser,
+        source: Vec<u16>,
+        ranges: &[Range<usize>],
+        strict: bool,
+    ) -> Result<Self, ParseError> {
+        let input = parser.json_ranged_source(Cow::Owned(source), ranges)?;
+        Ok(Self::with_source(
+            parser,
+            input,
+            GlrMode::stock_json(strict),
+        ))
     }
 
     pub fn new_lezer(parser: &'static Parser, source: String) -> Self {
@@ -50,10 +123,12 @@ impl RecoveringSession {
 
     #[doc(hidden)]
     pub fn enable_completed_prefix(&mut self) {
-        self.keep_prefix = self
-            .live
-            .as_ref()
-            .is_some_and(|parse| parse.mode == GlrMode::Recovering);
+        self.keep_prefix = self.live.as_ref().is_some_and(|parse| {
+            matches!(
+                parse.mode,
+                GlrMode::Recovering | GlrMode::JsonRecovering | GlrMode::EditorStrict
+            )
+        });
     }
 
     pub fn new_strict_lezer(parser: &'static Parser, source: String) -> Self {
@@ -99,7 +174,17 @@ impl RecoveringSession {
     /// may have observed the old EOF. Always compare source bytes.
     #[doc(hidden)]
     pub fn rebind_unread_tail(&mut self, source: String, prefix: usize) -> bool {
-        let Some(parse) = self.live.as_mut() else {
+        self.rebind_source(Source::Bytes(Cow::Owned(source)), prefix)
+    }
+
+    /// Retain live work or a completed job's prefix if its input is unchanged.
+    #[doc(hidden)]
+    pub fn rebind_unread_unit_tail(&mut self, source: Vec<u16>, prefix: usize) -> bool {
+        self.rebind_source(Source::Units(Cow::Owned(source)), prefix)
+    }
+
+    fn rebind_source(&mut self, source: Source<'static>, prefix: usize) -> bool {
+        let Some(parse) = &mut self.live else {
             self.live = self
                 .prefix
                 .as_ref()
@@ -109,7 +194,7 @@ impl RecoveringSession {
         let Some(observed) = parse.tokens.reads.as_ref().map(Cell::get) else {
             return false;
         };
-        let old_input = parse.tokens.source();
+        let old_input = parse.tokens.input_source();
         if observed.eof
             || observed.end > prefix
             || prefix >= source.len()
@@ -117,23 +202,26 @@ impl RecoveringSession {
             || !parse.cursor.at_boundary
             || parse.cursor.byte > prefix
             || parse.pending.iter().any(|branch| branch.stack.pos > prefix)
-            || !source.is_char_boundary(prefix)
-            || !old_input.is_char_boundary(prefix)
-            || source[..prefix] != old_input[..prefix]
+            || !old_input.shares_prefix(&source, prefix)
         {
             return false;
         }
         let spent = parse
-            .parser
-            .work_budget(old_input, GLR_WORK_PER_BYTE)
+            .mode
+            .work_budget(parse.parser, old_input.len())
             .remaining()
             - parse.work.remaining();
-        let budget = parse.parser.work_budget(&source, GLR_WORK_PER_BYTE);
+        let budget = parse.mode.work_budget(parse.parser, source.len());
         if budget.spend(parse.cursor.byte, spent).is_err() {
             return false;
         }
-        parse.tokens.rebind_input(Cow::Owned(source));
+        parse.tokens.rebind_input(source);
         parse.work = budget;
+        // Neither a rebound frontier nor a completed checkpoint publishes
+        // through the cold staged tape.
+        parse.cold_json = None;
+        parse.json_capture = None;
+        self.start_staged_json_tape = false;
         true
     }
 
@@ -149,6 +237,7 @@ impl RecoveringSession {
             live: None,
             prefix: None,
             keep_prefix: false,
+            start_staged_json_tape: false,
         }
     }
 
@@ -198,7 +287,11 @@ impl RecoveringSession {
                 .iter()
                 .all(|hook| hook.is_context_free())
         );
-        let parse = Glr::new(parser, Cow::Owned(source), mode);
+        Self::with_source(parser, Source::Bytes(Cow::Owned(source)), mode)
+    }
+
+    fn with_source(parser: &'static Parser, source: Source<'static>, mode: GlrMode) -> Self {
+        let parse = Glr::with_source(parser, source, mode);
         parse.tokens.prepare_input();
         Self {
             live: Some(parse),
@@ -215,9 +308,36 @@ impl RecoveringSession {
     }
 
     pub fn advance(&mut self, stop_at: usize, rounds: usize) -> Result<Advance, ParseError> {
+        self.advance_with_staged_json(stop_at, rounds, None)
+    }
+
+    /// Stage through a mapped ordinary Object when it starts at the cutoff.
+    /// The caller must provide the open interior gap from the accepted edit.
+    /// A wide Object can follow one verified 1023-unit Object in that gap.
+    /// Unsupported paths use the ordinary job. Even on success, the
+    /// transitions are private to staging; they do not seed a checkpoint.
+    #[doc(hidden)]
+    pub fn advance_with_staged_json(
+        &mut self,
+        stop_at: usize,
+        rounds: usize,
+        fragment: Option<&TreeFragment<'_>>,
+    ) -> Result<Advance, ParseError> {
         let Some(parse) = &mut self.live else {
             return Ok(Advance::pending(0));
         };
+        // Only start recording if the first live work is for a prefix.
+        // Leave EOF-directed work, including completion, on the native path.
+        if rounds != 0 {
+            let first = std::mem::take(&mut self.start_staged_json_tape);
+            if stop_at >= parse.tokens.input_source().len() {
+                parse.cold_json = None;
+                parse.json_capture = None;
+            } else if first {
+                parse.enable_cold_json();
+                parse.enable_staged_json_capture();
+            }
+        }
         for used in 0..=rounds {
             // Equality includes the token at the cutoff, unless it is real EOF.
             // The pinned cutoff can stop at the first UTF-16 deletion step
@@ -238,10 +358,22 @@ impl RecoveringSession {
             if used == rounds {
                 break;
             }
+            if parse.cursor.byte == stop_at
+                && let Some(fragment) = fragment
+                && let Some((tree, output_work)) = parse.try_staged_json(stop_at, fragment)
+            {
+                return Ok(Advance {
+                    rounds: used + 1,
+                    output_work,
+                    output: Some((tree, false)),
+                });
+            }
             match parse.round() {
                 Ok(None) => {}
                 Ok(Some(roots)) => {
-                    let parse = self.live.take().expect("live frontier");
+                    let mut parse = self.live.take().expect("live frontier");
+                    parse.cold_json = None;
+                    parse.json_capture = None;
                     let (tree, output_work) =
                         parse.finish(roots).inspect_err(|_| self.prefix = None)?;
                     return Ok(Advance {
@@ -282,6 +414,11 @@ impl Advance {
     }
 }
 
+#[cfg(test)]
+mod staged_json_proof_tests;
+#[cfg(test)]
+mod staged_json_tests;
+
 impl Glr<'_, '_> {
     fn stage(&mut self) -> Result<(SyntaxTree, usize), ParseError> {
         let strict = self.mode == GlrMode::EditorStrict;
@@ -300,10 +437,53 @@ impl Glr<'_, '_> {
         let work = self.work.clone();
         let before = work.remaining();
         work.spend(at, self.pending.len())?;
-        let mut tokens = TokenCache::new(self.tokens.source(), self.parser, !strict);
-        let tree = self
+        let mut tape = if self.pending.len() == 1
+            && !self
+                .large_reductions
+                .as_ref()
+                .is_some_and(super::LargeReductions::needs_unwind)
+        {
+            self.cold_json.as_ref().map(super::cold_json::Tape::staged)
+        } else {
+            None
+        };
+        let record_cutoff_repeats = strict
+            && tape.is_some()
+            && self
+                .cold_json
+                .as_ref()
+                .and_then(super::cold_json::Tape::audit_cutoff)
+                .is_some();
+        let source = self.tokens.input_source();
+        let mut projections = [None, None];
+        if tape.is_some()
+            && !self.split
+            && self.recovery_distance == 0
+            && let Some(capture) = &self.json_capture
+        {
+            let [primary, narrow] = capture.staged_claims();
+            projections[0] = primary.and_then(|claim| Projection::new(claim, source));
+            if capture.tape_objects[1].is_some()
+                && self
+                    .cold_json
+                    .as_ref()
+                    .and_then(super::cold_json::Tape::audit_cutoff)
+                    .is_some()
+            {
+                projections[1] = narrow.and_then(|claim| Projection::new(claim, source));
+            }
+        }
+        let mut tokens = TokenCache::with_source(source.borrow(), self.parser, !strict);
+        let claims = &mut projections;
+        let mut tree = self
             .tree
-            .with_staged_output(self.parser, at, &work, |tree| {
+            .with_staged_output(self.parser, at, &work, claims, |tree| {
+                if record_cutoff_repeats {
+                    // Retain anonymous repeats only in the bounded stock
+                    // JSON close. A repeat separates cutoff errors that
+                    // must not coalesce, then flattens out of the stage.
+                    tree.record_cutoff_repeats();
+                }
                 let mut recovery = Recovery {
                     parser: self.parser,
                     work: &work,
@@ -317,9 +497,9 @@ impl Glr<'_, '_> {
                 let branch = if self.mode != GlrMode::WastRecovering {
                     let mut close = |branch: &mut super::Branch| {
                         if strict {
-                            recovery.force_close_at_cutoff(branch)
+                            recovery.force_close_at_cutoff(branch, &mut tape)
                         } else {
-                            recovery.close_at_cutoff(branch)
+                            recovery.close_at_cutoff(branch, &mut tape)
                         }
                     };
                     let mut best = branches.next().expect("branch at stage end").fork(&work)?;
@@ -349,11 +529,40 @@ impl Glr<'_, '_> {
                         .max_by_key(|branch| branch.score)
                         .expect("branch at cursor")
                         .fork(&work)?;
-                    recovery.close_at_cutoff(&mut best)?;
+                    recovery.close_at_cutoff(&mut best, &mut None)?;
                     best
                 };
-                Ok(branch.stack.roots)
+                let projected = match &mut tape {
+                    Some(tape) => tape.build(self.parser, at, &work)?,
+                    None => None,
+                };
+                Ok((branch.stack.roots, projected))
             })?;
+        let [primary, narrow] = projections;
+        let primary = primary.and_then(|p| p.retain(&mut tree, self.parser, &work));
+        if (primary.is_some() || narrow.is_some())
+            && let Some(capture) = &self.json_capture
+            && let Some(tape) = self
+                .cold_json
+                .as_ref()
+                .and_then(super::cold_json::Tape::audit_cutoff)
+        {
+            staged_json::audit(
+                &mut tree,
+                at,
+                primary,
+                |tree, budget| narrow?.retain(tree, self.parser, budget),
+                capture.tape_objects,
+                &work,
+                |budget| {
+                    budget.spend(at, 8).ok()?; // Stage isolation and fresh token cache.
+                    let branch = self.pending[0].fork(budget).ok()?;
+                    self.tree.with_cutoff_trial(|arena| {
+                        staged_json::close(self.parser, arena, source, strict, branch, tape, budget)
+                    })
+                },
+            );
+        }
         Ok((tree, before - work.remaining()))
     }
 }

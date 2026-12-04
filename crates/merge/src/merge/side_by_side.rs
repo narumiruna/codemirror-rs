@@ -12,7 +12,11 @@ use crate::{
 
 use super::{
     Chunk, CollapseConfig, DiffConfig, DiffOverride, MergeChunks, MergeProjection, SessionDiff,
-    Side, projection::map_collapsed_range, session::EXPAND_UNCHANGED, update::boundary,
+    Side,
+    projection::map_collapsed_range,
+    revert_controls::{control_reuse, visible_controls},
+    session::EXPAND_UNCHANGED,
+    update::boundary,
 };
 
 /// Settings for a headless side-by-side merge.
@@ -58,6 +62,64 @@ pub struct MeasuredRevertControl {
     pub points_left: bool,
 }
 
+/// A visible control and its reuse information for the host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevertControlUpdate {
+    /// The current placement and action data, even when the host reuses a control.
+    pub measured: MeasuredRevertControl,
+    /// Index in the previous successful update's returned list, not a chunk index.
+    /// `None` means the host must create a control.
+    pub previous: Option<usize>,
+}
+
+/// Tracks which revert controls a host displayed on its last refresh.
+/// Keep one instance per mounted view. Start with a default value on remount.
+#[derive(Debug, Default)]
+pub struct MergeRevertControlState {
+    generation: Option<Arc<()>>,
+    previous_chunks: Vec<usize>,
+}
+
+impl MergeRevertControlState {
+    /// Return the full list of visible controls in chunk order. Reuse controls
+    /// by current chunk index, not by chunk identity or byte position. Remove
+    /// any previous control not referenced by the result.
+    /// A change in orientation or destination resets reuse, even if the
+    /// settings change back before the next update.
+    ///
+    /// The viewport and measurement rules are the same as in
+    /// [`MergeView::plan_revert_controls`]. `None` leaves this state unchanged.
+    pub fn update(
+        &mut self,
+        view: &MergeView,
+        viewports: [Range<usize>; 2],
+        line_top: impl FnMut(usize) -> Option<f64>,
+    ) -> Option<Vec<RevertControlUpdate>> {
+        let plan = view.plan_revert_controls(viewports, line_top)?;
+        if self
+            .generation
+            .as_ref()
+            .is_none_or(|generation| !Arc::ptr_eq(generation, &view.revert_generation))
+        {
+            self.generation = Some(view.revert_generation.clone());
+            self.previous_chunks.clear();
+        }
+        let updates: Vec<_> = {
+            let mut reuse = control_reuse(self.previous_chunks.iter().copied());
+            plan.into_iter()
+                .map(|measured| RevertControlUpdate {
+                    previous: reuse(measured.control.chunk),
+                    measured,
+                })
+                .collect()
+        };
+        self.previous_chunks.clear();
+        self.previous_chunks
+            .extend(updates.iter().map(|update| update.measured.control.chunk));
+        Some(updates)
+    }
+}
+
 /// Two editable states with shared chunks and a fixed-height projection.
 ///
 /// Use `dispatch` to edit either side. The host supplies viewport measurements
@@ -71,6 +133,7 @@ pub struct MergeView {
     projection: MergeProjection,
     config: MergeViewConfig,
     diff: SessionDiff,
+    revert_generation: Arc<()>,
 }
 
 impl MergeView {
@@ -136,6 +199,7 @@ impl MergeView {
             projection,
             config,
             diff,
+            revert_generation: Arc::new(()),
         })
     }
 
@@ -159,10 +223,14 @@ impl MergeView {
     }
 
     /// Apply settings. A changed collapse setting rebuilds the hidden ranges.
+    /// A changed orientation or revert destination resets revert control reuse.
     /// A changed diff setting takes effect on the next document edit when no
     /// override is active. Use [`Self::reconfigure_collapse`] to replace an equal
     /// collapse setting.
     pub fn reconfigure(&mut self, config: MergeViewConfig) {
+        if self.config.first != config.first || self.config.revert_to != config.revert_to {
+            self.revert_generation = Arc::new(());
+        }
         if self.config.collapse_unchanged != config.collapse_unchanged {
             self.reconfigure_collapse(config.collapse_unchanged);
         }
@@ -317,6 +385,7 @@ impl MergeView {
     /// `line_top` measures the block at the given byte position in A, relative
     /// to document A, after applying alignment spacers. Display order does not
     /// change the measured pane. Read a new plan after edits or layout changes.
+    /// Use [`MergeRevertControlState`] to also track reuse between plans.
     ///
     /// Return `None` for an invalid viewport or missing or non-finite top.
     /// The plan does not edit either state or limit programmatic reverts.
@@ -334,23 +403,18 @@ impl MergeView {
                 return None;
             }
         }
-        let mut plan = Vec::new();
-        for control in self.revert_controls() {
-            let [a, b] = control.positions;
-            if a > viewports[0].end || b > viewports[1].end {
-                break;
-            }
-            if a < viewports[0].start || b < viewports[1].start {
-                continue;
-            }
-            let top = line_top(a).filter(|top| top.is_finite())?;
-            plan.push(MeasuredRevertControl {
+        visible_controls(viewports, self.revert_controls(), |control| {
+            control.positions
+        })
+        .map(|control| {
+            let top = line_top(control.positions[0]).filter(|top| top.is_finite())?;
+            Some(MeasuredRevertControl {
                 control,
                 top,
                 points_left: self.config.first == control.destination,
-            });
-        }
-        Some(plan)
+            })
+        })
+        .collect()
     }
 
     /// Activate the revert control for the current chunk index. Return `false`

@@ -3,10 +3,13 @@
 //! The package ships its own Lezer grammar, with no mounted languages. This
 //! port uses its published tables with bounded GLR and local repair. A single
 //! missing `]` can recover before a real delimiter in a declaration, mixin,
-//! call, or query. The recovery must produce a complete tree.
-//! If repair cannot finish within its limits, the stylesheet contains one
-//! error node. Strict LR parses can reuse prefix checkpoints. Recovery is not
-//! incremental and does not reproduce Lezer's exact recovery.
+//! call, or query. A missing binary operand can also recover before `;`, `}`,
+//! `,`, or `]` when a single insertion gives a complete tree and keeps the
+//! delimiter. If repair cannot finish within its limits, the stylesheet has
+//! one error node. Strict LR parses can reuse prefix checkpoints. Recovery is
+//! not incremental and does not reproduce Lezer's exact recovery.
+//! For unchanged UTF-16 input and unit ranges, use [`parse_raw_utf16`] or
+//! [`less_language`] instead of the byte document.
 //! See `docs/licenses/codemirror-lang-less.txt`.
 
 use std::ops::Range;
@@ -23,10 +26,24 @@ mod completion;
 mod highlight;
 mod indent;
 mod parser;
+pub(super) use parser::PARSER as LESS_UNIT_PARSER;
+mod raw;
 mod recovery;
 mod tables;
+mod unit_syntax;
+mod viewport;
 
+pub use completion::utf16;
 pub use completion::{less_completion_source, less_completion_source_with_properties};
+pub use parser::{parse_raw_utf16, parse_raw_utf16_ranges};
+pub use raw::{LessLanguage, less_language};
+pub(crate) use unit_syntax::stock_data as stock_unit_data;
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{LessUnitSyntax, less_syntax_utf16};
+pub use viewport::{
+    LessUnitClockScheduler, LessUnitIdleClock, LessUnitIdleStep, LessUnitIdleWork,
+    LessUnitViewport, LessUnitViewportError,
+};
 
 pub const NAME: &str = "less";
 pub const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");

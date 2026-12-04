@@ -17,7 +17,7 @@ use super::{
     tables,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -29,7 +29,7 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
             },
             node_names: tables::NODE_NAMES,
             max_term: 133,
-            repeat_node_count: 10,
+            repeat_node_count: tables::REPEAT_NODE_COUNT,
             tokenizers: &[
                 external(descendant),
                 external(unit),
@@ -40,7 +40,7 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
                 Tokenizer::Internal(3),
                 Tokenizer::Internal(4),
             ],
-            top_rule: [0, 5],
+            top_rule: [0, tables::TOP],
             token_prec: 2180,
         },
         &[
@@ -84,6 +84,35 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     )
     .expect("verified Less grammar tables")
 });
+
+/// Parse a stylesheet from the original UTF-16 units, without line projection
+/// or surrogate replacement. Ranges and error offsets count units. The bare
+/// tree has no configured node properties or checkpoints. Strict parsing skips
+/// recovery. Permissive parsing uses bounded grammar recovery, which can differ
+/// from Lezer and does not use the byte document's local repairs.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    // The three Less scanners inspect units only and do not read the LR stack.
+    // The grammar has no context tracker. Both fixed specializers (including
+    // the `when` extension) already match the full, exact unit lexeme.
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+/// Parse selected parts without joining them. Ranges are relative to the
+/// first part and retain gaps. Strict errors report absolute source offsets.
+/// See [`parse_raw_utf16`] for recovery limits.
+pub fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
+}
 
 const MAX_ATTRIBUTE_RECOVERY_BYTES: usize = 64 * 1024;
 
@@ -136,8 +165,7 @@ fn arg_list(input: &mut TokenInput<'_>, _: &StackView<'_>) -> ScanResult {
             .peek(-1)?
             .is_some_and(|unit| alpha(unit) || matches!(unit, 48..=57 | 95 | 45))
     {
-        input.advance(1)?;
-        return Ok(Some(input.token(2)));
+        return input.token_at_offset(2, 1).map(Some);
     }
     Ok(None)
 }

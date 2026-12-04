@@ -9,7 +9,7 @@ use runtime::ReuseStats;
 
 #[derive(Debug)]
 struct Config {
-    language: LanguageId,
+    language: Option<LanguageId>,
     rows: NodeTypes,
 }
 
@@ -31,7 +31,16 @@ impl SyntaxTree {
 
     pub fn with_node_types(mut self, language: impl Into<LanguageId>, rows: NodeTypes) -> Self {
         self.config = Some(Config {
-            language: language.into(),
+            language: Some(language.into()),
+            rows,
+        });
+        self
+    }
+
+    /// Attach grammar properties without assigning an editor language scope.
+    pub fn with_grammar_rows(mut self, rows: NodeTypes) -> Self {
+        self.config = Some(Config {
+            language: None,
             rows,
         });
         self
@@ -43,9 +52,11 @@ impl SyntaxTree {
 
     /// Return the exact root scope of a configured tree.
     pub fn highlight_context(&self) -> Option<HighlightContext> {
-        let row = self.root().node_type()?;
+        let root = self.root();
+        let language = root.language_id()?;
+        let row = root.node_type()?;
         row.is_top().then(|| {
-            HighlightContext::new(self.config.as_ref().expect("configured rows").language)
+            HighlightContext::new(language)
                 .with_root(row.id(), row.data_facet().map(crate::LanguageFacet::id))
         })
     }
@@ -77,7 +88,11 @@ impl SyntaxTree {
         // YAML adjusts the raw tree before installing any editor services.
         assert!(self.config.is_none());
         self.raw.move_preceding_children(|previous, next| {
-            let wrap = |raw| SyntaxNode { raw, config: &None };
+            let wrap = |raw| SyntaxNode {
+                raw,
+                config: &None,
+                origin: 0,
+            };
             destination(wrap(previous), wrap(next)).map(|node| node.raw)
         });
     }
@@ -87,7 +102,15 @@ impl SyntaxTree {
         SyntaxNode {
             raw: self.raw.root(),
             config: &self.config,
+            origin: 0,
         }
+    }
+
+    /// Borrow the tree with its ranges shifted to an origin in a containing
+    /// document. Return `None` if the projected root end would overflow.
+    #[doc(hidden)]
+    pub fn root_at(&self, origin: usize) -> Option<SyntaxNode<'_>> {
+        self.root().shifted(origin)
     }
 }
 
@@ -96,9 +119,15 @@ impl SyntaxTree {
 pub struct SyntaxNode<'a> {
     raw: runtime::SyntaxNode<'a>,
     config: &'a Option<Config>,
+    origin: usize,
 }
 
 impl<'a> SyntaxNode<'a> {
+    /// Test whether both nodes belong to the same syntax snapshot.
+    pub fn same_tree(self, other: Self) -> bool {
+        self.raw.same_tree(other.raw)
+    }
+
     /// The grammar-local node ID.
     pub fn term(self) -> u16 {
         self.raw.term()
@@ -109,7 +138,7 @@ impl<'a> SyntaxNode<'a> {
         self.raw.name()
     }
 
-    /// Return the configured grammar row. A bare LR parse has no rows.
+    /// Return the grammar row if the parser attached metadata.
     pub fn node_type(self) -> Option<&'a NodeType> {
         self.config.as_ref()?.rows.get(self.term())
     }
@@ -124,9 +153,21 @@ impl<'a> SyntaxNode<'a> {
         self.raw.is_error()
     }
 
-    /// A UTF-8 byte range in the original input.
+    /// A range in the parser's input coordinates, shifted by the origin if set.
+    /// Native editor trees use UTF-8 bytes; a lossless UTF-16 parse uses code units.
     pub fn range(self) -> Range<usize> {
-        self.raw.range()
+        let range = self.raw.range();
+        range.start + self.origin..range.end + self.origin
+    }
+
+    /// Shift this node and its descendants into containing document coordinates.
+    #[doc(hidden)]
+    pub fn shifted(self, offset: usize) -> Option<Self> {
+        self.range().end.checked_add(offset)?;
+        Some(Self {
+            origin: self.origin + offset,
+            ..self
+        })
     }
 
     /// The direct children in source order, including named skipped nodes.
@@ -136,6 +177,6 @@ impl<'a> SyntaxNode<'a> {
 
     /// The language identity configured for this tree.
     pub fn language_id(self) -> Option<LanguageId> {
-        Some(self.config.as_ref()?.language)
+        self.config.as_ref()?.language
     }
 }

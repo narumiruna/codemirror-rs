@@ -8,7 +8,13 @@
 //! one strict retry for a struct with a missing `>` just before its field list.
 //! Above 16 KiB, the failing parser state must allow a type closer. The retry
 //! does not keep checkpoints. A local token tree serves as the fallback.
-//! Recovery can differ from upstream. Ranges are UTF-8 bytes in the original text.
+//! Recovery can differ from upstream. Byte APIs use original UTF-8 offsets.
+//!
+//! For whole-document lossless editors, opt in with
+//! [`crate::language_data::RustLanguage::stock_viewport_extension_utf16`].
+//! It publishes an initial prefix and a bounded prefix after each edit.
+//! Drive background work with [`RustUnitClockScheduler`]. Syntax services
+//! read the published tree, not private parser work.
 
 use std::{
     ops::Range,
@@ -40,11 +46,19 @@ mod lr;
 mod recovery;
 mod tables;
 mod tokens;
+mod unit_syntax;
 
 pub(crate) use brackets::published_quote_syntax;
-pub use job::{RustParseJob, RustParseOutput, RustParseStep};
+pub use job::{RustParseJob, RustParseOutput, RustParseStep, RustUnitParseJob};
 pub use kind::RustNodeKind;
-pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types};
+pub use lr::parse_raw_utf16;
+pub(crate) use lr::{parse_raw, parse_raw_utf16_ranges, stock_data_facet, stock_node_types};
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    RustUnitClockScheduler, RustUnitIdleClock, RustUnitIdleStep, RustUnitIdleWork, RustUnitSyntax,
+    RustUnitViewport, RustUnitViewportError, rust_syntax_utf16,
+};
+pub(crate) use unit_syntax::{RustUnitMode, install_rust_utf16};
 
 /// Plan Rust isolation marks from the published viewport syntax and its
 /// configured rows. A private stage or uncovered node cannot supply a mark.

@@ -32,7 +32,10 @@ impl ViewportConfig for LrConfig {
 
     fn viewport_job(&self, text: Text) -> Self::Job {
         let job = LrConfig::viewport_job(self, text);
-        if self.language() == NativeLanguage::LezerGrammar {
+        if matches!(
+            self.language(),
+            NativeLanguage::Json | NativeLanguage::LezerGrammar
+        ) {
             job.with_completed_prefix()
         } else {
             job

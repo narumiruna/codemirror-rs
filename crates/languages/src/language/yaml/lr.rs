@@ -1,17 +1,21 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{Text, language::line_projection::NormalizedInput};
 
 use super::{
     super::lezer::{
         CLOSED_BY, FOLD, GrammarSpec, INDENT, ISOLATE, LANGUAGE_DATA, LanguageFacet,
-        LrFoldCallback, LrIndentStrategy, LrSyntaxNode, NodeType, NodeTypes, OPENED_BY, ParseError,
-        Parser, ReuseStats, SerializedTables, SyntaxNode, SyntaxTree, TreeFragment, stock_fold,
+        LrFoldCallback, LrIndentStrategy, LrSyntaxNode, LrUnitFold, LrUnitIndent, NodeType,
+        NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats, SerializedTables, SyntaxNode,
+        SyntaxTree, TreeFragment, UNIT_FOLD, UNIT_INDENT, stock_fold, stock_unit_fold,
     },
     YamlNode as Node,
     YamlNodeKind::*,
     bidi::isolate_direction,
-    parser, tables, tokens,
+    parser, tables, tokens, unit_syntax,
 };
 
 pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
@@ -38,8 +42,12 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
 });
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(super::language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(super::language_data()),
+            Some(super::unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
@@ -50,12 +58,18 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
         let block_fold: LrFoldCallback =
             Arc::new(|node: LrSyntaxNode<'_>, state| node.yaml_block_fold(state));
         let root_indent: LrIndentStrategy = Arc::new(super::service_node::indent_stream);
+        let unit_flow_fold = stock_unit_fold();
+        let unit_block_fold: LrUnitFold = Arc::new(unit_syntax::fold_block);
+        let unit_root_indent: LrUnitIndent = Arc::new(unit_syntax::indent_stream);
         // YAML's explicit rules check the text after the query position. The
         // text can start with a closer inside a scalar or an unfinished flow.
-        let [map_indent, seq_indent] = ['}', ']'].map(|closer| {
-            let rule: LrIndentStrategy = Arc::new(move |cx| cx.indent_closing(closer));
-            rule
-        });
+        let [(map_indent, unit_map_indent), (seq_indent, unit_seq_indent)] =
+            ['}', ']'].map(|closer| {
+                let byte: LrIndentStrategy = Arc::new(move |cx| cx.indent_closing(closer));
+                let unit: LrUnitIndent =
+                    Arc::new(move |cx| unit_syntax::indent_flow(cx, closer as u16));
+                (byte, unit)
+            });
         NodeTypes::new(
             tables::NODE_NAMES,
             tables::REPEAT_NODE_COUNT,
@@ -66,15 +80,28 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                     props.insert(&ISOLATE, Some(direction));
                 }
                 match name {
-                    "FlowMapping" => props.insert(&INDENT, Some(map_indent.clone())),
-                    "FlowSequence" => props.insert(&INDENT, Some(seq_indent.clone())),
-                    "Stream" => props.insert(&INDENT, Some(root_indent.clone())),
+                    "FlowMapping" => {
+                        props.insert(&INDENT, Some(map_indent.clone()));
+                        props.insert(&UNIT_INDENT, Some(unit_map_indent.clone()));
+                    }
+                    "FlowSequence" => {
+                        props.insert(&INDENT, Some(seq_indent.clone()));
+                        props.insert(&UNIT_INDENT, Some(unit_seq_indent.clone()));
+                    }
+                    "Stream" => {
+                        props.insert(&INDENT, Some(root_indent.clone()));
+                        props.insert(&UNIT_INDENT, Some(unit_root_indent.clone()));
+                    }
                     _ => (),
                 }
                 match name {
-                    "FlowMapping" | "FlowSequence" => props.insert(&FOLD, Some(flow_fold.clone())),
+                    "FlowMapping" | "FlowSequence" => {
+                        props.insert(&FOLD, Some(flow_fold.clone()));
+                        props.insert(&UNIT_FOLD, Some(unit_flow_fold.clone()));
+                    }
                     "Item" | "Pair" | "BlockLiteral" => {
-                        props.insert(&FOLD, Some(block_fold.clone()))
+                        props.insert(&FOLD, Some(block_fold.clone()));
+                        props.insert(&UNIT_FOLD, Some(unit_block_fold.clone()));
                     }
                     _ => (),
                 }
@@ -102,6 +129,7 @@ pub(super) fn stock_root_type() -> &'static NodeType {
 }
 
 const MAX_PARSE_BYTES: usize = 1 << 20;
+const MAX_PARSE_UNITS: usize = 1 << 20;
 const MAX_TREE_DEPTH: usize = 128;
 const LEZER_BUFFER_UNITS: usize = 1024;
 
@@ -142,6 +170,39 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
     Ok(tree)
 }
 
+pub(crate) fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    check_unit_size(source.len())?;
+    // Only the stock hooks run here. Their cursor math counts units,
+    // and they classify surrogates without decoding source text.
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(raw_unit_tree)
+}
+
+pub(crate) fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    if let (Some(first), Some(last)) = (ranges.first(), ranges.last())
+        && let Some(span) = source.get(first.start..last.end)
+    {
+        // The LR engine's work and tree extent count the span, including gaps.
+        check_unit_size(span.len()).map_err(|error| error.map_offset(|at| at + first.start))?;
+    }
+    PARSER
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(raw_unit_tree)
+}
+
+fn raw_unit_tree(raw: codemirror_syntax::SyntaxTree) -> SyntaxTree {
+    let mut tree = SyntaxTree::from_raw(raw);
+    move_leading_comments(&mut tree);
+    tree
+}
+
 pub(in crate::language) fn move_leading_comments(tree: &mut SyntaxTree) {
     tree.move_preceding_children(raw_comment_mapping);
 }
@@ -174,6 +235,13 @@ fn raw_comment_mapping<'a>(
 
 pub(super) fn check_size(source: &str) -> Result<(), ParseError> {
     if source.len() > MAX_PARSE_BYTES {
+        return Err(ParseError::LimitExceeded { offset: 0 });
+    }
+    Ok(())
+}
+
+pub(super) fn check_unit_size(length: usize) -> Result<(), ParseError> {
+    if length > MAX_PARSE_UNITS {
         return Err(ParseError::LimitExceeded { offset: 0 });
     }
     Ok(())

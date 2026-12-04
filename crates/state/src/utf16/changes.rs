@@ -3,7 +3,8 @@ use std::ops::Range;
 use crate::{Assoc, EditError, MapMode, utf16::Text};
 
 use super::{
-    ChangeDesc as OffsetDesc, Payload, RangeTouch, Section, compose, flush_specs, push, rebase,
+    ChangeDesc as OffsetDesc, Payload, RangeTouch, Section, append_specs, compose, flush_specs,
+    push, rebase,
 };
 
 #[path = "protected.rs"]
@@ -114,12 +115,39 @@ pub struct ChangeSet {
     desc: ChangeDesc,
 }
 
+pub(crate) enum ChangePart<'a> {
+    Edit(Change),
+    Prepared(&'a ChangeSet),
+}
+
 impl ChangeSet {
     /// Combine edits expressed against the same original length. Apply later
     /// overlapping specifications after mapping them through earlier edits.
     pub fn of(length: usize, changes: impl IntoIterator<Item = Change>) -> Result<Self, EditError> {
+        Self::from_parts(
+            length,
+            changes
+                .into_iter()
+                .map(|change| Ok(ChangePart::Edit(change))),
+        )
+    }
+
+    pub(crate) fn from_parts<'a>(
+        length: usize,
+        parts: impl IntoIterator<Item = Result<ChangePart<'a>, EditError>>,
+    ) -> Result<Self, EditError> {
         let (mut total, mut group, mut end) = (Vec::new(), Vec::new(), 0);
-        for Change { range, insert } in changes {
+        for part in parts {
+            let Change { range, insert } = match part? {
+                ChangePart::Edit(change) => change,
+                ChangePart::Prepared(set) => {
+                    set.check_length(length)?;
+                    flush_specs(length, &mut total, &mut group, end)?;
+                    append_specs(&mut total, set.sections.clone())?;
+                    end = 0;
+                    continue;
+                }
+            };
             if range.start > range.end || range.end > length {
                 return Err(EditError::InvalidRange);
             }
@@ -187,6 +215,44 @@ impl ChangeSet {
         self.sections
             .iter()
             .map(|section| (section.old, section.insert.as_ref()))
+    }
+
+    /// Iterate over changed ranges in old and new units, with inserted text.
+    /// When `individual` is false, join consecutive replacement sections.
+    /// Even a zero-length unchanged section separates groups. Insert text
+    /// keeps its indexed breaks and original UTF-16 units.
+    pub fn iter_changes(
+        &self,
+        individual: bool,
+    ) -> impl Iterator<Item = (Range<usize>, Range<usize>, Text)> + '_ {
+        let (mut old, mut new) = (0, 0);
+        let mut sections = self.sections().peekable();
+        std::iter::from_fn(move || {
+            let (length, insert) = sections.find_map(|(length, insert)| {
+                if let Some(insert) = insert {
+                    Some((length, insert))
+                } else {
+                    old += length;
+                    new += length;
+                    None
+                }
+            })?;
+            let (old_start, new_start) = (old, new);
+            old += length;
+            new += insert.len();
+            let mut text = insert.clone();
+            if !individual {
+                while let Some(&(length, Some(next))) = sections.peek() {
+                    sections.next();
+                    old += length;
+                    new += next.len();
+                    text = text
+                        .append(next)
+                        .expect("group fits the validated change set");
+                }
+            }
+            Some((old_start..old, new_start..new, text))
+        })
     }
 
     /// Map a position into the result. Return `None` for an invalid position or

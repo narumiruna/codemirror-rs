@@ -1,11 +1,18 @@
+use std::borrow::Cow;
+
+use crate::line_projection::NormalizedInput;
+
 use super::super::{Bias, SqlDocument, SqlNode, SqlNodeKind::*};
+
+type Path<'a> = Vec<Cow<'a, str>>;
+type Aliases<'a> = Vec<(Cow<'a, str>, Path<'a>)>;
 
 pub(super) struct Context<'a> {
     pub from: usize,
     pub quoted: Option<char>,
-    pub parents: Vec<&'a str>,
+    pub parents: Path<'a>,
     pub empty: bool,
-    pub aliases: Vec<(&'a str, Vec<&'a str>)>,
+    pub aliases: Aliases<'a>,
 }
 
 impl<'a> Context<'a> {
@@ -53,25 +60,32 @@ fn node_text<'a>(doc: &'a SqlDocument, node: SqlNode<'a>) -> &'a str {
     doc.text().slice(node.range()).unwrap()
 }
 
-fn id_name<'a>(doc: &'a SqlDocument, node: SqlNode<'a>) -> &'a str {
-    let text = node_text(doc, node);
+fn id_name<'a>(doc: &'a SqlDocument, node: SqlNode<'a>) -> Cow<'a, str> {
+    let name = node_text(doc, node);
     // Upstream removes one opening and one closing quote, even if they
     // differ, but does not unescape the contents or strip multiline quotes.
-    if let Some(body) = text
+    if let Some(body) = name
         .strip_prefix(['`', '\'', '"', '['])
         .and_then(|rest| rest.strip_suffix(['`', '\'', '"', ']']))
         && !body.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
     {
-        return body;
+        return Cow::Borrowed(body);
     }
-    text
+    // CodeMirror's Text.sliceString uses LF for logical line breaks. Keep
+    // content CR in explicitly indexed text and leave byte ranges unchanged.
+    let text = doc.text();
+    let start = node.range().start;
+    NormalizedInput::with_crlf_filter(name, !text.has_explicit_lines(), |cr| {
+        text.splits_raw_crlf(start + cr + 1)
+    })
+    .text
 }
 
 fn plain_id(node: SqlNode<'_>) -> bool {
     matches!(node.kind(), Identifier | QuotedIdentifier)
 }
 
-fn parents<'a>(doc: &'a SqlDocument, mut node: SqlNode<'a>) -> Vec<&'a str> {
+fn parents<'a>(doc: &'a SqlDocument, mut node: SqlNode<'a>) -> Path<'a> {
     let mut path = Vec::new();
     while node.kind() == Dot {
         let name = token_before(doc, node);
@@ -85,8 +99,8 @@ fn parents<'a>(doc: &'a SqlDocument, mut node: SqlNode<'a>) -> Vec<&'a str> {
     path
 }
 
-fn aliases<'a>(doc: &'a SqlDocument, at: SqlNode<'a>) -> Vec<(&'a str, Vec<&'a str>)> {
-    let mut aliases: Vec<(&str, Vec<&str>)> = Vec::new();
+fn aliases<'a>(doc: &'a SqlDocument, at: SqlNode<'a>) -> Aliases<'a> {
+    let mut aliases = Aliases::new();
     let Some(statement) = at.ancestors().find(|node| node.kind() == Statement) else {
         return aliases;
     };
@@ -126,7 +140,7 @@ fn aliases<'a>(doc: &'a SqlDocument, at: SqlNode<'a>) -> Vec<(&'a str, Vec<&'a s
             let name = id_name(doc, alias);
             if !name.is_empty() {
                 let path = path_for(doc, id);
-                if let Some(entry) = aliases.iter_mut().find(|(key, _)| *key == name) {
+                if let Some(entry) = aliases.iter_mut().find(|(key, _)| key == &name) {
                     entry.1 = path;
                 } else {
                     aliases.push((name, path));
@@ -143,7 +157,7 @@ fn aliases<'a>(doc: &'a SqlDocument, at: SqlNode<'a>) -> Vec<(&'a str, Vec<&'a s
     aliases
 }
 
-fn path_for<'a>(doc: &'a SqlDocument, id: SqlNode<'a>) -> Vec<&'a str> {
+fn path_for<'a>(doc: &'a SqlDocument, id: SqlNode<'a>) -> Path<'a> {
     if id.kind() == CompositeIdentifier {
         id.children()
             .filter(|&node| plain_id(node))

@@ -7,8 +7,8 @@
 use std::{ops::Range, sync::LazyLock};
 
 use crate::{
-    Assoc, ConfigurationError, EditError, EditorSelection, EditorState, Extension, Facet, MapMode,
-    SelectionRange, StateEffect, StateEffectType, StateField,
+    Assoc, ConfigurationError, EditError, EditorState, Extension, Facet, MapMode, SelectionRange,
+    StateEffect, StateEffectType, StateField,
 };
 
 mod rectangle;
@@ -46,31 +46,32 @@ impl Default for DrawSelectionConfig {
     }
 }
 
-type DrawConfig = Result<DrawSelectionConfig, ConfigurationError>;
-static DRAW_OPTIONS: LazyLock<Facet<DrawSelectionOptions, DrawConfig>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&DrawSelectionOptions]| {
-        let mut handles = inputs
+pub(super) type DrawConfig = Result<DrawSelectionConfig, ConfigurationError>;
+static DRAW_OPTIONS: LazyLock<Facet<DrawSelectionOptions, DrawConfig>> =
+    LazyLock::new(|| Facet::new(resolve_draw_config));
+
+pub(super) fn resolve_draw_config(inputs: &[&DrawSelectionOptions]) -> DrawConfig {
+    let mut handles = inputs
+        .iter()
+        .filter_map(|option| option.ios_selection_handles);
+    let first = handles.next();
+    if first.is_some_and(|first| handles.any(|input| input != first)) {
+        return Err(ConfigurationError::InvalidFieldData);
+    }
+    Ok(DrawSelectionConfig {
+        cursor_blink_rate: inputs
             .iter()
-            .filter_map(|option| option.ios_selection_handles);
-        let first = handles.next();
-        if first.is_some_and(|first| handles.any(|input| input != first)) {
-            return Err(ConfigurationError::InvalidFieldData);
-        }
-        Ok(DrawSelectionConfig {
-            cursor_blink_rate: inputs
-                .iter()
-                .filter_map(|option| option.cursor_blink_rate)
-                .min()
-                .unwrap_or(1200),
-            draw_range_cursor: inputs
-                .iter()
-                .filter_map(|option| option.draw_range_cursor)
-                .reduce(|a, b| a || b)
-                .unwrap_or(true),
-            ios_selection_handles: first.unwrap_or(true),
-        })
+            .filter_map(|option| option.cursor_blink_rate)
+            .min()
+            .unwrap_or(1200),
+        draw_range_cursor: inputs
+            .iter()
+            .filter_map(|option| option.draw_range_cursor)
+            .reduce(|a, b| a || b)
+            .unwrap_or(true),
+        ios_selection_handles: first.unwrap_or(true),
     })
-});
+}
 
 static DRAW_CONFIG: LazyLock<StateField<DrawSelectionConfig>> = LazyLock::new(|| {
     StateField::new(
@@ -143,7 +144,7 @@ pub struct LayerMetadata {
     pub z_index: i64,
 }
 
-type LayerInput = (LayerKind, LayerConfig);
+pub(super) type LayerInput = (LayerKind, LayerConfig);
 static LAYERS: LazyLock<Facet<LayerInput, Vec<LayerInput>>> = LazyLock::new(Facet::collect);
 
 /// Register metadata for a host-painted layer. Clone the returned extension
@@ -153,23 +154,33 @@ pub fn layer(config: LayerConfig) -> Extension {
 }
 
 fn register_layer(kind: LayerKind, above: bool, class: &str) -> Extension {
-    LAYERS.of((
+    LAYERS.of(stock_layer(kind, above, class))
+}
+
+pub(super) fn stock_layer(kind: LayerKind, above: bool, class: &str) -> LayerInput {
+    (
         kind,
         LayerConfig {
             above,
             class: Some(class.into()),
             ..LayerConfig::default()
         },
-    ))
+    )
 }
 
 /// Layers in extension precedence order. Above and below layers use the same
 /// order index, as in CodeMirror. The host paints custom layers separately.
 pub fn layer_metadata(state: &EditorState) -> Vec<LayerMetadata> {
-    state
-        .context()
-        .facet(&LAYERS)
-        .expect("valid layer metadata")
+    resolve_layers(
+        &state
+            .context()
+            .facet(&LAYERS)
+            .expect("valid layer metadata"),
+    )
+}
+
+pub(super) fn resolve_layers(inputs: &[LayerInput]) -> Vec<LayerMetadata> {
+    inputs
         .iter()
         .enumerate()
         .map(|(index, (kind, config))| LayerMetadata {
@@ -216,22 +227,31 @@ impl RectangleMarker {
         class: &str,
         range: SelectionRange,
     ) -> Vec<Self> {
-        if range.is_empty() {
+        Self::for_offsets(geometry, class, range.range(), range.assoc())
+    }
+
+    pub(super) fn for_offsets(
+        geometry: &mut impl SelectionGeometry,
+        class: &str,
+        range: Range<usize>,
+        assoc: Option<Assoc>,
+    ) -> Vec<Self> {
+        if range.start == range.end {
             geometry
-                .caret_rect(range.head(), range.assoc().unwrap_or(Assoc::After))
+                .caret_rect(range.start, assoc.unwrap_or(Assoc::After))
                 .map(|rect| Self::measured(class, rect, false))
                 .into_iter()
                 .collect()
         } else {
             geometry
-                .selection_rects(range.range())
+                .selection_rects(range)
                 .into_iter()
                 .map(|rect| Self::measured(class, rect, true))
                 .collect()
         }
     }
 
-    fn measured(class: &str, rect: LayerRect, with_width: bool) -> Self {
+    pub(super) fn measured(class: &str, rect: LayerRect, with_width: bool) -> Self {
         Self {
             class: class.into(),
             left: rect.left,
@@ -263,48 +283,72 @@ pub fn draw_selection_markers(
     platform: SelectionPlatform,
     geometry: &mut impl SelectionGeometry,
 ) -> Option<DrawSelectionMarkers> {
-    let config = installed_draw_config(state)?;
     let selection = state.selection();
+    Some(resolve_markers(
+        installed_draw_config(state)?,
+        selection.main_index(),
+        selection
+            .ranges()
+            .iter()
+            .map(|r| (r.range(), r.head(), r.assoc())),
+        platform,
+        geometry,
+    ))
+}
+
+pub(super) fn resolve_markers(
+    config: DrawSelectionConfig,
+    main_index: usize,
+    mut ranges: impl Iterator<Item = (Range<usize>, usize, Option<Assoc>)> + Clone,
+    platform: SelectionPlatform,
+    geometry: &mut impl SelectionGeometry,
+) -> DrawSelectionMarkers {
     let ios = platform == SelectionPlatform::Ios;
     let handles = ios && config.ios_selection_handles;
     let mut markers = DrawSelectionMarkers::default();
-    for (index, &range) in selection.ranges().iter().enumerate() {
-        let main = index == selection.main_index();
-        if range.is_empty() || config.draw_range_cursor && !(main && handles) {
+    for (index, (range, head, assoc)) in ranges.clone().enumerate() {
+        let main = index == main_index;
+        if range.start == range.end || config.draw_range_cursor && !(main && handles) {
             let class = if main {
                 "cm-cursor cm-cursor-primary"
             } else {
                 "cm-cursor cm-cursor-secondary"
             };
-            let cursor = EditorSelection::cursor(range.head(), range.assoc(), None, None);
-            markers
-                .cursors
-                .extend(RectangleMarker::for_range(geometry, class, cursor));
-        }
-    }
-    for (index, &range) in selection.ranges().iter().enumerate() {
-        if !(range.is_empty() || ios && index == selection.main_index()) {
-            markers.selection.extend(RectangleMarker::for_range(
+            markers.cursors.extend(RectangleMarker::for_offsets(
                 geometry,
-                "cm-selectionBackground",
-                range,
+                class,
+                head..head,
+                assoc,
             ));
         }
     }
-    let main = selection.main();
-    if handles && !main.is_empty() {
-        let span = main.range();
+    for (index, (range, _, assoc)) in ranges.clone().enumerate() {
+        if range.start != range.end && (!ios || index != main_index) {
+            markers.selection.extend(RectangleMarker::for_offsets(
+                geometry,
+                "cm-selectionBackground",
+                range,
+                assoc,
+            ));
+        }
+    }
+    if handles
+        && let Some((span, _, _)) = ranges.nth(main_index)
+        && span.start != span.end
+    {
         for (position, class) in [
             (span.start, "cm-selectionHandle cm-selectionHandle-start"),
             (span.end, "cm-selectionHandle cm-selectionHandle-end"),
         ] {
-            let cursor = EditorSelection::cursor(position, Some(Assoc::After), None, None);
-            markers
-                .selection
-                .extend(RectangleMarker::for_range(geometry, class, cursor));
+            markers.selection.extend(RectangleMarker::for_offsets(
+                geometry,
+                class,
+                position..position,
+                Some(Assoc::After),
+            ));
         }
     }
-    Some(markers)
+    markers
 }
 
 /// Set or clear the drop cursor. Offsets use the transaction's new document.

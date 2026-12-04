@@ -1,0 +1,22 @@
+empty-ltr	0			0:0:0
+empty-rtl	1			0:0:1
+mixed-no-isolates	0	5d0 d83d de00 628 20 31 2c 662 24		0:1:1 1:3:0 5:8:2 3:5:1 8:9:0
+raw-rtl	1	d800 20 5d0 dc00 20 639 662 20 d83d de00 21 d a		0:1:2 1:3:1 3:4:2 4:6:1 6:7:2 7:8:1 8:10:2 10:13:1
+supplementary-default-l	1	d83a dd00 d802 dd00		0:4:2
+end-at-interior	0	61 d83d de00 5d0 5d1 20 7a	0:1:2:1	0:1:0 1:2:2 2:3:0 3:5:1 5:7:0
+start-at-interior	0	61 d83d de00 5d0 5d1 20 7a	0:2:5:1	0:2:0 3:5:1 2:3:2 5:7:0
+both-ends-at-interiors	1	61 d83d de00 5d0 5d1 d83d dca9 7a	0:2:6:1	0:2:2 5:6:2 3:5:3 2:3:2 6:8:2
+adjacent-halves-ltr	0	5d0 d83d de00 5d1	0:1:2:0 0:2:3:1	3:4:1 2:3:2 1:2:2 0:1:1
+adjacent-halves-rtl	1	5d0 d83d de00 5d1	0:1:2:0 0:2:3:1	0:1:1 1:2:2 2:3:2 3:4:1
+nested-interior	1	d83d de00 5d0 5d1	0:0:4:0 1:1:2:1	2:4:3 1:2:4 0:1:2
+auto-low-is-l	0	61 d83d de00 5d0 5d1 20 7a	0:2:5:-	0:2:0 2:3:0 3:5:1 5:7:0
+auto-skip-high	0	61 d83d de00 5d0 5d1 20 7a	0:1:5:- 1:1:2:1	0:1:0 1:2:2 2:3:0 3:5:1 5:7:0
+auto-skip-whole-pair	0	61 d83d de00 5d0 5d1 20 7a	0:1:5:- 1:1:3:1	0:1:0 3:5:1 1:3:2 5:7:0
+auto-default-l	1	5d0 5d1 20 28 31 32 2e 29 20 5d2 5d3	0:3:8:-	0:3:1 3:8:2 8:11:1
+isolate-after-arabic-number	0	61 20 639 31 5d0 5d1 5d2 32 20 78	0:4:6:0	0:2:0 7:8:2 6:7:1 4:6:3 3:4:2 2:3:1 8:10:0
+brackets-cross-isolate	0	78 20 5d0 5d1 20 28 d83d de00 20 5d2 5d3 29 20 5d4 20 76	0:6:8:0	0:2:0 8:14:1 6:8:2 2:6:1 14:16:0
+adjacent-isolates-across-neutrals	0	5d0 2e d83d de00 2e 5d1	0:2:3:0 0:3:4:0	4:6:1 3:4:2 2:3:2 0:2:1
+neutral-backfill-surrogates	0	5d0 2e d83d de00 31	0:2:3:0 0:3:4:0	4:5:2 3:4:2 0:3:1
+visual-clusters	0	61 301 d83d dc69 200d d83d dd2c d83c ddfa d83c ddf8 d800		0:12:0
+bracket-budget-63	0	5d0 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5d1 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 78		0:128:1 128:129:0
+bracket-budget-64	0	5d0 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5b 5d1 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 5d 78		0:66:1 66:131:0
