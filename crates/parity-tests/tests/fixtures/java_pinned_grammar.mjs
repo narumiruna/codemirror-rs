@@ -222,7 +222,8 @@ try {
     if (audit || process.argv.includes('--emit')) {
         process.stdout.write(output);
     } else if (recovery) {
-        assert.equal(output, readFileSync(new URL('java_generic_recovery.jsonl', import.meta.url), 'utf8'));
+        const fixture = new URL('../../../languages/tests/fixtures/java_generic_recovery.jsonl', import.meta.url);
+        assert.equal(output, readFileSync(fixture, 'utf8'));
         console.log(`${snapshots.length} pinned Java generic recovery snapshots matched`);
     } else {
         assert.equal(output, readFileSync(new URL('java_pinned_grammar.jsonl', import.meta.url), 'utf8'));

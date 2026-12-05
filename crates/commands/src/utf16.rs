@@ -1,9 +1,9 @@
 //! Logical movement and editing commands for lossless UTF-16 states.
 //!
-//! These commands follow CodeMirror Commands 6.11.2 in document order, not
-//! visual bidi order. Deletion checks the state's read-only policy and assumes
-//! no host atomic ranges. Plans carry a user-event annotation and request
-//! scrolling. The host handles atomic ranges, announcement delivery, and key events.
+//! These commands follow CodeMirror Commands 6.11.2. Logical movement uses
+//! document order. Layout-backed movement uses host measurements. Plans can
+//! carry user-event annotations and reveal requests. The host handles layout,
+//! announcement delivery, and key events.
 
 use codemirror_state::{
     Assoc, EditError, Transaction,
@@ -20,11 +20,13 @@ mod group;
 mod indent;
 mod line_boundary;
 mod lines;
+mod motion_atoms;
 mod move_line;
 mod selection;
 mod subword;
 mod syntax_indent;
 mod transpose;
+mod vertical;
 
 pub use comment::{
     CommentMode, CommentStyle, CommentTokens, comment, comment_tokens, comment_with_language_data,
@@ -36,14 +38,16 @@ pub use delete::{
     delete_trailing_whitespace,
 };
 pub use group::{
-    cursor_group_forward_win_logical, cursor_group_logical, select_group_forward_win_logical,
-    select_group_logical,
+    GroupGeometry, bidi_group_geometry, cursor_group, cursor_group_forward_win,
+    cursor_group_forward_win_logical, cursor_group_logical, delete_group_forward_win, select_group,
+    select_group_forward_win, select_group_forward_win_logical, select_group_logical,
 };
 pub use indent::{
     IndentSelection, indent_less, indent_more, indent_selection, indent_selection_with, insert_tab,
 };
 pub use line_boundary::{
-    LineBoundaryGeometry, cursor_line_boundary, delete_line_boundary, select_line_boundary,
+    LineBoundaryGeometry, cursor_line_block_edge, cursor_line_boundary, delete_line_block_edge,
+    delete_line_boundary, select_line_block_edge, select_line_boundary,
 };
 pub use lines::{
     copy_line_down, copy_line_up, delete_line_with, insert_newline, insert_newline_keep_indent,
@@ -55,12 +59,52 @@ pub use selection::{
     select_all, select_doc_end, select_doc_start, select_line_end, select_line_start,
     select_matching_bracket, simplify_selection,
 };
-pub use subword::{cursor_subword_logical, select_subword_logical};
+pub use subword::{
+    SubwordGeometry, cursor_subword, cursor_subword_logical, select_subword, select_subword_logical,
+};
 pub use syntax_indent::{
     insert_blank_line, insert_blank_line_with, insert_newline_and_indent,
     insert_newline_and_indent_with,
 };
 pub use transpose::transpose_chars;
+pub use vertical::{
+    PAGE_SCROLL_INTO_VIEW, PageScrollGeometry, PageScrollTarget, PageViewport, VerticalGeometry,
+    add_cursor_above, add_cursor_below, cursor_line_down, cursor_line_up, cursor_page_down,
+    cursor_page_up, select_line_down, select_line_up, select_page_down, select_page_up,
+};
+
+/// Move each caret by one visual cluster or collapse a nonempty range to
+/// its boundary in `direction`. For left and right commands, derive the
+/// direction from the text direction at the main head before calling this.
+pub fn cursor_char(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_char(state, direction, false, geometry)
+}
+
+/// Extend each range by one cluster from the host's visual walk. Skip atomic
+/// ranges and keep the original anchor unless the range is undirectional.
+pub fn select_char(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_char(state, direction, true, geometry)
+}
+
+fn visual_char(
+    state: &EditorState,
+    direction: Assoc,
+    extend: bool,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    let atoms = motion_atoms::MotionAtoms::new(state)?;
+    move_selection(state, direction, extend, |range| {
+        atoms.skip_walk(range, geometry.move_single_char(range, direction))
+    })
+}
 
 /// Move each caret by one logical cluster or collapse a nonempty range to
 /// its boundary in `direction`. `None` means the command did not change the
@@ -96,6 +140,16 @@ fn move_selection(
     state: &EditorState,
     direction: Assoc,
     extend: bool,
+    move_range_head: impl FnMut(SelectionRange) -> Result<SelectionRange, EditError>,
+) -> Result<Option<TransactionPlan>, EditError> {
+    move_selection_with_assoc(state, direction, extend, !extend, move_range_head)
+}
+
+fn move_selection_with_assoc(
+    state: &EditorState,
+    direction: Assoc,
+    extend: bool,
+    include_assoc: bool,
     mut move_range_head: impl FnMut(SelectionRange) -> Result<SelectionRange, EditError>,
 ) -> Result<Option<TransactionPlan>, EditError> {
     let start = state.selection();
@@ -128,7 +182,7 @@ fn move_selection(
         ranges.push(target);
     }
     let selection = EditorSelection::new(ranges, start.main_index())?;
-    if selection.equals(start, !extend) {
+    if selection.equals(start, include_assoc) {
         return Ok(None);
     }
     Ok(Some(plan_with_selection(

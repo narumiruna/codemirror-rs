@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{Text, language::line_projection::NormalizedInput};
 
@@ -6,13 +9,16 @@ use super::{
     super::lezer::{
         CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
         LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats,
-        SerializedTables, Specializer, SyntaxTree, TreeFragment, stock_fold,
+        SerializedTables, Specializer, SyntaxTree, TreeFragment, UNIT_FOLD, UNIT_INDENT,
+        stock_fold, stock_unit_comment_fold, stock_unit_fold,
     },
-    GoNodeKind, Node, has_inside_fold, highlight, indent, tables, tokens,
+    GoNodeKind, Node, has_inside_fold, highlight, indent, tables, tokens, unit_indent,
 };
 
 pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
-    Parser::deserialize_with_hooks(
+    use codemirror_syntax::Parser as RawParser;
+
+    let parser = RawParser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
                 version: 14,
@@ -24,7 +30,7 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
             node_names: tables::NODE_NAMES,
             max_term: tables::MAX_TERM,
             repeat_node_count: tables::REPEAT_NODE_COUNT,
-            tokenizers: &tokens::tokenizers(),
+            tokenizers: RawParser::stock_go_tokenizers(),
             top_rule: tables::TOP_RULE,
             token_prec: tables::TOKEN_PREC,
         },
@@ -35,12 +41,17 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     )
     .and_then(|parser| parser.with_dynamic_precedence(tables::DYNAMIC_PRECEDENCES))
     .expect("valid tables for the pinned Go grammar")
-    .with_deterministic_context_tracker(tokens::track_tokens())
+    .with_stock_go_context();
+    Parser::from_raw(parser).with_go_glr_profile()
 });
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(super::language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(super::language_data()),
+            Some(super::unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
@@ -60,10 +71,15 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 if let Some(strategy) = indent::stock_strategy(term, name) {
                     props.insert(&INDENT, Some(strategy.clone()));
                 }
+                if let Some(strategy) = unit_indent::stock_strategy(term, name) {
+                    props.insert(&UNIT_INDENT, Some(strategy));
+                }
                 if has_inside_fold(name) {
                     props.insert(&FOLD, Some(stock_fold()));
+                    props.insert(&UNIT_FOLD, Some(stock_unit_fold()));
                 } else if name == "BlockComment" {
                     props.insert(&FOLD, Some(comment.clone()));
+                    props.insert(&UNIT_FOLD, Some(stock_unit_comment_fold()));
                 }
                 let group = if tables::EXPRESSIONS.contains(&term) {
                     Some("Expr")
@@ -102,6 +118,24 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
         Err(ParseError::UnexpectedToken { .. }) => PARSER.parse_recovering(source),
         result => result,
     }
+}
+
+pub(crate) fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_go_units(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+pub(crate) fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_go_unit_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 pub(super) fn parse_editor_strict(

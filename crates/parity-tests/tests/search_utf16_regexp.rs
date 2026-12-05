@@ -32,7 +32,7 @@ fn input(row: &Value) -> (Text, Vec<u16>, Range<usize>, bool) {
 #[test]
 fn cursor_matches_pinned_unit_ranges_and_capture_values() {
     let mut failures = Vec::new();
-    for row in rows().filter(|row| row.get("unsupported").is_none()) {
+    for row in rows() {
         let name = row["name"].as_str().unwrap();
         let (doc, pattern, range, ignore_case) = input(&row);
         let mut cursor = RegExpCursor::in_range(&doc, &pattern, range, ignore_case)
@@ -56,23 +56,6 @@ fn cursor_matches_pinned_unit_ranges_and_capture_values() {
 }
 
 #[test]
-fn a_backreference_that_could_split_a_pair_remains_unsupported() {
-    let unsupported: Vec<_> = rows()
-        .filter(|row| row.get("unsupported").is_some())
-        .collect();
-    let [row] = unsupported.as_slice() else {
-        panic!("expected the unsupported backreference row");
-    };
-    assert_eq!(row["unsupported"], "backreference");
-    assert_eq!(row["matches"], json!([]));
-    let (doc, pattern, range, ignore_case) = input(row);
-    assert!(matches!(
-        RegExpCursor::in_range(&doc, &pattern, range, ignore_case),
-        Err(RegExpError::Pattern(SearchError::InvalidRegExp(_)))
-    ));
-}
-
-#[test]
 fn a_storage_leaf_edge_does_not_split_a_pair() {
     let mut line = vec![u16::from(b'x'); 1023];
     line.extend([0xd83d, 0xde00]);
@@ -93,16 +76,39 @@ fn invalid_ranges_and_patterns_without_small_static_bounds_are_rejected() {
         ));
     }
     for pattern in [
-        "a+".into(),
         "(?=a*)a".into(),
-        r"(\s){1,}".into(),
+        "(?<=a+)b".into(),
+        "(a?){2,1}b+".into(),
+        "(a?){0,2}+b+".into(),
+        "((a?)*){0,768}b+".into(),
+        format!("{}a?{}b+", "(?:".repeat(13), ")".repeat(13)),
+        format!("(a?)*{}", "b".repeat(380)),
+        "(?i-u:a+)".into(),
+        r"\p{General_Category=Ascii}+".into(),
+        r"[\d-x]+".into(),
+        r"\-+".into(),
+        r"a+\k<missing>".into(),
+        "a{5,3}b+".into(),
+        "a{9999999999999999999999999999,}".into(),
+        "(?:(?:ab){32}){32}c+".into(),
         "a{17}".into(),
+        "[+]{17}".into(),
+        r"\+{17}".into(),
         "(?:(?:a|b){8}){8}".into(),
         format!("{}a{}", "(?:".repeat(13), ")".repeat(13)),
         "a".repeat(385),
         r"[\u{+D800}]".into(),
         r"\1".into(),
-        r"(?<name>.)\k<name>".into(),
+        r"(\2)".into(),
+        r"(\1+)".into(),
+        r"(?<n>\k<n>)(?<n>x)".into(),
+        r"(a)\k<missing>".into(),
+        r"(a+)\1".into(),
+        r"((?:a|b){8})\1".into(),
+        r"(a)(\1)(\2)".into(),
+        r"(a)\1\1\1\1".into(),
+        // The source fits, but guarding the reference exceeds the byte cap.
+        format!(r"(a)\1{}", "x".repeat(320)),
     ] {
         let units: Vec<_> = pattern.encode_utf16().collect();
         assert!(
@@ -111,6 +117,16 @@ fn invalid_ranges_and_patterns_without_small_static_bounds_are_rejected() {
                 Err(RegExpError::Pattern(SearchError::InvalidRegExp(_))),
             ),
             "{pattern}"
+        );
+    }
+    for pattern in [r"(K+)\1", "(?:(?:ab){32}){32}c+"] {
+        let units: Vec<_> = pattern.encode_utf16().collect();
+        assert!(
+            matches!(
+                RegExpCursor::in_range(&doc, &units, 0..doc.len(), true),
+                Err(RegExpError::Pattern(SearchError::InvalidRegExp(_))),
+            ),
+            "{pattern}",
         );
     }
     assert!(matches!(

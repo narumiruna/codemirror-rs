@@ -15,10 +15,13 @@ pub mod utf16;
 
 pub use bidi::{BidiIsolateOptions, bidi_isolates, configured_bidi_isolates};
 pub use codemirror_state::{LanguageData, language_data_provider};
+#[doc(hidden)]
+pub use highlight::PaintModule;
 pub use highlight::{
     Color, CustomTagModifier, DEFAULT_HIGHLIGHT_STYLE, HighlightContext, HighlightLayer,
-    HighlightProperties, HighlightResets, HighlightRule, HighlightSelector, HighlightStyle,
-    HighlightTag, HighlightTheme, TagModifier, TextDecoration, TokenTable, highlighting_for,
+    HighlightPaintRoot, HighlightProperties, HighlightResets, HighlightRule, HighlightSelector,
+    HighlightStyle, HighlightTag, HighlightTheme, TagModifier, TextDecoration, TextDecorationColor,
+    TextDecorationStyle, TextDecorationThickness, TokenTable, highlighting_for,
     highlighting_for_context, highlighting_for_language,
 };
 pub use indent::{IndentContext, IndentOptions};
@@ -34,6 +37,9 @@ pub use stream::{
 
 pub mod lezer;
 pub mod language {
+    // The standalone package exposes the type at the same path for macro callers.
+    #[doc(hidden)]
+    pub use crate::HighlightStyle;
     pub mod brackets;
     pub mod fold;
     pub mod indent_service;

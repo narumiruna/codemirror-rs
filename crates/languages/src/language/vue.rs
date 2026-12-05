@@ -4,9 +4,9 @@
 //! routes select parsers for block bodies. Outside those bodies, the Vue
 //! grammar handles directives and interpolations. Bounded attribute recovery
 //! can mount an unquoted value as a JavaScript expression. Expressions use
-//! the JavaScript single-expression parser and its local recovery. All public
-//! positions are UTF-8 bytes. See
-//! `docs/licenses/codemirror-lang-vue.txt`.
+//! the JavaScript single-expression parser and its local recovery. The byte
+//! API uses UTF-8 positions. [`parse_raw_utf16`] and [`vue_syntax_utf16`]
+//! use lossless UTF-16 code units. See `docs/licenses/codemirror-lang-vue.txt`.
 
 use std::ops::Range;
 
@@ -23,8 +23,45 @@ use super::{
     lezer::{ReuseStats, SyntaxTree},
 };
 
+mod completion;
 mod tables;
 mod template;
+mod unit_syntax;
+
+pub use completion::vue_extension;
+pub use unit_syntax::{
+    VueUnitExpression, VueUnitSyntax, VueUnitTemplate, vue_syntax_utf16, vue_utf16_extension,
+};
+pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
+
+/// The entry points bundled in the stock Vue provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VueTop {
+    /// HTML text, including interpolations and entities.
+    Content,
+    /// A single attribute, including directive names and script values.
+    Attribute,
+}
+
+/// Parse one Vue fragment with the stock grammar, without mounting other parsers.
+/// Input is not decoded or normalized. Node ranges and error offsets count
+/// UTF-16 units, including unpaired surrogates and both units of CRLF.
+/// Strict mode disables recovery. Permissive mode uses bounded native LR
+/// recovery, which can differ from Lezer. Both modes have parser limits.
+pub fn parse_raw_utf16(
+    top: VueTop,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, super::lezer::ParseError> {
+    let parser = match top {
+        VueTop::Content => tables::content(),
+        VueTop::Attribute => tables::attribute(),
+    };
+    parser
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
 
 /// Name of the upstream language provider.
 pub const NAME: &str = "vue";

@@ -9,6 +9,8 @@ use crate::{
 
 use super::{SassDocument, SassNode};
 
+pub mod utf16;
+
 /// Return unfiltered options selected by the Sass syntax at a UTF-8 position.
 /// CSS properties use the pinned stock list. Malformed input can give
 /// different results from upstream Lezer recovery.

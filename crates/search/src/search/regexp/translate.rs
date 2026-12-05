@@ -236,20 +236,20 @@ fn invalid(reason: &str) -> SearchError {
 }
 
 #[derive(Default)]
-pub(super) struct CaptureNames {
+pub(in crate::search) struct CaptureNames {
     current: HashSet<String>,
     previous: HashSet<String>,
 }
 
 impl CaptureNames {
-    pub(super) fn insert(&mut self, name: String) -> Result<(), SearchError> {
+    pub(in crate::search) fn insert(&mut self, name: String) -> Result<(), SearchError> {
         if !self.current.insert(name) {
             return Err(invalid("duplicate named capture in the same alternative"));
         }
         Ok(())
     }
 
-    pub(super) fn end_alternative(&mut self) {
+    pub(in crate::search) fn end_alternative(&mut self) {
         // Disjoint alternatives can share a name. Keep their union for the
         // enclosing branch, where any of these captures can be active.
         if self.previous.len() < self.current.len() {
@@ -258,7 +258,7 @@ impl CaptureNames {
         self.previous.extend(self.current.drain());
     }
 
-    pub(super) fn append_group(&mut self, mut group: Self) -> Result<(), SearchError> {
+    pub(in crate::search) fn append_group(&mut self, mut group: Self) -> Result<(), SearchError> {
         group.end_alternative();
         // Move the smaller set to avoid repeatedly moving every name in a
         // deeply nested group. A shared name here could match twice.
@@ -273,10 +273,10 @@ impl CaptureNames {
 }
 
 #[derive(Default)]
-pub(super) struct ScopedModifiers {
-    ignore_case: Option<bool>,
-    multiline: Option<bool>,
-    dot_all: Option<bool>,
+pub(in crate::search) struct ScopedModifiers {
+    pub(in crate::search) ignore_case: Option<bool>,
+    pub(in crate::search) multiline: Option<bool>,
+    pub(in crate::search) dot_all: Option<bool>,
 }
 
 impl ScopedModifiers {
@@ -300,7 +300,7 @@ impl ScopedModifiers {
     }
 }
 
-pub(super) fn scoped_modifiers(
+pub(in crate::search) fn scoped_modifiers(
     first: char,
     rest: &mut PatternChars<'_>,
 ) -> Result<ScopedModifiers, SearchError> {
@@ -387,7 +387,7 @@ pub(super) fn hex(rest: &mut PatternChars<'_>, count: usize) -> Result<u32, Sear
     Ok(value)
 }
 
-pub(super) fn capture_name(rest: &mut PatternChars<'_>) -> Result<String, SearchError> {
+pub(in crate::search) fn capture_name(rest: &mut PatternChars<'_>) -> Result<String, SearchError> {
     let mut name = String::new();
     loop {
         let ch = match rest.next() {

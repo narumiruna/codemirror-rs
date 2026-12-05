@@ -1,0 +1,3 @@
+{"root":"HTML","doc":"<main><script>const sample = 1; sam</script><style>main { color: red }</style></main>","probes":[["markup",2],["script",21],["style",59]],"isolated":{"HTML":[[0],[1,2],[3]],"Markdown":[[4],[5,2],[3]],"PHP":[[6],[7,2],[3]],"Vue":[[8],[9,2],[3]],"Angular Template":[[10],[11,2],[3]],"Jinja":[[12],[13,2],[3]],"Liquid":[[14],[15,2],[3]],"JavaScript":[[],[16,2],[]],"JSX":[[],[17,2],[]],"TypeScript":[[],[18,2],[]],"TSX":[[],[19,2],[]],"CSS":[[],[],[3]]}}
+{"root":"JavaScript","doc":"const sample = 1; sam","probes":[["script",7]],"isolated":{"HTML":[[1,2]],"JavaScript":[[16,2]],"TypeScript":[[18,2]]}}
+{"root":"SCSS","doc":"main { color: red }","probes":[["style",8]],"isolated":{"Sass":[[20]],"SCSS":[[20]]}}

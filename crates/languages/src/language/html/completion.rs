@@ -9,6 +9,7 @@ use super::{HtmlDocument, HtmlNode, HtmlNodeKind::*, trim_js_space};
 
 mod config;
 mod schema;
+pub mod utf16;
 
 use config::{Attribute, Tag};
 pub(crate) use config::{CompletionSchema, STOCK_SCHEMA};

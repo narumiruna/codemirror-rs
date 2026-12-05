@@ -1,0 +1,14 @@
+{"step":"keydown Alt","action":{"type":"keydown","alt":true},"crosshair":false,"main":0,"ranges":[[0,0]]}
+{"step":"basic","action":{"type":"setup","value":"basic"},"crosshair":false,"main":0,"ranges":[[0,0]]}
+{"step":"keydown Alt","action":{"type":"keydown","alt":false},"crosshair":true,"main":0,"ranges":[[0,0]]}
+{"step":"keyup Alt","action":{"type":"keyup","alt":false},"crosshair":false,"main":0,"ranges":[[0,0]]}
+{"step":"mousemove","action":{"type":"mousemove","at":1,"alt":true},"crosshair":true,"main":0,"ranges":[[0,0]]}
+{"step":"repeated","action":{"type":"setup","value":"repeated"},"crosshair":true,"main":0,"ranges":[[0,0]]}
+{"step":"mousedown","action":{"type":"mousedown","at":2,"alt":true},"crosshair":true,"main":0,"ranges":[[3,3]]}
+{"step":"mousemove","action":{"type":"mousemove","at":10,"alt":true},"crosshair":true,"main":0,"ranges":[[3,4],[9,10]]}
+{"step":"mouseup","action":{"type":"mouseup","at":10,"alt":true},"crosshair":true,"main":0,"ranges":[[3,4],[9,10]]}
+{"step":"minimal","action":{"type":"setup","value":"minimal"},"crosshair":false,"main":0,"ranges":[[3,4],[9,10]]}
+{"step":"keydown Alt","action":{"type":"keydown","alt":true},"crosshair":false,"main":0,"ranges":[[3,4],[9,10]]}
+{"step":"basic","action":{"type":"setup","value":"basic"},"crosshair":false,"main":0,"ranges":[[3,4]]}
+{"step":"mousemove","action":{"type":"mousemove","at":1,"alt":true},"crosshair":true,"main":0,"ranges":[[3,4]]}
+{"step":"mousemove","action":{"type":"mousemove","at":1,"alt":false},"crosshair":false,"main":0,"ranges":[[3,4]]}

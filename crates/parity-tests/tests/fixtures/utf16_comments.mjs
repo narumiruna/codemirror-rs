@@ -72,6 +72,17 @@ const cases = [
     {name: 'prefer probes read-only metadata before the guard but explicit commands do not',
         lines: ['  x'], ranges: [[[1, 2]]], readOnly:true,
         commands: ['toggleComment', 'lineComment', 'toggleBlockCommentByLine', 'blockUncomment']},
+    {name: 'empty line marker falls back to a block with an empty opener', lines: ['  x😀'], ranges: [[[1, 4]]],
+        providers: [{id:'empty line and open', line:'', block:['', '*/']}], commands: ['toggleComment', 'toggleComment']},
+    {name: 'present block with an empty closer wraps and unwraps a surrogate interior', lines: ['a😀x', L],
+        ranges: [[[1, 2], [1, 3]]], providers: [{id:'empty close', block:[H + '!', '']}],
+        commands: ['blockComment', 'blockUncomment']},
+    {name: 'two empty block markers can remove flank whitespace or dispatch an empty edit', lines: ['< 😀 >'],
+        ranges: [[[1, 2], [1, 4]]], providers: [{id:'empty pair', block:['', '']}],
+        commands: ['blockUncomment', 'toggleBlockComment', 'blockComment']},
+    {name: 'first positioned empty block pair masks a later stock marker pair', lines: ['/*x*/' + H],
+        ranges: [[[1, 2], [1, 3]]], providers: [{id:'empty pair', before:3, prec:'high', block:['', '']}, ...standard],
+        commands: ['toggleBlockComment', 'blockComment']},
     {name: 'explicit line uncomment without markers is unhandled', lines: ['x'], ranges: [[[1, 0]]], commands: ['lineUncomment']},
 ];
 
@@ -126,7 +137,7 @@ try {
             return {command,calls,error,after};
         });
         console.log(JSON.stringify({name:item.name, lines:item.lines.map(units), separator:item.separator, readOnly:item.readOnly,
-            providers:providers.map(({line,block,...info}) => ({...info,line:line && units(line),block:block?.map(units)})),before,steps}));
+            providers:providers.map(({line,block,...info}) => ({...info,line:line === undefined ? undefined : units(line),block:block?.map(units)})),before,steps}));
     }
 } finally {
     rmSync(scratch,{recursive:true,force:true});

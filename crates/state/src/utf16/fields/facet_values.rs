@@ -17,7 +17,7 @@ impl Resolver<'_> {
     fn previous_values(&self) -> Option<&FieldValues> {
         match self.evaluation {
             Evaluation::Create => None,
-            Evaluation::Reconfigure(start) => Some(&start.fields),
+            Evaluation::Reconfigure(start) => Some(&start.0.fields),
             Evaluation::Update { previous, .. } => Some(previous),
         }
     }
@@ -210,12 +210,12 @@ impl Resolver<'_> {
 
 fn stock_changed(dep: &StockDependency, before: &StateConfig, after: &StateConfig) -> bool {
     match dep {
-        StockDependency::LineSeparator => before.line_separator() != after.line_separator(),
+        StockDependency::LineSeparator => {
+            before.configured_line_separator() != after.configured_line_separator()
+        }
         StockDependency::MultipleSelections => {
             before.allow_multiple_selections() != after.allow_multiple_selections()
         }
-        StockDependency::ReadOnly => before.read_only() != after.read_only(),
-        StockDependency::TabSize => before.tab_size() != after.tab_size(),
         StockDependency::Phrases => before.phrases != after.phrases,
     }
 }

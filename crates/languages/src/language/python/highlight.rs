@@ -2,7 +2,10 @@
 use std::{ops::Range, sync::LazyLock};
 
 use super::{
-    super::{HighlightSpan, HighlightTag, TagModifier},
+    super::{
+        HighlightSpan, HighlightTag, TagModifier,
+        lezer::{NodePropSource, style_tags},
+    },
     PythonNode,
 };
 
@@ -49,6 +52,44 @@ styles! {
     Brace => ("brace"),
     Dot => ("derefOperator"),
     Separator => ("separator"),
+}
+
+pub(super) fn stock_style_tags() -> NodePropSource {
+    use Style::*;
+    style_tags([
+        (r#"async "*" "**" FormatConversion FormatSpec"#, Modifier),
+        ("for while if elif else try except finally return raise break continue with pass assert await yield match case", Control),
+        ("in not and or is del", OperatorKeyword),
+        ("from def class global nonlocal lambda", Definition),
+        ("import", Module),
+        ("with as print", Keyword),
+        ("Boolean", Bool),
+        ("None", Null),
+        ("VariableName", Variable),
+        ("CallExpression/VariableName", Call),
+        ("FunctionDefinition/VariableName", Function),
+        ("ClassDefinition/VariableName", Class),
+        ("PropertyName", Property),
+        ("CallExpression/MemberExpression/PropertyName", Method),
+        ("Comment", Comment),
+        ("Number", Number),
+        ("String", String),
+        ("FormatString", Format),
+        ("Escape", Escape),
+        ("UpdateOp", Update),
+        ("ArithOp!", Arith),
+        ("BitOp", Bit),
+        ("CompareOp", Compare),
+        ("AssignOp", Assign),
+        ("Ellipsis", Punct),
+        ("At", Meta),
+        ("( )", Paren),
+        ("[ ]", Square),
+        ("{ }", Brace),
+        (".", Dot),
+        (", ;", Separator),
+    ].map(|(selector, style)| (selector, vec![TAGS[style as usize].clone()])))
+    .expect("valid pinned Python style selectors")
 }
 
 pub(super) fn style(name: &str, parent: Option<&str>, grandparent: Option<&str>) -> Option<Style> {

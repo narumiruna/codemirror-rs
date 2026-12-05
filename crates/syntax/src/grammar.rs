@@ -5,6 +5,10 @@ use super::{
     Tables, Tokenizer, action, context::ErasedTracker, tokenize,
 };
 
+mod json;
+
+pub use json::STOCK_JSON_GRAMMAR;
+
 /// The supported fields of a v14 grammar spec. Select one entry from `topRules`.
 /// Node properties do not affect this parser.
 #[derive(Clone, Copy, Debug)]
@@ -84,9 +88,21 @@ pub struct Parser {
     pub(super) dynamic_precedence: Box<[Option<i8>]>,
     pub(super) context_tracker: Option<ErasedTracker>,
     pub(super) prune_recovery_frontier: bool,
+    pub(super) go_glr_profile: bool,
+    // Only the unmodified stock configuration can produce JSON GLR proofs.
+    pub(super) json_recovery_id: Option<Arc<()>>,
 }
 
 impl Parser {
+    /// Load the stock JSON grammar and enable synchronous recovery proof capture.
+    #[doc(hidden)]
+    pub fn stock_json() -> Self {
+        let mut parser =
+            Self::deserialize(STOCK_JSON_GRAMMAR).expect("verified @lezer/json tables");
+        parser.json_recovery_id = Some(Arc::new(()));
+        parser
+    }
+
     /// Decode a spec with numeric tokenizer groups and no specializers.
     pub fn deserialize(spec: GrammarSpec<'_>) -> Result<Self, GrammarError> {
         Self::deserialize_spec(spec, &[])
@@ -211,6 +227,8 @@ impl Parser {
             dynamic_precedence: Box::default(),
             context_tracker: None,
             prune_recovery_frontier: false,
+            go_glr_profile: false,
+            json_recovery_id: None,
         })
     }
 
@@ -243,6 +261,7 @@ impl Parser {
         // a new allocation if old trees still refer to the previous tracker.
         Arc::make_mut(&mut self.names);
         self.context_tracker = Some(tracker);
+        self.json_recovery_id = None;
         self
     }
 
@@ -266,6 +285,7 @@ impl Parser {
             }
         }
         self.dynamic_precedence = scores.into();
+        self.json_recovery_id = None;
         Ok(self)
     }
 
@@ -273,6 +293,16 @@ impl Parser {
     #[doc(hidden)]
     pub fn with_pruned_recovery(mut self) -> Self {
         self.prune_recovery_frontier = true;
+        self.json_recovery_id = None;
+        self
+    }
+
+    /// Use the bounded GLR profile for the stock Go grammar. This does not
+    /// change deterministic LR, its checkpoints, or the recovery rules.
+    #[doc(hidden)]
+    pub fn with_go_glr_profile(mut self) -> Self {
+        self.go_glr_profile = true;
+        self.json_recovery_id = None;
         self
     }
 

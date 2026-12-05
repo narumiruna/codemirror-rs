@@ -115,6 +115,7 @@ fn source_results(
     match site.grammar {
         Grammar::Html(doc) => [html_completion_source(doc, at, explicit), None],
         Grammar::Css(doc) => [css(doc), None],
+        Grammar::Json(_) => [None, None],
         Grammar::Javascript(doc, typescript_defaults) => [
             javascript_completion_source(doc, at, explicit, typescript_defaults),
             local_completion_source(doc, at, explicit),

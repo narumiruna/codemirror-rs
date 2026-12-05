@@ -5,7 +5,20 @@ use regex::Regex;
 
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, inline, table};
 
-pub(super) fn parse(source: &str, inline_source: &str, dialect: MarkdownDialect) -> Node {
+mod ordered;
+
+pub(super) fn parse(
+    source: &str,
+    inline_source: &str,
+    dialect: MarkdownDialect,
+    utf16: bool,
+) -> Node {
+    // Unit tables keep CR and LF that are content, not stored breaks.
+    let tables = (dialect == MarkdownDialect::Extended).then_some(if utf16 {
+        inline_source
+    } else {
+        source
+    });
     let mut parser = Parser::new(source).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &[]);
     let tabs = if source.contains(">\t") {
@@ -14,14 +27,29 @@ pub(super) fn parse(source: &str, inline_source: &str, dialect: MarkdownDialect)
         Vec::new()
     };
     let (mut root, mut recovery) = if tabs.is_empty() {
-        recover_tree(source, root, dialect, parser.reference_definitions(), &[])
+        recover_tree(source, root, tables, parser.reference_definitions(), &[])
     } else {
-        parse_projected(source, dialect, &tabs, &[])
+        parse_projected(source, tables, &tabs, &[], &[], &[])
     };
     // Collect all visible reference breaks in one pass and apply them in a
     // second pass. Do not reparse repeatedly: each pass scans the whole input.
-    if !recovery.reference_breaks.is_empty() {
-        (root, recovery) = parse_projected(source, dialect, &tabs, &recovery.reference_breaks);
+    let breaks = std::mem::take(&mut recovery.reference_breaks);
+    if !breaks.is_empty() {
+        (root, recovery) = parse_projected(source, tables, &tabs, &breaks, &[], &[]);
+    }
+    if utf16 {
+        let html = html_block_edits(source, &root);
+        if !html.is_empty() {
+            (root, recovery) = parse_projected(source, tables, &tabs, &breaks, &[], &html);
+        }
+        let interruptions = ordered::interruptions(source, &root);
+        if !interruptions.is_empty() {
+            let (candidate, projected) =
+                parse_projected(source, tables, &tabs, &breaks, &interruptions, &html);
+            if ordered::recognized(&candidate, &interruptions) {
+                (root, recovery) = (candidate, projected);
+            }
+        }
     }
     recovery.marks.sort_unstable();
     recovery.marks.dedup();
@@ -65,17 +93,19 @@ fn trim_quoted_list_ends(source: &str, node: &mut Node) -> bool {
 
 fn parse_projected(
     source: &str,
-    dialect: MarkdownDialect,
+    tables: Option<&str>,
     tabs: &[(usize, usize)],
     breaks: &[ReferenceBreak],
+    interruptions: &[ordered::Interruption],
+    html: &[(usize, u8)],
 ) -> (Node, BlockRecovery) {
-    let (projected, offsets) = project_blocks(source, tabs, breaks);
+    let (projected, offsets) = project_blocks(source, tabs, breaks, interruptions, html);
     let mut parser = Parser::new(&projected).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &offsets);
     recover_tree(
         source,
         root,
-        dialect,
+        tables,
         parser.reference_definitions(),
         &offsets,
     )
@@ -188,7 +218,7 @@ struct BlockRecovery {
 fn recover_tree(
     source: &str,
     mut root: Node,
-    dialect: MarkdownDialect,
+    tables: Option<&str>,
     definitions: &RefDefs<'_>,
     offsets: &[BlockOffset],
 ) -> (Node, BlockRecovery) {
@@ -219,7 +249,7 @@ fn recover_tree(
         &mut root,
         &mut Vec::new(),
         &mut recovery,
-        dialect,
+        tables,
         definitions,
         offsets,
     );
@@ -291,16 +321,25 @@ struct ReferenceBreak {
 enum BlockEdit {
     BlankLine(usize),
     ExpandTab(usize),
+    OrderedStart(usize),
+    HtmlByte(u8),
 }
 
 fn project_blocks(
     source: &str,
     tabs: &[(usize, usize)],
     breaks: &[ReferenceBreak],
+    interruptions: &[ordered::Interruption],
+    html: &[(usize, u8)],
 ) -> (String, Vec<BlockOffset>) {
     let mut edits: Vec<_> = breaks
         .iter()
         .map(|b| (b.line, BlockEdit::BlankLine(b.prefix_end)))
+        .chain(interruptions.iter().map(ordered::Interruption::edit))
+        .chain(
+            html.iter()
+                .map(|&(at, byte)| (at, BlockEdit::HtmlByte(byte))),
+        )
         .chain(
             tabs.iter()
                 .map(|&(at, spaces)| (at, BlockEdit::ExpandTab(spaces))),
@@ -323,6 +362,19 @@ fn project_blocks(
             BlockEdit::ExpandTab(spaces) => {
                 text.extend(std::iter::repeat_n(' ', spaces));
                 at + 1
+            }
+            BlockEdit::OrderedStart(digits) => {
+                // Pulldown tests the numerical value. Pad with zeros to
+                // keep the marker width and all byte offsets unchanged.
+                text.extend(std::iter::repeat_n('0', digits - 1));
+                text.push('1');
+                start = at + digits;
+                continue;
+            }
+            BlockEdit::HtmlByte(byte) => {
+                text.push(char::from(byte));
+                start = at + 1;
+                continue;
             }
         };
         offsets.push(BlockOffset {
@@ -969,7 +1021,61 @@ fn recover_unclosed_reference(
     }
 }
 
+// Supply same-width substitutions for a bounded extra block pass. The
+// resulting tree and inline scan still use the original source.
+fn html_block_edits(source: &str, root: &Node) -> Vec<(usize, u8)> {
+    if !source.contains('_') && !source.contains("/>") {
+        return Vec::new();
+    }
+    let mut openers = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if matches!(
+            node.kind,
+            Document | Blockquote | BulletList | OrderedList | ListItem
+        ) {
+            pending.extend(node.children.iter().rev());
+        } else if matches!(node.kind, Paragraph | SetextHeading1 | SetextHeading2) {
+            let start = node.range.start;
+            if source.as_bytes().get(start) == Some(&b'<') {
+                let end = line_end(source, start);
+                let name = start + 1 + usize::from(source.as_bytes().get(start + 1) == Some(&b'/'));
+                let underscores = source.as_bytes()[name..end]
+                    .iter()
+                    .copied()
+                    .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    .enumerate()
+                    .filter_map(|(i, b)| (b == b'_').then_some(name + i));
+                if underscores.clone().next().is_some() && type_7_html_opener(&source[start..end]) {
+                    // Pulldown accepts hyphens but not underscores in these names.
+                    openers.extend(underscores.map(|at| (at, b'-')));
+                }
+            }
+        } else if node.kind == HTMLBlock {
+            let start = node.range.start;
+            let line = &source[start..line_end(source, start)];
+            if line.as_bytes().first() == Some(&b'<')
+                && line.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
+                && line.trim_end_matches([' ', '\t']).ends_with("/>")
+                && !type_6_html_opener(line)
+                && !raw_html_opener(line)
+            {
+                // A custom self-closing tag is inline. Hide its initial
+                // angle bracket from Pulldown's block tokenizer only.
+                openers.push((start, b'!'));
+            }
+        }
+    }
+    openers
+}
+
 fn blank_terminated_html_opener(line: &str) -> bool {
+    // A raw-text opener takes precedence over the tag-only rule. Closing
+    // tags such as `</script>` can still start a tag-only block.
+    type_6_html_opener(line) || (!raw_html_opener(line) && type_7_html_opener(line))
+}
+
+fn type_6_html_opener(line: &str) -> bool {
     static TYPE_6: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"^</?(?i-u:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|",
@@ -978,10 +1084,18 @@ fn blank_terminated_html_opener(line: &str) -> bool {
         ))
         .expect("valid HTML block opener pattern")
     });
+    TYPE_6.is_match(line)
+}
+
+fn raw_html_opener(line: &str) -> bool {
     static RAW_TEXT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^<(?i-u:script|pre|style|textarea)(?:[\s\u{feff}--\u{85}]|>|$)")
             .expect("valid raw HTML opener pattern")
     });
+    RAW_TEXT.is_match(line)
+}
+
+fn type_7_html_opener(line: &str) -> bool {
     static TYPE_7: LazyLock<Regex> = LazyLock::new(|| {
         // Unlike the inline rule, Lezer's tag-only opener must fill the line
         // and does not allow a self-closing slash. Match its ASCII names and
@@ -999,9 +1113,7 @@ fn blank_terminated_html_opener(line: &str) -> bool {
         )
         .expect("valid tag-only HTML opener pattern")
     });
-    // A raw-text opener takes precedence over the tag-only rule. Closing
-    // tags such as `</script>` can still start a tag-only block.
-    TYPE_6.is_match(line) || (!RAW_TEXT.is_match(line) && TYPE_7.is_match(line))
+    TYPE_7.is_match(line)
 }
 
 // Lezer ends type 6 and 7 HTML blocks at a blank source line, not at a
@@ -1075,7 +1187,7 @@ fn blocks(
     node: &mut Node,
     contexts: &mut Vec<Context>,
     recovery: &mut BlockRecovery,
-    dialect: MarkdownDialect,
+    tables: Option<&str>,
     definitions: &RefDefs,
     offsets: &[BlockOffset],
 ) {
@@ -1146,7 +1258,7 @@ fn blocks(
     {
         node.range = strip_lf(source, node.range.clone());
     }
-    if dialect == MarkdownDialect::Extended
+    if let Some(table_source) = tables
         && node.children.iter().any(|child| {
             matches!(child.kind, Paragraph | SetextHeading1 | SetextHeading2)
                 && source[child.range.clone()].contains('|')
@@ -1155,7 +1267,7 @@ fn blocks(
         node.children = std::mem::take(&mut node.children)
             .into_iter()
             .flat_map(|child| {
-                let (before, after) = table::convert(source, child, |line| {
+                let (before, after) = table::convert(source, table_source, child, |line| {
                     let base = prefix(source, line, contexts).pos;
                     (base, skip_indent(source, base))
                 });
@@ -1169,7 +1281,7 @@ fn blocks(
             child,
             contexts,
             recovery,
-            dialect,
+            tables,
             definitions,
             offsets,
         );
@@ -1223,8 +1335,12 @@ fn list_item_context(source: &str, node: &mut Node, contexts: &[Context]) -> Opt
             mark.range = start..end;
         }
     }
-    let after = skip_indent(source, mark.range.end);
-    let end_col = column(source, line, mark.range.end);
+    Some(item_context(source, &mark.range, line, base.indent))
+}
+
+fn item_context(source: &str, mark: &Range<usize>, line: usize, indent: usize) -> Context {
+    let after = skip_indent(source, mark.end);
+    let end_col = column(source, line, mark.end);
     let after_col = column(source, line, after);
     let blank = source.as_bytes().get(after).is_none_or(|&b| b == b'\n');
     let content_col = if after_col - end_col > 4 || blank {
@@ -1232,11 +1348,11 @@ fn list_item_context(source: &str, node: &mut Node, contexts: &[Context]) -> Opt
     } else {
         after_col
     };
-    Some(Context::Item {
-        marker: mark.range.start,
-        marker_end: mark.range.end,
-        width: content_col.saturating_sub(base.indent),
-    })
+    Context::Item {
+        marker: mark.start,
+        marker_end: mark.end,
+        width: content_col.saturating_sub(indent),
+    }
 }
 
 fn fenced(source: &str, node: &mut Node, contexts: &[Context]) {

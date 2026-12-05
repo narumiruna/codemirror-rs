@@ -48,9 +48,10 @@
   "verification": {
     "integrity": "Downloaded each pinned URL and compared the SHA-512 SRI of the compressed tarball bytes with its pin using Python hashlib, OpenSSL, and shasum.",
     "archiveCheck": "Python tarfile and bsdtar agreed on all member paths. Checked each manifest name and version, matched every dist or legacy ESM entry point to an archive member, and resolved each listed specifier from the extracted archives with Node import.meta.resolve.",
-    "exportMethod": "static export declarations",
-    "dynamicImportUsed": false,
+    "exportMethod": "Static export declarations and a separate live ESM import check.",
+    "dynamicImportUsed": true,
     "exportCheck": "Parsed each exact JavaScript entry point with Acorn 8.18.0. Compared every export name against the unevaluated V8 module namespace using Node.js 26.10.0. Linked pinned modules to one another; used synthetic modules for static imports outside the pins.",
+    "runtimeCheck": "Run crates/parity-tests/tests/fixtures/verify_pinned_modules.mjs. Resolve each manifest specifier to its listed file and import it in Node with its real pinned dependencies. Compare all ESM export names.",
     "directReexports": [
       {
         "specifier": "@codemirror/language",
@@ -66,7 +67,7 @@
   },
   "runtimeOnlyAmbiguity": {
     "unresolvedExportNames": [],
-    "packageCodeEvaluated": false,
+    "packageCodeEvaluated": true,
     "syntheticModuleSpecifiers": [
       "@marijn/find-cluster-break",
       "crelt",
@@ -77,7 +78,7 @@
       "w3c-keyname"
     ],
     "notes": [
-      "The export names are known. Successful evaluation with real dependencies, host-specific behavior, and runtime values and object members are not verified.",
+      "The export names and Node import evaluation with real pinned dependencies are verified. Exported behavior, object members, and browser or native host behavior are not verified by this check.",
       "@codemirror/language-data declares one export, languages. Its catalog uses dynamic imports; the modules and values loaded at runtime are not additional exports of language-data."
     ]
   },

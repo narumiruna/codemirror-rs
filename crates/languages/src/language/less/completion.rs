@@ -13,6 +13,8 @@ use super::{
     Side,
 };
 
+pub mod utf16;
+
 static VARIABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A-(?:-[A-Za-z0-9_-]*)?\z").unwrap());
 

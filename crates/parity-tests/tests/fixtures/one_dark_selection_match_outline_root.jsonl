@@ -1,0 +1,17 @@
+{"doc":"🦀 foobar foo foo","selection":{"anchor":17,"head":14},"query":"oob"}
+{"order":"solid first","step":"opens","a":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"solid first","step":"peer joins","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]],"b":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]]}
+{"order":"solid first","step":"peer closes","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]]}
+{"order":"solid first","step":"independent root","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]],"c":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"solid first","step":"solid still scoped","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]],"d":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"solid first","step":"A remounts","a":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]],"d":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"solid first","step":"A retains reset","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]],"d":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"solid first","step":"A drops overrides","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]]}
+{"order":"hidden first","step":"opens","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]]}
+{"order":"hidden first","step":"peer joins","a":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]],"b":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"hidden first","step":"peer closes","a":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"hidden first","step":"independent root","a":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]],"c":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]]}
+{"order":"hidden first","step":"solid still scoped","a":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]],"d":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"hidden first","step":"A remounts","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]],"d":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"hidden first","step":"A retains reset","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]],"d":[[3,"f",false,2868799002,[2,610839680]],[4,"oo",true,0,[2,610839680]],[10,"foo",false,2868799002,[2,610839680]]]}
+{"order":"hidden first","step":"A drops overrides","a":[[3,"f",false,2868799002,null],[4,"oo",true,0,null],[10,"foo",false,2868799002,null]]}

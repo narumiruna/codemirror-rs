@@ -276,28 +276,26 @@ fn strict_edits_and_reconfiguration_are_atomic() {
 fn checked_limits_do_not_publish_strict_trees_or_raw_editor_fallback() {
     let stock = go_language();
     let strict = stock.configure(Some(true), None);
-    for (row, (name, offset, pinned_rows)) in
-        fixture("limit").zip([("branch", 27, 52), ("work", 36, 49)])
-    {
-        assert_eq!(row["name"], name);
-        assert_eq!(row["pinnedRows"], pinned_rows);
-        let source = row["source"].as_str().unwrap();
-        let limit = ParseError::LimitExceeded { offset };
-        assert_eq!(strict.parse(source).unwrap_err(), limit);
-        assert_eq!(stock.parse(source).unwrap_err(), limit);
-        assert_eq!(
-            EditorState::with_extensions(source, strict.extension()).err(),
-            Some(ConfigurationError::StrictSyntax(limit))
-        );
-        let state = EditorState::with_extensions(source, stock.extension()).unwrap();
-        let snapshot = snapshot(&state);
-        let doc = go(&snapshot);
-        assert!(doc.is_recovered());
-        assert_eq!(
-            editor_rows(doc),
-            json!({"rows": [[0, 3, 0, source.len()], [1, 0, 0, source.len()]]})
-        );
+    let source = format!("var v={}0{}\n", "f[T](".repeat(16), ")".repeat(16));
+    let limit = ParseError::LimitExceeded { offset: 84 };
+    for handle in [stock, &strict] {
+        assert_eq!(handle.parse(&source).unwrap_err(), limit);
+        let mut job = handle.parse_job(codemirror_rs::Text::new(source.as_str()));
+        assert_eq!(job.advance(source.len(), 500).unwrap_err(), limit);
+        assert!(job.advance(source.len(), 500).unwrap().output.is_none());
     }
+    assert_eq!(
+        EditorState::with_extensions(source.as_str(), strict.extension()).err(),
+        Some(ConfigurationError::StrictSyntax(limit))
+    );
+    let state = EditorState::with_extensions(source.as_str(), stock.extension()).unwrap();
+    let snapshot = snapshot(&state);
+    let doc = go(&snapshot);
+    assert!(doc.is_recovered());
+    assert_eq!(
+        editor_rows(doc),
+        json!({"rows": [[0, 3, 0, source.len()], [1, 0, 0, source.len()]]})
+    );
     let row = fixture("depth").next().unwrap();
     let depth = byte(&row["depth"]);
     let source = format!("var x = {}1{};\n", "(".repeat(depth), ")".repeat(depth));
@@ -312,8 +310,13 @@ fn checked_limits_do_not_publish_strict_trees_or_raw_editor_fallback() {
     };
     assert_eq!(failure(error), row["strictEditor"]);
     assert!(stock.parse(&source).is_ok());
+}
 
-    let row = fixture("fallback").next().unwrap();
+#[test]
+fn checked_recovery_matches_the_pin_or_keeps_only_a_verified_prefix() {
+    let stock = go_language();
+    let strict = stock.configure(Some(true), None);
+    let row = fixture("recovery").next().unwrap();
     let source = row["source"].as_str().unwrap();
     assert_eq!(failure(strict.parse(source).unwrap_err()), row["strictRaw"]);
     let Err(ConfigurationError::StrictSyntax(error)) =
@@ -323,37 +326,37 @@ fn checked_limits_do_not_publish_strict_trees_or_raw_editor_fallback() {
     };
     assert_eq!(failure(error), row["strictEditor"]);
     assert_eq!(
-        raw_rows(&stock.parse(source).unwrap(), source)["rows"]
-            .as_array()
-            .unwrap()
-            .len(),
-        byte(&row["rawRows"])
-    );
-    let normalized = source.replace("\r\n", "\n");
-    assert_eq!(
-        stock.parse(&normalized).unwrap_err(),
-        ParseError::LimitExceeded {
-            offset: normalized.len()
-        }
+        raw_rows(&stock.parse(source).unwrap(), source),
+        row["recovered"]
     );
     let state = EditorState::with_extensions(source, go_language_extension()).unwrap();
-    let snapshot = snapshot(&state);
-    let doc = go(&snapshot);
+    let recovered = snapshot(&state);
+    assert!(go(&recovered).is_recovered());
+    assert_eq!(editor_rows(go(&recovered)), row["recovered"]);
+
+    // A harder malformed tail still exhausts bounded recovery. Only the
+    // synchronous permissive parser can publish a verified prefix and error.
+    let prefix = "package p\r\nvar café = 1\r\n";
+    let incomplete = format!("func {}\r\n", "f(".repeat(8));
+    let source = prefix.to_owned() + &incomplete.repeat(32);
+    assert_eq!(
+        stock.parse(&source).err(),
+        Some(ParseError::LimitExceeded { offset: 652 })
+    );
+    let state = EditorState::with_extensions(source.as_str(), stock.extension()).unwrap();
+    let fallback = snapshot(&state);
+    let doc = go(&fallback);
     assert!(doc.is_recovered());
-    assert_eq!(doc.nodes().len(), 17);
-    assert_eq!(byte(&row["editorRows"]), 234);
+    let children = doc
+        .root()
+        .children()
+        .map(|node| (node.term(), node.range()))
+        .collect::<Vec<_>>();
     assert_eq!(
-        doc.root().children().map(GoNode::term).collect::<Vec<_>>(),
-        [4, 111, 151, 0]
+        children,
+        [(4, 0..9), (111, 11..24), (0, prefix.len()..source.len())]
     );
-    assert_eq!(
-        doc.nodes()
-            .filter(|node| node.node_type().is_error())
-            .map(GoNode::range)
-            .collect::<Vec<_>>(),
-        [35..35, 35..314]
-    );
-    assert_eq!(snapshot.reuse_stats(), Default::default());
+    assert_eq!(fallback.reuse_stats(), Default::default());
 }
 
 fn load_go() -> Arc<NativeLanguageSupport> {

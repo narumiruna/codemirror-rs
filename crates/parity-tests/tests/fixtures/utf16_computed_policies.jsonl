@@ -1,0 +1,10 @@
+{"kind":"policy","name":"create","docChanged":false,"seen":[],"readOnly":false,"tab":2,"watched":[[false,2]],"calls":1,"indent":2,"doc":[[65,55357,56832,66]],"head":2,"deletion":[2,[1],1]}
+{"kind":"policy","name":"lock","docChanged":false,"seen":[[false,2]],"readOnly":true,"tab":8,"watched":[[true,8]],"calls":2,"indent":8,"doc":[[65,55357,56832,66]],"head":2,"deletion":null}
+{"kind":"policy","name":"unchanged lock","docChanged":false,"seen":[[true,8]],"readOnly":true,"tab":8,"watched":[[true,8]],"calls":2,"indent":8,"doc":[[65,55357,56832,66]],"head":2,"deletion":null}
+{"kind":"policy","name":"direct remove low surrogate","docChanged":true,"seen":[[true,8]],"readOnly":true,"tab":8,"watched":[[true,8]],"calls":2,"indent":8,"doc":[[65,55357,66]],"head":2,"deletion":null}
+{"kind":"policy","name":"unlock","docChanged":false,"seen":[[true,8]],"readOnly":false,"tab":2,"watched":[[false,2]],"calls":3,"indent":2,"doc":[[65,55357,66]],"head":2,"deletion":[2,[1]]}
+{"kind":"policy","name":"explicit defaults","docChanged":false,"seen":[[false,2]],"readOnly":false,"tab":4,"watched":[[false,4]],"calls":4,"indent":4,"doc":[[65,55357,66]],"head":2,"deletion":[2,[1]]}
+{"kind":"policy","name":"remove defaults","docChanged":false,"seen":[[false,4]],"readOnly":false,"tab":4,"watched":[[false,4]],"calls":4,"indent":4,"doc":[[65,55357,66]],"head":2,"deletion":[2,[1]]}
+{"kind":"policy","name":"restore computed values","docChanged":false,"seen":[[false,4]],"readOnly":false,"tab":2,"watched":[[false,2]],"calls":5,"indent":2,"doc":[[65,55357,66]],"head":2,"deletion":[2,[1]]}
+{"kind":"separator","name":"empty shadows the literal","separator":"","lineBreak":[10],"doc":[[97,124,124,98],[99],[100],[101]],"inserted":[[102,124,124,103],[104]]}
+{"kind":"separator","name":"edit uses starting separator","separator":"||","lineBreak":[124,124],"doc":[[97,124,124,98],[99],[100],[101],[122,124,124]],"inserted":[[102],[103,13,10,104]]}

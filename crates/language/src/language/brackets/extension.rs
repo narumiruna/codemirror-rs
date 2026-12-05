@@ -4,14 +4,17 @@ use std::{
 };
 
 use codemirror_state::{
-    ConfigurationError, EditError, EditorState, Extension, Facet, Range, RangeSet, StateField,
-    Text,
-    line_projection::{configured_editor_lines, editor_line_extension, uses_default_editor_lines},
+    ConfigurationError, EditError, EditorState, Extension, Facet, LINE_SEPARATOR, Precedence,
+    Range, RangeSet, StateField, Text,
+    line_projection::{configured_editor_lines, editor_line_extension},
 };
-use codemirror_view::MarkDecoration;
+use codemirror_view::{MarkDecoration, view::stock_paint::BasePaint};
+
+use crate::Color;
 
 use super::{
-    BracketConfig, BracketDirection, BracketMatch, ScanPolicy, bracket_near_with_policy, match_in,
+    BracketConfig, BracketDirection, BracketMatch, ScanLines, ScanPolicy, bracket_near_with_policy,
+    match_in,
 };
 
 /// Native renderer for a single match in the current immutable editor state.
@@ -86,17 +89,23 @@ pub struct BracketMatchContext<'a> {
     config: BracketConfig<'a>,
     source: &'a Text,
     projection: Arc<Option<Text>>,
-    logical_lines: bool,
+    scan_lines: ScanLines,
 }
 
 impl<'a> BracketMatchContext<'a> {
     fn new(state: &'a EditorState, config: BracketConfig<'a>) -> Result<Self, ConfigurationError> {
         let context = state.context();
+        let scan_lines = match context.facet(&LINE_SEPARATOR)?.as_deref() {
+            None | Some("") => ScanLines::Default,
+            Some("\n") => ScanLines::ExplicitLf,
+            Some("\r\n") => ScanLines::ExplicitCrLf,
+            Some(_) => ScanLines::Explicit,
+        };
         Ok(Self {
             config,
             source: state.text(),
             projection: configured_editor_lines(&context)?,
-            logical_lines: uses_default_editor_lines(&context)?,
+            scan_lines,
         })
     }
 
@@ -110,14 +119,13 @@ impl<'a> BracketMatchContext<'a> {
     }
 
     fn scan_policy(&self) -> ScanPolicy {
-        ScanPolicy::Editor {
-            logical_lines: self.logical_lines,
-        }
+        ScanPolicy::Editor(self.scan_lines)
     }
 
     /// Scan in one direction using the configured line view and distance limit.
-    /// `same_syntax` tests each bracket, including the starting bracket, at its
-    /// original byte offset.
+    /// With explicit LF, a CR in a raw CRLF ending counts in the preceding
+    /// chunk. `same_syntax` tests each bracket, including the starting bracket,
+    /// at its original byte offset.
     pub fn scan(
         &self,
         pos: usize,
@@ -171,6 +179,47 @@ fn combine<T: Clone>(
     Ok(())
 }
 
+/// Focused background declarations for the two stock bracket mark classes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FocusedBracketBackgrounds {
+    pub matching: Option<Color>,
+    pub nonmatching: Option<Color>,
+}
+
+impl FocusedBracketBackgrounds {
+    pub const STOCK: Self = Self {
+        matching: Some(Color::from_rgba32(0x328c_8252)),
+        nonmatching: Some(Color::from_rgba32(0xbb55_5544)),
+    };
+
+    pub fn get(self, matched: bool) -> Option<Color> {
+        if matched {
+            self.matching
+        } else {
+            self.nonmatching
+        }
+    }
+}
+
+/// The first focused background declaration for each mark class wins.
+/// Stock bracket matching contributes its base colors at lowest precedence.
+pub static FOCUSED_BRACKET_BACKGROUNDS: LazyLock<
+    Facet<FocusedBracketBackgrounds, FocusedBracketBackgrounds>,
+> = LazyLock::new(|| {
+    Facet::new(
+        |inputs: &[&FocusedBracketBackgrounds]| FocusedBracketBackgrounds {
+            matching: inputs.iter().find_map(|input| input.matching),
+            nonmatching: inputs.iter().find_map(|input| input.nonmatching),
+        },
+    )
+});
+
+static BASE_THEME: LazyLock<Extension> = LazyLock::new(|| {
+    FOCUSED_BRACKET_BACKGROUNDS
+        .of(FocusedBracketBackgrounds::STOCK)
+        .with_precedence(Precedence::Lowest)
+});
+
 /// Install bracket matching for headless view hosts. Keep custom marks, scan
 /// policy and matching separate from drawing, focus and IME lifecycle.
 pub fn bracket_matching(options: BracketMatchingOptions) -> Extension {
@@ -178,6 +227,8 @@ pub fn bracket_matching(options: BracketMatchingOptions) -> Extension {
         OPTIONS.of(options),
         INSTALLED.extension(),
         editor_line_extension(),
+        BASE_THEME.clone(),
+        BasePaint::Brackets.extension(),
     ])
 }
 

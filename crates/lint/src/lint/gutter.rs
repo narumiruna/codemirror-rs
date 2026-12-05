@@ -21,11 +21,13 @@ use super::{
 #[derive(Clone, Default)]
 pub struct LintGutterConfig {
     /// Filter published diagnostics before grouping them by line. This is
-    /// independent of filters on document markers. Filtered rows do not bind actions.
+    /// independent of filters on document markers. Filtered rows do not bind
+    /// actions. Use [`gutter_marker_list_filter`] to retain identities.
     pub marker_filter: Option<DiagnosticFilter>,
     /// Filter the hover list without changing the line marker or its severity.
     /// The result is display-only, even if the filter returns the same values.
-    /// Use [`gutter_tooltip_list_filter`] instead to retain identities.
+    /// Use [`gutter_tooltip_list_filter`] instead to retain identities. A host
+    /// captures the filtered rows when it creates a rendered marker.
     pub tooltip_filter: Option<DiagnosticFilter>,
     /// Delay before opening a gutter tooltip. The default is 300 ms.
     pub hover_time: Option<Duration>,
@@ -130,6 +132,26 @@ static CONFIG: LazyLock<Facet<LintGutterConfig, GutterOptions>> = LazyLock::new(
     })
 });
 
+static GUTTER_MARKER_LIST_FILTERS: LazyLock<
+    Facet<DiagnosticListFilter, Vec<DiagnosticListFilter>>,
+> = LazyLock::new(Facet::collect);
+
+/// Filter or reorder diagnostics before grouping them by line. Filters run
+/// in extension order after [`LintGutterConfig::marker_filter`]. The gutter
+/// keeps the `Arc`s returned by these filters, so its actions can find the
+/// same diagnostics in the body markers. If a value marker filter ran,
+/// the filtered rows are display-only. Body markers are not changed.
+/// This extension does not install the gutter. Do not read gutter markers
+/// from within a filter.
+pub fn gutter_marker_list_filter(
+    filter: impl Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    GUTTER_MARKER_LIST_FILTERS.of(Arc::new(filter))
+}
+
 type GutterMarkers = Arc<RangeSet<LintGutterMarker>>;
 static GUTTER: LazyLock<StateField<GutterMarkers>> = LazyLock::new(|| {
     StateField::new(
@@ -151,7 +173,8 @@ fn update_markers(
 ) -> Result<GutterMarkers, ConfigurationError> {
     let state = update.state();
     let config = state.facet(&CONFIG)?;
-    let filter = &config.as_ref().as_ref().map_err(|err| *err)?.marker_filter;
+    let value_filter = &config.as_ref().as_ref().map_err(|err| *err)?.marker_filter;
+    let list_filters = state.facet(&GUTTER_MARKER_LIST_FILTERS)?;
     let direct = state.field(&DIRECT_PUBLICATIONS)?;
     let mut diagnostics = None;
     for (index, effect) in update.transaction().effects().iter().enumerate() {
@@ -162,18 +185,19 @@ fn update_markers(
         let Some(published) = published_diagnostics(effect, update, shared) else {
             continue;
         };
-        let rows = match (published.scope, filter) {
-            (PublicationScope::Discard, _) => Vec::new(),
-            (_, Some(filter)) => filter(published.diagnostics.to_values(), state)
-                .into_iter()
-                .map(|value| (value, None))
-                .collect(),
-            (_, None) => published
-                .diagnostics
-                .shared()
+        let rows = if matches!(published.scope, PublicationScope::Discard) {
+            Vec::new()
+        } else {
+            let input = match value_filter {
+                Some(filter) => filter(published.diagnostics.to_values(), state)
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect(),
+                None => published.diagnostics.shared().into_owned(),
+            };
+            list_filters
                 .iter()
-                .map(|source| (source.as_ref().clone(), Some(source.clone())))
-                .collect(),
+                .fold(input, |rows, filter| filter(rows, state))
         };
         diagnostics = Some((rows, published.scope));
     }
@@ -187,13 +211,17 @@ fn update_markers(
     let text = lint_lines(state)?;
     let separator = state.facet(&LINE_SEPARATOR)?;
     let mut lines: BTreeMap<_, (Vec<_>, Vec<_>)> = BTreeMap::new();
-    for (diagnostic, source) in diagnostics {
+    for diagnostic in diagnostics {
         if scope.accepts(&diagnostic.range) && text.is_valid_range(diagnostic.range.clone()) {
             let line = lint_line_at(&text, separator.as_deref(), diagnostic.range.start)
                 .expect("valid start");
             let (values, identities) = lines.entry(line.start).or_default();
-            values.push(diagnostic);
-            identities.extend(source);
+            if value_filter.is_some() {
+                values.push(Arc::unwrap_or_clone(diagnostic));
+            } else {
+                values.push(diagnostic.as_ref().clone());
+                identities.push(diagnostic);
+            }
         }
     }
     let mut markers = RangeSetBuilder::new();
@@ -285,12 +313,47 @@ pub fn lint_gutter_widget_marker(
 
 /// A native gutter tooltip plan for one line or block marker. The host owns
 /// pointer dwell, cancellation, rendering, and placement. The diagnostics
-/// are display values. Use [`plan_lint_gutter_tooltip_at`] or
-/// [`plan_lint_gutter_tooltip`] to bind actions for retained identities.
+/// are display values. Use [`LintGutterTooltipContent::plan`] to bind actions
+/// for retained identities.
 #[derive(Clone, Debug)]
 pub struct LintGutterTooltip {
     pub delay: Duration,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Filtered rows captured for one rendered gutter marker. The host keeps this
+/// as long as it keeps the marker and captures new rows when it replaces the
+/// marker. The capture has no anchor position: use the current hit position
+/// after the marker moves.
+#[derive(Clone, Debug)]
+pub struct LintGutterTooltipContent {
+    diagnostics: Vec<Diagnostic>,
+    identities: Vec<Arc<Diagnostic>>,
+}
+
+impl LintGutterTooltipContent {
+    /// Prepare a tooltip on pointer entry. Read the current dwell delay without
+    /// filtering the captured rows again. Each plan has fresh button state.
+    /// Return `None` if the gutter is disabled.
+    pub fn plan(&self, state: &EditorState) -> Result<Option<LintGutterTooltipPlan>, EditError> {
+        self.clone().into_plan(state)
+    }
+
+    fn into_plan(self, state: &EditorState) -> Result<Option<LintGutterTooltipPlan>, EditError> {
+        let context = state.context();
+        if context.field(&GUTTER)?.is_none() {
+            return Ok(None);
+        }
+        let config = context.facet(&CONFIG)?;
+        let config = config.as_ref().as_ref().map_err(|err| *err)?;
+        Ok(Some(LintGutterTooltipPlan {
+            tooltip: LintGutterTooltip {
+                delay: config.hover_time.unwrap_or(Duration::from_millis(300)),
+                diagnostics: self.diagnostics,
+            },
+            actions: TooltipActions::new(self.identities),
+        }))
+    }
 }
 
 /// A gutter tooltip's display list and its retained button identities.
@@ -386,8 +449,9 @@ pub fn active_lint_gutter_tooltip(state: &EditorState) -> Option<ActiveLintGutte
 }
 
 /// Open a gutter tooltip after the host's dwell timer fires. Supply a plan
-/// from [`lint_gutter_tooltip_at`] or [`lint_gutter_tooltip`] and the current
-/// anchor position of the hit line or block. Dispatch against this snapshot.
+/// from [`LintGutterTooltipContent::plan`] (or a single-snapshot tooltip query)
+/// and the current anchor position of the hit line or block. Dispatch against
+/// this snapshot.
 /// Return `None` when the gutter is disabled or the plan has no diagnostics.
 /// Return [`EditError::InvalidRange`] for an invalid UTF-8 anchor.
 pub fn open_lint_gutter_tooltip(
@@ -425,7 +489,8 @@ static GUTTER_TOOLTIP_LIST_FILTERS: LazyLock<
 /// [`LintGutterConfig::tooltip_filter`]. A returned `Arc` can run an action
 /// only if that identity is present in the current body markers. An equal
 /// value copy does not match. If a value gutter marker or tooltip filter ran,
-/// all rows are display-only.
+/// all rows are display-only. For a retained marker, capture the filtered
+/// rows when the host renders it, not when the hover begins.
 /// This extension does not install the gutter.
 pub fn gutter_tooltip_list_filter(
     filter: impl Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Vec<Arc<Diagnostic>>
@@ -436,9 +501,9 @@ pub fn gutter_tooltip_list_filter(
     GUTTER_TOOLTIP_LIST_FILTERS.of(Arc::new(filter))
 }
 
-/// Apply the gutter tooltip filters to the marker at `line_start`. Return
-/// `None` if there is no marker or the resulting list is empty.
-/// The stored marker and its severity remain unchanged.
+/// Query a line's tooltip using one snapshot for both filters and dwell delay.
+/// For a retained marker, use [`capture_lint_gutter_tooltip_at`] instead.
+/// Return `None` if there is no marker or the filtered list is empty.
 pub fn lint_gutter_tooltip_at(
     state: &EditorState,
     line_start: usize,
@@ -446,7 +511,8 @@ pub fn lint_gutter_tooltip_at(
     Ok(plan_lint_gutter_tooltip_at(state, line_start)?.map(|plan| plan.tooltip))
 }
 
-/// Build the filtered display list for a line or widget marker from this snapshot.
+/// Query a line or widget tooltip using one snapshot for both filters and
+/// dwell delay. For a retained marker, use [`capture_lint_gutter_tooltip`].
 pub fn lint_gutter_tooltip(
     state: &EditorState,
     marker: &LintGutterMarker,
@@ -454,12 +520,38 @@ pub fn lint_gutter_tooltip(
     Ok(plan_lint_gutter_tooltip(state, marker)?.map(|plan| plan.tooltip))
 }
 
-/// Resolve the same display list as [`lint_gutter_tooltip_at`] and bind the
-/// actions for retained rows to their original diagnostic identities.
+/// Bind tooltip actions for the single-snapshot [`lint_gutter_tooltip_at`]
+/// query. To retain rows until pointer entry, use [`capture_lint_gutter_tooltip_at`].
 pub fn plan_lint_gutter_tooltip_at(
     state: &EditorState,
     line_start: usize,
 ) -> Result<Option<LintGutterTooltipPlan>, EditError> {
+    match capture_lint_gutter_tooltip_at(state, line_start)? {
+        Some(content) => content.into_plan(state),
+        None => Ok(None),
+    }
+}
+
+/// Bind tooltip actions for the single-snapshot [`lint_gutter_tooltip`] query.
+/// To retain rows until pointer entry, use [`capture_lint_gutter_tooltip`].
+pub fn plan_lint_gutter_tooltip(
+    state: &EditorState,
+    marker: &LintGutterMarker,
+) -> Result<Option<LintGutterTooltipPlan>, EditError> {
+    match capture_lint_gutter_tooltip(state, marker)? {
+        Some(content) => content.into_plan(state),
+        None => Ok(None),
+    }
+}
+
+/// Capture a line marker's rows when the host creates the rendered marker.
+/// Return `None` for a missing marker or an empty filtered list. An empty
+/// result stays empty until the host creates a new marker. An invalid UTF-8
+/// byte position returns [`EditError::InvalidRange`].
+pub fn capture_lint_gutter_tooltip_at(
+    state: &EditorState,
+    line_start: usize,
+) -> Result<Option<LintGutterTooltipContent>, EditError> {
     if !state.text().is_char_boundary(line_start) {
         return Err(EditError::InvalidRange);
     }
@@ -473,16 +565,16 @@ pub fn plan_lint_gutter_tooltip_at(
     else {
         return Ok(None);
     };
-    plan_lint_gutter_tooltip(state, &mark.value)
+    capture_lint_gutter_tooltip(state, &mark.value)
 }
 
-/// Build a plan for a line or widget marker. Gutter value filters produce only
-/// display metadata. A retained row can run an action only while the same
-/// diagnostic is present in the body markers, not merely an equal value.
-pub fn plan_lint_gutter_tooltip(
+/// Capture the filtered rows for a line or widget marker at render time. This
+/// does not change the marker or its severity. An empty list disables its
+/// tooltip. Actions remain bound to diagnostic identities, not equal values.
+pub fn capture_lint_gutter_tooltip(
     state: &EditorState,
     marker: &LintGutterMarker,
-) -> Result<Option<LintGutterTooltipPlan>, EditError> {
+) -> Result<Option<LintGutterTooltipContent>, EditError> {
     let context = state.context();
     if context.field(&GUTTER)?.is_none() {
         return Ok(None);
@@ -494,12 +586,11 @@ pub fn plan_lint_gutter_tooltip(
         None => TooltipRows::Values(marker.diagnostics().to_vec()),
     };
     let filters = context.facet(&GUTTER_TOOLTIP_LIST_FILTERS)?;
-    let (diagnostics, actions) = rows.resolve(&context, config.tooltip_filter.iter(), &filters);
-    Ok((!diagnostics.is_empty()).then_some(LintGutterTooltipPlan {
-        tooltip: LintGutterTooltip {
-            delay: config.hover_time.unwrap_or(Duration::from_millis(300)),
+    let (diagnostics, identities) = rows.resolve(&context, config.tooltip_filter.iter(), &filters);
+    Ok(
+        (!diagnostics.is_empty()).then_some(LintGutterTooltipContent {
             diagnostics,
-        },
-        actions,
-    }))
+            identities,
+        }),
+    )
 }

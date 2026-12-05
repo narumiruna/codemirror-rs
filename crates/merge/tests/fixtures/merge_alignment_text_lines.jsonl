@@ -1,0 +1,5 @@
+{"name":"recorded CRLF at exactly 1000 units","width":1000,"contentCRLF":false,"viewport":19,"contentHeight":[120,60],"query":[[0,0,0],[1,0,0]],"spacers":[[],[[1004,60,true]]]}
+{"name":"recorded CRLF above 1000 units","width":1001,"contentCRLF":false,"viewport":19,"contentHeight":[120,60],"query":[[0,0,0],[1,0,0],[0,19,35],[1,19,20]],"spacers":[[],[[19,15,false],[1005,45,true]]]}
+{"name":"content CRLF at exactly 1000 units","width":999,"contentCRLF":true,"viewport":18,"contentHeight":[120,60],"query":[[0,0,0],[1,0,0]],"spacers":[[],[[1002,60,true]]]}
+{"name":"content CRLF above 1000 units","width":1000,"contentCRLF":true,"viewport":18,"contentHeight":[120,60],"query":[[0,0,0],[1,0,0],[0,18,35],[1,18,20]],"spacers":[[],[[18,15,false],[1003,45,true]]]}
+{"name":"viewport starts between content CR and LF","width":1000,"contentCRLF":true,"viewport":10,"contentHeight":[120,60],"query":[[0,0,0],[1,0,0],[0,10,35],[1,10,20]],"spacers":[[],[[10,15,false],[1003,45,true]]]}

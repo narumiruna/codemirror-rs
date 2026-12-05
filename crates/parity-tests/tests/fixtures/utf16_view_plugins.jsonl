@@ -1,0 +1,15 @@
+{"name":"initial","log":[["create","first",1,55296],["create","other",1,55296]],"primary":["first",0],"other":["other",0]}
+{"name":"edit","log":[["update","first","input.type",1,1],["update","other","input.type",1,1],["listener",["input.type"],1]],"primary":["first",1],"other":["other",1]}
+{"name":"ignore lower duplicate","log":[["update","first",null,2,1],["update","other",null,2,1],["listener",[null],1]],"primary":["first",2],"other":["other",2]}
+{"name":"choose higher duplicate","log":[["destroy","first"],["create","shadow",1,55296],["update","other",null,3,1],["listener",[null],1]],"primary":["shadow",0],"other":["other",3]}
+{"name":"keep the same binding","log":[["update","shadow",null,1,1],["update","other",null,4,1],["listener",[null],1]],"primary":["shadow",1],"other":["other",4]}
+{"name":"constructor fails","log":[["destroy","shadow"],["create","broken",1,55296],["sink","constructor problem"],["update","other",null,5,1],["listener",[null],1]],"primary":null,"other":["other",5]}
+{"name":"constructor stays disabled","log":[["update","other","test",6,1],["listener",["test"],1]],"primary":null,"other":["other",6]}
+{"name":"install risky binding","log":[["create","risky",1,55296],["update","other",null,7,1],["listener",[null],1]],"primary":["risky",0],"other":["other",7]}
+{"name":"update fails","log":[["update","risky","crash",1,1],["sink","update problem"],["destroy","risky"],["update","other","crash",8,1],["listener",["crash"],1]],"primary":null,"other":["other",8]}
+{"name":"update stays disabled","log":[["update","other","test",9,1],["listener",["test"],1]],"primary":null,"other":["other",9]}
+{"name":"phrase change resets plugins","log":[["destroy","other"],["create","risky",1,55296],["create","other",1,55296]],"primary":["risky",0],"other":["other",0]}
+{"name":"update after reset","log":[["update","risky","test",1,1],["update","other","test",1,1],["listener",["test"],1]],"primary":["risky",1],"other":["other",1]}
+{"name":"removal sends destroy exception","log":[["destroy","risky"],["sink","destroy problem"],["update","other",null,2,1],["listener",[null],1]],"primary":null,"other":["other",2]}
+{"name":"explicit set state","log":[["destroy","other"],["create","other",2,55296]],"primary":null,"other":["other",0]}
+{"name":"destroy view","log":[["destroy","other"]],"primary":null,"other":null}

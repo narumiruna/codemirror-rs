@@ -12,4 +12,11 @@
 {"name":"combined-without-fallback","applied":["custom","combined"],"dark":true,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
 {"name":"fresh-active","applied":["fallback","custom","freshActive"],"dark":false,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
 {"name":"fresh-fallback","applied":["freshFallback","custom","highlight"],"dark":false,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"stock-before-custom","applied":["combined","custom"],"dark":true,"keyword":{"color":"c678ddff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"fresh-custom-fallback","applied":["freshCustomFallback","combined","custom"],"dark":true,"keyword":{"color":"c678ddff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"shared-custom-combined","applied":["otherFallback","combined","custom"],"dark":true,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"shared-custom-split","applied":["otherFallback","theme","highlight","custom"],"dark":true,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"shared-custom-syntax-only","applied":["otherFallback","highlight","custom"],"dark":false,"keyword":{"color":"2468acff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"shared-custom-fallback-inactive","applied":["otherFallback","combined"],"dark":true,"keyword":{"color":"c678ddff","italic":false},"comment":{"color":"7d8799ff","italic":false}}
+{"name":"shared-custom-fallback-later","applied":["combined","otherFallback","custom"],"dark":true,"keyword":{"color":"c678ddff","italic":true},"comment":{"color":"7d8799ff","italic":false}}
 {"name":"removed","applied":[],"dark":false,"keyword":{"color":null,"italic":false},"comment":{"color":null,"italic":false}}

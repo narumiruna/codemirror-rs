@@ -1,6 +1,12 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
-use codemirror_state::{Assoc, EditError, utf16::EditorState};
+use codemirror_state::{
+    Assoc, EditError,
+    utf16::{EditorState, Extension, Facet},
+};
 
 const DEFAULT_BRACKETS: &[u16] = &[40, 41, 91, 93, 123, 125];
 const DEFAULT_DISTANCE: usize = 10_000;
@@ -37,16 +43,47 @@ pub struct BracketMatch {
     pub matched: bool,
 }
 
-/// Scan for a plain bracket at `pos` when moving forward (`Assoc::After`),
-/// or immediately before `pos` when moving backward. `None` means no start
-/// bracket or a distance cutoff. An unmatched result with no end means the
-/// scan reached the document edge. This does not use a syntax tree.
+/// Match bracket tokens on a current lossless syntax snapshot.
+pub trait BracketSyntax: Send + Sync {
+    fn match_brackets(
+        &self,
+        state: &EditorState,
+        pos: usize,
+        direction: Assoc,
+        config: BracketConfig<'_>,
+    ) -> Result<Option<BracketMatch>, EditError>;
+}
+
+type SyntaxProvider = Arc<dyn Fn(&EditorState) -> Option<Arc<dyn BracketSyntax>> + Send + Sync>;
+static SYNTAX: LazyLock<Facet<SyntaxProvider, Vec<SyntaxProvider>>> = LazyLock::new(Facet::collect);
+
+/// Supply current syntax for bracket queries. Use the first available snapshot.
+pub fn bracket_syntax_provider(
+    provider: impl Fn(&EditorState) -> Option<Arc<dyn BracketSyntax>> + Send + Sync + 'static,
+) -> Extension {
+    SYNTAX.of(Arc::new(provider))
+}
+
+/// Match at `pos` when moving forward (`Assoc::After`), or immediately
+/// before `pos` when moving backward. Use installed syntax if available.
+/// Without syntax, scan plain text. `None` means no start bracket or a
+/// distance cutoff.
 pub fn match_brackets(
     state: &EditorState,
     pos: usize,
     direction: Assoc,
     config: BracketConfig<'_>,
 ) -> Result<Option<BracketMatch>, EditError> {
+    if pos > state.text().len() {
+        return Ok(None);
+    }
+    if let Some(syntax) = state
+        .facet(&SYNTAX)?
+        .iter()
+        .find_map(|provider| provider(state))
+    {
+        return syntax.match_brackets(state, pos, direction, config);
+    }
     match_brackets_with(state, pos, direction, config, |_| true)
 }
 
@@ -142,7 +179,7 @@ pub fn match_brackets_with(
     }))
 }
 
-/// Find the first plain bracket at the selection head. Prefer the two
+/// Find the first bracket at the selection head. Prefer the two
 /// preceding checks, then the following checks if enabled by the config.
 /// Return a mismatch as soon as a check finds one, just like the view's
 /// bracket highlighter. This query does not create decorations.

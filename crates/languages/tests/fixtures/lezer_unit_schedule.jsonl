@@ -1,0 +1,17 @@
+{"step":"mount","viewport":[0,3309],"len":263232,"covered":3000,"treeEnd":3027,"pending":true,"work":[]}
+{"step":"scroll while pending","viewport":[23332,28689],"len":263232,"covered":3000,"treeEnd":3027,"pending":true,"work":[]}
+{"step":"interrupted","viewport":[23332,28689],"len":263232,"covered":3000,"treeEnd":3027,"pending":true,"work":[[28689,false]]}
+{"step":"visible","viewport":[23332,28689],"len":263232,"covered":28689,"treeEnd":28690,"pending":true,"work":[[28689,true]]}
+{"step":"ahead","viewport":[23332,28689],"len":263232,"covered":128689,"treeEnd":128705,"pending":false,"work":[[128689,true]]}
+{"step":"scroll within coverage","viewport":[44482,49839],"len":263232,"covered":128689,"treeEnd":128705,"pending":false,"work":[]}
+{"step":"back to covered lookahead","viewport":[0,2839],"len":263232,"covered":128689,"treeEnd":128705,"pending":false,"work":[]}
+{"step":"accepted selection","viewport":[0,2839],"len":263232,"covered":128689,"treeEnd":128705,"pending":true,"work":[]}
+{"step":"already covered","viewport":[0,2839],"len":263232,"covered":128689,"treeEnd":128705,"pending":false,"work":[]}
+{"step":"before edit","viewport":[44482,49839],"len":263232,"covered":128689,"treeEnd":128705,"pending":false,"work":[]}
+{"step":"accepted edit","viewport":[44488,49845],"len":263238,"covered":3,"treeEnd":4,"pending":true,"work":[],"insert":[47,47,32,55297,13,10]}
+{"step":"edited visible","viewport":[44488,49845],"len":263238,"covered":49845,"treeEnd":61036,"pending":true,"work":[[49845,true]]}
+{"step":"edited ahead","viewport":[44488,49845],"len":263238,"covered":149845,"treeEnd":149861,"pending":false,"work":[[149845,true]]}
+{"step":"scroll beyond coverage","viewport":[258244,263238],"len":263238,"covered":149845,"treeEnd":149861,"pending":true,"work":[]}
+{"step":"near eof","viewport":[258244,263238],"len":263238,"covered":263238,"treeEnd":263238,"pending":false,"work":[[363238,true]]}
+{"step":"edit before detach","viewport":[258244,263238],"len":263238,"covered":5,"treeEnd":6,"pending":true,"work":[]}
+{"step":"detach","viewport":[258244,263238],"len":263238,"covered":null,"treeEnd":0,"pending":false,"work":[]}

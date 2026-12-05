@@ -1,6 +1,9 @@
 use codemirror_state::{
     Assoc, EditError, MapMode, SerializationError,
-    utf16::{ChangeDesc, ChangeSet, EditorSelection, EditorState, Text},
+    utf16::{
+        ChangeDesc, ChangeSet, EditorSelection, EditorState, Text, read_json_string,
+        write_json_string,
+    },
 };
 use serde_json::Value;
 
@@ -81,6 +84,31 @@ fn exact_json_replays_pinned_state() {
             let restored = read_state(wire(&row[input], "wire"), separator);
             check_state(&restored, &row[expected], separator, name);
         }
+    }
+}
+
+#[test]
+fn standalone_json_strings_preserve_every_unit_and_reject_invalid_input() {
+    let expected = [0xd800, 0, 0xd83d, 0xde00, 0xdc00, 13, 10, 34, 92, 47];
+    assert_eq!(
+        read_json_string(r#" "\ud800\u0000😀\uDc00\r\n\"\\\/" "#).unwrap(),
+        expected
+    );
+    let mut encoded = String::new();
+    write_json_string(&mut encoded, expected).unwrap();
+    assert_eq!(read_json_string(&encoded).unwrap(), expected);
+    for invalid in [
+        "null",
+        "[]",
+        "\"\0\"",
+        r#""\u1z00""#,
+        r#""\x00""#,
+        r#""a" "b""#,
+    ] {
+        assert_eq!(
+            read_json_string(invalid),
+            Err(SerializationError::InvalidFormat("UTF-16 JSON string"))
+        );
     }
 }
 

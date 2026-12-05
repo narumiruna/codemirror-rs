@@ -6,6 +6,7 @@ use crate::language::lezer::{GrammarSpec, Parser, SerializedTables, Tokenizer};
 pub(super) const NODE_NAMES: &str = r###"⚠ Text Content }} {{ Interpolation InterpolationContent Entity InvalidEntity Attribute BoundAttributeName [ Identifier ] ( ) ReferenceName # Is ExpressionAttributeValue AttributeInterpolation AttributeInterpolation EventName DirectiveName * StatementAttributeValue AttributeName AttributeValue"###;
 pub(super) const CONTENT: [u16; 2] = [0, 2];
 pub(super) const ATTRIBUTE: [u16; 2] = [1, 9];
+pub(super) const REPEAT_NODE_COUNT: u16 = 4;
 
 pub(super) fn parser(top_rule: [u16; 2], tokenizers: &[Tokenizer]) -> Parser {
     Parser::deserialize_with_hooks(
@@ -19,7 +20,7 @@ pub(super) fn parser(top_rule: [u16; 2], tokenizers: &[Tokenizer]) -> Parser {
             },
             node_names: NODE_NAMES,
             max_term: 42,
-            repeat_node_count: 4,
+            repeat_node_count: REPEAT_NODE_COUNT,
             tokenizers,
             top_rule,
             token_prec: 0,

@@ -38,6 +38,14 @@ pub(super) fn collect(nodes: &[Node]) -> Vec<HighlightSpan<'static>> {
     spans
 }
 
+pub(super) fn stock_row_tags(name: &str) -> Option<&'static [HighlightTag]> {
+    if name.is_empty() {
+        None
+    } else {
+        tags(LessNodeKind::from_name(name))
+    }
+}
+
 fn tags(kind: LessNodeKind) -> Option<&'static [HighlightTag]> {
     static TAGS: LazyLock<[HighlightTag; 29]> = LazyLock::new(|| {
         let mut tags = [

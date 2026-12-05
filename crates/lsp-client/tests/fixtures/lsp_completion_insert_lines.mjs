@@ -25,6 +25,10 @@ try {
 
     for (const step of [
         {name: 'default-insert-text', separator: null, result: [{label: 'print', insertText: 'é\r😀\r\n猫\nend'}]},
+        {name: 'empty-edit-text-falls-back-to-insert', separator: null,
+            result: defaults({label: 'print', filterText: 'printer', textEditText: '', insertText: 'print()'})},
+        {name: 'empty-edit-text-falls-back-to-label', separator: null,
+            result: defaults({label: 'print', filterText: 'printer', textEditText: ''})},
         {name: 'lf-content-cr', separator: '\n', result: [{label: 'print',
             textEdit: {range: primary, newText: 'é\r\n😀'},
             additionalTextEdits: [{range: side, newText: '//\r\nβ\r '}]}]},

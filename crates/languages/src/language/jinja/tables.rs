@@ -145,6 +145,8 @@ pub(super) const TOKEN_DATA: &str = concat!(
     "S-^;'S;:j.O<%lO-^!`.RP;=`<%l-^~.ZO$i~~.`O$h~~.eO$n~~.jOl~^.oP$m[#q#r.rQ.wOVQ~.|O_~",
 );
 
+pub(super) const TOP_RULE: [u16; 2] = [0, 5];
+pub(super) const REPEAT_NODE_COUNT: u16 = 13;
 pub(super) const NODE_NAMES: &str = concat!(
     "⚠ {{ {# {% {% Template Text }} Interpolation VariableName MemberExpression . PropertyName SubscriptE",
     "xpression BinaryExpression ConcatOp ArithOp ArithOp CompareOp in is StringLiteral NumberLiteral and ",

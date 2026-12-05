@@ -1,9 +1,11 @@
+use std::sync::LazyLock;
+
 use crate::{
     EditorState, Extension,
     autocomplete::session::SourceResult,
     language::{
         LanguageData,
-        go::{GoDocument, go_local_completion, go_snippet_completion},
+        go::{GoDocument, go_local_completion, go_snippet_completion, stock_data_facet},
     },
 };
 
@@ -20,15 +22,31 @@ pub fn go_language_extension() -> Extension {
 }
 
 /// Install the Go parser with its default snippet, keyword, and local-name
-/// completion sources, in that order. It does not install a completion UI.
+/// completion sources, in that order. Each call registers its own pair of
+/// sources. It does not install a completion UI.
 pub fn go_extension() -> Extension {
+    Extension::group([go_language_extension(), completion_extension()])
+}
+
+pub(super) fn stock_extension() -> Extension {
+    static BUNDLE: LazyLock<Extension> =
+        LazyLock::new(|| Extension::group([go_language_extension(), go_support_extension()]));
+    BUNDLE.clone()
+}
+
+pub(super) fn go_support_extension() -> Extension {
+    static SUPPORT: LazyLock<Extension> = LazyLock::new(completion_extension);
+    SUPPORT.clone()
+}
+
+fn completion_extension() -> Extension {
     let fixed: GoCompletionSource =
         |state, at, explicit| complete(state, at, explicit, go_snippet_completion);
     let local: GoCompletionSource =
         |state, at, explicit| complete(state, at, explicit, go_local_completion);
     let register =
-        |source| go_language().data(LanguageData::default().with("autocomplete", source));
-    Extension::group([go_language_extension(), register(fixed), register(local)])
+        |source| stock_data_facet().of(LanguageData::default().with("autocomplete", source));
+    Extension::group([register(fixed), register(local)])
 }
 
 fn complete(

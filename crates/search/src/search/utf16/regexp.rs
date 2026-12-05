@@ -1,11 +1,11 @@
 use std::{fmt, iter::FusedIterator, ops::Range};
 
 use codemirror_state::utf16::Text;
-use regress::Match;
 
 use crate::SearchError;
 
 mod pattern;
+mod thompson;
 
 const FIRST_CHUNK: usize = 5000;
 const CHUNK_MARGIN: usize = 10;
@@ -47,16 +47,36 @@ impl std::error::Error for RegExpError {
     }
 }
 
-/// Iterate over exact, non-overlapping unit matches using the bounded subset
-/// of ECMAScript regex syntax. Search always uses Unicode and multiline anchor
+/// Iterate over exact, non-overlapping unit matches using a subset of
+/// ECMAScript regex syntax. Search always uses Unicode and multiline anchor
 /// flags (`mu`, or `miu` for ignore-case). Pass a raw pattern, without slash
-/// delimiters or flags. Valid patterns can be rejected if their work exceeds
-/// the static limits of the bounded compiler. Unbounded repetitions such as
-/// `*`, `+`, and `{n,}` are not supported. Patterns with `\B` or negative
-/// lookaround can return empty matches inside a surrogate pair. If a pattern
-/// needs this check, the generated program must fit the same limits.
-/// Backreferences remain unsupported because the backend can let them split
-/// pairs in Unicode mode. Unicode tables and other syntax depend on the backend.
+/// delimiters or flags. Compilers can reject valid patterns based on static
+/// work limits.
+///
+/// Supported `*`, `+`, and `{n,}` use an ordered Thompson matcher. It accepts
+/// literals, dot, classes and shorthand sets, anchors, word boundaries,
+/// alternation, numbered and named captures, and noncapturing groups with or
+/// without scoped flags. A required iteration can match empty text. Once the
+/// minimum count is met, each additional iteration must consume input.
+/// Skipping an optional iteration keeps the captures from the last successful
+/// iteration. Captures inside the body are cleared on entry to each iteration.
+/// Repeated Unicode property atoms support `Any`, `ASCII`, `ASCII_Hex_Digit`,
+/// `Surrogate`, `White_Space`, `Decimal_Number`, `Emoji`, and the Greek script
+/// and script extensions, including their aliases and complements. These
+/// sets use Unicode 17.0. Other properties, lookaround, and backreferences
+/// are not supported in this tier. Each execution visits an instruction at
+/// most once per input position. Repeated executions can revisit the input.
+///
+/// Patterns with `\B` can return empty matches inside a surrogate pair. In
+/// the bounded tier, negative lookaround can do this too. The generated
+/// bounded program must still fit its work limits.
+/// Bounded numbered and named backreferences cannot copy part of a pair. A reference
+/// to an enclosing capture matches empty text, even inside a pair. Other
+/// references fail inside a pair, even if their capture is empty or unset.
+/// Other references inside captures require all target slots to be closed
+/// before the reference in the source. Both patterns, before and after the
+/// compiler rewrites references, must fit the work limits.
+/// Unicode tables and other syntax depend on the backend.
 ///
 /// As in Search 6.7.3, the raw pattern chooses between two kinds of input
 /// windows. Patterns containing `\s`, `\W`, `\D`, `\n`, `\r`, a literal LF or
@@ -187,7 +207,7 @@ impl<'a> RegExpCursor<'a> {
         }
     }
 
-    fn exec(&self, mut offset: usize) -> Option<Match> {
+    fn exec(&self, mut offset: usize) -> Option<UnitMatch> {
         if offset > self.input.len() {
             return None;
         }
@@ -203,18 +223,18 @@ impl<'a> RegExpCursor<'a> {
         self.regex.find_from(&self.input, offset)
     }
 
-    fn result(&self, matched: Match) -> RegExpMatch {
+    fn result(&self, matched: UnitMatch) -> RegExpMatch {
         RegExpMatch {
-            range: self.origin + matched.start()..self.origin + matched.end(),
-            captures: matched
-                .groups()
+            range: self.origin + matched.range.start..self.origin + matched.range.end,
+            captures: std::iter::once(Some(matched.range))
+                .chain(matched.captures)
                 .map(|range| range.map(|range| self.input[range].to_vec()))
                 .collect(),
         }
     }
 
-    fn resume_after(&mut self, matched: &Match) {
-        let next = self.origin + matched.end() + usize::from(matched.range.is_empty());
+    fn resume_after(&mut self, matched: &UnitMatch) {
+        let next = self.origin + matched.range.end + usize::from(matched.range.is_empty());
         self.position = skip_low_surrogates(self.text, next);
     }
 
@@ -225,11 +245,11 @@ impl<'a> RegExpCursor<'a> {
         let mut offset = self.position.saturating_sub(self.origin);
         while !self.done && self.position <= self.limit {
             if let Some(matched) = self.exec(offset) {
-                let from = self.origin + matched.start();
+                let from = self.origin + matched.range.start;
                 let eligible =
                     !matched.range.is_empty() || self.last_end.is_none_or(|end| from > end);
                 self.resume_after(&matched);
-                let at_line_end = matched.start() == self.input.len();
+                let at_line_end = matched.range.start == self.input.len();
                 let hit = (eligible && accept(&self.input, self.origin, matched.range.clone()))
                     .then(|| self.result(matched));
                 if at_line_end && !self.advance_line() {
@@ -266,7 +286,7 @@ impl<'a> RegExpCursor<'a> {
             }
             let end = self.input_end();
             if let Some(matched) = candidate
-                && (end >= self.limit || self.input.len() - matched.end() >= CHUNK_MARGIN)
+                && (end >= self.limit || self.input.len() - matched.range.end >= CHUNK_MARGIN)
             {
                 self.resume_after(&matched);
                 if accept(&self.input, self.origin, matched.range.clone()) {
@@ -307,6 +327,11 @@ impl Iterator for RegExpCursor<'_> {
 }
 
 impl FusedIterator for RegExpCursor<'_> {}
+
+struct UnitMatch {
+    range: Range<usize>,
+    captures: Vec<Option<Range<usize>>>,
+}
 
 fn is_low(unit: u16) -> bool {
     matches!(unit, 0xdc00..=0xdfff)

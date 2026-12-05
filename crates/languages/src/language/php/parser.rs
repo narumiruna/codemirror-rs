@@ -13,6 +13,35 @@ static PROGRAM: LazyLock<Parser> = LazyLock::new(|| parser(tables::PROGRAM));
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| tables::NODE_NAMES.split(' ').collect());
 static KEYWORDS: LazyLock<Specializer> = LazyLock::new(tokens::keyword_specializer);
 
+/// The top rule for a raw PHP parse.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PhpTop {
+    /// Parse PHP delimited by tags and keep other text as HTML regions.
+    #[default]
+    Template,
+    /// Parse PHP without opening or closing tags.
+    Program,
+}
+
+/// Parse the input in exact UTF-16 units. Node ranges and strict error offsets
+/// use code-unit positions. This does not normalize line endings, mount an
+/// HTML parser, or install editor services. Permissive mode uses bounded LR
+/// recovery, not the byte editor's local fallback. Parser limits still apply.
+pub fn parse_raw_utf16(
+    top: PhpTop,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    let parser = match top {
+        PhpTop::Template => &*TEMPLATE,
+        PhpTop::Program => &*PROGRAM,
+    };
+    parser
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
 fn parser(top_rule: [u16; 2]) -> Parser {
     Parser::deserialize_with_hooks(
         GrammarSpec {

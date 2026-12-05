@@ -1,13 +1,14 @@
 //! Native JSON language services based on `@codemirror/lang-json` 6.0.2 and
 //! `@lezer/json` 1.0.3. See `docs/licenses/codemirror-lang-json.txt`.
 //!
-//! All ranges use UTF-8 bytes into the original [`Text`]. The syntax tree uses
+//! Native editor syntax uses original UTF-8 byte ranges. The syntax tree uses
 //! strict Lezer parsing first, then bounded Lezer recovery. If recovery cannot
 //! finish within its limits, the local parser supplies the tree. The JSON parse
 //! linter validates the input separately from the syntax tree.
 
 use super::lezer::FoldRowComparison;
 use std::{
+    borrow::Cow,
     ops::Range,
     sync::{Arc, LazyLock, OnceLock},
 };
@@ -34,19 +35,37 @@ use super::{
 };
 
 mod brackets;
+mod byte_ranges;
 mod editor_services;
 mod job;
 mod lexer;
 mod linter;
 mod lr;
 mod parser;
+#[cfg(test)]
+mod structural_tests;
+mod unit_lint;
+mod unit_syntax;
 
 pub(crate) use brackets::published_quote_syntax;
 pub use brackets::{mounted_bracket_gap, viewport_bracket_gap};
+pub(crate) use byte_ranges::parse_byte_ranges;
 pub use editor_services::{select_json_parent_syntax, viewport_bidi_isolate_marks};
-pub use job::{JsonParseJob, JsonParseOutput, JsonParseStep};
-pub use lr::parse_raw;
-pub(crate) use lr::{stock_data_facet, stock_node_types};
+pub use job::{JsonParseJob, JsonParseOutput, JsonParseStep, JsonUnitParseJob};
+pub use lr::{parse_raw, parse_raw_ranges, parse_raw_utf16, parse_raw_utf16_ranges};
+pub(crate) use lr::{parse_unit_fragments, stock_data_facet, stock_node_types};
+pub use unit_lint::{
+    json_lint_publication_utf16, json_parse_lint_source_utf16, json_pinned_state_linter,
+};
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    JsonUnitBracketHandle, JsonUnitClockScheduler, JsonUnitFold, JsonUnitIdleClock,
+    JsonUnitIdleStep, JsonUnitIdleWork, JsonUnitIndent, JsonUnitIndentContext, JsonUnitNode,
+    JsonUnitScheduler, JsonUnitSyntax, JsonUnitViewport, JsonUnitViewportError,
+    UNIT_BRACKET_MATCHING_HANDLE, UNIT_FOLD, UNIT_INDENT, json_syntax_utf16,
+    select_json_parent_syntax_utf16,
+};
+pub(crate) use unit_syntax::{JsonUnitMode, install_json_utf16};
 
 /// Brackets the upstream language asks the editor to close automatically.
 pub const CLOSE_BRACKETS: [char; 3] = ['[', '{', '"'];
@@ -225,20 +244,7 @@ impl<'a> JsonNode<'a> {
     /// Range inside the first and last children of an object or array.
     /// For an unfinished container with a final error, fold to the node's end.
     pub fn fold_range(self) -> Option<Range<usize>> {
-        if !matches!(self.kind(), JsonNodeKind::Array | JsonNodeKind::Object) {
-            return None;
-        }
-        let first = self.children().next()?;
-        let last = self.children().next_back()?;
-        let start = first.range().end;
-        (start < last.range().start).then(|| {
-            let end = if last.kind() == JsonNodeKind::Error {
-                self.range().end
-            } else {
-                last.range().start
-            };
-            start..end
-        })
+        fold_bounds(&self.document.nodes, self.id)
     }
 }
 
@@ -310,29 +316,30 @@ impl JsonDocument {
     }
 
     /// Apply edits and parse the result. Reuse an unchanged strict prefix and
-    /// eligible token decisions in a shifted suffix. Recovery publishes no
-    /// reuse and retains only verified strict prefix checkpoints for later
-    /// repairs. Invalid edits leave this document unchanged.
+    /// eligible token decisions in a shifted suffix. The parser can also
+    /// skip and share Objects or Arrays of at least 4096 parser bytes in a
+    /// verified shifted interior gap. A smaller subtree can qualify if it
+    /// spans more than 1024 UTF-16 units, the new parser input is longer than
+    /// 4096 units, and the gap has at least 25 unchanged units and an adjacent
+    /// unchanged leaf strictly inside the gap on both sides. The document
+    /// still builds its service index from the resulting tree. Raw byte
+    /// recovery does not reuse recovered nodes. A synchronous editor update
+    /// can reuse one proven recovered Object in a restricted revision profile.
+    /// Invalid edits leave this document unchanged.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
         let old_len = self.text.len();
         if self.editor_offsets.is_some() {
-            let reuse = self
-                .incremental
-                .as_deref()
-                .map(|tree| NormalizedEdges::new(tree, old_len, changes));
-            let mut document = Self::parse_editor_with_reuse(text, reuse, self.lone_cr_breaks);
+            let mut document =
+                Self::parse_editor_with_reuse(text, Some((self, changes)), self.lone_cr_breaks);
             document.node_types = self.node_types.clone();
             return Ok(document);
         }
         let desc = changes.desc(old_len)?;
         let fragments = if let Some(tree) = &self.incremental {
             desc.gaps()
-                .filter(|(old, new)| {
-                    (old.start == 0 && new.start == 0)
-                        || (old.end == old_len && new.end == text.len() && old.start != new.start)
-                })
+                .filter(|(old, new)| old.start == 0 || old.start != new.start)
                 .map(|(old_range, new_range)| TreeFragment {
                     tree,
                     old_range,
@@ -364,6 +371,22 @@ impl JsonDocument {
             .map_or(0, SyntaxTree::reused_suffix_actions)
     }
 
+    /// Whole JSON subtrees shared and skipped by the native strict parser.
+    pub fn reused_subtrees(&self) -> usize {
+        self.incremental
+            .as_deref()
+            .map_or(0, |tree| tree.raw().reused_subtrees())
+    }
+
+    /// Whether the winning editor tree shares a recovered Object with the
+    /// previous revision. This is not counted as strict subtree reuse.
+    #[doc(hidden)]
+    pub fn reused_json_recovery(&self) -> bool {
+        self.incremental
+            .as_deref()
+            .is_some_and(|tree| tree.raw().reused_json_recovery())
+    }
+
     fn parse_with_fragments(text: Text, fragments: &[TreeFragment<'_>]) -> Self {
         let tree = lr::PARSER.parse_incremental_json_recovering(text.as_str(), fragments);
         Self::finish_parse(text, tree, None, true)
@@ -371,20 +394,86 @@ impl JsonDocument {
 
     fn parse_editor_with_reuse(
         text: Text,
-        reuse: Option<NormalizedEdges<'_>>,
+        reuse: Option<(&Self, &ChangeSet)>,
         lone_cr_breaks: bool,
     ) -> Self {
         let (tree, offsets) = {
             let input = NormalizedInput::for_text(&text, lone_cr_breaks);
-            let fragments = reuse.map_or_else(Vec::new, |edges| {
-                edges.fragments(text.as_str(), input.text.len(), |at| {
-                    input.normalized_byte(at)
-                })
+            let fragments = reuse.map_or_else(Vec::new, |(old, changes)| {
+                old.normalized_fragments(changes, text.as_str(), &input)
             });
-            let tree = lr::PARSER.parse_incremental_json_recovering(&input.text, &fragments);
+            let revision = reuse.and_then(|(old, changes)| {
+                let tree = old
+                    .incremental
+                    .as_deref()
+                    .filter(|tree| tree.raw().has_json_recovery_candidate())?;
+                // The change description is in original byte coordinates.
+                // Do not use it for a projected input on either side.
+                let Cow::Borrowed(after) = &input.text else {
+                    return None;
+                };
+                let Cow::Borrowed(before) =
+                    NormalizedInput::for_text(&old.text, lone_cr_breaks).text
+                else {
+                    return None;
+                };
+                let desc = changes.desc(before.len()).ok()?;
+                Some(lr::PARSER.parse_json_attachment_revision(
+                    after,
+                    &fragments,
+                    (tree, before, &desc),
+                ))
+            });
+            let tree = revision.unwrap_or_else(|| {
+                lr::PARSER.parse_incremental_json_recovering(&input.text, &fragments)
+            });
             (tree, input.offsets)
         };
         Self::finish_parse(text, tree, Some(offsets), lone_cr_breaks)
+    }
+
+    fn normalized_fragments<'a>(
+        &'a self,
+        changes: &ChangeSet,
+        source: &str,
+        input: &NormalizedInput<'_>,
+    ) -> Vec<TreeFragment<'a>> {
+        let (Some(tree), Some(old_offsets)) = (&self.incremental, &self.editor_offsets) else {
+            return Vec::new();
+        };
+        let old_len = self.text.len();
+        let mut fragments = NormalizedEdges::new(tree, old_len, changes).fragments(
+            source,
+            input.text.len(),
+            |at| input.normalized_byte(at),
+        );
+        let Ok(desc) = changes.desc(old_len) else {
+            return fragments;
+        };
+        for (old, new) in desc.gaps() {
+            if old.start == 0 || new.start == 0 || old.end == old_len || new.end == source.len() {
+                continue;
+            }
+            let unchanged = &source[new.clone()];
+            // An edit can join or split CRLF at either edge of the gap.
+            let start = usize::from(unchanged.starts_with('\n'));
+            let end = usize::from(unchanged.ends_with('\r'));
+            if start + end >= new.len() {
+                continue;
+            }
+            let old_range = old_offsets.normalized_byte(old.start + start)
+                ..old_offsets.normalized_byte(old.end - end);
+            let new_range =
+                input.normalized_byte(new.start + start)..input.normalized_byte(new.end - end);
+            if old_range.start != new_range.start && old_range.len() == new_range.len() {
+                fragments.push(TreeFragment {
+                    tree,
+                    old_range,
+                    new_range,
+                });
+            }
+        }
+        fragments
     }
 
     fn finish_parse(
@@ -428,14 +517,20 @@ impl JsonDocument {
         tree: &SyntaxTree,
         lone_cr_breaks: bool,
     ) -> Self {
-        let document = Self::from_nodes(
-            text,
-            lr::nodes(tree),
-            OnceLock::new(),
-            None,
-            None,
-            lone_cr_breaks,
-        );
+        Self::from_projected_tree(text, tree, lone_cr_breaks, |at| at)
+    }
+
+    pub(in crate::language) fn from_projected_tree(
+        text: Text,
+        tree: &SyntaxTree,
+        lone_cr_breaks: bool,
+        map: impl Fn(usize) -> usize,
+    ) -> Self {
+        let mut nodes = lr::nodes(tree);
+        for node in &mut nodes {
+            node.range = map(node.range.start)..map(node.range.end);
+        }
+        let document = Self::from_nodes(text, nodes, OnceLock::new(), None, None, lone_cr_breaks);
         document.with_node_types(
             tree.configured_node_types()
                 .expect("configured viewport rows")
@@ -520,16 +615,9 @@ impl JsonDocument {
         if !self.text.is_char_boundary(position) {
             return None;
         }
-        self.path(position, |node| {
-            let Range { start, end } = node.range;
-            start < end
-                && match side {
-                    Some(Assoc::Before) => start < position && position <= end,
-                    Some(Assoc::After) => start <= position && position < end,
-                    None => start < position && position < end,
-                }
-        })
-        .last()
+        node_path(&self.nodes, position, |node| contains(node, position, side))
+            .last()
+            .map(|id| JsonNode { document: self, id })
     }
 
     /// Highlight spans clipped to the requested range. Return `None` if either
@@ -675,25 +763,57 @@ impl JsonDocument {
             .get_or_init(|| parser::diagnostic(self.text.as_str()))
             .as_ref()
     }
+}
 
-    fn path(
-        &self,
-        position: usize,
-        contains: impl Fn(&Node) -> bool,
-    ) -> impl Iterator<Item = JsonNode<'_>> {
-        let mut next = Some(self.root());
-        std::iter::from_fn(move || {
-            let node = next?;
-            let children = &node.data().children;
-            let start = children.partition_point(|&id| self.nodes[id].range.end < position);
-            next = children[start..]
-                .iter()
-                .map(|&id| JsonNode { id, ..node })
-                .take_while(|child| child.data().range.start <= position)
-                .find(|child| contains(child.data()));
-            Some(node)
-        })
+fn fold_bounds(nodes: &[Node], node: usize) -> Option<Range<usize>> {
+    let data = &nodes[node];
+    if !matches!(data.kind, JsonNodeKind::Object | JsonNodeKind::Array) {
+        return None;
     }
+    fold_inside(nodes, node)
+}
+
+fn fold_inside(nodes: &[Node], node: usize) -> Option<Range<usize>> {
+    let data = &nodes[node];
+    let first = &nodes[*data.children.first()?];
+    let last = &nodes[*data.children.last()?];
+    (first.range.end < last.range.start).then(|| {
+        let end = if last.kind == JsonNodeKind::Error {
+            data.range.end
+        } else {
+            last.range.start
+        };
+        first.range.end..end
+    })
+}
+
+fn contains(node: &Node, position: usize, side: Option<Assoc>) -> bool {
+    let Range { start, end } = node.range;
+    start < end
+        && match side {
+            Some(Assoc::Before) => start < position && position <= end,
+            Some(Assoc::After) => start <= position && position < end,
+            None => start < position && position < end,
+        }
+}
+
+fn node_path<'a>(
+    nodes: &'a [Node],
+    position: usize,
+    contains: impl Fn(&Node) -> bool + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    let mut next = Some(0);
+    std::iter::from_fn(move || {
+        let node = next?;
+        let children = &nodes[node].children;
+        let start = children.partition_point(|&id| nodes[id].range.end < position);
+        next = children[start..]
+            .iter()
+            .copied()
+            .take_while(|&id| nodes[id].range.start <= position)
+            .find(|&id| contains(&nodes[id]));
+        Some(node)
+    })
 }
 
 impl CloseBracketSyntax for JsonDocument {
@@ -729,6 +849,28 @@ impl CloseBracketSyntax for JsonDocument {
 /// default state normalizes both forms to LF before it calls `JSON.parse`.
 pub fn json_parse_linter(text: &Text) -> Vec<Diagnostic> {
     linter::diagnostic(text.as_str()).into_iter().collect()
+}
+
+/// An error from [`json_parse_linter_utf16`]. The message can contain lone
+/// surrogates. Both diagnostic endpoints equal `position`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JsonUnitDiagnostic {
+    pub position: isize,
+    pub message: Vec<u16>,
+}
+
+/// Validate lossless text with the pinned `jsonParseLinter` position rules
+/// and V8-style message wording. Stored breaks become LF. Content units,
+/// including CR, LF, and lone surrogates, remain unchanged.
+///
+/// Like the pin, this can read coordinates from quoted excerpts. The position
+/// can bisect a surrogate pair or be `-1` for line 1, column 0. An excerpt
+/// that names a nonexistent line returns [`EditError::InvalidRange`]. Use
+/// [`json_parse_linter`] for byte ranges that cannot come from excerpts.
+pub fn json_parse_linter_utf16(
+    text: &crate::utf16::Text,
+) -> Result<Option<JsonUnitDiagnostic>, EditError> {
+    linter::unit_diagnostic(text)
 }
 
 /// Validate a default editor document with one LF per logical line break.

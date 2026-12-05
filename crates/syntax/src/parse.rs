@@ -3,14 +3,14 @@ use std::cell::Cell;
 use super::{
     Action, ActionKind, ParseError, Parser, State, SyntaxTree, Tokenizer,
     context::{Context, ContextUpdate},
-    tokenize::{ActionLimit, Candidate, TokenCache},
+    tokenize::{ActionLimit, Candidate, ReadExtent, TokenCache},
     tree::{Roots, TreeBuilder},
 };
 
 mod glr;
 pub(super) mod incremental;
 
-use incremental::{CheckpointHistory, SuffixReuse};
+use incremental::{LrReuse, Step};
 
 pub use glr::session;
 pub use incremental::{ReuseStats, TreeFragment};
@@ -23,8 +23,44 @@ impl Work {
         Self(Cell::new(Some(units)))
     }
 
-    fn remaining(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn for_test(units: usize) -> Self {
+        Self::new(units)
+    }
+
+    pub(super) fn remaining(&self) -> usize {
         self.0.get().expect("parse stops when work is exhausted")
+    }
+
+    // An optional trial pays its cap if an operation exhausted it.
+    pub(super) fn remaining_or_zero(&self) -> usize {
+        self.0.get().unwrap_or_default()
+    }
+
+    // Optional output metadata must not exhaust or poison the parse budget.
+    pub(super) fn try_spend(&self, units: usize) -> bool {
+        if let Some(left) = self.0.get().and_then(|left| left.checked_sub(units)) {
+            self.0.set(Some(left));
+            true
+        } else {
+            false
+        }
+    }
+
+    // Charge the write, and prepay any relocation and allocation/free.
+    pub(super) fn push<T>(
+        &self,
+        offset: usize,
+        items: &mut Vec<T>,
+        item: T,
+    ) -> Result<(), ParseError> {
+        self.spend(offset, 1)?;
+        if items.len() == items.capacity() {
+            self.spend(offset, items.len() + 2)?;
+            items.reserve_exact(items.len().max(4));
+        }
+        items.push(item);
+        Ok(())
     }
 
     pub(super) fn spend(&self, offset: usize, units: usize) -> Result<(), ParseError> {
@@ -45,8 +81,20 @@ struct ReductionGoto {
     target: u16,
 }
 
-#[derive(Clone, Default)]
-pub(super) struct ReductionGotos([Option<ReductionGoto>; REDUCTION_GOTO_SLOTS]);
+#[derive(Clone)]
+pub(super) struct ReductionGotos(Box<[Option<ReductionGoto>]>);
+
+impl ReductionGotos {
+    pub(super) fn new(go_profile: bool) -> Self {
+        // Go has more live state/term pairs in one round than the stock cache holds.
+        let slots = if go_profile {
+            128
+        } else {
+            REDUCTION_GOTO_SLOTS
+        };
+        Self(vec![None; slots].into_boxed_slice())
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -170,76 +218,147 @@ impl Parser {
     pub fn parse(&self, source: &str) -> Result<SyntaxTree, ParseError> {
         let work = self.work_budget(source, 128);
         let mut tree = TreeBuilder::default();
-        let (roots, end) =
-            self.run_lr::<false>(source, Stack::new(self), &mut tree, work, None, None)?;
+        let tokens = TokenCache::new(source, self, false);
+        let (roots, end) = self.run_lr::<false>(tokens, Stack::new(self), &mut tree, work, None)?;
         Ok(tree.finish(self, roots, end, None))
     }
 
     fn run_lr<const CHECK_EDITOR_DEPTH: bool>(
         &self,
-        source: &str,
+        mut tokens: TokenCache<'_>,
         mut stack: Stack,
         tree: &mut TreeBuilder,
         work: Work,
-        mut history: Option<&mut CheckpointHistory>,
-        mut suffix: Option<SuffixReuse<'_>>,
+        mut reuse: Option<LrReuse<'_, '_>>,
     ) -> Result<(Roots, usize), ParseError> {
         let mut idle = self.progress_budget(stack.frames.len());
-        let mut tokens = TokenCache::new(source, self, false);
-        if let Some(history) = &history {
-            tokens.reads = Some(Cell::new(history.last_reads()));
+        let mut steps_at_position = 0;
+        if let Some(reuse) = &reuse {
+            tokens.reads = Some(Cell::new(reuse.history.last_reads()));
         }
         let mut actions = Vec::new();
         loop {
             let start = stack.pos;
+            let depth = stack.frames.len();
+            let prior_reads =
+                if let Some(structural) = reuse.as_mut().and_then(|r| r.structural.as_mut()) {
+                    let reads = tokens.reads.as_ref().expect("incremental reads");
+                    let fresh = steps_at_position == 0;
+                    if fresh
+                        && let Some(closing_depth) =
+                            structural.graft(&mut stack, tree, reads, &work, None)?
+                    {
+                        // The proof ends one default reduction after the last
+                        // consuming shift. Restore its exact progress budget.
+                        idle = self.progress_budget(closing_depth);
+                        idle.spend(stack.pos, 1)?;
+                        steps_at_position = 1;
+                        continue;
+                    }
+                    structural.begin_step(tokens.input_source(), &stack, tree, &work, fresh, reads)
+                } else {
+                    None
+                };
             work.spend(start, 1)?;
             idle.spend(start, 1)?;
+            steps_at_position += 1;
             let state = self.tables.state(stack.state()).expect("validated state");
-            let at_depth_limit = CHECK_EDITOR_DEPTH && stack.frames.len() >= glr::MAX_STACK_DEPTH;
-            if let Some(action) = state.default_reduce {
+            let at_depth_limit = CHECK_EDITOR_DEPTH && depth >= glr::MAX_STACK_DEPTH;
+            let mut token_term = None;
+            let action = if let Some(action) = state.default_reduce {
                 if at_depth_limit {
                     stack.check_depth(action)?;
                 }
                 stack.reduce(self, state, action, &work, tree, &mut tokens)?;
-                continue;
-            }
-            // Default reductions can put the stack below the cut without
-            // recovery. Otherwise let GLR handle the cut before token scan.
-            if at_depth_limit && stack.frames.len() > glr::MAX_STACK_DEPTH {
-                return Err(ParseError::LimitExceeded { offset: start });
-            }
-            let view = stack.view(self, &work);
-            let main = if let Some(suffix) = &mut suffix {
-                suffix.actions(&mut tokens, &view, state, &mut actions)?
+                action
             } else {
-                tokens
-                    .actions(&view, state, ActionLimit::Deterministic, &mut actions)?
-                    .main
-            };
-            if let Some(&candidate) = actions.first() {
-                if at_depth_limit {
-                    stack.check_action_depth(self, candidate, &work)?;
+                // Default reductions can put the stack below the cut without
+                // recovery. Otherwise let GLR handle the cut before token scan.
+                if at_depth_limit && depth > glr::MAX_STACK_DEPTH {
+                    return Err(ParseError::LimitExceeded { offset: start });
                 }
-                stack.apply(self, state, candidate, &work, tree, &mut tokens)?;
-                if stack.pos > start {
-                    idle = self.progress_budget(stack.frames.len());
-                    if let (Some(history), Some(reads)) = (&mut history, &tokens.reads) {
-                        history.record(&stack, tree, reads.get(), &work);
+                let view = stack.view(self, &work);
+                let main = if let Some(suffix) = reuse.as_mut().and_then(|r| r.suffix.as_mut()) {
+                    suffix.actions(&mut tokens, &view, state, &mut actions)?
+                } else {
+                    tokens
+                        .actions(&view, state, ActionLimit::Deterministic, &mut actions)?
+                        .main
+                };
+                if let Some(&candidate) = actions.first() {
+                    if at_depth_limit {
+                        stack.check_action_depth(self, candidate, &work)?;
                     }
+                    if steps_at_position == 1
+                        && let Some(structural) = reuse.as_mut().and_then(|r| r.structural.as_mut())
+                        && let Some(depth) = structural.graft(
+                            &mut stack,
+                            tree,
+                            tokens.reads.as_ref().unwrap(),
+                            &work,
+                            Some((self, candidate)),
+                        )?
+                    {
+                        if let Some(prior) = prior_reads {
+                            ReadExtent::observe(tokens.reads.as_ref(), prior.end, prior.eof);
+                        }
+                        idle = self.progress_budget(depth);
+                        idle.spend(stack.pos, 1)?;
+                        continue;
+                    }
+                    token_term = Some(candidate.1.term);
+                    stack.apply(self, state, candidate, &work, tree, &mut tokens)?;
+                    candidate.0
+                } else if start == tokens.input_source().len() && state.is_accepting() {
+                    if let Some(reuse) = reuse {
+                        if let Some(suffix) = reuse.suffix {
+                            suffix.finish(reuse.history);
+                        }
+                        if let Some(structural) = reuse.structural {
+                            structural.finish(tree, reuse.history);
+                        }
+                    }
+                    return Ok((stack.roots, start));
+                } else {
+                    return Err(stack.unexpected_token(main.map(|token| token.term)));
                 }
-            } else if start == source.len() && state.is_accepting() {
-                if let (Some(suffix), Some(history)) = (suffix, history) {
-                    suffix.finish(history);
+            };
+            if let Some(prior_reads) = prior_reads {
+                let structural = reuse.as_mut().unwrap().structural.as_mut().unwrap();
+                structural.finish_step(
+                    Step {
+                        start,
+                        depth,
+                        steps_at_position,
+                        action: action.kind(),
+                        token_term,
+                        default_reduce: state.default_reduce.is_some(),
+                    },
+                    &stack,
+                    tree,
+                    &work,
+                    tokens.reads.as_ref().unwrap(),
+                    prior_reads,
+                );
+            }
+            if stack.pos > start {
+                idle = self.progress_budget(stack.frames.len());
+                steps_at_position = 0;
+                if let (Some(reuse), Some(reads)) = (&mut reuse, &tokens.reads)
+                    && reuse.structural.as_ref().is_none_or(|s| s.may_checkpoint())
+                {
+                    reuse.history.record(&stack, tree, reads.get(), &work);
                 }
-                return Ok((stack.roots, start));
-            } else {
-                return Err(stack.unexpected_token(main.map(|token| token.term)));
             }
         }
     }
 
     fn work_budget(&self, source: &str, per_byte: usize) -> Work {
-        // Long lookahead can be revisited at each byte, even in a DFA.
+        self.work_budget_for_len(source.len(), per_byte)
+    }
+
+    fn work_budget_for_len(&self, len: usize, per_position: usize) -> Work {
+        // Long lookahead can be revisited at each position, even in a DFA.
         let local_words = self
             .tokenizers
             .iter()
@@ -255,7 +374,7 @@ impl Parser {
             + self.tables.token_data.len()
             + local_words
             + self.specializers.len();
-        Work::new(fixed.saturating_add(source.len().saturating_mul(per_byte)))
+        Work::new(fixed.saturating_add(len.saturating_mul(per_position)))
     }
 
     fn progress_budget(&self, depth: usize) -> Work {
@@ -281,13 +400,13 @@ impl Parser {
         work: &Work,
         tokens: &mut TokenCache<'_>,
     ) -> Result<Option<u16>, ParseError> {
-        let Some(cache) = tokens.reduction_gotos.as_deref_mut() else {
+        let Some(cache) = tokens.reduction_gotos.as_mut() else {
             return self.strict_goto(source, term, pos, work);
         };
         // Strict reductions reuse the same packed transitions across forks.
         // Charge the probe, and still meter the full table walk on a miss.
         work.spend(pos, 1)?;
-        let index = ((usize::from(source) * 31) ^ usize::from(term)) & (REDUCTION_GOTO_SLOTS - 1);
+        let index = ((usize::from(source) * 31) ^ usize::from(term)) & (cache.0.len() - 1);
         let slot = &mut cache.0[index];
         if let Some(entry) = slot
             && entry.source == source
@@ -360,13 +479,13 @@ impl Stack {
         tree: &mut TreeBuilder,
         tokens: &mut TokenCache<'_>,
     ) -> Result<(), ParseError> {
-        let start = self.pos;
+        let start = tokens.lexical_start(self.pos);
         match action.kind() {
             ActionKind::Reduce { .. } => {
                 return self.reduce(parser, state, action, work, tree, tokens);
             }
             ActionKind::Goto(target) => {
-                self.push(target, start);
+                self.push(target, self.pos);
                 return Ok(());
             }
             ActionKind::Shift(target) => {

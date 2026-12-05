@@ -1,0 +1,5 @@
+receive-extender	["ab"]	extender;first:2->2:[2]
+sequential	["ab"]	first:1->2:[1,[0,"b"]]
+simultaneous	["xab"]	first:2->3:[2,[0,"b"]];second:2->3:[[0,"x"],2]
+filtered	["a"]	first:2->1:desc
+range-edit	["xab"]	first:2->3:[2,[0,"b"]];second:2->3:[[0,"x"],2]

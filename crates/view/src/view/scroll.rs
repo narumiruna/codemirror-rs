@@ -270,22 +270,18 @@ impl ScrollOffset {
     }
 }
 
-/// Geometry of a host line block. `from` is a byte offset and `top` is in
-/// document-relative coordinates, excluding top padding.
+/// Geometry of a host line block. `from` is in bytes for the byte view and in
+/// UTF-16 units for the lossless view. `top` excludes top padding and is
+/// relative to the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollBlock {
     pub from: usize,
     pub top: f64,
 }
 
-impl ScrollBlock {
-    fn is_valid(self, text: &Text) -> bool {
-        self.top.is_finite() && text.is_valid_range(self.from..self.from)
-    }
-}
-
 /// Geometry to capture the current scroll position. Use the layout's viewport
 /// start and its first line block, not necessarily the first fully visible line.
+/// Give all positions in the same units as the snapshot's document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollSnapshotGeometry {
     pub offset: ScrollOffset,
@@ -315,24 +311,15 @@ impl ScrollSnapshot {
         geometry: ScrollSnapshotGeometry,
         line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
     ) -> Option<Self> {
-        let first = geometry.first_viewport_block;
-        let offset = geometry.offset;
-        if !offset.is_finite() {
-            return None;
-        }
-        let block = scroll_anchor_block(
-            text,
-            offset.y,
-            geometry.padding_top,
-            geometry.viewport_from,
-            first,
+        let (anchor, line_offset) = capture_snapshot(
+            geometry,
+            |pos| text.is_valid_range(pos..pos),
             line_at_height,
         )?;
-        let line_offset = block.top - offset.y;
-        line_offset.is_finite().then_some(Self {
-            anchor: block.from,
+        Some(Self {
+            anchor,
             line_offset,
-            x: offset.x,
+            x: geometry.offset.x,
         })
     }
 
@@ -372,26 +359,52 @@ impl ScrollSnapshot {
         line_top_at: impl FnOnce(usize) -> Option<f64>,
     ) -> Option<ScrollOffset> {
         let anchor = self.clip(text)?.anchor;
-        let offset = ScrollOffset {
-            x: self.x,
-            y: line_top_at(anchor)? - self.line_offset,
-        };
-        offset.is_finite().then_some(offset)
+        restore_offset(self.x, self.line_offset, line_top_at(anchor)?)
     }
 }
 
+pub(super) fn capture_snapshot(
+    geometry: ScrollSnapshotGeometry,
+    valid_position: impl Fn(usize) -> bool,
+    line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+) -> Option<(usize, f64)> {
+    let offset = geometry.offset;
+    if !offset.is_finite() {
+        return None;
+    }
+    let block = scroll_anchor_block(
+        offset.y,
+        geometry.padding_top,
+        geometry.viewport_from,
+        geometry.first_viewport_block,
+        valid_position,
+        line_at_height,
+    )?;
+    let line_offset = block.top - offset.y;
+    line_offset.is_finite().then_some((block.from, line_offset))
+}
+
+pub(super) fn restore_offset(x: f64, line_offset: f64, top: f64) -> Option<ScrollOffset> {
+    let offset = ScrollOffset {
+        x,
+        y: top - line_offset,
+    };
+    offset.is_finite().then_some(offset)
+}
+
 fn scroll_anchor_block(
-    text: &Text,
     offset_y: f64,
     padding_top: f64,
     viewport_from: usize,
     first: ScrollBlock,
+    valid_position: impl Fn(usize) -> bool,
     line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
 ) -> Option<ScrollBlock> {
+    let valid_block = |block: &ScrollBlock| block.top.is_finite() && valid_position(block.from);
     if !padding_top.is_finite()
         || padding_top < 0.0
-        || !text.is_valid_range(viewport_from..viewport_from)
-        || !first.is_valid(text)
+        || !valid_position(viewport_from)
+        || !valid_block(&first)
     {
         return None;
     }
@@ -400,7 +413,7 @@ fn scroll_anchor_block(
     if !height.is_finite() || !first_offset.is_finite() {
         return None;
     }
-    let block = line_at_height(height).filter(|block| block.is_valid(text))?;
+    let block = line_at_height(height).filter(valid_block)?;
     Some(if block.from >= viewport_from || first_offset > 200.0 {
         block
     } else {
@@ -527,7 +540,18 @@ impl EndScrollPadding {
         line_height: f64,
         top_padding: f64,
     ) -> Option<f64> {
-        let Some(installation) = state.context().field(&SCROLL_PAST_END).ok()? else {
+        let installation = state.context().field(&SCROLL_PAST_END).ok()?;
+        self.measure(installation, viewport_height, line_height, top_padding)
+    }
+
+    pub(super) fn measure(
+        &mut self,
+        installation: Option<Arc<()>>,
+        viewport_height: f64,
+        line_height: f64,
+        top_padding: f64,
+    ) -> Option<f64> {
+        let Some(installation) = installation else {
             self.0 = None;
             return None;
         };

@@ -114,6 +114,43 @@ impl<'a> HtmlProjection<'a> {
         })
     }
 
+    /// Map an HTML range to its original pieces, without including template gaps.
+    /// Keep an empty body at the end of its opening tag.
+    pub(super) fn source_ranges(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = Range<usize>> + '_ {
+        let first = self
+            .segments
+            .partition_point(|seg| seg.html.end <= range.start);
+        let empty = range.is_empty();
+        self.segments[first..]
+            .iter()
+            .take_while(move |seg| !empty && seg.html.start < range.end)
+            .map(move |seg| {
+                let start = range.start.max(seg.html.start) - seg.html.start;
+                let end = range.end.min(seg.html.end) - seg.html.start;
+                seg.source.start + start..seg.source.start + end
+            })
+            .chain(empty.then(|| {
+                let at = self.source_boundary(range.start, Assoc::Before);
+                at..at
+            }))
+    }
+
+    /// Map an HTML boundary. A gap has a different source position on each side.
+    pub(super) fn source_boundary(&self, at: usize, side: Assoc) -> usize {
+        let index = self.segments.partition_point(|seg| {
+            seg.html.end < at || (seg.html.end == at && side == Assoc::After)
+        });
+        let seg = self
+            .segments
+            .get(index)
+            .or_else(|| self.segments.last())
+            .expect("HTML projection has at least one segment");
+        seg.source.start + (at - seg.html.start)
+    }
+
     /// Project a source position to HTML, collapsing gaps to their boundaries.
     pub fn project_boundary(&self, position: usize) -> usize {
         let index = self

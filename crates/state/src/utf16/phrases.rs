@@ -2,17 +2,31 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::field_value::{Key, next_key};
+
 use super::EditorState;
 
 /// Exact unit strings for translation keys and values.
 pub type PhraseMap = BTreeMap<Vec<u16>, Vec<u16>>;
 
 #[derive(Clone, Debug)]
-pub(super) struct Phrases(pub Arc<PhraseMap>);
+pub(super) struct Phrases {
+    pub(super) map: Arc<PhraseMap>,
+    pub(super) registration: Key,
+}
+
+impl Phrases {
+    pub(super) fn new(map: Arc<PhraseMap>) -> Self {
+        Self {
+            map,
+            registration: next_key(),
+        }
+    }
+}
 
 impl PartialEq for Phrases {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.map, &other.map)
     }
 }
 
@@ -32,7 +46,7 @@ pub(super) fn expand(maps: &[Phrases], phrase: &[u16], insert: &[&[u16]]) -> Vec
     const MARKER: u16 = b'$' as u16;
     let pattern = maps
         .iter()
-        .find_map(|map| map.0.get(phrase))
+        .find_map(|input| input.map.get(phrase))
         .map_or(phrase, Vec::as_slice);
     if insert.is_empty() {
         return pattern.to_vec();

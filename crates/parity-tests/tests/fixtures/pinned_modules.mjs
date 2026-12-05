@@ -21,7 +21,7 @@ function importEntry(target) {
 }
 
 // Extract verified npm artifacts into a caller-owned scratch directory.
-export function pinnedModules(archives, root) {
+export function pinnedModules(archives, root, {offline = false} = {}) {
     const installed = new Map();
     function install(name) {
         if (installed.has(name)) return installed.get(name);
@@ -30,6 +30,7 @@ export function pinnedModules(archives, root) {
         const file = `${name.split('/').at(-1)}-${pin.version}.tgz`;
         let archive = join(archives, name.replace('/', '__'), file);
         if (!existsSync(archive)) {
+            assert(!offline, `missing offline archive: ${archive}`);
             const download = join(root, 'archives', name.replace('/', '__'));
             mkdirSync(download, {recursive: true});
             archive = join(download, file);
@@ -52,7 +53,7 @@ export function pinnedModules(archives, root) {
         installed.set(name, info);
         for (const dep of Object.keys(pkg.dependencies ?? {})) {
             const dependency = install(dep);
-            assert.equal(realpathSync(findPackageJSON(dep, pathToFileURL(path))), dependency.path);
+            assert.equal(realpathSync(findPackageJSON(dep, pathToFileURL(path))), realpathSync(dependency.path));
         }
         return info;
     }

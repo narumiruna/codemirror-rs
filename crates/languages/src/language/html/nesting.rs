@@ -8,10 +8,13 @@ use super::{
         css::CssDocument,
         javascript::{JavascriptDocument, JavascriptOptions},
         json::JsonDocument,
+        lezer::{LanguageFacet, ParseError, SyntaxTree},
     },
     HighlightSpan, HtmlDocument, HtmlNode,
     HtmlNodeKind::*,
-    IndentOptions, StreamSettings, lexer,
+    IndentOptions, StreamSettings,
+    json_mount::ConfiguredJsonMount,
+    lexer,
 };
 
 /// Opening tag attributes passed to a body rule's predicate.
@@ -143,6 +146,7 @@ pub enum HtmlEmbeddedLanguage {
     TypeScript,
     Jsx,
     Tsx,
+    /// The stock HTML JSON MIME route, parsed as a JavaScript expression.
     Json,
     Custom(&'static str),
 }
@@ -185,6 +189,34 @@ impl HtmlMount {
         &self.document
     }
 
+    /// The JSON tree from [`super::HtmlMountParser::json`]. A generic custom
+    /// callback or the stock HTML JSON MIME route does not have this identity.
+    pub fn json_document(&self) -> Option<&JsonDocument> {
+        self.configured_json()?.document()
+    }
+
+    /// The configured JSON tree when parsing skipped template gaps. Its
+    /// ranges include the gaps and count bytes from the returned source
+    /// origin. The compact document remains available through `json_document`.
+    pub fn json_ranged_tree(&self) -> Option<(usize, &SyntaxTree)> {
+        self.configured_json()?.ranged_tree()
+    }
+
+    pub(crate) fn json_data_facet(&self) -> Option<&LanguageFacet> {
+        self.json_document()?.root().node_type().data_facet()
+    }
+
+    pub(super) fn json_error(&self, source_at: impl FnOnce(usize) -> usize) -> Option<ParseError> {
+        self.configured_json()?.error(source_at)
+    }
+
+    fn configured_json(&self) -> Option<&ConfiguredJsonMount> {
+        let HtmlEmbeddedDocument::Custom(doc) = self.document() else {
+            return None;
+        };
+        doc.downcast_ref()
+    }
+
     /// Like Lezer's EnterBracketed mode. This does not grant edit ownership.
     pub(crate) fn data_contains(&self, source: &str, at: usize, side: Assoc) -> bool {
         let range = &self.range;
@@ -221,8 +253,29 @@ impl HtmlMount {
     }
 }
 
-type RangeProjection<'a> = &'a dyn Fn(Range<usize>) -> Option<Range<usize>>;
-pub(in crate::language) type OriginalSource<'a> = (&'a str, RangeProjection<'a>);
+#[derive(Clone, Copy)]
+pub(in crate::language) struct OriginalSource<'a> {
+    pub text: &'a Text,
+    pub envelope: &'a dyn Fn(Range<usize>) -> Option<Range<usize>>,
+    pub pieces: &'a dyn Fn(Range<usize>) -> Vec<Range<usize>>,
+}
+
+pub(in crate::language) fn projected_source_ranges<'a, S>(
+    segments: &'a [S],
+    range: Range<usize>,
+    bounds: impl Fn(&S) -> (&Range<usize>, &Range<usize>) + 'a,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let Range { start, end } = range;
+    let first = segments.partition_point(|segment| bounds(segment).0.end <= start);
+    segments[first..]
+        .iter()
+        .map(bounds)
+        .take_while(move |(compact, _)| start < end && compact.start < end)
+        .map(move |(compact, original)| {
+            original.start + (start.max(compact.start) - compact.start)
+                ..original.start + (end.min(compact.end) - compact.start)
+        })
+}
 
 pub(super) fn collect(
     doc: &HtmlDocument,
@@ -259,7 +312,7 @@ pub(super) fn collect(
                     continue;
                 }
                 overlay = Some(range.clone());
-                Route::Custom(parser).mount(source, range, MountKind::Overlay)
+                Route::Custom(parser).mount(input, range, MountKind::Overlay)
             }
             ScriptText | StyleText | TextareaText => {
                 let Some(open) = node.parent().and_then(|parent| parent.child(OpenTag)) else {
@@ -282,7 +335,7 @@ pub(super) fn collect(
                         language.map(Route::Stock)
                     });
                 let Some(route) = route else { continue };
-                route.mount(source, range, MountKind::Raw)
+                route.mount(input, range, MountKind::Raw)
             }
             Attribute => {
                 let Some(name) = node
@@ -316,7 +369,7 @@ pub(super) fn collect(
                 else {
                     continue;
                 };
-                route.mount(source, range, kind)
+                route.mount(input, range, kind)
             }
             _ => continue,
         };
@@ -337,7 +390,7 @@ struct RouteInput<'a> {
 impl<'a> RouteInput<'a> {
     fn read(self, range: Range<usize>) -> &'a str {
         self.original
-            .and_then(|(text, project)| text.get(project(range.clone())?))
+            .and_then(|input| input.text.slice((input.envelope)(range.clone())?))
             .unwrap_or_else(|| &self.source[range])
     }
 
@@ -438,14 +491,19 @@ enum Route<'a> {
 }
 
 impl Route<'_> {
-    fn mount(self, source: &str, range: Range<usize>, kind: MountKind) -> HtmlMount {
+    fn mount(self, input: RouteInput<'_>, range: Range<usize>, kind: MountKind) -> HtmlMount {
         use HtmlEmbeddedLanguage::*;
-        let text = Text::new(&source[range.clone()]);
+        let text = Text::new(&input.source[range.clone()]);
         let (language, document) = match self {
-            Self::Custom(parser) => (
-                Custom(parser.name),
-                HtmlEmbeddedDocument::Custom((parser.parse)(text)),
-            ),
+            Self::Custom(parser) => {
+                let mut document = (parser.parse)(text.clone());
+                if let Some(json) =
+                    (document.as_mut() as &mut dyn Any).downcast_mut::<ConfiguredJsonMount>()
+                {
+                    json.parse(text, input.original, range.clone());
+                }
+                (Custom(parser.name), HtmlEmbeddedDocument::Custom(document))
+            }
             Self::Stock(language) => {
                 let document = match language {
                     Css => HtmlEmbeddedDocument::Css(CssDocument::parse(text)),

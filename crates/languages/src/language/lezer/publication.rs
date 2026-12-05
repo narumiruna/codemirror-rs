@@ -98,7 +98,7 @@ impl LrPublication {
                             JsonDocument::from_published_tree(text, tree, config.lone_cr_breaks()),
                         ),
                         NativeLanguage::LezerGrammar => NativeSyntax::LezerGrammar(
-                            LezerDocument::from_published_tree(text, tree, config.lone_cr_breaks()),
+                            LezerDocument::from_published_tree(text, tree, config.line_policy()),
                         ),
                         NativeLanguage::Rust => NativeSyntax::Rust(
                             RustDocument::from_published_tree(text, tree, config.lone_cr_breaks()),

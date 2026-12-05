@@ -903,7 +903,7 @@ fn views_share_only_the_incoming_publication() {
 
 #[test]
 fn opt_in_never_feeds_state_consumers_or_falls_back_on_limit() {
-    let source = " ".repeat(4_000) + &"(;".repeat(2_048);
+    let source = " ".repeat(4_000) + &"(;".repeat(4_096);
     let (mut view, _) = view(&source);
     let old = view.wast_syntax_tree(0).unwrap();
     report_range(&mut view, 0..2);

@@ -1,0 +1,22 @@
+mixed	55357,124,124,13,10,124,124,77,56320,72,76	1:2,5:10	0
+mixed-cut	65,56489,66,67,78	2:1:1:1,3:3:1,4:4:1	0	delete.cut	1
+line-cut	97,98,13,10,124,124,124,124	0:5,5:6,13:13	1
+line-cut-cut	115,107,105,112/122/	0:0:0:0,7:7:0	0	delete.cut	1
+three-lines	55296,10,98,10,99	0:2,2:4,4:5	1
+duplicate-target	55296/97,98,99,100/98/101,102	1:3:3:-1,5:5:1,10:10:-1	1	input.paste	1
+default	55296/98/99,98/99,55296/98/99	0:5:5:-1,13:13:-1	1	input.paste	1
+by-line	55296,13,97,98,10,57343,101,102	1:2:2:-1,6:6:-1	1	input.paste	1
+configured-lines	97,124,124,98	0:2,2:3	1
+configured-miss	120,97,120/121,98,121	0:2:2:-1,6:6:-1	1	input.paste	1
+configured-one	97,124	0:1	1
+configured-hit	97/124,88,13,10,89,90/97,98	1:6:6:-1,7:7:1	1	input.paste	1
+empty-line		0:0	1
+empty-line-cut	-
+read-only-paste	-
+declined	-
+declined-cut	-
+empty-linewise	/97,98	0:2:2:-1	1	input.paste	1
+ordinary	113	0:1	0
+empty-ordinary	97,98	0:1:1:-1	1	input.paste	1
+empty-writable		0:0	1
+empty-writable-cut		0:0:0:0	0	delete.cut	1

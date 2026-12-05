@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use crate::Text;
 
@@ -7,12 +10,13 @@ use super::{
         lezer::{
             CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
             LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, ReuseStats,
-            SerializedTables, Specializer, SyntaxTree, TreeFragment,
+            SerializedTables, Specializer, SyntaxTree, TreeFragment, UNIT_FOLD, UNIT_INDENT,
+            stock_unit_comment_fold, stock_unit_fold,
         },
         line_projection::NormalizedInput,
     },
     Node, RustNodeKind, highlight,
-    indent::stock_strategy,
+    indent::{stock_strategy, stock_unit_strategy},
     tables, tokens,
 };
 
@@ -42,8 +46,12 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
 });
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
-    static FACET: LazyLock<LanguageFacet> =
-        LazyLock::new(|| LanguageFacet::new(Some(super::language_data())));
+    static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
+        LanguageFacet::with_utf16_default(
+            Some(super::language_data()),
+            Some(super::unit_syntax::stock_data()),
+        )
+    });
     &FACET
 }
 
@@ -64,13 +72,23 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
                 if let Some(rule) = stock_strategy(term) {
                     props.insert(&INDENT, Some(rule.clone()));
                 }
+                if let Some(rule) = stock_unit_strategy(term) {
+                    props.insert(&UNIT_INDENT, Some(rule));
+                }
                 // Fold rows from @codemirror/lang-rust 6.0.2 dist/index.js.
-                if name == "BlockComment"
-                    || name.ends_with("Block")
+                let unit_fold = if name == "BlockComment" {
+                    Some(stock_unit_comment_fold())
+                } else if name.ends_with("Block")
                     || name.ends_with("edTokens")
                     || name.ends_with("List")
                 {
+                    Some(stock_unit_fold())
+                } else {
+                    None
+                };
+                if let Some(rule) = unit_fold {
                     props.insert(&FOLD, Some(FOLD_CALLBACK.clone()));
+                    props.insert(&UNIT_FOLD, Some(rule));
                 }
                 // Structural properties from @lezer/rust 1.0.3 dist/index.js.
                 let group = match term {
@@ -152,6 +170,31 @@ pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseE
         Err(ParseError::UnexpectedToken { .. }) if !strict => PARSER.parse_recovering(source),
         result => result,
     }
+}
+
+/// Parse Rust syntax from exact UTF-16 units. Ranges and error offsets count
+/// units. Do not project line endings, install editor properties, or retain
+/// checkpoints. Permissive parsing uses bounded grammar recovery without the
+/// byte attachment's editor repairs.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+/// Parse selected parts of exact UTF-16 input with the raw grammar. The
+/// tree starts at the first range and retains gaps. Errors count absolute
+/// units. This uses the same limits as [`parse_raw_utf16`].
+pub(crate) fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 fn finish_strict(

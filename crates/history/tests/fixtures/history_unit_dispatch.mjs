@@ -26,6 +26,11 @@ try {
       {changes: [[3, 3, '\udc00']], effects: [[4, 3]], selection: 4, time: 110, event: 'input.type'},
       {changes: [[0, 0, '\ud800']], time: 120, unrecorded: true}, 'undo', 'redo',
     ]],
+    ['group through an inverse that restores a lone unit', [
+      {changes: [[1, 2, 'H']], effects: [[0, 1]], selection: 2, time: 100, event: 'input.type'},
+      {changes: [[1, 2, 'J']], effects: [[3, 2]], selection: 2, time: 110, event: 'input.type'},
+      'undo', 'redo',
+    ]],
     ['invert only accepted changes and keep isolation', [
       {changes: [[0, 0, 'Q'], [1, 3, 'X'], [3, 3, '\ud800']], effects: [[2, 3], [6, 1]],
         selection: 5, event: 'input.protected', time: 100},
@@ -50,7 +55,8 @@ try {
     const point = StateEffect.define({map(value, desc) {
       const [at, delta] = value;
       const mapped = desc.mapPos(at, -1, MapMode.TrackDel);
-      calls.push(['map', at, delta, desc.length, desc.newLength, mapped]);
+      calls.push(['map', at, delta, desc.length, desc.newLength, mapped,
+        desc instanceof ChangeSet ? wire(desc) : null]);
       return mapped == null ? undefined : [mapped, delta];
     }});
     const event = tr => tr.annotation(Transaction.userEvent) ?? null;

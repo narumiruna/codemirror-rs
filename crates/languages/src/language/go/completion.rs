@@ -13,6 +13,8 @@ use crate::autocomplete::{
 
 use super::{GoDocument, GoNode, GoNodeKind, GoNodeKind::*};
 
+pub mod utf16;
+
 /// A fixed keyword completion with a native snippet template.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GoSnippet {

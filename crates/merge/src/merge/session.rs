@@ -16,6 +16,7 @@ use super::{
 
 mod actions;
 mod deleted;
+mod gutter;
 mod inline;
 pub use actions::{
     MergeControl, MergeControlKind, accept_chunk, go_to_next_chunk, go_to_previous_chunk,
@@ -25,6 +26,7 @@ pub use deleted::{
     MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, UnifiedMergeDeletionState,
     unified_merge_deleted_block, unified_merge_expanded_deleted_block,
 };
+pub use gutter::{UnifiedMergeGutterKind, UnifiedMergeGutterMarker, unified_merge_gutter};
 pub use inline::{InlineMergeChunk, InlineMergeDeletion, inline_merge_chunk};
 
 /// Settings for a headless unified merge. The editor document is side B.
@@ -36,6 +38,9 @@ pub struct UnifiedMergeConfig {
     /// List per-chunk accept and reject controls. Defaults to `true` and does
     /// not affect programmatic commands.
     pub merge_controls: bool,
+    /// Plan markers in [`unified_merge_gutter`]. Defaults to `true`.
+    /// Does not affect body paint, deleted blocks, or commands.
+    pub gutter: bool,
     /// Hide unchanged lines in side B. Defaults to `None` (all lines visible).
     pub collapse_unchanged: Option<CollapseConfig>,
 }
@@ -46,6 +51,7 @@ impl UnifiedMergeConfig {
             original,
             diff_config: DiffConfig::default(),
             merge_controls: true,
+            gutter: true,
             collapse_unchanged: None,
         }
     }
@@ -59,6 +65,7 @@ pub struct UnifiedMerge {
     config: DiffConfig,
     diff: SessionDiff,
     merge_controls: bool,
+    gutter: bool,
     collapsed: Arc<[Range<usize>]>,
 }
 
@@ -254,6 +261,7 @@ fn unified_merge_extension(config: UnifiedMergeConfig, diff: SessionDiff) -> Ext
             config: config.diff_config,
             diff: diff.clone(),
             merge_controls: config.merge_controls,
+            gutter: config.gutter,
             collapsed,
         })
     })

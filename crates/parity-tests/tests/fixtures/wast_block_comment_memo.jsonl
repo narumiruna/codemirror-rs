@@ -1,0 +1,9 @@
+{"name":"unterminated","prefix":512,"middle":[],"rest":0,"suffix":"","nodes":2048,"errors":1023,"hash":"0a5ae9e38acfe036"}
+{"name":"supplementary and ffff","prefix":256,"middle":[55357,56832,65535],"rest":256,"suffix":"","nodes":2048,"errors":1023,"hash":"f0aac386e32f3abf"}
+{"name":"unpaired high and low","prefix":256,"middle":[55296,65535,56320],"rest":256,"suffix":"","nodes":2048,"errors":1023,"hash":"f0aac386e32f3abf"}
+{"name":"unpaired low before a real comment","prefix":64,"middle":[56320],"rest":64,"suffix":";) (i32)","nodes":262,"errors":128,"hash":"386b20c2b8822340"}
+{"name":"real closer","prefix":512,"middle":[],"rest":0,"suffix":";) (i32)","nodes":6,"errors":0,"hash":"8960d29e7680ef72"}
+{"name":"overlapping closer","prefix":512,"middle":[],"rest":0,"suffix":";;) (i32)","nodes":6,"errors":0,"hash":"56984b380c383e5c"}
+{"name":"adjacent opener and closer","prefix":511,"middle":[],"rest":0,"suffix":"(;) (i32)","nodes":6,"errors":0,"hash":"e2e01ec0d889818c"}
+{"name":"semicolon cannot close its own opener","prefix":0,"middle":[],"rest":0,"suffix":"(;)","nodes":5,"errors":1,"hash":"7898ea3075a2342f"}
+{"name":"ffff before a real closer","prefix":64,"middle":[65535],"rest":0,"suffix":";)","nodes":2,"errors":0,"hash":"0cbb8217d1847add"}

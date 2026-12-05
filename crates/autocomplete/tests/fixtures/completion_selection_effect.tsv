@@ -1,0 +1,11 @@
+before-open	前 a		-	-	-	-
+open	前 a	abacus,apple,apricot	-	-	-	abacus
+select	前 a	abacus,apple,apricot	2	apricot	apricot	apricot
+edit-and-select	前 ap	apple,apricot	0	apple	apple	apple
+ordered-effects	前 ap	apple,apricot	1	apricot	apricot	apricot
+filtered-clear	前 ap	apple,apricot	1	apricot	apricot	apricot
+clear	前 ap	apple,apricot	-	-	-	apricot
+disabled-select	前 ap		-	-	apricot	apricot
+refresh	前 ap	apple,apricot	1	apricot	apricot	apricot
+edit-and-clear	前 a	abacus,apple,apricot	-	-	-	abacus
+no-intermediate-scroll	前 a	abacus,apple,apricot	-	-	-	abacus

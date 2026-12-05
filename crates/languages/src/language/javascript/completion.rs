@@ -9,6 +9,7 @@ use super::{JavascriptDocument, JavascriptNode};
 
 mod scope;
 mod snippets;
+pub mod utf16;
 
 pub use scope::{
     JavascriptScope, JavascriptScopeProperty, JavascriptScopeValue, scope_completion_source,
@@ -71,7 +72,16 @@ pub fn local_completion_source(
     };
     let mut options = Vec::new();
     for node in ancestors(inner).filter(|node| is_scope(node.kind().name())) {
-        collect_scope(doc, node, &mut options);
+        collect_scope(
+            node,
+            JavascriptNode::children,
+            |node| node.kind().name(),
+            |node, kind| {
+                if let Some(label) = read(doc, node) {
+                    options.push(item(label, kind));
+                }
+            },
+        );
     }
     Some(identifier_result(from, options))
 }
@@ -190,14 +200,20 @@ fn recovered_member_path<'a>(
     }
 }
 
-fn collect_scope(
-    doc: &JavascriptDocument,
-    scope: JavascriptNode<'_>,
-    out: &mut Vec<CompletionItem>,
+// Share the scope walk between the byte document and the lossless tree.
+fn collect_scope<'a, N: Copy, I: DoubleEndedIterator<Item = N>>(
+    scope: N,
+    children: impl Fn(N) -> I,
+    name: impl Fn(N) -> &'a str,
+    mut emit: impl FnMut(N, &'static str),
 ) {
-    let mut pending: Vec<_> = scope.children().rev().collect();
-    while let Some(node) = pending.pop() {
-        let kind = node.kind().name();
+    let root_kind = name(scope);
+    let mut pending: Vec<_> = children(scope)
+        .rev()
+        .map(|node| (node, root_kind))
+        .collect();
+    while let Some((node, parent)) = pending.pop() {
+        let kind = name(node);
         let declaration = match kind {
             "FunctionDeclaration" => Some("function"),
             "ClassDeclaration" => Some("class"),
@@ -207,29 +223,18 @@ fn collect_scope(
             _ => None,
         };
         if let Some(kind) = declaration {
-            if let Some(id) = node
-                .children()
-                .find(|child| child.kind().name() == "VariableDefinition")
-                && let Some(name) = read(doc, id)
-            {
-                out.push(item(name, kind));
+            if let Some(id) = children(node).find(|&child| name(child) == "VariableDefinition") {
+                emit(id, kind);
             }
         } else if kind != "ClassExpression" && !is_scope(kind) {
             if let Some(kind) = match kind {
-                "VariableDefinition"
-                    if node
-                        .parent()
-                        .is_none_or(|p| p.kind().name() != "FunctionDeclaration") =>
-                {
-                    Some("variable")
-                }
+                "VariableDefinition" if parent != "FunctionDeclaration" => Some("variable"),
                 "TypeDefinition" => Some("type"),
                 _ => None,
-            } && let Some(name) = read(doc, node)
-            {
-                out.push(item(name, kind));
+            } {
+                emit(node, kind);
             }
-            pending.extend(node.children().rev());
+            pending.extend(children(node).rev().map(|child| (child, kind)));
         }
     }
 }
@@ -309,10 +314,11 @@ fn ascii_word(byte: u8) -> bool {
 fn identifier(text: &str) -> bool {
     // Upstream uses [\w$\xa1-\uffff] without the Unicode flag. This also
     // accepts astral characters, whose surrogate units are in that range.
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$') || ch >= '\u{a1}')
+    !text.is_empty() && text.encode_utf16().all(identifier_unit)
+}
+
+fn identifier_unit(unit: u16) -> bool {
+    matches!(unit, 0x24 | 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a | 0xa1..=0xffff)
 }
 
 fn item(label: &str, kind: &str) -> CompletionItem {

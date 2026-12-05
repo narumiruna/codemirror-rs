@@ -222,20 +222,18 @@ fn synchronous_edits_apply_the_depth_cut_and_reuse_a_strict_prefix_after_repair(
     assert!(snapshot(&state, &row["before"]).nodes_reused > 100);
     snapshot(&retained, &row["before"]);
 
-    // Upstream can reuse the entire old subtree when the same edits are
-    // outside it. Native LR checkpoints cannot skip a nested subtree.
+    // Outside edits leave the entire balanced App available for a graft.
     let mut wrapped = retained;
     wrapped.update(insert(prefix.len())).unwrap();
-    assert_ne!(row["wrapsReusedSubtree"], row["cut"]);
-    snapshot(&wrapped, &row["cut"]);
+    snapshot(&wrapped, &row["wrapsReusedSubtree"]);
 }
 
 #[test]
-fn raw_recovery_keeps_the_tokenizer_work_limit() {
-    let source = "(;".repeat(512);
+fn raw_recovery_keeps_the_fork_work_limit() {
+    let source = "(@".repeat(2048);
     assert_eq!(
         parse_raw(&source, false).unwrap_err(),
-        ParseError::LimitExceeded { offset: 845 }
+        ParseError::LimitExceeded { offset: 3339 }
     );
 }
 

@@ -2,8 +2,8 @@
 
 use codemirror_merge::{
     MergeView, MergeViewConfig, Side, UnifiedMergeConfig, get_chunks, get_original_doc,
-    original_doc_change_effect, unified_merge_deleted_block, unified_merge_state,
-    unified_merge_view,
+    original_doc_change_effect, unified_merge_deleted_block, unified_merge_expanded_deleted_block,
+    unified_merge_state, unified_merge_view,
 };
 use codemirror_state::{Change, ChangeSet, EditorState, Text, Transaction};
 use serde_json::{Value, json};
@@ -13,14 +13,15 @@ fn deleted_blocks_match_pinned_chromium() {
     for line in include_str!("fixtures/merge_deleted_block.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
-        let a = row["a"].as_str().unwrap();
-        let b = row["b"].as_str().unwrap();
+        let a = text(&row["a"]);
+        let b = text(&row["b"]);
         let highlight = row["highlight"].as_bool().unwrap();
         let inline = row["inline"].as_bool().unwrap();
         let prefix = row["prefix"].as_str().unwrap();
-        let mut state = EditorState::with_extensions(
-            b,
-            unified_merge_view(UnifiedMergeConfig::new(Text::new(a))),
+        let mut state = EditorState::create_from_text(
+            b.clone(),
+            None,
+            unified_merge_view(UnifiedMergeConfig::new(a.clone())),
         )
         .unwrap();
         let old = state.clone();
@@ -38,6 +39,11 @@ fn deleted_blocks_match_pinned_chromium() {
                 let block = unified_merge_deleted_block(&state, index, highlight, inline)
                     .unwrap()
                     .unwrap();
+                assert_eq!(
+                    unified_merge_expanded_deleted_block(&state, index, highlight, inline),
+                    Ok(Some(block.clone())),
+                    "{name}: the expanded plan has the same rows without a gap"
+                );
                 let lines: Vec<_> = block
                     .lines
                     .into_iter()
@@ -55,14 +61,23 @@ fn deleted_blocks_match_pinned_chromium() {
             })
             .collect();
         assert_eq!(json!(blocks), row["blocks"], "{name}");
-        assert_eq!(original.as_str(), format!("{prefix}{a}"));
-        assert_eq!(state.text().as_str(), format!("{prefix}{b}"));
-        assert_eq!(old.text().as_str(), b);
+        assert_eq!(original.as_str(), format!("{prefix}{}", a.as_str()));
+        assert_eq!(state.text().as_str(), format!("{prefix}{}", b.as_str()));
+        assert_eq!(old.text(), &b);
         assert!(
             unified_merge_deleted_block(&state, chunks.len(), highlight, inline)
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+fn text(input: &Value) -> Text {
+    if let Some(lines) = input.as_array() {
+        let lines: Vec<_> = lines.iter().map(|line| line.as_str().unwrap()).collect();
+        Text::from_lines(&lines)
+    } else {
+        Text::new(input.as_str().unwrap())
     }
 }
 

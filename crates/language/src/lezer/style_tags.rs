@@ -240,6 +240,12 @@ struct Run {
 
 pub trait StyledNode<'a>: Copy {
     fn child(self, index: usize) -> Option<Self>;
+
+    /// A single contiguous overlay inside this node, in the same coordinates.
+    fn overlay(self) -> Option<Self> {
+        None
+    }
+
     fn range(self) -> Range<usize>;
     fn name(self) -> &'a str;
     fn node_type(self) -> Option<&'a NodeType>;
@@ -271,16 +277,43 @@ struct Frame<Node> {
     node: Node,
     range: Range<usize>,
     next_child: Option<usize>,
+    overlay: Option<Node>,
+    overlay_root: bool,
     style: Option<usize>,
     inherited: Option<usize>,
 }
 
 impl<'a, Node: StyledNode<'a>> Frame<Node> {
-    fn next(&mut self) -> Option<Node> {
+    fn next(&mut self) -> Option<(Node, Range<usize>, bool)> {
         let index = self.next_child.as_mut()?;
-        let node = self.node.child(*index)?;
-        *index += 1;
-        Some(node)
+        loop {
+            let child = self.node.child(*index);
+            let limit = if let Some(overlay) = self.overlay {
+                let cover = overlay.range();
+                if self.range.start >= cover.start
+                    || child.is_none_or(|node| node.range().start >= cover.start)
+                {
+                    self.overlay = None;
+                    return Some((
+                        overlay,
+                        self.range.start.max(cover.start)..self.range.end.min(cover.end),
+                        true,
+                    ));
+                }
+                cover.start.min(self.range.end)
+            } else {
+                self.range.end
+            };
+            let node = child?;
+            let span = node.range();
+            if span.end <= limit || self.overlay.is_none() {
+                *index += 1;
+            }
+            let range = span.start.max(self.range.start)..span.end.min(limit);
+            if !range.is_empty() {
+                return Some((node, range, false));
+            }
+        }
     }
 }
 
@@ -288,18 +321,22 @@ impl ConfiguredHighlights {
     pub fn build<'a>(root: impl StyledNode<'a>) -> Self {
         let mut result = Self::default();
         let root_rule = select_rule(root.rules(), std::iter::empty());
-        let mut stack = vec![result.frame(root, root_rule, None)];
+        let mut stack = vec![result.frame(root, root.range(), root_rule, None, false)];
         while let Some(frame) = stack.last_mut() {
-            if let Some(node) = frame.next() {
-                let range = node.range();
-                if !range.is_empty() {
-                    result.push(frame.range.start..range.start, frame.style);
-                    frame.range.start = range.end;
-                    let inherited = frame.inherited;
-                    let parents = stack.iter().rev().map(|frame| frame.node.name());
-                    let rule = select_rule(node.rules(), parents);
-                    stack.push(result.frame(node, rule, inherited));
-                }
+            if let Some((node, range, overlay_root)) = frame.next() {
+                result.push(frame.range.start..range.start, frame.style);
+                frame.range.start = range.end;
+                let inherited = if overlay_root { None } else { frame.inherited };
+                let mut at_root = overlay_root;
+                let parents = stack.iter().rev().map_while(move |frame| {
+                    if at_root {
+                        return None;
+                    }
+                    at_root = frame.overlay_root;
+                    Some(frame.node.name())
+                });
+                let rule = select_rule(node.rules(), parents);
+                stack.push(result.frame(node, range, rule, inherited, overlay_root));
             } else {
                 let frame = stack.pop().unwrap();
                 result.push(frame.range, frame.style);
@@ -311,8 +348,10 @@ impl ConfiguredHighlights {
     fn frame<'a, Node: StyledNode<'a>>(
         &mut self,
         node: Node,
+        range: Range<usize>,
         rule: Option<&Rule>,
         inherited: Option<usize>,
+        overlay_root: bool,
     ) -> Frame<Node> {
         let style = if let Some(rule) = rule.filter(|rule| !rule.tags.is_empty()) {
             let id = self.styles.len();
@@ -325,16 +364,26 @@ impl ConfiguredHighlights {
         } else {
             inherited
         };
+        let opaque = rule.is_some_and(|rule| rule.mode == Mode::Opaque);
+        let overlay = (!opaque)
+            .then(|| node.overlay())
+            .flatten()
+            .filter(|overlay| {
+                let cover = overlay.range();
+                cover.start < cover.end && cover.start < range.end && range.start < cover.end
+            });
         Frame {
             node,
-            range: node.range(),
+            range,
+            overlay,
+            overlay_root,
             style,
             inherited: if rule.is_some_and(|rule| rule.mode == Mode::Inherit) {
                 style
             } else {
                 inherited
             },
-            next_child: (!rule.is_some_and(|rule| rule.mode == Mode::Opaque)).then_some(0),
+            next_child: (!opaque).then_some(0),
         }
     }
 

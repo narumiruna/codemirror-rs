@@ -14,6 +14,7 @@ use codemirror_rs::{
         HighlightTag,
         HighlightTheme::{Dark, Light},
         highlighting_for, highlighting_for_context, highlighting_for_native,
+        static_highlight_style,
         wast::{
             LANGUAGE_DATA, NodeProp, SUBLANGUAGES, WastDataFacet, WastNodeType, WastSublanguage,
             WastSublanguageMode, parse_raw,
@@ -28,17 +29,12 @@ use codemirror_rs::{
 use serde_json::{Value, json};
 
 const INPUT: &str = " (module (func))  ";
-const EMPTY: HighlightProperties = HighlightProperties {
-    foreground: None,
-    bold: false,
-    italic: false,
-    text_decoration: None,
-};
+const EMPTY: HighlightProperties = HighlightProperties::EMPTY;
 const BOLD: HighlightProperties = HighlightProperties {
     bold: true,
     ..EMPTY
 };
-const KEYWORD: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+const KEYWORD: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
     &[HighlightSelector::new("keyword")],
     BOLD,
 )]);

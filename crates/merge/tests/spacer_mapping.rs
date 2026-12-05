@@ -2,7 +2,7 @@
 
 use codemirror_merge::{MergePaneGeometry, MergeSpacer, MergeView, MergeViewConfig, Side};
 use codemirror_state::{Change, ChangeSet, EditorState, Text, Transaction};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[test]
 fn installed_spacers_track_accepted_edits_as_in_pinned_merge() {
@@ -75,7 +75,47 @@ fn installed_spacers_track_accepted_edits_as_in_pinned_merge() {
 }
 
 #[test]
-fn mapped_spacers_cannot_split_crlf() {
+fn viewport_resync_counts_recorded_and_content_crlf_as_in_pinned_merge() {
+    for line in include_str!("fixtures/merge_alignment_text_lines.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let (first, second) = ("😀 lead", "second");
+        let tail =
+            "x".repeat(byte(&row["width"]) - first.encode_utf16().count() - second.len() - 2);
+        let text = if row["contentCRLF"] == true {
+            Text::from_lines(&[&format!("{first}\r\n{second}"), &tail])
+        } else {
+            Text::new(format!("{first}\r\n{second}\r\n{tail}"))
+        };
+        let state = EditorState::from_text(text);
+        let merge = MergeView::new(state.clone(), state, MergeViewConfig::default()).unwrap();
+        let panes = [0, 1].map(|i| MergePaneGeometry {
+            document_top: 0.0,
+            content_height: row["contentHeight"][i].as_f64().unwrap(),
+            viewport_start: byte(&row["viewport"]),
+            spacers: &[],
+        });
+        let mut query = Vec::new();
+        let actual = merge
+            .plan_alignment(panes, |side, at| {
+                let index = usize::from(side == Side::B);
+                let top = if at == 0 { 0 } else { [35, 20][index] };
+                query.push(json!([index, at, top]));
+                Some(f64::from(top))
+            })
+            .unwrap_or_else(|| panic!("{name}: invalid plan"))
+            .map(Option::unwrap_or_default);
+        assert_eq!(json!(query), row["query"], "{name}: measurement positions");
+        assert_eq!(
+            actual,
+            [0, 1].map(|i| spacers(&row["spacers"][i])),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn mapped_spacers_cannot_split_recorded_crlf() {
     let spacer = MergeSpacer {
         position: 2,
         height: 20.0,
@@ -87,6 +127,10 @@ fn mapped_spacers_cannot_split_crlf() {
         .unwrap();
     assert_eq!(spacer.map(&change, &Text::new("a\r\nx")), None);
     assert_eq!(spacer.map(&change, &Text::new("bad length")), None);
+    assert_eq!(
+        spacer.map(&change, &Text::from_lines(&["a\r\nx"])),
+        Some(spacer)
+    );
 }
 
 #[test]
@@ -137,16 +181,18 @@ fn byte(value: &Value) -> usize {
 }
 
 fn read_spacers(panes: &Value) -> [Vec<MergeSpacer>; 2] {
-    [0, 1].map(|i| {
-        panes[i]["spacers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| MergeSpacer {
-                position: byte(&entry[0]),
-                height: entry[1].as_f64().unwrap(),
-                after: entry[2].as_bool().unwrap(),
-            })
-            .collect()
-    })
+    [0, 1].map(|i| spacers(&panes[i]["spacers"]))
+}
+
+fn spacers(value: &Value) -> Vec<MergeSpacer> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| MergeSpacer {
+            position: byte(&entry[0]),
+            height: entry[1].as_f64().unwrap(),
+            after: entry[2].as_bool().unwrap(),
+        })
+        .collect()
 }

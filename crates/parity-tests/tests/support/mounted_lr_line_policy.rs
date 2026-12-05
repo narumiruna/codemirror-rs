@@ -8,7 +8,7 @@ use std::{
 
 use codemirror_rs::{
     Assoc, Change, ChangeSet, Compartment, ConfigurationError, EditError, EditorState, Extension,
-    LINE_SEPARATOR, StateField, Transaction,
+    LINE_SEPARATOR, StateField, Text, Transaction,
     language::{
         HighlightSpan, HighlightTag, IndentOptions, LanguageData, get_indentation,
         lezer::{INDENT, LrIndentStrategy, ParseError, style_tags},
@@ -294,6 +294,22 @@ fn change(row: &Value) -> Transaction {
     Transaction::new(ChangeSet::single(Change::new(from..to, insert)).unwrap())
 }
 
+fn open(
+    language: NativeLanguage,
+    source: &str,
+    extension: Extension,
+    separator: Option<&str>,
+) -> EditorState {
+    let extensions = Extension::group([extension, policy(separator)]);
+    if language == NativeLanguage::LezerGrammar && separator == Some("\n") {
+        let lines: Vec<_> = source.split('\n').collect();
+        assert!(!source.contains("\r\n"), "structured Lezer fixture");
+        EditorState::create_from_text(Text::from_lines(&lines), None, extensions).unwrap()
+    } else {
+        EditorState::with_extensions(source, extensions).unwrap()
+    }
+}
+
 pub fn check_edits(language: NativeLanguage, prefix: &str) {
     for row in cases(language).filter(|row| row["name"].as_str().unwrap().starts_with(prefix)) {
         let mode = row["name"].as_str().unwrap();
@@ -304,11 +320,12 @@ pub fn check_edits(language: NativeLanguage, prefix: &str) {
             }
             let label = format!("{mode} {separator:?} strict={strict}");
             let (extension, wrapper) = install(language, mode, strict);
-            let mut state = EditorState::with_extensions(
+            let mut state = open(
+                language,
                 row["source"].as_str().unwrap(),
-                Extension::group([extension, policy(separator)]),
-            )
-            .unwrap();
+                extension,
+                separator,
+            );
             let retained = state.clone();
             check(language, &state, &wrapper, &row["before"], &label);
             state.update(change(&row["edit"])).unwrap();
@@ -326,9 +343,7 @@ pub fn check_strict_errors(language: NativeLanguage) {
         let label = format!("{mode} {separator:?}");
         let (extension, wrapper) = install(language, mode, true);
         let source = row["source"].as_str().unwrap();
-        let mut state =
-            EditorState::with_extensions(source, Extension::group([extension, policy(separator)]))
-                .unwrap();
+        let mut state = open(language, source, extension, separator);
         let malformed = &row["malformed"];
         let result = state.update(change(&malformed["edit"]));
         if let Some(at) = malformed["errorAt"].as_u64() {

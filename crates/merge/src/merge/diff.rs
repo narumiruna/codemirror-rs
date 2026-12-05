@@ -12,6 +12,9 @@ use crate::{Text, line_projection::NormalizedInput};
 mod presentable;
 #[cfg(test)]
 mod timeout_tests;
+mod units;
+
+pub use units::{Utf16Diff, Utf16DiffChange, diff_utf16, presentable_diff_utf16};
 
 /// A matching pair of changed ranges in UTF-8 bytes. An insertion has an empty
 /// range in A, and a deletion has an empty range in B. A trimmed split can be
@@ -32,11 +35,12 @@ pub struct Diff {
 }
 
 /// Limits for the native diff. Search uses UTF-16 coordinates for upstream
-/// alignment and returns UTF-8 byte ranges. When the timeout is disabled, a
-/// capped scalar probe can align nearby revisions before the seed search.
+/// alignment. The output ranges use the same encoding as the input. When the
+/// timeout is disabled, a capped probe can align nearby revisions before the
+/// seed search.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiffConfig {
-    /// Number of changed characters to search per unmatched region before using
+    /// Search limit in UTF-16 units per unmatched region before using
     /// a coarser search. Chunk diff size cutoffs count each recorded CRLF
     /// separator as one UTF-16 unit, including for the 300-unit minimum for
     /// coarse matches. Content CRLF counts as two units. The default is 500.
@@ -137,19 +141,30 @@ impl DiffConfig {
                 precise: true,
             };
         }
-        let (a, b) = (Input::new(a, doc_a), Input::new(b, doc_b));
+        let (a, b) = (ByteInput::new(a, doc_a), ByteInput::new(b, doc_b));
+        let mut result = self.compute_inputs(&a, &b, !matches!(mode, DiffMode::Raw(..)), deadline);
+        to_byte_ranges(&mut result.changes, &a, &b);
+        result
+    }
+
+    fn compute_inputs<I: Input>(
+        self,
+        a: &I,
+        b: &I,
+        display: bool,
+        deadline: Option<&Deadline<'_>>,
+    ) -> Diff {
         let depth = self.scan_limit / 2;
         let mut budget = Budget(
             (a.len() + b.len())
                 .saturating_mul(16)
                 .saturating_add(depth.min(1024).pow(2) * 4),
         );
-        let mut result = find_diff(&a, &b, depth, &mut budget, deadline);
-        normalize(&mut result.changes, &a, &b);
-        if !matches!(mode, DiffMode::Raw(..)) {
-            presentable::make_presentable(&mut result.changes, &a, &b);
+        let mut result = find_diff(a, b, depth, &mut budget, deadline);
+        normalize(&mut result.changes, a, b);
+        if display {
+            presentable::make_presentable(&mut result.changes, a, b);
         }
-        to_byte_ranges(&mut result.changes, &a, &b);
         result
     }
 }
@@ -242,7 +257,7 @@ impl DiffOverride {
         let [(a, doc_a), (b, doc_b)] = mode.inputs();
         let mut result = self.diff(a, b)?;
         if !result.changes.is_empty() {
-            let (a, b) = (Input::new(a, doc_a), Input::new(b, doc_b));
+            let (a, b) = (ByteInput::new(a, doc_a), ByteInput::new(b, doc_b));
             for change in &mut result.changes {
                 change.a = a.char_index(change.a.start)..a.char_index(change.a.end);
                 change.b = b.char_index(change.b.start)..b.char_index(change.b.end);
@@ -254,14 +269,64 @@ impl DiffOverride {
     }
 }
 
-fn to_byte_ranges(changes: &mut [DiffChange], a: &Input<'_>, b: &Input<'_>) {
+fn to_byte_ranges(changes: &mut [DiffChange], a: &ByteInput<'_>, b: &ByteInput<'_>) {
     for change in changes {
         change.a = a.bytes(change.a.clone());
         change.b = b.bytes(change.b.clone());
     }
 }
 
-struct Input<'a> {
+// Byte inputs are indexed by scalar internally, while unit inputs can have
+// endpoints within a pair (for example, when containment matches a lone unit).
+trait Input {
+    type Symbol: Eq;
+    const LF: Self::Symbol;
+
+    fn symbols(&self) -> &[Self::Symbol];
+
+    fn len(&self) -> usize {
+        self.symbols().len()
+    }
+
+    fn utf16_at(&self, index: usize) -> usize {
+        index
+    }
+
+    fn logical_size(&self, range: Range<usize>) -> usize {
+        let units = self.utf16_at(range.end) - self.utf16_at(range.start);
+        self.scan_size(&range, units)
+    }
+
+    fn scan_size(&self, _: &Range<usize>, units: usize) -> usize {
+        units
+    }
+
+    fn is_recorded_crlf(&self, _: usize) -> bool {
+        false
+    }
+
+    // Map a unit offset to an engine index, or the boundaries around a pair.
+    fn boundary(&self, unit: usize) -> Result<usize, (usize, usize)>;
+
+    // Only the unit engine can trim to a position inside a pair.
+    fn is_trim_boundary(&self, _: usize) -> bool {
+        true
+    }
+
+    fn pair_edge_before_deletion(&self, _: &Self, _: &DiffChange) -> Option<(usize, usize)> {
+        None
+    }
+
+    fn units(&self, range: Range<usize>) -> &[u16];
+    fn search_bytes(&self, range: Range<usize>) -> usize;
+
+    // Return a hit in engine indices, not an offset within the haystack.
+    fn find(&self, range: Range<usize>, needle: &Self, pattern: Range<usize>) -> Option<usize>;
+    fn word_before(&self, index: usize) -> usize;
+    fn word_after(&self, index: usize) -> usize;
+}
+
+struct ByteInput<'a> {
     text: &'a str,
     chars: Vec<char>,
     offsets: Vec<usize>,
@@ -272,7 +337,7 @@ struct Input<'a> {
     utf16: OnceCell<Vec<u16>>,
 }
 
-impl<'a> Input<'a> {
+impl<'a> ByteInput<'a> {
     fn new(text: &'a str, doc: Option<&Text>) -> Self {
         let mut supplementary = Vec::new();
         let mut crlfs = Vec::new();
@@ -304,25 +369,25 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn len(&self) -> usize {
-        self.chars.len()
-    }
-
     fn bytes(&self, range: Range<usize>) -> Range<usize> {
         self.offsets[range.start]..self.offsets[range.end]
     }
 
-    fn slice(&self, range: Range<usize>) -> &str {
-        &self.text[self.bytes(range)]
+    fn char_index(&self, offset: usize) -> usize {
+        self.offsets.binary_search(&offset).unwrap()
+    }
+}
+
+impl Input for ByteInput<'_> {
+    type Symbol = char;
+    const LF: char = '\n';
+
+    fn symbols(&self) -> &[char] {
+        &self.chars
     }
 
     fn utf16_at(&self, index: usize) -> usize {
         index + self.supplementary.partition_point(|&(i, _)| i < index)
-    }
-
-    fn logical_size(&self, range: Range<usize>) -> usize {
-        let units = self.utf16_at(range.end) - self.utf16_at(range.start);
-        self.scan_size(&range, units)
     }
 
     // Only count a CRLF as one unit if both of its characters are in the window.
@@ -332,14 +397,17 @@ impl<'a> Input<'a> {
         utf16_len - breaks
     }
 
-    // Return the scalar index, or the next boundary if the unit splits a pair.
-    fn scalar_boundary(&self, unit: usize) -> Result<usize, usize> {
+    fn is_recorded_crlf(&self, index: usize) -> bool {
+        self.crlfs.binary_search(&index).is_ok()
+    }
+
+    fn boundary(&self, unit: usize) -> Result<usize, (usize, usize)> {
         let extra = self
             .supplementary
             .partition_point(|&(_, start)| start < unit);
         let index = unit - extra;
         if extra > 0 && self.supplementary[extra - 1].1 + 1 == unit {
-            Err(index + 1)
+            Err((index, index + 1))
         } else {
             Ok(index)
         }
@@ -351,8 +419,22 @@ impl<'a> Input<'a> {
             .get_or_init(|| self.text.encode_utf16().collect())[range]
     }
 
-    fn char_index(&self, offset: usize) -> usize {
-        self.offsets.binary_search(&offset).unwrap()
+    fn search_bytes(&self, range: Range<usize>) -> usize {
+        self.bytes(range).len()
+    }
+
+    fn find(&self, range: Range<usize>, needle: &Self, pattern: Range<usize>) -> Option<usize> {
+        let bytes = self.bytes(range);
+        let offset = self.text[bytes.clone()].find(&needle.text[needle.bytes(pattern)])?;
+        Some(self.char_index(bytes.start + offset))
+    }
+
+    fn word_before(&self, index: usize) -> usize {
+        index.checked_sub(1).map_or(0, |i| self.word_after(i))
+    }
+
+    fn word_after(&self, index: usize) -> usize {
+        usize::from(self.chars.get(index).is_some_and(|&c| presentable::word(c)))
     }
 }
 
@@ -386,39 +468,46 @@ impl Budget {
     }
 }
 
-fn common_prefix(a: &Input<'_>, ra: Range<usize>, b: &Input<'_>, rb: Range<usize>) -> usize {
+fn common_prefix<I: Input>(a: &I, ra: Range<usize>, b: &I, rb: Range<usize>) -> usize {
     // The pinned diff skips this prefix when the absolute UTF-16 offsets
     // on the two sides compare equal. Range alignment depends on this guard.
     if a.utf16_at(ra.start) == b.utf16_at(rb.end) {
         return 0;
     }
-    a.chars[ra]
+    let (aa, bb) = (&a.symbols()[ra.clone()], &b.symbols()[rb]);
+    let count = aa.iter().zip(bb).take_while(|(a, b)| a == b).count();
+    trim_match(count, aa.len().min(bb.len()), a, ra.start + count)
+}
+
+fn common_suffix<I: Input>(a: &I, ra: Range<usize>, b: &I, rb: Range<usize>) -> usize {
+    let (aa, bb) = (&a.symbols()[ra.clone()], &b.symbols()[rb]);
+    let count = aa
         .iter()
-        .zip(&b.chars[rb])
-        .take_while(|(a, b)| a == b)
-        .count()
-}
-
-fn common_suffix(a: &[char], b: &[char]) -> usize {
-    a.iter()
         .rev()
-        .zip(b.iter().rev())
+        .zip(bb.iter().rev())
         .take_while(|(a, b)| a == b)
-        .count()
+        .count();
+    trim_match(count, aa.len().min(bb.len()), a, ra.end - count)
 }
 
-fn trim(change: &mut DiffChange, a: &Input<'_>, b: &Input<'_>) {
+fn trim_match<I: Input>(count: usize, max: usize, a: &I, index: usize) -> usize {
+    // A complete match can end within a pair. On mismatch the pin only
+    // checks the first input's boundary when it backs off a partial pair.
+    count - usize::from(count != 0 && count < max && !a.is_trim_boundary(index))
+}
+
+fn trim<I: Input>(change: &mut DiffChange, a: &I, b: &I) {
     let prefix = common_prefix(a, change.a.clone(), b, change.b.clone());
     change.a.start += prefix;
     change.b.start += prefix;
-    let suffix = common_suffix(&a.chars[change.a.clone()], &b.chars[change.b.clone()]);
+    let suffix = common_suffix(a, change.a.clone(), b, change.b.clone());
     change.a.end -= suffix;
     change.b.end -= suffix;
 }
 
-fn find_diff(
-    a: &Input<'_>,
-    b: &Input<'_>,
+fn find_diff<I: Input>(
+    a: &I,
+    b: &I,
     depth: usize,
     budget: &mut Budget,
     deadline: Option<&Deadline<'_>>,
@@ -427,12 +516,21 @@ fn find_diff(
         changes: Vec::new(),
         precise: true,
     };
-    let mut pending = vec![DiffChange {
-        a: 0..a.len(),
-        b: 0..b.len(),
-    }];
+    let mut pending = vec![(
+        DiffChange {
+            a: 0..a.len(),
+            b: 0..b.len(),
+        },
+        false,
+    )];
     let mut frontiers = [Frontier::default(), Frontier::default()];
-    while let Some(mut change) = pending.pop() {
+    while let Some((mut change, after_seed)) = pending.pop() {
+        // Keep the boundary when a seed ends inside a shared pair and
+        // leaves a deletion on its right. The high unit belongs to the seed,
+        // so the marker cannot overlap the preceding edit.
+        if after_seed && let Some((x, y)) = a.pair_edge_before_deletion(b, &change) {
+            result.changes.push(DiffChange { a: x..x, b: y..y });
+        }
         trim(&mut change, a, b);
         let units_a = a.utf16_at(change.a.start)..a.utf16_at(change.a.end);
         let units_b = b.utf16_at(change.b.start)..b.utf16_at(change.b.end);
@@ -442,15 +540,7 @@ fn find_diff(
             continue;
         }
 
-        let shared = if len_a > len_b {
-            contained(a, &change.a, b, &change.b, budget)
-                .map(|start| (start, change.b.start, change.b.len()))
-        } else if len_b > len_a {
-            contained(b, &change.b, a, &change.a, budget)
-                .map(|start| (change.a.start, start, change.a.len()))
-        } else {
-            None
-        };
+        let shared = contained_anchor(a, b, &change, len_a, len_b, budget);
         let split = shared.or_else(|| {
             if len_a == 1 || len_b == 1 {
                 return None;
@@ -462,7 +552,7 @@ fn find_diff(
                     .min(b.scan_size(&change.b, len_b))
             };
             let over_size_limit = smaller_units > size_limit && scan_size() > size_limit;
-            if deadline.is_none() && !over_size_limit && smaller_units > 512 {
+            if deadline.is_none() && !over_size_limit && smaller_units > LARGE_WINDOW {
                 // In a large window, a short probe keeps nearby edits together
                 // instead of anchoring to a distant copy of a repeated seed.
                 // A timed diff must try seeds and check its deadline before
@@ -470,16 +560,25 @@ fn find_diff(
                 let limit = (len_a + len_b).saturating_mul(4).min(budget.0 / 2);
                 let mut probe = Budget(limit);
                 let split = snake(
-                    &a.chars[change.a.clone()],
-                    &b.chars[change.b.clone()],
+                    &a.symbols()[change.a.clone()],
+                    &b.symbols()[change.b.clone()],
                     &mut frontiers,
                     depth.min(16),
                     &mut probe,
                     None,
                 );
                 budget.spend(limit - probe.0);
-                if let Search::Split(x, y) = split {
-                    return Some((change.a.start + x, change.b.start + y, 0));
+                if let Search::Split(x, y) = split
+                    && let Some(split) = split_pair(
+                        a,
+                        a.utf16_at(change.a.start + x),
+                        &change.a,
+                        b,
+                        b.utf16_at(change.b.start + y),
+                        &change.b,
+                    )
+                {
+                    return Some(split.clipped());
                 }
             }
             if let Some(anchor) = find_match(a, b, &change, MatchMode::Half, budget) {
@@ -488,29 +587,18 @@ fn find_diff(
             let search = if over_size_limit {
                 Search::Limit
             } else if len_a != change.a.len() || len_b != change.b.len() {
-                let start_a = units_a.start;
-                let start_b = units_b.start;
-                match snake(
-                    a.units(units_a),
-                    b.units(units_b),
+                snake(
+                    a.units(units_a.clone()),
+                    b.units(units_b.clone()),
                     &mut frontiers,
                     depth,
                     budget,
                     deadline,
-                ) {
-                    Search::Split(x, y) => match (
-                        split_scalar(a, start_a + x, &change.a),
-                        split_scalar(b, start_b + y, &change.b),
-                    ) {
-                        (Some(x), Some(y)) => Search::Split(x, y),
-                        _ => Search::NoMatch,
-                    },
-                    result => result,
-                }
+                )
             } else {
                 snake(
-                    &a.chars[change.a.clone()],
-                    &b.chars[change.b.clone()],
+                    &a.symbols()[change.a.clone()],
+                    &b.symbols()[change.b.clone()],
                     &mut frontiers,
                     depth,
                     budget,
@@ -518,7 +606,30 @@ fn find_diff(
                 )
             };
             match search {
-                Search::Split(x, y) => Some((change.a.start + x, change.b.start + y, 0)),
+                Search::Split(x, y) => {
+                    let split = split_pair(
+                        a,
+                        units_a.start + x,
+                        &change.a,
+                        b,
+                        units_b.start + y,
+                        &change.b,
+                    )?;
+                    if let Some(leading) = split.rounded_leading_leg(a, b, &change)
+                        && leading_leg_merges(
+                            a,
+                            b,
+                            &leading,
+                            &mut frontiers,
+                            depth,
+                            budget,
+                            deadline,
+                        )
+                    {
+                        return None;
+                    }
+                    Some(split.clipped())
+                }
                 Search::NoMatch => None,
                 Search::Limit => {
                     result.precise = false;
@@ -548,14 +659,20 @@ fn find_diff(
             && (x, y) != (change.a.end, change.b.end)
             && (x + len, y + len) != (change.a.start, change.b.start)
         {
-            pending.push(DiffChange {
-                a: x + len..change.a.end,
-                b: y + len..change.b.end,
-            });
-            pending.push(DiffChange {
-                a: change.a.start..x,
-                b: change.b.start..y,
-            });
+            pending.push((
+                DiffChange {
+                    a: x + len..change.a.end,
+                    b: y + len..change.b.end,
+                },
+                len != 0 && shared.is_none(),
+            ));
+            pending.push((
+                DiffChange {
+                    a: change.a.start..x,
+                    b: change.b.start..y,
+                },
+                false,
+            ));
         } else {
             result.changes.push(change);
         }
@@ -563,21 +680,91 @@ fn find_diff(
     result
 }
 
-fn contained(
-    long: &Input<'_>,
+fn contained_anchor<I: Input>(
+    a: &I,
+    b: &I,
+    change: &DiffChange,
+    len_a: usize,
+    len_b: usize,
+    budget: &mut Budget,
+) -> Option<(usize, usize, usize)> {
+    if len_a > len_b {
+        contained(a, &change.a, b, &change.b, budget)
+            .map(|start| (start, change.b.start, change.b.len()))
+    } else if len_b > len_a {
+        contained(b, &change.b, a, &change.a, budget)
+            .map(|start| (change.a.start, start, change.a.len()))
+    } else {
+        None
+    }
+}
+
+const LARGE_WINDOW: usize = 512;
+
+fn leading_leg_merges<I: Input>(
+    a: &I,
+    b: &I,
+    leading: &DiffChange,
+    frontiers: &mut [Frontier; 2],
+    depth: usize,
+    budget: &mut Budget,
+    deadline: Option<&Deadline<'_>>,
+) -> bool {
+    let smaller = leading.a.len().min(leading.b.len());
+    // Only probe a regular Myers window, under the existing work limits.
+    if !(2..=LARGE_WINDOW).contains(&smaller)
+        || smaller > depth.saturating_mul(16)
+        || smaller > budget.0
+        || deadline.is_some_and(Deadline::expired)
+    {
+        return false;
+    }
+    budget.spend(smaller);
+    let mut trimmed = leading.clone();
+    trim(&mut trimmed, a, b);
+    if trimmed != *leading
+        || contained_anchor(a, b, leading, leading.a.len(), leading.b.len(), budget).is_some()
+        || find_match(a, b, leading, MatchMode::Half, budget).is_some()
+    {
+        return false;
+    }
+    let Search::Split(x, y) = snake(
+        &a.symbols()[leading.a.clone()],
+        &b.symbols()[leading.b.clone()],
+        frontiers,
+        depth,
+        budget,
+        deadline,
+    ) else {
+        return false;
+    };
+    // If rounding stops the leading leg, the pin emits it whole. Its
+    // inverted tail gives a point at the cut and an edit starting one unit
+    // back. The three edits touch and normalize to the original window.
+    split_pair(
+        a,
+        leading.a.start + x,
+        &leading.a,
+        b,
+        leading.b.start + y,
+        &leading.b,
+    )
+    .is_none()
+}
+
+fn contained<I: Input>(
+    long: &I,
     outer: &Range<usize>,
-    short: &Input<'_>,
+    short: &I,
     inner: &Range<usize>,
     budget: &mut Budget,
 ) -> Option<usize> {
-    let text = long.slice(outer.clone());
-    // The one-character search is terminal. Its follow-up ranges have an
+    // The one-symbol search is terminal. Its follow-up ranges have an
     // empty side, so those bytes will not be searched again.
-    if inner.len() != 1 && !budget.spend(1 + text.len() / 32) {
+    if inner.len() != 1 && !budget.spend(1 + long.search_bytes(outer.clone()) / 32) {
         return None;
     }
-    let offset = text.find(short.slice(inner.clone()))?;
-    Some(long.char_index(long.offsets[outer.start] + offset))
+    long.find(outer.clone(), short, inner.clone())
 }
 
 enum MatchMode {
@@ -586,9 +773,9 @@ enum MatchMode {
 }
 
 // Test evenly spaced seeds from the longer range. Extend hits in both directions.
-fn find_match(
-    a: &Input<'_>,
-    b: &Input<'_>,
+fn find_match<I: Input>(
+    a: &I,
+    b: &I,
     change: &DiffChange,
     mode: MatchMode,
     budget: &mut Budget,
@@ -621,37 +808,33 @@ fn find_match(
     let mut cursor = long.utf16_at(outer.start) + size;
     let limit = long.utf16_at(outer.end);
     while cursor < limit {
-        let start = long.scalar_boundary(cursor).unwrap_or_else(|next| next);
+        let start = long.boundary(cursor).unwrap_or_else(|(_, next)| next);
         let to = long.utf16_at(start) + size;
-        if to >= limit {
+        if to > limit {
             break;
         }
-        let end = long.scalar_boundary(to).unwrap_or_else(|next| {
+        let end = long.boundary(to).unwrap_or_else(|(prev, next)| {
             // A one-unit seed must not disappear when it starts a pair.
-            if size == 1 { next } else { next - 1 }
+            if size == 1 { next } else { prev }
         });
-        if end == outer.end {
+        if end >= outer.end {
             break;
         }
         cursor = long.utf16_at(end);
         let range = start..end;
-        let seed = long.slice(start..end);
+        let seed_bytes = long.search_bytes(range.clone());
         let mut from = inner.start;
         while from + range.len() <= inner.end {
             // Reserve the cost of this substring search before scanning. Charge
             // for seed bytes too, so overlapping hits cannot cause unbounded work.
-            let text = short.slice(from..inner.end);
-            if !spend(1 + (text.len() + seed.len()) / 32) {
+            let text = from..inner.end;
+            if !spend(1 + (short.search_bytes(text.clone()) + seed_bytes) / 32) {
                 return best;
             }
-            let Some(offset) = text.find(seed) else {
+            let Some(hit) = short.find(text, long, range.clone()) else {
                 break;
             };
-            let hit = short.char_index(short.offsets[from] + offset);
-            let suffix = common_suffix(
-                &long.chars[outer.start..start],
-                &short.chars[inner.start..hit],
-            );
+            let suffix = common_suffix(long, outer.start..start, short, inner.start..hit);
             let prefix = common_prefix(long, end..outer.end, short, hit + range.len()..inner.end);
             let (x, y, len) = (start - suffix, hit - suffix, range.len() + prefix + suffix);
             let match_len = long.utf16_at(x + len) - long.utf16_at(x);
@@ -668,12 +851,74 @@ fn find_match(
     best
 }
 
-fn split_scalar(input: &Input<'_>, unit: usize, range: &Range<usize>) -> Option<usize> {
-    match input.scalar_boundary(unit) {
-        Ok(index) => Some(index - range.start),
-        // The pinned bisection advances over the pair unless that ends the region.
-        Err(next) => (next < range.end).then_some(next - range.start),
+#[derive(Clone, Copy)]
+enum SplitPoint {
+    Within(usize),
+    // Only UTF-16 unit windows can end inside a pair.
+    PastEnd { end: usize, rounded: usize },
+}
+
+struct Bisection(SplitPoint, SplitPoint);
+
+impl Bisection {
+    fn clipped(&self) -> (usize, usize, usize) {
+        fn index(point: SplitPoint) -> usize {
+            match point {
+                SplitPoint::Within(index) | SplitPoint::PastEnd { end: index, .. } => index,
+            }
+        }
+        (index(self.0), index(self.1), 0)
     }
+
+    fn rounded_leading_leg<I: Input>(
+        &self,
+        a: &I,
+        b: &I,
+        window: &DiffChange,
+    ) -> Option<DiffChange> {
+        let (end_a, end_b) = (window.a.end, window.b.end);
+        let (x, y) = match (self.0, self.1) {
+            (SplitPoint::PastEnd { rounded, .. }, SplitPoint::Within(y)) if y < end_b => {
+                (rounded, y)
+            }
+            (SplitPoint::Within(x), SplitPoint::PastEnd { rounded, .. }) if x < end_a => {
+                (x, rounded)
+            }
+            _ => return None,
+        };
+        // Both rounded cuts are boundaries, so the inverted leg has no
+        // prefix trim. Its suffix trim can back up by one if the last units
+        // match and A ends inside a pair. Do not fold that case.
+        if !a.is_trim_boundary(end_a) && a.symbols()[end_a - 1] == b.symbols()[end_b - 1] {
+            return None;
+        }
+        // Only probe the ordered leading leg. Do not construct the tail.
+        Some(DiffChange {
+            a: window.a.start..x,
+            b: window.b.start..y,
+        })
+    }
+}
+
+fn split_pair<I: Input>(
+    a: &I,
+    x: usize,
+    ra: &Range<usize>,
+    b: &I,
+    y: usize,
+    rb: &Range<usize>,
+) -> Option<Bisection> {
+    fn point<I: Input>(input: &I, unit: usize, end: usize) -> Option<SplitPoint> {
+        match input.boundary(unit) {
+            Ok(index) => Some(SplitPoint::Within(index)),
+            Err((_, rounded)) if unit == input.utf16_at(end) => {
+                Some(SplitPoint::PastEnd { end, rounded })
+            }
+            // Otherwise advance over the pair unless that ends the region.
+            Err((_, next)) => (next < end).then_some(SplitPoint::Within(next)),
+        }
+    }
+    Some(Bisection(point(a, x, ra.end)?, point(b, y, rb.end)?))
 }
 
 #[derive(Default)]
@@ -834,15 +1079,26 @@ fn merge_adjacent(changes: &mut Vec<DiffChange>, join: impl Fn(&DiffChange, &Dif
     changes.truncate(keep);
 }
 
-fn normalize(changes: &mut Vec<DiffChange>, a: &Input<'_>, b: &Input<'_>) {
+fn normalize<I: Input>(changes: &mut Vec<DiffChange>, a: &I, b: &I) {
     // Bound repeated shifts on large groups of adjacent changes.
     for _ in 0..8 {
         merge_adjacent(changes, touching);
         let mut moved = false;
         for i in 0..changes.len() {
-            let prev = i.checked_sub(1).map_or(0, |i| changes[i].a.end);
+            let previous = i.checked_sub(1).map(|i| &changes[i]);
+            let prev = previous.map_or(0, |ch| ch.a.end);
             let next = changes.get(i + 1).map_or(a.len(), |ch| ch.a.start);
+            let pair_edge = a
+                .pair_edge_before_deletion(b, &changes[i])
+                .filter(|&(x, y)| previous.is_none_or(|p| p.a.end <= x && p.b.end <= y));
             let ch = &mut changes[i];
+            if let Some((x, y)) = pair_edge {
+                // The pin backs up across the shared high surrogate. Do not
+                // cross the previous edit or merge it in this pass.
+                ch.a.start = x;
+                ch.b.start = y;
+                continue;
+            }
             trim(ch, a, b);
             if ch.a.is_empty() == ch.b.is_empty() {
                 continue;
@@ -852,20 +1108,22 @@ fn normalize(changes: &mut Vec<DiffChange>, a: &Input<'_>, b: &Input<'_>) {
                 continue;
             }
             let changed = if ch.a.is_empty() {
-                &b.chars[ch.b.clone()]
+                &b.symbols()[ch.b.clone()]
             } else {
-                &a.chars[ch.a.clone()]
+                &a.symbols()[ch.a.clone()]
             };
-            if changed.ends_with(&a.chars[prev..ch.a.start]) {
+            if changed.ends_with(&a.symbols()[prev..ch.a.start]) {
                 shift_left(ch, before);
                 moved = true;
-            } else if changed.starts_with(&a.chars[ch.a.end..next]) {
+            } else if changed.starts_with(&a.symbols()[ch.a.end..next]) {
                 shift_right(ch, after);
                 moved = true;
             }
         }
         if !moved {
-            break;
+            // Ordinary trims only widen gaps. Keep any pair-edge marker that
+            // the last pass made adjacent to its deletion.
+            return;
         }
     }
     merge_adjacent(changes, touching);

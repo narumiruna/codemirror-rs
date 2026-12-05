@@ -108,7 +108,8 @@ const FUNCTIONS: &str = "abs aiter all anext any ascii bin breakpoint callable c
     ord pow print property quit repr reversed round setattr slice \
     sorted sum vars zip";
 
-pub(super) static OPTIONS: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
+pub(super) fn entries()
+-> impl Iterator<Item = (&'static str, &'static str, Option<&'static PythonSnippet>)> {
     [
         ("constant", CONSTANTS),
         ("type", TYPES),
@@ -119,12 +120,21 @@ pub(super) static OPTIONS: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
     .flat_map(|(kind, entries)| {
         entries
             .split_ascii_whitespace()
-            .map(move |label| item(label, kind))
+            .map(move |label| (label, kind, None))
     })
-    .chain(SNIPPETS.iter().map(|snippet| {
-        let mut option = item(snippet.label, "keyword");
-        option.detail = Some(snippet.detail.to_owned());
-        option
-    }))
-    .collect()
+    .chain(
+        SNIPPETS
+            .iter()
+            .map(|snippet| (snippet.label, "keyword", Some(snippet))),
+    )
+}
+
+pub(super) static OPTIONS: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
+    entries()
+        .map(|(label, kind, snippet)| {
+            let mut option = item(label, kind);
+            option.detail = snippet.map(|snippet| snippet.detail.to_owned());
+            option
+        })
+        .collect()
 });

@@ -165,6 +165,8 @@ fn separator(ch: Option<char>) -> bool {
 }
 
 fn column_at(input: &TokenInput<'_>, start: usize) -> Result<isize, ParseError> {
+    // Match Lezer's source-position delta for a key scanned across ranges.
+    // The lookbehind itself still reads only selected units.
     let offset = start as isize - input.position() as isize;
     let mut column = 0;
     loop {
@@ -198,10 +200,7 @@ fn newlines(input: &mut TokenInput<'_>, stack: &StackView<'_>) -> ScanResult {
             return Ok(Some(if stack.can_shift(BLOCK_END)? {
                 input.token(BLOCK_END)
             } else {
-                ExternalToken {
-                    term,
-                    end: start + 3,
-                }
+                input.token_at_offset(term, 3)?
             }));
         }
     }

@@ -2,15 +2,21 @@
 //! See `docs/licenses/codemirror-autocomplete.txt` for the upstream MIT notice.
 //!
 //! Positions use UTF-8 byte offsets except in the `utf16` modules. The caller
-//! runs the sources and timers, dispatches commands, and draws the completion list.
+//! drives timers, dispatches commands, and draws the completion list.
 
+mod any_word_utf16;
+mod apply_utf16;
 mod bindings;
 pub mod brackets;
+mod list_prefix;
 mod matcher;
 mod ranking;
 pub mod session;
+mod session_utf16;
 pub mod snippet;
 mod snippet_state;
+mod source_session_utf16;
+mod source_utf16;
 
 pub use bindings::{AutocompleteCommand, close_brackets_keymap, completion_keymap, snippet_keymap};
 pub use matcher::{CompletionMatch, CompletionMatcher, MatchMode};
@@ -24,3 +30,47 @@ pub use snippet_state::{
     next_snippet_field, previous_snippet_field, select_snippet_field_at,
     snippet_range_in_active_field, snippet_state_extension, start_snippet,
 };
+
+/// Headless sources, matching, ranking, and completion picks in exact UTF-16 units.
+pub mod utf16 {
+    pub use super::any_word_utf16::complete_any_word;
+    pub use super::apply_utf16::{
+        PickedCompletion, apply_completion, apply_picked_completion, insert_completion_text,
+        picked_completion,
+    };
+    pub use super::matcher::{FuzzyMatcher, MatchMode, StrictMatcher};
+    pub use super::ranking::{
+        SectionRank,
+        utf16::{
+            Completion, CompletionResult, CompletionSection, RankedCompletion, rank_completions_by,
+            rank_completions_in_state_by, rank_completions_in_state_with_matches_by,
+        },
+    };
+    pub use super::session::{CompletionStatus, CompletionStep, DEFAULT_INTERACTION_DELAY};
+    pub use super::session_utf16::{
+        CompletionAction, CompletionRow, CompletionSession, ReadyCompletionResult,
+    };
+    pub use super::source_session_utf16::{
+        CompletionSourceConfig, CompletionSourceSession, activate_on_completion,
+        set_selected_completion,
+    };
+    pub use super::source_utf16::{
+        CompletionGetMatch, CompletionRequest, CompletionResultMap, CompletionResultUpdate,
+        CompletionResultWithHooks, CompletionSource, CompletionSourceResult,
+        CompletionSourceWithHooks, CompletionUpdateContext, CompletionValidity,
+        DeferredCompletionSource, ListSource, ListSourceResult, completion_source,
+        completion_source_with_hooks, completion_sources_at, deferred_completion_source,
+    };
+}
+
+/// Install the stock completion-list and tooltip paint at lowest precedence.
+/// Install this alongside a host-managed [`session::CompletionSession`].
+/// It does not create a session, run sources, or show a tooltip.
+pub fn completion_paint_extension() -> crate::Extension {
+    use codemirror_view::view::stock_paint::BasePaint;
+
+    crate::Extension::group([
+        BasePaint::Tooltip.extension(),
+        BasePaint::Completion.extension(),
+    ])
+}

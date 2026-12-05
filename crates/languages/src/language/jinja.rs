@@ -23,17 +23,30 @@ mod parser;
 mod services;
 mod tables;
 mod tokens;
+pub(super) mod unit_rows;
 
 mod percent_brace;
 
+pub use super::template_completion_utf16::{
+    TemplateUnitCompletionConfig, TemplateUnitProperties, jinja_completion_source_utf16,
+    jinja_completion_source_with_utf16, jinja_utf16_extension, jinja_utf16_with_completion,
+    jinja_utf16_with_html_base,
+};
+pub use super::template_html_overlay::TemplateHtmlOverlay;
+pub use super::template_units::{
+    TemplateLanguage, TemplateUnitSyntax, jinja_language, jinja_syntax_utf16,
+};
 pub use completion::{
     JinjaCompletionConfig, JinjaPropertyCompletion, jinja_completion_source,
     jinja_completion_source_with,
 };
 pub use overlay::JinjaHtml;
 use parser::Node;
+pub use parser::parse_raw_utf16;
 pub(crate) use percent_brace::plan_percent_brace_input;
-pub use percent_brace::{close_percent_brace, close_percent_brace_in};
+pub use percent_brace::{
+    close_percent_brace, close_percent_brace_in, close_percent_brace_input_utf16,
+};
 
 pub const NAME: &str = "jinja";
 /// Brackets that the upstream provider closes automatically in outer HTML.
@@ -271,6 +284,9 @@ impl JinjaDocument {
         services::foldable(self, line_start, line_end)
     }
 
+    /// Query indentation at an original UTF-8 byte position.
+    /// For unaligned delimiters, follow earlier Jinja nodes that cover the
+    /// start of the opener's line to find its reference indentation.
     pub fn indentation(
         &self,
         position: usize,

@@ -2,10 +2,11 @@
 //! `@lezer/yaml` 1.0.4. See `docs/licenses/codemirror-lang-yaml.txt`.
 //!
 //! The parser uses the pinned LR tables and native contextual tokenizers.
-//! Trees use UTF-8 byte offsets in the original text. Permissive editor
-//! parses can reuse a validated prefix after a deterministic LR parse. GLR
-//! and recovery parse from scratch. The pinned path is limited to 1 MiB and
-//! editor tree conversion to 128 levels, subject to shared parser work limits.
+//! Byte trees use UTF-8 offsets in the original text. Raw UTF-16 parsing and
+//! owned UTF-16 jobs use exact unit offsets instead. Permissive editor parses
+//! can reuse a validated prefix after a deterministic LR parse. GLR and recovery
+//! parse from scratch. The pinned byte path is limited to 1 MiB and editor tree
+//! conversion to 128 levels, subject to shared parser work limits.
 //! Raw, recovered, and fallback trees can differ from upstream.
 
 use std::{
@@ -27,7 +28,9 @@ use super::{
 };
 
 pub(super) use lr::move_leading_comments;
-pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types};
+pub(crate) use lr::{
+    parse_raw, parse_raw_utf16, parse_raw_utf16_ranges, stock_data_facet, stock_node_types,
+};
 
 mod bidi;
 mod brackets;
@@ -40,10 +43,17 @@ mod parser;
 mod service_node;
 mod tables;
 mod tokens;
+mod unit_syntax;
 
 pub use bidi::viewport_bidi_isolate_marks;
-pub use job::{YamlParseJob, YamlParseOutput, YamlParseStep};
+pub use job::{YamlParseJob, YamlParseOutput, YamlParseStep, YamlUnitParseJob};
 pub(super) use service_node::YamlServiceNode;
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    YamlUnitClockScheduler, YamlUnitIdleClock, YamlUnitIdleStep, YamlUnitIdleWork,
+    YamlUnitScheduler, YamlUnitSyntax, YamlUnitViewport, YamlUnitViewportError, yaml_syntax_utf16,
+};
+pub(crate) use unit_syntax::{YamlUnitMode, install_yaml_utf16};
 
 /// The YAML line comment marker.
 pub const LINE_COMMENT: &str = "#";

@@ -270,7 +270,7 @@ fn regex_commands_ignore_empty_patterns_and_report_pattern_errors() {
             .unwrap()
             .is_none()
     );
-    for pattern in ["(", ".+"] {
+    for pattern in ["(", "(?=.+)."] {
         let pattern: Vec<_> = pattern.encode_utf16().collect();
         let error = select_regexp_matches(&state, &pattern, false).unwrap_err();
         assert!(matches!(

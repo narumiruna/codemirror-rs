@@ -15,4 +15,6 @@ pub(super) const TABLES: SerializedTables<'static> = SerializedTables {
 };
 
 pub(super) const NODE_NAMES: &str = "⚠ LineComment BlockComment String Number Bool Null ( ) { } [ ] ; . Operator Punctuation SpecialVar Identifier QuotedIdentifier Keyword Type Bits Bytes Builtin Script Statement CompositeIdentifier Parens Braces Brackets Statement";
+pub(super) const REPEAT_NODE_COUNT: u16 = 3;
+pub(super) const TOP_RULE: [u16; 2] = [0, 25];
 pub(super) const WHITESPACE: u16 = 36;

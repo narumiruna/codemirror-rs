@@ -422,7 +422,7 @@ impl Text {
     /// Join the chunks in forward order to recover the original bytes.
     /// Use `rev()` to reverse the order of the chunks, not their bytes.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &str> + FusedIterator {
-        Chunks::new(self, 0..self.len())
+        Chunks::new(self, 0..self.len(), true)
     }
 
     /// Iterate over a byte range with the same checks as [`Self::slice`].
@@ -432,8 +432,20 @@ impl Text {
         &self,
         range: Range<usize>,
     ) -> Option<impl DoubleEndedIterator<Item = &str> + FusedIterator> {
+        self.iter_range_with_crlf(range, true)
+    }
+
+    /// When `join_crlf` is false, return each recorded line ending as an LF
+    /// chunk. A CR before it belongs to the preceding content chunk. This does
+    /// not change stored line boundaries, caret positions, or source bytes.
+    #[doc(hidden)]
+    pub fn iter_range_with_crlf(
+        &self,
+        range: Range<usize>,
+        join_crlf: bool,
+    ) -> Option<impl DoubleEndedIterator<Item = &str> + FusedIterator> {
         self.is_valid_range(range.clone())
-            .then(|| Chunks::new(self, range))
+            .then(|| Chunks::new(self, range, join_crlf))
     }
 
     /// Start a forward cursor over line content, including any final empty line.

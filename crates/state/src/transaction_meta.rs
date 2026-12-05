@@ -15,6 +15,14 @@ static REMOTE: LazyLock<AnnotationType<bool>> = LazyLock::new(AnnotationType::ne
 static FOCUS_CHANGE: LazyLock<AnnotationType<bool>> = LazyLock::new(AnnotationType::new);
 static PRESERVE_REPLACEMENTS: LazyLock<AnnotationType<()>> = LazyLock::new(AnnotationType::new);
 
+pub(crate) fn event_matches(actual: &str, event: &str) -> bool {
+    !actual.is_empty()
+        && (actual == event
+            || actual
+                .strip_prefix(event)
+                .is_some_and(|rest| rest.starts_with('.')))
+}
+
 impl Transaction {
     /// Whether this transaction carries the host focus marker.
     pub fn is_focus_change(&self) -> bool {
@@ -49,13 +57,8 @@ impl Transaction {
     /// Match a user event or one of its dot-separated subtypes.
     /// A missing or empty annotation never matches.
     pub fn is_user_event(&self, event: &str) -> bool {
-        self.user_event().is_some_and(|actual| {
-            !actual.is_empty()
-                && (actual == event
-                    || actual
-                        .strip_prefix(event)
-                        .is_some_and(|rest| rest.starts_with('.')))
-        })
+        self.user_event()
+            .is_some_and(|actual| event_matches(actual, event))
     }
 
     /// The shared annotation key for a timestamp in milliseconds.

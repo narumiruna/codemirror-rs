@@ -2,18 +2,27 @@
 //! `@lezer/sass` 1.1.0. See `docs/licenses/codemirror-lang-sass.txt`.
 //!
 //! Both dialects use the published LR tables and native token hooks. Positions
-//! are UTF-8 bytes into the original text. Strict LR parses can reuse prefix
-//! checkpoints. Bounded recovery can keep later rules and declarations in
+//! in [`SassDocument`] are UTF-8 bytes. For direct UTF-16 unit ranges without
+//! editor line normalization, use [`parse_raw_utf16`] or the configured
+//! [`SassLanguage`] handle. For synchronous lossless editor syntax, install
+//! [`SassLanguage::utf16_extension`]. For bounded whole-document prefixes, use
+//! [`SassLanguage::stock_viewport_extension_utf16`] and drive [`SassUnitViewport`]
+//! or [`SassUnitClockScheduler`]. Read published syntax with [`sass_syntax_utf16`].
+//!
+//! Strict document parses can reuse prefix checkpoints. Bounded document
+//! recovery can keep later rules and declarations in
 //! these cases:
 //! - A declaration value call, direct parenthesized value, or complete map
 //!   lacks one `)` before a SCSS semicolon or block closer, or before an
 //!   indented Sass newline.
 //! - A binary expression in a declaration value lacks its right operand
 //!   before a real `)` in a call or group, or before a call comma.
+//! - A SCSS declaration has no value before a semicolon or block closer.
 //!
 //! Other repairs can preserve a prefix and mark the remaining text as an error.
-//! Recovery does not fully match Lezer. The parser limits input to 1 MiB, repairs
-//! to 64 KiB, and indentation nesting to 256 levels.
+//! Document recovery does not fully match Lezer. The document parser limits
+//! input to 1 MiB and repairs to 64 KiB. Both parse paths limit indentation
+//! nesting to 256 levels.
 
 use std::ops::Range;
 
@@ -29,10 +38,24 @@ mod completion;
 mod highlight;
 mod indent;
 mod parser;
+pub(super) use parser::unit_parser;
+mod raw;
 mod tables;
 mod tokens;
+mod unit_syntax;
+mod viewport;
 
+pub use completion::utf16;
 pub use completion::{sass_completion_source, sass_completion_source_with_properties};
+pub use parser::{SassTop, parse_raw_utf16, parse_raw_utf16_ranges};
+pub use raw::{SassLanguage, sass_language};
+pub(crate) use unit_syntax::stock_data as stock_unit_data;
+pub(in crate::language) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{SassUnitSyntax, sass_syntax_utf16};
+pub use viewport::{
+    SassUnitClockScheduler, SassUnitIdleClock, SassUnitIdleStep, SassUnitIdleWork,
+    SassUnitViewport, SassUnitViewportError,
+};
 
 pub const NAME: &str = "sass";
 pub const LINE_COMMENT: &str = "//";

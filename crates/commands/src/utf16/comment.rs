@@ -18,7 +18,7 @@ pub use crate::{CommentMode, CommentStyle};
 pub struct CommentTokens {
     /// Line prefix. Empty values disable line comments.
     pub line: Option<Vec<u16>>,
-    /// Opening and closing tokens. Both must be nonempty.
+    /// Opening and closing tokens. A present pair can contain empty markers.
     pub block: Option<(Vec<u16>, Vec<u16>)>,
 }
 
@@ -108,7 +108,7 @@ fn line_token(tokens: &CommentTokens) -> Option<&[u16]> {
 
 fn block_tokens(tokens: &CommentTokens) -> Option<(&[u16], &[u16])> {
     let (open, close) = tokens.block.as_ref()?;
-    (!open.is_empty() && !close.is_empty()).then_some((open.as_slice(), close.as_slice()))
+    Some((open.as_slice(), close.as_slice()))
 }
 
 struct LineComment {

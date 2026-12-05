@@ -11,6 +11,8 @@ use crate::{
 
 use super::{MarkdownDocument, MarkdownNodeKind::*};
 
+pub mod utf16;
+
 // Markdown uses the pinned HTML schema's explicit options for an empty document.
 static TAG_OPTIONS: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
     let empty = HtmlDocument::parse_with_options(

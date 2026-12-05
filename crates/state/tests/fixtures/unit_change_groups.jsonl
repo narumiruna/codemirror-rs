@@ -1,0 +1,9 @@
+{"name":"identity","wire":"[4]","before":"[\"A😀Z\"]","individual":[],"grouped":[],"after":"[\"A😀Z\"]"}
+{"name":"split identity","wire":"[2,2]","before":"[\"A😀Z\"]","individual":[],"grouped":[],"after":"[\"A😀Z\"]"}
+{"name":"stored break and content CRLF","wire":"[[1,\"é\\r\\n\"],[1,\"\",\"z\"],[1],1]","before":"[\"A😀Z\"]","individual":[[0,1,0,3,"[\"é\\r\\n\"]"],[1,2,3,5,"[\"\",\"z\"]"],[2,3,5,5,"[\"\"]"]],"grouped":[[0,3,0,5,"[\"é\\r\\n\",\"z\"]"]],"after":"[\"é\\r\\n\",\"zZ\"]"}
+{"name":"lone surrogate halves meet within one line","wire":"[1,[1,\"\\ud83d\"],[1,\"\\ude00\"],1]","before":"[\"A😀Z\"]","individual":[[1,2,1,2,"[\"\\ud83d\"]"],[2,3,2,3,"[\"\\ude00\"]"]],"grouped":[[1,3,1,3,"[\"😀\"]"]],"after":"[\"A😀Z\"]"}
+{"name":"stored break separates surrogate halves","wire":"[1,[1,\"\\ud83d\",\"\"],[1,\"\\ude00\"],1]","before":"[\"A😀Z\"]","individual":[[1,2,1,3,"[\"\\ud83d\",\"\"]"],[2,3,3,4,"[\"\\ude00\"]"]],"grouped":[[1,3,1,4,"[\"\\ud83d\",\"\\ude00\"]"]],"after":"[\"A\\ud83d\",\"\\ude00Z\"]"}
+{"name":"zero unchanged section separates groups","wire":"[1,[1,\"a\"],0,[1,\"b\"],1]","before":"[\"A😀Z\"]","individual":[[1,2,1,2,"[\"a\"]"],[2,3,2,3,"[\"b\"]"]],"grouped":[[1,2,1,2,"[\"a\"]"],[2,3,2,3,"[\"b\"]"]],"after":"[\"AabZ\"]"}
+{"name":"same-position inserts group in order","wire":"[[0,\"\\n\"],[0,\"\",\"x\"],[0,\"y\"]]","before":"[\"\"]","individual":[[0,0,0,1,"[\"\\n\"]"],[0,0,1,3,"[\"\",\"x\"]"],[0,0,3,4,"[\"y\"]"]],"grouped":[[0,0,0,4,"[\"\\n\",\"xy\"]"]],"after":"[\"\\n\",\"xy\"]"}
+{"name":"zero replacement retains changed row","wire":"[2,[0],1]","before":"[\"abc\"]","individual":[[2,2,2,2,"[\"\"]"]],"grouped":[[2,2,2,2,"[\"\"]"]],"after":"[\"abc\"]"}
+{"name":"grouped deletion covers stored breaks","wire":"[1,[1],[1],[1],1]","before":"[\"x\",\"y\",\"z\"]","individual":[[1,2,1,1,"[\"\"]"],[2,3,1,1,"[\"\"]"],[3,4,1,1,"[\"\"]"]],"grouped":[[1,4,1,1,"[\"\"]"]],"after":"[\"xz\"]"}

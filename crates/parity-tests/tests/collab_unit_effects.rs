@@ -162,7 +162,7 @@ fn changes(wire: &str) -> ChangeSet {
 
 fn describe(update: &Update) -> UpdateDescription<'_> {
     UpdateDescription {
-        client_id: update.client_id(),
+        client_id: update.client_id().unwrap(),
         changes: update.changes().desc(),
     }
 }
@@ -196,7 +196,7 @@ fn installed_collaboration_matches_pinned_state_and_effects() {
         let label = format!("step {index}: {id} {}", action["op"]);
         let peer = peers
             .iter_mut()
-            .find(|peer| peer.replica().client_id() == id)
+            .find(|peer| peer.replica().client_id() == Some(id))
             .unwrap();
         let previous = peer.replica();
         let version = previous.synced_version();

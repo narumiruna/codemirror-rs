@@ -1,32 +1,35 @@
 use std::sync::{Arc, LazyLock};
 
-use codemirror_view::{gutters::GutterSide, panels::PanelPlacement};
+use codemirror_view::{
+    gutters::GutterSide,
+    panels::PanelPlacement,
+    stock_paint::{BasePaint, PAINT_LAYERS, PaintLayer, PaintProperty, ViewPaint},
+};
 
 use crate::{
     EditorState, Extension, Facet,
-    language::{self, HighlightLayer, HighlightProperties, HighlightTag, HighlightTheme},
+    language::{
+        self, HighlightLayer, HighlightPaintRoot, HighlightProperties, HighlightTag,
+        HighlightTheme,
+        language::brackets::{FOCUSED_BRACKET_BACKGROUNDS, FocusedBracketBackgrounds},
+    },
 };
 
 use super::{
-    ArrowBorderColors, ButtonStyle, Color, FoldPlaceholderFrame, FramedSurfaceStyle, GutterStyle,
-    MatchPaint, MatchPaintRole, ONE_DARK_HIGHLIGHT_STYLE, ONE_DARK_THEME, Stroke, SurfaceStyle,
-    TRANSPARENT, TooltipStyle, ViewColorProperty, ViewColorRole, ViewStyle,
-    match_styles::MatchStyles, rgb, view_colors::ViewColors,
+    ArrowBorderColors, ButtonStyle, Color, EditorSurfaceColors, FoldPlaceholderFrame,
+    FramedSurfaceStyle, GutterStyle, LintPanelRowStyle, MatchOutline, MatchPaint, MatchPaintRole,
+    ONE_DARK_HIGHLIGHT_STYLE, ONE_DARK_THEME, Stroke, SurfaceStyle, TRANSPARENT, TooltipFrame,
+    TooltipStyle, ViewColorProperty, ViewColorRole, ViewStyle,
+    match_styles::MatchStyles,
+    rgb,
+    stock_cascade::{self, PaintConfiguration, layers, local_view, mounted_view, shared_view},
+    view_colors::{ViewColorLayer, ViewColors},
 };
-
-/// Optional foreground and background for the editor surface. An absent
-/// color leaves that property to a lower-priority layer or the host.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct EditorSurfaceColors {
-    pub foreground: Option<Color>,
-    pub background: Option<Color>,
-}
 
 #[derive(Clone, Copy)]
 enum ViewLayer {
     OneDark,
-    EditorSurface(EditorSurfaceColors),
-    ViewColor(ViewColorRole, ViewColorProperty, Color),
+    Color(ViewColorLayer),
     MatchPaint(MatchPaintRole, MatchPaint),
 }
 
@@ -48,72 +51,30 @@ static VIEW: LazyLock<ViewStyles> = LazyLock::new(|| {
                 ViewLayer::OneDark => {
                     config.one_dark = true;
                     config.matches.add_one_dark();
-                    config.colors.add_one_dark();
                 }
-                ViewLayer::EditorSurface(colors) => {
-                    for (property, color) in [
-                        (ViewColorProperty::Foreground, colors.foreground),
-                        (ViewColorProperty::Background, colors.background),
-                    ] {
-                        if let Some(color) = color {
-                            config.colors.add(ViewColorRole::Editor, property, color);
-                        }
-                    }
-                }
-                ViewLayer::ViewColor(role, property, color) => {
-                    config.colors.add(role, property, color)
-                }
+                ViewLayer::Color(layer) => config.colors.add_layer(layer),
                 ViewLayer::MatchPaint(role, paint) => config.matches.add(role, paint),
             }
         }
         config
     })
 });
-static HIGHLIGHTS: LazyLock<HighlightLayers> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&HighlightLayer<'static>]| {
-        let mut layers: Vec<_> = inputs.iter().map(|&&layer| layer).collect();
-        let stock = ONE_DARK_HIGHLIGHT_STYLE;
-        let is_stock = |style: &language::HighlightStyle<'_>| {
-            style.shares_rule_storage_with(&stock) && *style == stock
-        };
-        // Both stock registrations mount the same CSS module upstream. A
-        // separate module with the same rules does not share that rank.
-        if let Some(fallback) = layers
-            .iter()
-            .position(|layer| matches!(layer, HighlightLayer::Fallback(style) if is_stock(style)))
-            && let Some(active) = layers
-                .iter()
-                .position(|layer| matches!(layer, HighlightLayer::Active(style) if is_stock(style)))
-            && fallback < active
-        {
-            layers[fallback..=active].rotate_right(1);
-        }
-        layers
-    })
+static HIGHLIGHTS: LazyLock<HighlightLayers> = LazyLock::new(Facet::collect);
+static THEME: LazyLock<Extension> = LazyLock::new(|| {
+    Extension::group([
+        VIEW.of(ViewLayer::OneDark),
+        PAINT_LAYERS.of(PaintLayer::View(ViewPaint::OneDark)),
+        dark_appearance(),
+        FOCUSED_BRACKET_BACKGROUNDS.of(FocusedBracketBackgrounds {
+            matching: Some(ONE_DARK_THEME.matching_bracket),
+            nonmatching: Some(ONE_DARK_THEME.nonmatching_bracket),
+        }),
+    ])
 });
-static DARK_APPEARANCE: LazyLock<Facet<(), bool>> =
-    LazyLock::new(|| Facet::new(|layers| !layers.is_empty()));
-static DARK: LazyLock<Extension> = LazyLock::new(|| DARK_APPEARANCE.of(()));
-static THEME: LazyLock<Extension> =
-    LazyLock::new(|| Extension::group([VIEW.of(ViewLayer::OneDark), dark_appearance()]));
 static HIGHLIGHTING: LazyLock<Extension> =
     LazyLock::new(|| highlight_layer(HighlightLayer::Active(ONE_DARK_HIGHLIGHT_STYLE)));
 
-/// Enable dark appearance without installing any view-role declarations or highlight rules.
-/// Queries that include base appearance, such as [`gutter_style`], [`panel_style`],
-/// and [`tooltip_surface_colors`], use their dark defaults. Appearance stays dark
-/// until all dark contributions, including those from [`one_dark_theme`], are removed.
-pub fn dark_appearance() -> Extension {
-    DARK.clone()
-}
-
-/// Report whether the installed extensions select dark appearance.
-pub fn dark_appearance_enabled(state: &EditorState) -> bool {
-    *state
-        .context()
-        .facet(&DARK_APPEARANCE)
-        .expect("static appearance facet")
-}
+pub use codemirror_view::view::{dark_appearance, dark_appearance_enabled};
 
 /// Install One Dark's view roles and set the appearance to dark. Does not install a highlighter.
 pub fn one_dark_theme() -> Extension {
@@ -134,15 +95,11 @@ pub fn one_dark() -> Extension {
 /// precedence order as One Dark. To use the setup fallback in this stack,
 /// pass the layer from the setup editor.
 ///
-/// If the same unmodified [`ONE_DARK_HIGHLIGHT_STYLE`] is registered as both
-/// active and fallback, the first registration sets its paint precedence.
-/// A separate definition with equal rules does not share that precedence.
-/// A fallback registration alone does not activate One Dark when another
-/// highlighter is active.
+/// See [`language::highlighting_for`] for paint precedence and fallback selection.
 ///
 /// A [`HighlightLayer::Resolved`] input applies the same properties to every span.
 pub fn highlight_layer(layer: HighlightLayer<'static>) -> Extension {
-    HIGHLIGHTS.of(layer)
+    Extension::group([HIGHLIGHTS.of(layer), PAINT_LAYERS.of(PaintLayer::Syntax)])
 }
 
 /// Set either editor surface color in extension precedence order. The first
@@ -150,20 +107,22 @@ pub fn highlight_layer(layer: HighlightLayer<'static>) -> Extension {
 /// or declare colors on other roles. A light tooltip can inherit the resolved
 /// editor foreground through [`tooltip_surface_colors`].
 pub fn override_editor_surface(colors: EditorSurfaceColors) -> Extension {
-    VIEW.of(ViewLayer::EditorSurface(colors))
+    Extension::group(stock_cascade::surface_layers(colors).map(|layer| PAINT_LAYERS.of(layer)))
 }
 
 /// Read the editor surface colors after applying the installed layers.
 pub fn editor_surface_colors(state: &EditorState) -> EditorSurfaceColors {
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    EditorSurfaceColors {
-        foreground: config
-            .colors
-            .resolve(ViewColorRole::Editor, ViewColorProperty::Foreground),
-        background: config
-            .colors
-            .resolve(ViewColorRole::Editor, ViewColorProperty::Background),
-    }
+    stock_cascade::editor_surface(local_view(&layers(state)))
+}
+
+/// Like [`editor_surface_colors`], but use the mounted root order for each color.
+/// Call [`mount_highlight_root`] when the editor joins and [`update_highlight_root`]
+/// after its state changes. Closing a peer does not restore the prior order.
+pub fn editor_surface_colors_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+) -> EditorSurfaceColors {
+    stock_cascade::editor_surface(mounted_view(root, &layers(state)))
 }
 
 /// Set one paint color without installing a theme, changing appearance, or
@@ -175,10 +134,14 @@ pub fn override_view_color(
     property: ViewColorProperty,
     color: Color,
 ) -> Extension {
-    VIEW.of(ViewLayer::ViewColor(role, property, color))
+    if let Some(key) = stock_cascade::view_property(role, property) {
+        stock_cascade::declaration(key, color)
+    } else {
+        VIEW.of(ViewLayer::Color(ViewColorLayer(role, property, color)))
+    }
 }
 
-/// Read the declared color for a view role, including stock and host rules.
+/// Read the declared color for a view role from One Dark and host layers.
 /// If the result is `None`, use the host's own default. This query does not
 /// compute inherited text colors or decide which UI elements are present.
 /// Use [`gutter_style`], [`panel_style`], and [`tooltip_surface_colors`] for paint
@@ -190,25 +153,8 @@ pub fn view_color(
     role: ViewColorRole,
     property: ViewColorProperty,
 ) -> Option<Color> {
-    state
-        .context()
-        .facet(&VIEW)
-        .expect("static view facet")
-        .colors
-        .resolve(role, property)
-}
-
-pub(super) fn exact_view_color(
-    state: &EditorState,
-    role: ViewColorRole,
-    property: ViewColorProperty,
-) -> Option<Color> {
-    state
-        .context()
-        .facet(&VIEW)
-        .expect("static view facet")
-        .colors
-        .exact(role, property)
+    let config = state.context().facet(&VIEW).expect("static view facet");
+    stock_cascade::declared_color(&config.colors, local_view(&layers(state)), role, property)
 }
 
 /// Resolve the background fill of a body line marked by `highlightActiveLine`.
@@ -221,12 +167,20 @@ pub(super) fn exact_view_color(
 /// those lines. For the active gutter cell, use [`gutter_style`].
 #[must_use]
 pub fn active_line_background(state: &EditorState) -> Color {
-    view_color(
-        state,
-        ViewColorRole::ActiveLine,
-        ViewColorProperty::Background,
-    )
-    .unwrap_or_else(|| {
+    active_line_background_from(state, local_view(&layers(state)))
+}
+
+/// Like [`active_line_background`], but use the mounted root order for the fill.
+#[must_use]
+pub fn active_line_background_in_root(root: &HighlightPaintRoot<'_>, state: &EditorState) -> Color {
+    active_line_background_from(state, mounted_view(root, &layers(state)))
+}
+
+fn active_line_background_from(
+    state: &EditorState,
+    paint: impl Iterator<Item = ViewPaint>,
+) -> Color {
+    stock_cascade::color_from(paint, PaintProperty::ActiveLineFill, None).unwrap_or_else(|| {
         Color::from_rgba32(if dark_appearance_enabled(state) {
             0x99ee_ff33
         } else {
@@ -262,6 +216,45 @@ pub fn snippet_field_background(state: &EditorState) -> Color {
     })
 }
 
+/// Resolve the stock paint of an existing Diagnostics list option.
+/// Use the row parent's text color for `inherited_foreground` and set
+/// `selected` when the option is the list's active descendant. Pass the host's
+/// selection text and fill as `focused_selection` only when the list itself has
+/// focus. Focus on the editor or on a descendant button does not count.
+///
+/// An unselected row has a transparent fill. A selected row uses the system
+/// selection colors with list focus, or inherits the text color and uses the
+/// stock light or dark fill otherwise. One Dark uses the stock dark rule. Only
+/// a selected row underlines existing action access keys, regardless of focus.
+/// This query does not select rows, set focus, or style the action buttons.
+#[must_use]
+pub fn lint_panel_row_style(
+    state: &EditorState,
+    inherited_foreground: Color,
+    selected: bool,
+    focused_selection: Option<SurfaceStyle>,
+) -> LintPanelRowStyle {
+    let surface = if selected {
+        focused_selection.unwrap_or_else(|| SurfaceStyle {
+            foreground: inherited_foreground,
+            background: rgb(if dark_appearance_enabled(state) {
+                0x2e343e
+            } else {
+                0xdddddd
+            }),
+        })
+    } else {
+        SurfaceStyle {
+            foreground: inherited_foreground,
+            background: TRANSPARENT,
+        }
+    };
+    LintPanelRowStyle {
+        surface,
+        underline_action_key: selected,
+    }
+}
+
 /// Resolve the stock background of an existing active Diagnostics panel mark
 /// (`.cm-lintRange-active`). Use this fill for the non-empty range returned by
 /// `codemirror_lint::lint_panel_active_mark`. One Dark uses the dark stock fill
@@ -286,43 +279,62 @@ pub fn lint_active_range_background(state: &EditorState) -> Color {
 /// text. Dark appearance (including One Dark) draws no separator. A border
 /// color override recolors an existing separator but does not create one.
 /// This function does not install gutters, choose an active row, or set layout.
+/// Use [`gutter_style_in_root`] for shared paint order.
 #[must_use]
 pub fn gutter_style(state: &EditorState, side: GutterSide) -> GutterStyle {
-    use ViewColorProperty::{Background, BorderLeft, BorderRight, Foreground};
-    use ViewColorRole::{ActiveLineGutter, Gutter};
+    gutter_style_from(state, side, local_view(&layers(state)))
+}
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    let colors = &config.colors;
+/// Like [`gutter_style`], but use mounted root order for wrapper fill and text,
+/// separator colors, and active cell fill. An active cell without its own text
+/// color inherits the resolved wrapper text. Separator width does not change.
+/// Call [`mount_highlight_root`] when the editor joins and [`update_highlight_root`]
+/// after its state changes. A peer can change paint, and closing it does not
+/// restore the previous order. If no mounted declaration applies to a property,
+/// use the state-only paint for it.
+#[must_use]
+pub fn gutter_style_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    side: GutterSide,
+) -> GutterStyle {
+    gutter_style_from(state, side, mounted_view(root, &layers(state)))
+}
+
+fn gutter_style_from(
+    state: &EditorState,
+    side: GutterSide,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> GutterStyle {
+    use PaintProperty::{ActiveLineGutterFill, GutterFill, GutterLeft, GutterRight, GutterText};
+    use ViewColorProperty::Foreground;
+    use ViewColorRole::ActiveLineGutter;
+
     let dark = dark_appearance_enabled(state);
     let (foreground, background, active_background) = if dark {
         (0xcccccc, 0x333338, 0x222227)
     } else {
         (0x6c6c6c, 0xf5f5f5, 0xe2f2ff)
     };
-    let foreground = colors
-        .resolve(Gutter, Foreground)
-        .unwrap_or(rgb(foreground));
+    let color = |property, fallback| {
+        stock_cascade::color_from(paint.clone(), property, None).unwrap_or(rgb(fallback))
+    };
+    let foreground = color(GutterText, foreground);
     let separator = |property| Stroke {
         width_px: 1,
-        color: colors.resolve(Gutter, property).unwrap_or(rgb(0xdddddd)),
+        color: color(property, 0xdddddd),
     };
     GutterStyle {
         surface: SurfaceStyle {
             foreground,
-            background: colors
-                .resolve(Gutter, Background)
-                .unwrap_or(rgb(background)),
+            background: color(GutterFill, background),
         },
         active_line: SurfaceStyle {
-            foreground: colors
-                .resolve(ActiveLineGutter, Foreground)
-                .unwrap_or(foreground),
-            background: colors
-                .resolve(ActiveLineGutter, Background)
-                .unwrap_or(rgb(active_background)),
+            foreground: view_color(state, ActiveLineGutter, Foreground).unwrap_or(foreground),
+            background: color(ActiveLineGutterFill, active_background),
         },
-        border_left: (!dark && side == GutterSide::After).then(|| separator(BorderLeft)),
-        border_right: (!dark && side == GutterSide::Before).then(|| separator(BorderRight)),
+        border_left: (!dark && side == GutterSide::After).then(|| separator(GutterLeft)),
+        border_right: (!dark && side == GutterSide::Before).then(|| separator(GutterRight)),
     }
 }
 
@@ -330,28 +342,27 @@ pub fn gutter_style(state: &EditorState, side: GutterSide) -> GutterStyle {
 /// The base placeholder has the same paint in light and dark appearance.
 /// One Dark removes its border. A foreground or background declaration
 /// from [`override_view_color`] takes precedence in the usual order.
+/// At equal lowest rank the installed fold base competes with One Dark.
 /// Use [`fold_placeholder_frame`] for per-edge overrides and inline spacing.
 /// Folding, widget layout, and hit testing are separate.
 #[must_use]
 pub fn fold_placeholder_style(state: &EditorState) -> FramedSurfaceStyle {
-    use ViewColorProperty::{Background, Foreground};
-    use ViewColorRole::FoldPlaceholder;
+    stock_cascade::fold_style(stock_cascade::local_view(&stock_cascade::layers(state)))
+}
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    FramedSurfaceStyle {
-        foreground: config
-            .colors
-            .resolve(FoldPlaceholder, Foreground)
-            .unwrap_or(rgb(0x888888)),
-        background: config
-            .colors
-            .resolve(FoldPlaceholder, Background)
-            .unwrap_or(rgb(0xeeeeee)),
-        border: (!config.one_dark).then_some(Stroke {
-            width_px: 1,
-            color: rgb(0xdddddd),
-        }),
-    }
+/// Resolve an existing stock fold placeholder in a shared paint root. Call
+/// [`mount_highlight_root`] when an editor joins and [`update_highlight_root`]
+/// after it changes state. A peer's mount can change the paint without
+/// changing this editor's state. Closing a peer does not remove its modules.
+#[must_use]
+pub fn fold_placeholder_frame_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+) -> FoldPlaceholderFrame {
+    fold_frame(stock_cascade::shared_view(
+        root,
+        &stock_cascade::layers(state),
+    ))
 }
 
 /// Resolve the stock inline fold widget's paint and spacing. Edge colors
@@ -360,13 +371,16 @@ pub fn fold_placeholder_style(state: &EditorState) -> FramedSurfaceStyle {
 /// own layout. The host measures the label and draws the frame.
 #[must_use]
 pub fn fold_placeholder_frame(state: &EditorState) -> FoldPlaceholderFrame {
-    use ViewColorProperty::{BorderBottom, BorderLeft, BorderRight, BorderTop};
-    use ViewColorRole::FoldPlaceholder;
+    fold_frame(stock_cascade::local_view(&stock_cascade::layers(state)))
+}
 
-    let style = fold_placeholder_style(state);
-    let edges = [BorderTop, BorderRight, BorderBottom, BorderLeft].map(|edge| {
+fn fold_frame(paint: impl Iterator<Item = ViewPaint> + Clone) -> FoldPlaceholderFrame {
+    use PaintProperty::{FoldBottom, FoldLeft, FoldRight, FoldTop};
+
+    let style = stock_cascade::fold_style(paint.clone());
+    let edges = [FoldTop, FoldRight, FoldBottom, FoldLeft].map(|edge| {
         style.border.map(|stroke| Stroke {
-            color: view_color(state, FoldPlaceholder, edge).unwrap_or(stroke.color),
+            color: stock_cascade::fold_color(paint.clone(), edge),
             ..stroke
         })
     });
@@ -393,11 +407,30 @@ pub fn fold_placeholder_frame(state: &EditorState) -> FoldPlaceholderFrame {
 /// create a panel. Use [`text_field_style`] for stock text fields inside it.
 #[must_use]
 pub fn panel_style(state: &EditorState, placement: PanelPlacement) -> FramedSurfaceStyle {
+    panel_style_from(state, placement, local_view(&layers(state)))
+}
+
+/// Like [`panel_style`], but use the mounted root order for the panel surface
+/// and the connecting edge's color. Border width still follows this editor's
+/// appearance and theme. Host-only placed surface overrides remain local.
+#[must_use]
+pub fn panel_style_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    placement: PanelPlacement,
+) -> FramedSurfaceStyle {
+    panel_style_from(state, placement, mounted_view(root, &layers(state)))
+}
+
+fn panel_style_from(
+    state: &EditorState,
+    placement: PanelPlacement,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> FramedSurfaceStyle {
     use ViewColorProperty::{Background, BorderBottom, BorderTop, Foreground};
     use ViewColorRole::{BottomPanel, TopPanel};
 
     let config = state.context().facet(&VIEW).expect("static view facet");
-    let colors = &config.colors;
     let dark = dark_appearance_enabled(state);
     let (foreground, background) = if dark {
         (0xffffff, 0x333338)
@@ -417,11 +450,13 @@ pub fn panel_style(state: &EditorState, placement: PanelPlacement) -> FramedSurf
             color: rgb(0xdddddd),
         })
     };
+    let color =
+        |property| stock_cascade::declared_color(&config.colors, paint.clone(), role, property);
     FramedSurfaceStyle {
-        foreground: colors.resolve(role, Foreground).unwrap_or(rgb(foreground)),
-        background: colors.resolve(role, Background).unwrap_or(rgb(background)),
+        foreground: color(Foreground).unwrap_or(rgb(foreground)),
+        background: color(Background).unwrap_or(rgb(background)),
         border: border.map(|stroke| Stroke {
-            color: colors.resolve(role, edge).unwrap_or(stroke.color),
+            color: color(edge).unwrap_or(stroke.color),
             ..stroke
         }),
     }
@@ -483,7 +518,7 @@ pub fn button_style(
 }
 
 /// Resolve the foreground and fill of a tooltip body, including the completion menu.
-/// A tooltip declaration overrides its light or dark base color. In light
+/// An installed tooltip base rule competes at lowest precedence. In light
 /// appearance with no tooltip foreground, the tooltip inherits the editor
 /// foreground, or `inherited_foreground` if the editor does not declare one.
 /// Dark appearance defaults the tooltip foreground to white instead.
@@ -493,81 +528,123 @@ pub fn button_style(
 /// Use [`completion_selection_colors`] for the selected row.
 #[must_use]
 pub fn tooltip_surface_colors(state: &EditorState, inherited_foreground: Color) -> SurfaceStyle {
-    use ViewColorProperty::{Background, Foreground};
-    use ViewColorRole::{Editor, Tooltip};
+    tooltip_surface(state, inherited_foreground, local_view(&layers(state)))
+}
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    let colors = &config.colors;
+/// Like [`tooltip_surface_colors`], but use the shared order in `root` for
+/// the tooltip body. Inherited foreground still comes from this editor or its host.
+#[must_use]
+pub fn tooltip_surface_colors_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    inherited_foreground: Color,
+) -> SurfaceStyle {
+    tooltip_surface(
+        state,
+        inherited_foreground,
+        shared_view(root, &layers(state)),
+    )
+}
+
+fn tooltip_surface(
+    state: &EditorState,
+    inherited_foreground: Color,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> SurfaceStyle {
     let dark = dark_appearance_enabled(state);
-    let base_background = tooltip_base(dark).background;
+    let color = |property| stock_cascade::view_color(paint.clone(), dark, property, false);
     SurfaceStyle {
-        foreground: colors.resolve(Tooltip, Foreground).unwrap_or_else(|| {
+        foreground: color(PaintProperty::TooltipText).unwrap_or_else(|| {
             if dark {
                 rgb(0xffffff)
             } else {
-                colors
-                    .resolve(Editor, Foreground)
+                view_color(state, ViewColorRole::Editor, ViewColorProperty::Foreground)
                     .unwrap_or(inherited_foreground)
             }
         }),
-        background: colors
-            .resolve(Tooltip, Background)
-            .unwrap_or(base_background),
+        background: color(PaintProperty::TooltipFill)
+            .unwrap_or_else(|| tooltip_base(dark).background),
     }
 }
 
 /// Resolve the colors of a selected completion row. Pass `disabled` when
-/// the host renders an older list while results are pending. An explicit
+/// the host renders an older list while results are pending. A winning
 /// selected-row declaration (including One Dark) applies to both states.
+/// An installed completion base can win at lowest precedence.
 /// This is paint only; it does not enable input on a disabled row.
 #[must_use]
 pub fn completion_selection_colors(state: &EditorState, disabled: bool) -> SurfaceStyle {
-    use ViewColorProperty::{Background, Foreground};
-    use ViewColorRole::SelectedCompletion;
+    completion_selection(
+        dark_appearance_enabled(state),
+        disabled,
+        local_view(&layers(state)),
+    )
+}
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    let background = match (dark_appearance_enabled(state), disabled) {
-        (false, false) => 0x1177cc,
-        (false, true) => 0x777777,
-        (true, false) => 0x334477,
-        (true, true) => 0x444444,
-    };
+/// Like [`completion_selection_colors`], but use the shared order in `root`
+/// for selected rows in the active or pending completion list.
+#[must_use]
+pub fn completion_selection_colors_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    disabled: bool,
+) -> SurfaceStyle {
+    completion_selection(
+        dark_appearance_enabled(state),
+        disabled,
+        shared_view(root, &layers(state)),
+    )
+}
+
+fn completion_selection(
+    dark: bool,
+    disabled: bool,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> SurfaceStyle {
+    let color = |property| stock_cascade::view_color(paint.clone(), dark, property, disabled);
     SurfaceStyle {
-        foreground: config
-            .colors
-            .resolve(SelectedCompletion, Foreground)
-            .unwrap_or(rgb(0xffffff)),
-        background: config
-            .colors
-            .resolve(SelectedCompletion, Background)
-            .unwrap_or(rgb(background)),
+        foreground: color(PaintProperty::CompletionText).unwrap_or(rgb(0xffffff)),
+        background: color(PaintProperty::CompletionFill)
+            .unwrap_or_else(|| stock_cascade::completion_background(dark, disabled)),
     }
 }
 
-/// Resolve each edge of the stock tooltip body border.
-/// A color override does not create an edge in dark appearance.
-/// Arrows and separators between tooltip sections are separate.
+/// Resolve the solid edges of the stock tooltip body in local extension order.
+/// A color override does not create an edge in dark appearance, including One Dark.
+/// Arrows, separators between tooltip sections, and diagnostic severity stripes are separate.
 #[must_use]
-pub fn tooltip_frame(state: &EditorState) -> super::TooltipFrame {
-    use ViewColorProperty::{BorderBottom, BorderLeft, BorderRight, BorderTop};
-    use ViewColorRole::Tooltip;
+pub fn tooltip_frame(state: &EditorState) -> TooltipFrame {
+    tooltip_frame_from(dark_appearance_enabled(state), local_view(&layers(state)))
+}
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    let border = tooltip_base(dark_appearance_enabled(state)).border;
+/// Like [`tooltip_frame`], but resolve edge colors in the mounted order in `root`.
+/// Call [`mount_highlight_root`] when an editor joins and [`update_highlight_root`]
+/// after it changes state. A peer's mount can change a light edge's color without
+/// changing this editor's state. Closing a peer does not restore the prior order.
+#[must_use]
+pub fn tooltip_frame_in_root(root: &HighlightPaintRoot<'_>, state: &EditorState) -> TooltipFrame {
+    tooltip_frame_from(
+        dark_appearance_enabled(state),
+        shared_view(root, &layers(state)),
+    )
+}
+
+fn tooltip_frame_from(dark: bool, paint: impl Iterator<Item = ViewPaint> + Clone) -> TooltipFrame {
+    use PaintProperty::{TooltipBottom, TooltipLeft, TooltipRight, TooltipTop};
+
+    let border = tooltip_base(dark).border;
     let edge = |property| {
         border.map(|stroke| Stroke {
-            color: config
-                .colors
-                .resolve(Tooltip, property)
+            color: stock_cascade::view_color(paint.clone(), dark, property, false)
                 .unwrap_or(stroke.color),
             ..stroke
         })
     };
-    super::TooltipFrame {
-        top: edge(BorderTop),
-        right: edge(BorderRight),
-        bottom: edge(BorderBottom),
-        left: edge(BorderLeft),
+    TooltipFrame {
+        top: edge(TooltipTop),
+        right: edge(TooltipRight),
+        bottom: edge(TooltipBottom),
+        left: edge(TooltipLeft),
     }
 }
 
@@ -592,25 +669,37 @@ pub fn tooltip_section_separator(state: &EditorState, section_index: usize) -> O
 /// [`tooltip_surface_colors`] for text.
 #[must_use]
 pub fn tooltip_style(state: &EditorState) -> TooltipStyle {
-    use ViewColorProperty::{Background, BorderBottom, BorderTop};
-    use ViewColorRole::{Tooltip, TooltipArrowAfter, TooltipArrowBefore};
+    tooltip_style_from(dark_appearance_enabled(state), local_view(&layers(state)))
+}
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    let colors = &config.colors;
-    let base = tooltip_base(dark_appearance_enabled(state));
-    let arrow = |role, defaults: ArrowBorderColors| ArrowBorderColors {
-        top: colors.resolve(role, BorderTop).unwrap_or(defaults.top),
-        bottom: colors
-            .resolve(role, BorderBottom)
-            .unwrap_or(defaults.bottom),
+/// Like [`tooltip_style`], but use the shared order in `root` for the tooltip
+/// fill and arrow colors. Use [`tooltip_frame_in_root`] for body edge colors.
+#[must_use]
+pub fn tooltip_style_in_root(root: &HighlightPaintRoot<'_>, state: &EditorState) -> TooltipStyle {
+    tooltip_style_from(
+        dark_appearance_enabled(state),
+        shared_view(root, &layers(state)),
+    )
+}
+
+fn tooltip_style_from(dark: bool, paint: impl Iterator<Item = ViewPaint> + Clone) -> TooltipStyle {
+    use PaintProperty::*;
+
+    let base = tooltip_base(dark);
+    let color = |property, fallback| {
+        stock_cascade::view_color(paint.clone(), dark, property, false).unwrap_or(fallback)
     };
     TooltipStyle {
-        background: colors
-            .resolve(Tooltip, Background)
-            .unwrap_or(base.background),
+        background: color(TooltipFill, base.background),
         border: base.border,
-        arrow_before: arrow(TooltipArrowBefore, base.arrow_before),
-        arrow_after: arrow(TooltipArrowAfter, base.arrow_after),
+        arrow_before: ArrowBorderColors {
+            top: color(ArrowBeforeTop, base.arrow_before.top),
+            bottom: color(ArrowBeforeBottom, base.arrow_before.bottom),
+        },
+        arrow_after: ArrowBorderColors {
+            top: color(ArrowAfterTop, base.arrow_after.top),
+            bottom: color(ArrowAfterBottom, base.arrow_after.bottom),
+        },
     }
 }
 
@@ -619,7 +708,7 @@ const LIGHT_TOOLTIP_BORDER: Stroke = Stroke {
     color: rgb(0xbbbbbb),
 };
 
-fn tooltip_base(dark: bool) -> TooltipStyle {
+pub(super) fn tooltip_base(dark: bool) -> TooltipStyle {
     let background = rgb(if dark { 0x333338 } else { 0xf5f5f5 });
     let before = if dark {
         background
@@ -646,23 +735,148 @@ fn tooltip_base(dark: bool) -> TooltipStyle {
 /// property and role in extension precedence order wins. More specific
 /// roles still override the general ones for properties they set.
 pub fn override_match_paint(role: MatchPaintRole, paint: MatchPaint) -> Extension {
-    VIEW.of(ViewLayer::MatchPaint(role, paint))
+    use MatchPaintRole::*;
+
+    let outline_stroke = |outline| match outline {
+        MatchOutline::Hidden => None,
+        MatchOutline::Solid(stroke) => Some((stroke.width_px, stroke.color.rgba32())),
+    };
+    let fill_property = match role {
+        SearchMatch => Some(PaintProperty::FindFill),
+        SelectedSearchMatch => Some(PaintProperty::SelectedFindFill),
+        SelectionMatch => Some(PaintProperty::SelectionMatchFill),
+        _ => None,
+    };
+    if let Some(property) = fill_property {
+        let fill = paint
+            .background
+            .map(|fill| stock_cascade::declaration(property, fill));
+        let outline = paint.outline.map(|outline| {
+            let stroke = outline_stroke(outline);
+            let module = if role == SelectionMatch {
+                ViewPaint::selection_match_outline(stroke)
+            } else {
+                ViewPaint::find_outline(role == SelectedSearchMatch, stroke)
+            };
+            PAINT_LAYERS.of(PaintLayer::View(module))
+        });
+        return Extension::group(fill.into_iter().chain(outline));
+    }
+    let (matched, focused) = match role {
+        MatchingBracket => (true, false),
+        NonmatchingBracket => (false, false),
+        FocusedMatchingBracket => (true, true),
+        FocusedNonmatchingBracket => (false, true),
+        _ => unreachable!("not a bracket role"),
+    };
+    let declaration = VIEW.of(ViewLayer::MatchPaint(role, paint));
+    let fill = paint.background.map(|fill| {
+        let module = stock_cascade::declaration(bracket_fill_property(matched, focused), fill);
+        if focused {
+            Extension::group([
+                FOCUSED_BRACKET_BACKGROUNDS.of(FocusedBracketBackgrounds {
+                    matching: matched.then_some(fill),
+                    nonmatching: (!matched).then_some(fill),
+                }),
+                module,
+            ])
+        } else {
+            module
+        }
+    });
+    let outline = paint.outline.map(|outline| {
+        PAINT_LAYERS.of(PaintLayer::View(ViewPaint::bracket_outline(
+            matched,
+            focused,
+            outline_stroke(outline),
+        )))
+    });
+    Extension::group(std::iter::once(declaration).chain(fill).chain(outline))
 }
 
-/// Read the installed paint for a mark, including One Dark and host overrides.
-/// For a selected Find match or a focused bracket, an unset property comes
-/// from its general role. If it is also unset there, use the host default.
+fn bracket_fill_property(matched: bool, focused: bool) -> PaintProperty {
+    match (matched, focused) {
+        (true, false) => PaintProperty::MatchingBracketFill,
+        (false, false) => PaintProperty::NonmatchingBracketFill,
+        (true, true) => PaintProperty::FocusedMatchingBracketFill,
+        (false, true) => PaintProperty::FocusedNonmatchingBracketFill,
+    }
+}
+
+/// Read the installed One Dark and host paint for a mark. For a selected
+/// Find match or a focused bracket, a more specific declaration wins before
+/// the general role is considered. If no declaration applies, use the host default.
 /// Read with the appropriate role for the current focus and match state.
 /// This function does not decide which marks are visible or how they overlap.
 /// Use [`search_match_paint`], [`selection_match_paint`], and [`bracket_match_paint`]
 /// to include the base paint of stock marks.
 pub fn match_paint(state: &EditorState, role: MatchPaintRole) -> MatchPaint {
-    state
+    resolve_match_paint(state, role, false, local_view(&layers(state)))
+}
+
+fn resolve_match_paint(
+    state: &EditorState,
+    role: MatchPaintRole,
+    stock: bool,
+    modules: impl Iterator<Item = ViewPaint> + Clone,
+) -> MatchPaint {
+    use MatchPaintRole::*;
+    let mut paint = state
         .context()
         .facet(&VIEW)
         .expect("static view facet")
         .matches
-        .resolve(role)
+        .resolve(role);
+    paint.outline = match role {
+        SearchMatch | SelectedSearchMatch => {
+            stock_cascade::find_outline(modules.clone(), role == SelectedSearchMatch)
+        }
+        SelectionMatch => stock_cascade::selection_match_outline(modules.clone()),
+        _ => paint.outline,
+    };
+    if paint.background.is_none() {
+        paint.background = match role {
+            SearchMatch | SelectedSearchMatch => {
+                let selected = role == SelectedSearchMatch;
+                // Only One Dark and typed overrides use the more specific
+                // compound selector. Both base Find selectors have the
+                // specificity of the ordinary rule.
+                if selected
+                    && let Some(fill) = stock_cascade::color_from(
+                        modules.clone(),
+                        PaintProperty::SelectedFindFill,
+                        None,
+                    )
+                {
+                    Some(fill)
+                } else {
+                    stock_cascade::color_from(
+                        modules,
+                        PaintProperty::FindFill,
+                        stock.then(|| {
+                            (
+                                BasePaint::Find,
+                                stock_cascade::find_background(
+                                    dark_appearance_enabled(state),
+                                    selected,
+                                ),
+                            )
+                        }),
+                    )
+                }
+            }
+            SelectionMatch => stock_cascade::color_from(
+                modules,
+                PaintProperty::SelectionMatchFill,
+                stock.then_some((
+                    BasePaint::SelectionMatch,
+                    stock_cascade::SELECTION_MATCH_BACKGROUND,
+                )),
+            ),
+            _ => None,
+        };
+    }
+    paint
 }
 
 /// Resolve the paint of an existing stock Find mark. Pass `selected` when
@@ -676,19 +890,34 @@ pub fn match_paint(state: &EditorState, role: MatchPaintRole) -> MatchPaint {
 /// open the Find panel, produce marks, or decide which matches are selected.
 #[must_use]
 pub fn search_match_paint(state: &EditorState, selected: bool) -> MatchPaint {
+    search_match(state, selected, local_view(&layers(state)))
+}
+
+/// Like [`search_match_paint`], but use the shared order in `root` for
+/// ordinary and selected fills and outlines. A more specific selected
+/// declaration still wins per property. Mount the editor before querying.
+#[must_use]
+pub fn search_match_paint_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    selected: bool,
+) -> MatchPaint {
+    search_match(state, selected, shared_view(root, &layers(state)))
+}
+
+fn search_match(
+    state: &EditorState,
+    selected: bool,
+    modules: impl Iterator<Item = ViewPaint> + Clone,
+) -> MatchPaint {
     let role = if selected {
         MatchPaintRole::SelectedSearchMatch
     } else {
         MatchPaintRole::SearchMatch
     };
-    let declared = match_paint(state, role);
+    let declared = resolve_match_paint(state, role, true, modules);
     let background = declared.background.unwrap_or_else(|| {
-        Color::from_rgba32(match (dark_appearance_enabled(state), selected) {
-            (false, false) => 0xffff_0054,
-            (false, true) => 0xff6a_0054,
-            (true, false) => 0x00ff_ff8a,
-            (true, true) => 0xff00_ff8a,
-        })
+        stock_cascade::find_background(dark_appearance_enabled(state), selected)
     });
     MatchPaint {
         background: Some(background),
@@ -704,13 +933,33 @@ pub fn search_match_paint(state: &EditorState, selected: bool) -> MatchPaint {
 /// The host chooses the fragments; this query does not split ranges or draw marks.
 #[must_use]
 pub fn selection_match_paint(state: &EditorState, inside_find: bool) -> MatchPaint {
-    let declared = match_paint(state, MatchPaintRole::SelectionMatch);
+    selection_match(state, inside_find, local_view(&layers(state)))
+}
+
+/// Like [`selection_match_paint`], but use the shared order in `root` for
+/// competing fills and outlines. A fragment inside a Find mark still has a
+/// transparent fill. Mount the editor before querying.
+#[must_use]
+pub fn selection_match_paint_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    inside_find: bool,
+) -> MatchPaint {
+    selection_match(state, inside_find, shared_view(root, &layers(state)))
+}
+
+fn selection_match(
+    state: &EditorState,
+    inside_find: bool,
+    modules: impl Iterator<Item = ViewPaint> + Clone,
+) -> MatchPaint {
+    let declared = resolve_match_paint(state, MatchPaintRole::SelectionMatch, true, modules);
     let background = if inside_find {
         TRANSPARENT
     } else {
         declared
             .background
-            .unwrap_or(Color::from_rgba32(0x99ff_7780))
+            .unwrap_or(stock_cascade::SELECTION_MATCH_BACKGROUND)
     };
     MatchPaint {
         background: Some(background),
@@ -721,21 +970,54 @@ pub fn selection_match_paint(state: &EditorState, inside_find: bool) -> MatchPai
 /// Resolve the paint of an existing stock bracket mark. Pass `matched` for
 /// `.cm-matchingBracket` and `focused` when the editor has focus.
 ///
-/// With focus, a focused declaration takes precedence over the stock fill,
-/// which in turn takes precedence over a general declaration. A general
-/// outline still applies unless a focused declaration changes or hides it.
-/// The stock fill is the same in light and dark appearance. Without focus,
-/// only general declarations apply. The native cascade uses the stock fill
-/// as a fallback. It does not model ties between browser base stylesheets.
+/// With focus, the first focused background declaration wins, including
+/// stock bracket matching at lowest precedence. A general outline still
+/// applies unless a focused declaration changes or hides it. Without focus,
+/// only general declarations apply. If no extension supplies a focused fill,
+/// use the stock color, even for a host-supplied bracket mark.
 /// This query does not produce bracket marks or set focus.
 #[must_use]
 pub fn bracket_match_paint(state: &EditorState, matched: bool, focused: bool) -> MatchPaint {
-    state
-        .context()
+    let context = state.context();
+    let mut paint = context
         .facet(&VIEW)
         .expect("static view facet")
         .matches
-        .resolve_bracket(matched, focused)
+        .resolve_bracket(matched, focused);
+    if focused {
+        paint.background = context
+            .facet(&FOCUSED_BRACKET_BACKGROUNDS)
+            .expect("static bracket facet")
+            .get(matched)
+            .or(paint.background);
+    }
+    paint
+}
+
+/// Like [`bracket_match_paint`], but resolve fills and outlines in the shared
+/// order in `root`. Mount the editor before querying. Focused declarations
+/// still take precedence over general declarations.
+#[must_use]
+pub fn bracket_match_paint_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    matched: bool,
+    focused: bool,
+) -> MatchPaint {
+    let mut paint = bracket_match_paint(state, matched, focused);
+    let layers = layers(state);
+    let stock = FocusedBracketBackgrounds::STOCK
+        .get(matched)
+        .filter(|_| focused)
+        .map(|fill| (BasePaint::Brackets, fill));
+    paint.background = stock_cascade::color_from(
+        shared_view(root, &layers),
+        bracket_fill_property(matched, focused),
+        stock,
+    )
+    .or(paint.background);
+    paint.outline = stock_cascade::bracket_outline(mounted_view(root, &layers), matched, focused);
+    paint
 }
 
 /// Read the installed stock One Dark roles. Use [`editor_surface_colors`],
@@ -777,9 +1059,39 @@ pub fn highlighting_for_language(
     language::highlighting_for_language(&layers, tags, language, theme)
 }
 
-/// Read the installed layers in effective paint order and their native appearance.
-/// The active stock One Dark layer uses the rank of an earlier registration
-/// of the same style as a fallback. See [`highlight_layer`].
+/// Mount an editor's typed syntax and stock view modules when it joins the
+/// root. Use one root per independent paint surface, not one per editor.
+pub fn mount_highlight_root(root: &mut HighlightPaintRoot<'static>, state: &EditorState) {
+    paint_configuration(state).mount(root);
+}
+
+/// Update the root after a change to one editor's state. A change to the
+/// ordered module list, including a theme move relative to a syntax module,
+/// remounts that list. The same list does not remount, even if a peer changed
+/// paint order in the root. Document and appearance alone are not modules.
+pub fn update_highlight_root(
+    root: &mut HighlightPaintRoot<'static>,
+    before: &EditorState,
+    after: &EditorState,
+) {
+    paint_configuration(after).update(root, &paint_configuration(before));
+}
+
+fn paint_configuration(state: &EditorState) -> PaintConfiguration {
+    PaintConfiguration {
+        paint: stock_cascade::layers(state),
+        syntax: state
+            .context()
+            .facet(&HIGHLIGHTS)
+            .expect("static highlight facet"),
+    }
+}
+
+/// Read the installed layers in extension precedence order and their native
+/// appearance. Pass them to [`language::highlighting_for`] for per-state paint.
+/// For shared paint order, call [`mount_highlight_root`] when an editor joins
+/// and [`update_highlight_root`] after a state update. Use the current layers
+/// and appearance to resolve a span with [`HighlightPaintRoot::highlighting_for`].
 #[must_use]
 pub fn highlight_configuration(
     state: &EditorState,

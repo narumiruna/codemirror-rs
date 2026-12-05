@@ -1,16 +1,20 @@
 //! Insert and navigate snippets in a lossless UTF-16 editor.
 //!
-//! Use the shared [`Snippet`] parser for UTF-8 templates. All document
-//! positions are UTF-16 code units. Insertion installs a tracking field on
+//! Parse a native template with [`Snippet::parse_utf16`] to keep every code
+//! unit, including lone surrogates. Templates from [`Snippet::parse`] also work.
+//! All document positions are UTF-16 code units. Insertion installs a tracking field on
 //! demand when the template has more than one stop. Apply the returned plans
 //! to their starting state and honor their scroll requests. The session ends
 //! when an edit deletes a field boundary, an explicit selection leaves the
 //! active field, or navigation reaches the final stop.
 //!
-//! The host binds keys, draws field ranges, and routes typing through the
-//! selected ranges. Enable multiple selections to edit linked occurrences
+//! The first multi-field insertion installs the default snippet bindings.
+//! The host routes keys and typing, and draws field ranges. Enable multiple
+//! selections to edit linked occurrences
 //! together. A change at only one occurrence does not mirror to the others.
-//! This module does not apply completion picks or handle pointer events.
+//! Use [`CompletionSession::accept_with_action`](crate::autocomplete::utf16::CompletionSession::accept_with_action)
+//! to pick a ready-list row with a snippet action, or [`apply_snippet_completion`]
+//! if the caller has already checked eligibility.
 //!
 //! ```
 //! use codemirror_autocomplete::{Snippet, snippet::utf16};
@@ -33,14 +37,29 @@ use std::{
 };
 
 use codemirror_state::{
-    Assoc, ConfigurationError, EditError, MapMode,
+    Annotation, Assoc, ConfigurationError, EditError, MapMode, Precedence, Transaction,
     utf16::{
-        Change, ChangeDesc, ChangeSet, EditorSelection, EditorState, Extension, SelectionRange,
-        StateEffectType, StateField, Text, TransactionChanges, TransactionPlan, TransactionSpec,
+        Change, ChangeDesc, ChangeSet, EditorSelection, EditorState, Extension, Facet,
+        PreparedTransaction, SelectionRange, StateEffectType, StateField, Text, TransactionChanges,
+        TransactionPlan, TransactionSpec,
     },
 };
 
+use codemirror_view::view::utf16::keymap::{KeyBinding, compute_keymap_input};
+
 use super::{Snippet, js_whitespace};
+use crate::autocomplete::utf16::{PickedCompletion, picked_completion};
+
+mod template;
+
+impl Snippet {
+    /// Parse a native snippet template in UTF-16 code units. Literal text,
+    /// field defaults, and field names preserve lone surrogates. Use this with
+    /// [`insert_snippet`] or a [snippet completion action](crate::autocomplete::utf16::CompletionAction::Snippet).
+    pub fn parse_utf16(template: &[u16]) -> Self {
+        self::template::parse(template)
+    }
+}
 
 type ActiveSnippet = Option<Arc<SnippetSession>>;
 
@@ -143,9 +162,51 @@ pub fn active_snippet(
 pub fn insert_snippet(
     state: &EditorState,
     snippet: &Snippet,
-    mut range: Range<usize>,
+    range: Range<usize>,
     indent_unit: &[u16],
 ) -> Result<TransactionPlan, EditError> {
+    prepare_snippet(state, snippet, range, indent_unit, &[]).map(PreparedTransaction::into_plan)
+}
+
+/// Prepare a snippet pick with the picked completion and `input.complete`
+/// annotations available to transaction hooks. Decline on read-only states.
+/// The caller chooses the action and checks any completion session eligibility.
+pub fn apply_snippet_completion<'a>(
+    state: &'a EditorState,
+    snippet: &Snippet,
+    range: Range<usize>,
+    indent_unit: &[u16],
+    item: &PickedCompletion,
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+    apply_snippet_completion_with_annotations(state, snippet, range, indent_unit, item, &[])
+}
+
+pub(in crate::autocomplete) fn apply_snippet_completion_with_annotations<'a>(
+    state: &'a EditorState,
+    snippet: &Snippet,
+    range: Range<usize>,
+    indent_unit: &[u16],
+    item: &PickedCompletion,
+    annotations: &[Annotation],
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+    if state.read_only() {
+        return Ok(None);
+    }
+    let mut metadata = vec![
+        picked_completion().of(item.clone()),
+        Transaction::user_event_annotation().of("input.complete".to_owned()),
+    ];
+    metadata.extend_from_slice(annotations);
+    prepare_snippet(state, snippet, range, indent_unit, &metadata).map(Some)
+}
+
+fn prepare_snippet<'a>(
+    state: &'a EditorState,
+    snippet: &Snippet,
+    mut range: Range<usize>,
+    indent_unit: &[u16],
+    annotations: &[Annotation],
+) -> Result<PreparedTransaction<'a>, EditError> {
     let length = state.text().len();
     if range.start > range.end || range.end > length {
         return Err(EditError::InvalidRange);
@@ -154,10 +215,11 @@ pub fn insert_snippet(
     if range.end == main.from() {
         range.end = main.to();
     }
+    let template_lines = template::unit_lines(snippet);
     let mut offset = range.start;
-    let mut lines = Vec::with_capacity(snippet.lines.len());
+    let mut lines = Vec::with_capacity(template_lines.len());
     let mut sites = Vec::new();
-    let base = if snippet.lines.len() > 1 {
+    let base = if template_lines.len() > 1 {
         let line = state
             .text()
             .line_at(offset)
@@ -169,12 +231,16 @@ pub fn insert_snippet(
     } else {
         Vec::new()
     };
-    for (index, line) in snippet.lines.iter().enumerate() {
+    for (index, line) in template_lines.iter().enumerate() {
         let mut rendered = Vec::new();
         let tabs = if index == 0 {
             0
         } else {
-            let tabs = line.text.bytes().take_while(|&byte| byte == b'\t').count();
+            let tabs = line
+                .text
+                .iter()
+                .take_while(|&&unit| unit == u16::from(b'\t'))
+                .count();
             rendered.extend_from_slice(&base);
             for _ in 0..tabs {
                 rendered.extend_from_slice(indent_unit);
@@ -184,22 +250,15 @@ pub fn insert_snippet(
         let indent_end = offset
             .checked_add(rendered.len())
             .ok_or(EditError::LengthOverflow)?;
-        rendered.extend(line.text[tabs..].encode_utf16());
-        let (mut byte, mut unit) = (0, 0);
+        rendered.extend_from_slice(&line.text[tabs..]);
+        let position = |unit| {
+            // Shift template positions by the indentation width minus the removed tabs.
+            indent_end
+                .checked_add_signed(unit - tabs as isize)
+                .ok_or(EditError::InvalidSelection)
+        };
         for (field, site) in &line.fields {
-            unit += line.text[byte..site.start].encode_utf16().count();
-            let start = unit;
-            unit += line.text[site.clone()].encode_utf16().count();
-            byte = site.end;
-            let position = |unit| {
-                // Shift template positions by the indentation width minus the removed tabs.
-                indent_end
-                    .checked_add(unit)
-                    .ok_or(EditError::LengthOverflow)?
-                    .checked_sub(tabs)
-                    .ok_or(EditError::InvalidSelection)
-            };
-            sites.push((*field, position(start)?..position(unit)?));
+            sites.push((*field, position(site.start)?..position(site.end)?));
         }
         offset = offset
             .checked_add(rendered.len() + 1)
@@ -220,36 +279,137 @@ pub fn insert_snippet(
     if session.stops > 1 {
         effects.push(SET_ACTIVE.of(Some(Arc::new(session))));
         if state.field(&TRACKED)?.is_none() {
-            effects.push(Extension::from(&*TRACKED).append());
+            effects.push(Extension::group([Extension::from(&*TRACKED), KEYS.clone()]).append());
         }
     }
-    state.resolve_transaction(&[TransactionSpec {
+    state.prepare_transaction(&[TransactionSpec {
         changes: Some(TransactionChanges::Prepared(&changes)),
         selection: selection.as_ref(),
         scroll_into_view: true,
         effects: &effects,
+        annotations,
         ..TransactionSpec::default()
     }])
 }
 
+/// Commands installed on the first pick with more than one field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnippetCommand {
+    Next,
+    Previous,
+    Clear,
+}
+
+type SnippetBindings = Arc<Vec<KeyBinding<SnippetCommand>>>;
+
+/// Override the snippet bindings. The first group wins, including an empty
+/// group. The default is Tab, Shift-Tab, and Escape. The keymap is registered
+/// at highest precedence when the first multi-field snippet is inserted.
+pub static SNIPPET_KEYMAP: LazyLock<Facet<SnippetBindings, SnippetBindings>> =
+    LazyLock::new(|| {
+        static DEFAULT: LazyLock<SnippetBindings> = LazyLock::new(|| {
+            let mut tab = KeyBinding::new("Tab", SnippetCommand::Next);
+            tab.shift = Some(SnippetCommand::Previous);
+            Arc::new(vec![tab, KeyBinding::new("Escape", SnippetCommand::Clear)])
+        });
+        Facet::define(
+            |groups: &[&SnippetBindings]| {
+                groups
+                    .first()
+                    .map_or_else(|| DEFAULT.clone(), |group| (**group).clone())
+            },
+            |options| options.compare(Arc::ptr_eq),
+        )
+    });
+
+static KEYS: LazyLock<Extension> = LazyLock::new(|| {
+    compute_keymap_input(
+        |deps| deps.facet(&SNIPPET_KEYMAP.reader()),
+        |state| Ok((*state.facet(&SNIPPET_KEYMAP.reader())?).clone()),
+    )
+    .with_precedence(Precedence::Highest)
+});
+
+impl SnippetCommand {
+    /// Prepare a navigation or clear command, with caller annotations present
+    /// when transaction hooks run. Return `None` if the command cannot run.
+    pub fn prepare<'a>(
+        self,
+        state: &'a EditorState,
+        annotations: &[Annotation],
+    ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+        if self == Self::Clear {
+            if active_snippet(state)?.is_none() {
+                return Ok(None);
+            }
+            return state
+                .prepare_transaction(&[TransactionSpec {
+                    effects: &[SET_ACTIVE.of(None)],
+                    annotations,
+                    ..Default::default()
+                }])
+                .map(Some);
+        }
+        move_field(state, annotations, |session| match self {
+            Self::Next => Some(session.active + 1),
+            Self::Previous => session.active.checked_sub(1),
+            Self::Clear => unreachable!(),
+        })
+    }
+}
+
 /// Select the next field. Selecting the last field also ends the session.
 pub fn next_snippet_field(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
-    move_field(state, |active| Some(active + 1))
+    Ok(SnippetCommand::Next
+        .prepare(state, &[])?
+        .map(PreparedTransaction::into_plan))
 }
 
 /// Select the previous field, or decline at the first field.
 pub fn previous_snippet_field(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
-    move_field(state, |active| active.checked_sub(1))
+    Ok(SnippetCommand::Previous
+        .prepare(state, &[])?
+        .map(PreparedTransaction::into_plan))
 }
 
-fn move_field(
+/// Whether the active snippet has a later field.
+pub fn has_next_snippet_field(state: &EditorState) -> Result<bool, ConfigurationError> {
+    Ok(active_snippet(state)?.is_some_and(|session| session.active + 1 < session.stops))
+}
+
+/// Whether the active snippet has an earlier field.
+pub fn has_previous_snippet_field(state: &EditorState) -> Result<bool, ConfigurationError> {
+    Ok(active_snippet(state)?.is_some_and(|session| session.active > 0))
+}
+
+/// Select all occurrences of the field at a host hit-test position. At a
+/// shared edge, use the first occurrence in template order. A miss or a hit
+/// in the active field declines so normal pointer handling can continue.
+/// The final field ends the session. Coordinates count UTF-16 units.
+pub fn select_snippet_field_at(
     state: &EditorState,
-    field: impl FnOnce(usize) -> Option<usize>,
+    position: usize,
 ) -> Result<Option<TransactionPlan>, EditError> {
+    Ok(move_field(state, &[], |session| {
+        session
+            .sites
+            .iter()
+            .find(|(_, site)| site.start <= position && position <= site.end)
+            .map(|(field, _)| *field)
+            .filter(|&field| field != session.active)
+    })?
+    .map(PreparedTransaction::into_plan))
+}
+
+fn move_field<'a>(
+    state: &'a EditorState,
+    annotations: &[Annotation],
+    field: impl FnOnce(&SnippetSession) -> Option<usize>,
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
     let Some(session) = active_snippet(state)? else {
         return Ok(None);
     };
-    let Some(active) = field(session.active) else {
+    let Some(active) = field(&session) else {
         return Ok(None);
     };
     let selection = session.selection(active)?;
@@ -259,21 +419,20 @@ fn move_field(
             ..(*session).clone()
         })
     });
-    Ok(Some(state.resolve_transaction(&[TransactionSpec {
-        selection: Some(&selection),
-        effects: &[SET_ACTIVE.of(next)],
-        scroll_into_view: true,
-        ..TransactionSpec::default()
-    }])?))
+    state
+        .prepare_transaction(&[TransactionSpec {
+            selection: Some(&selection),
+            effects: &[SET_ACTIVE.of(next)],
+            scroll_into_view: true,
+            annotations,
+            ..TransactionSpec::default()
+        }])
+        .map(Some)
 }
 
 /// End the session without changing text or selection.
 pub fn clear_snippet(state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
-    if active_snippet(state)?.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(state.resolve_transaction(&[TransactionSpec {
-        effects: &[SET_ACTIVE.of(None)],
-        ..TransactionSpec::default()
-    }])?))
+    Ok(SnippetCommand::Clear
+        .prepare(state, &[])?
+        .map(PreparedTransaction::into_plan))
 }

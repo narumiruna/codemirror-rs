@@ -124,21 +124,15 @@ try {
         }
     }
 
-    for (const [name, text] of [
-        ['branch', `func f() { ${'A[T]('.repeat(4)}x${')'.repeat(4)} }\n`],
-        ['work', `func f() { ${'A['.repeat(8)}T${']'.repeat(8)}(x) }\n`],
-    ]) {
-        const checked = raw(text, strict);
-        assert.deepEqual(editor(text, strict), checked);
-        assert(checked.rows.every(row => row[1] !== 0));
-        emit('limit', {name, source: text, pinnedRows: checked.rows.length});
-    }
     const depth = 2800;
     const deep = `var x = ${'('.repeat(depth)}1${')'.repeat(depth)};\n`;
     emit('depth', {depth, strictRaw: raw(deep, strict), strictEditor: editor(deep, strict)});
-    const fallback = 'package p\r\nvar café = 1\r\n' + 'func f(\r\n'.repeat(32);
-    emit('fallback', {source: fallback, strictRaw: raw(fallback, strict), strictEditor: editor(fallback, strict),
-        rawRows: raw(fallback, stock).rows.length, editorRows: editor(fallback, stock).rows.length});
+    const malformed = 'package p\r\nvar café = 1\r\n' + 'func f(\r\n'.repeat(32);
+    const recovered = editor(malformed, stock);
+    assert.deepEqual(raw(malformed, stock), recovered);
+    assert(recovered.rows.some(row => row[1] === 0));
+    emit('recovery', {source: malformed, strictRaw: raw(malformed, strict),
+        strictEditor: editor(malformed, strict), recovered});
 
     const slot = new Compartment();
     let installed = make(source, slot.of(stock));

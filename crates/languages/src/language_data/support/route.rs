@@ -9,20 +9,24 @@ use crate::{
             HtmlNodeKind,
         },
         javascript::{JavascriptDocument, JavascriptOptions},
+        json::JsonDocument,
         line_projection::splits_crlf,
         liquid,
-        markdown::MarkdownMount,
+        markdown::{MarkdownDocument, MarkdownMount},
         wast::WastDocument,
     },
 };
 
-use super::{NativeLanguage, NativeSyntax, SupportedDocument, projection::HtmlProjection};
+use super::{
+    LrDataFacet, NativeLanguage, NativeSyntax, SupportedDocument, projection::HtmlProjection,
+};
 
 pub(super) enum Grammar<'a> {
     Native(&'a NativeSyntax),
     Html(&'a HtmlDocument),
     Css(&'a CssDocument),
     Javascript(&'a JavascriptDocument, bool),
+    Json(&'a JsonDocument),
 }
 
 pub(super) struct Site<'a> {
@@ -148,6 +152,24 @@ impl SupportedDocument {
             }
         }
         Some(site)
+    }
+
+    // Data and presence can enter a bracketed body from either side of an
+    // endpoint. Keep this separate from syntax routes that project edits.
+    pub(super) fn html_json_facet_at(&self, position: usize, side: Assoc) -> Option<&LrDataFacet> {
+        if !matches!(
+            self.syntax(),
+            NativeSyntax::Html(_)
+                | NativeSyntax::Jinja(_)
+                | NativeSyntax::Liquid(_)
+                | NativeSyntax::Php(_)
+        ) {
+            return None;
+        }
+        let HtmlDataSite::Mount(mount, _) = html_data_site(self, position, side)? else {
+            return None;
+        };
+        mount.json_data_facet()
     }
 
     pub(super) fn site(&self, position: usize, side: Assoc) -> Option<Site<'_>> {
@@ -288,15 +310,16 @@ fn html_family_site<'a>(
             continue;
         }
         let range = mount.range();
-        // A nonempty raw body after a gap does not own the preceding `>`.
-        // Keep both raw end brackets, empty bodies, and quoted endpoints.
-        if projection.is_some()
-            && at == query.local.end
-            && at == range.start
-            && !range.is_empty()
-            && source[..at].ends_with('>')
-        {
-            continue;
+        if let Some(map) = &projection {
+            // The empty raw node stays just after `>`, not on the other side
+            // of a gap. Nonempty raw nodes start at the first body byte.
+            if range.is_empty() {
+                if query.source(at) != Some(map.source_boundary(at, Assoc::Before)) {
+                    continue;
+                }
+            } else if at == query.local.end && at == range.start && source[..at].ends_with('>') {
+                continue;
+            }
         }
         if let Some(nested) = query.project(range, 0) {
             return HtmlDataSite::Mount(mount, nested);
@@ -363,6 +386,14 @@ pub(super) fn html_data_site(
                 .unwrap_or(HtmlDataSite::MarkdownRoot),
         );
     }
+    html_syntax_data_site(syntax, at, side)
+}
+
+pub(super) fn html_syntax_data_site(
+    syntax: &NativeSyntax,
+    at: usize,
+    side: Assoc,
+) -> Option<HtmlDataSite<'_>> {
     let projected_root = match syntax {
         NativeSyntax::Jinja(_) => Some(HtmlDataSite::JinjaLiquidRoot(NativeLanguage::Jinja)),
         NativeSyntax::Liquid(_) => Some(HtmlDataSite::JinjaLiquidRoot(NativeLanguage::Liquid)),
@@ -498,7 +529,20 @@ fn html<'a>(
                     };
                     javascript(doc, NativeLanguage::Javascript(options), nested, false)
                 }
-                HtmlEmbeddedDocument::Custom(_) => break,
+                HtmlEmbeddedDocument::Custom(_) => {
+                    let Some(doc) = mount.json_document().filter(|_| {
+                        mount.data_contains(document.text().as_str(), query.at, query.side)
+                    }) else {
+                        break;
+                    };
+                    Site {
+                        language: NativeLanguage::Json,
+                        grammar: Grammar::Json(doc),
+                        position: nested,
+                        html_host: HtmlHost::Plain,
+                        markdown_mount: None,
+                    }
+                }
             };
             host(html_site(document, query, html_host));
             return site;
@@ -543,11 +587,67 @@ pub(super) fn in_jsx(site: &Site<'_>) -> bool {
     let NativeLanguage::Javascript(JavascriptOptions { jsx: true, .. }) = site.language else {
         return false;
     };
+    resolves_to_jsx(doc, |range| site.position.inside(&range))
+}
+
+pub(super) fn catalog_mounted_jsx(
+    markdown: &MarkdownDocument,
+    mount: &MarkdownMount,
+    position: usize,
+    side: Assoc,
+) -> Option<bool> {
+    let map = mount.source_map();
+    let (doc, base, projection) = match mount.syntax() {
+        NativeSyntax::Javascript(doc) if matches!(mount.language(), NativeLanguage::Javascript(options) if options.jsx) => {
+            (doc, 0, None)
+        }
+        syntax @ (NativeSyntax::Html(_) | NativeSyntax::Php(_)) => {
+            let (source, local) = map.segment_at(position, side)?;
+            let HtmlDataSite::Mount(child, _) =
+                html_syntax_data_site(syntax, local + (position - source.start), side)?
+            else {
+                return None;
+            };
+            if !matches!(
+                child.language(),
+                HtmlEmbeddedLanguage::Jsx | HtmlEmbeddedLanguage::Tsx
+            ) {
+                return None;
+            }
+            let HtmlEmbeddedDocument::Javascript(doc) = child.document() else {
+                return None;
+            };
+            (doc, child.range().start, HtmlProjection::new(syntax))
+        }
+        _ => return None,
+    };
+    let to_host = |pos| {
+        let pos = base + pos;
+        let local = projection
+            .as_ref()
+            .map_or(pos, |map| map.source_boundary(pos, Assoc::After));
+        map.source_offset(local)
+    };
+    let origin = to_host(0);
+    if position < origin {
+        return Some(false);
+    }
+    let host_position = markdown.mounted_sublanguage_position(position, origin);
+    // The mounted tree stays in host coordinates. A node can span a gap;
+    // the adjusted query need not be in a segment or on a UTF-8 boundary.
+    Some(resolves_to_jsx(doc, |range| {
+        let start = to_host(range.start);
+        let end = to_host(range.end);
+        match side {
+            Assoc::Before => start < host_position && host_position <= end,
+            Assoc::After => start <= host_position && host_position < end,
+        }
+    }))
+}
+
+fn resolves_to_jsx(doc: &JavascriptDocument, contains: impl Fn(Range<usize>) -> bool) -> bool {
     let mut node = doc.root();
-    while let Some(child) = node
-        .children()
-        .find(|child| site.position.inside(&child.range()))
-    {
+    while let Some(child) = node.children().find(|child| contains(child.range())) {
         node = child;
     }
     node.kind().name().starts_with("JSX")

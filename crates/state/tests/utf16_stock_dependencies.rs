@@ -36,10 +36,10 @@ fn configured_stock_values_and_translated_phrases_match_pinned_state() {
             json!(String::from_utf16(s.line_separator()).unwrap())
         }),
         watch("tab size", FacetDependencies::tab_size, |s| {
-            json!(s.tab_size())
+            json!(s.tab_size().unwrap())
         }),
         watch("read only", FacetDependencies::read_only, |s| {
-            json!(s.read_only())
+            json!(s.read_only().unwrap())
         }),
         watch(
             "multiple selections",
@@ -53,13 +53,15 @@ fn configured_stock_values_and_translated_phrases_match_pinned_state() {
     let mut broken = vec![0xd800];
     broken.extend(units("<$01|$2|$$|$0|$20|$999999999999999999999999>"));
     let entries = PhraseMap::from([(units("key"), broken), (units("blank"), vec![])]);
-    let render = |entries| Extension::from(StateConfig::default().with_phrases(Arc::new(entries)));
-    let one = render(entries.clone());
-    let two = render(PhraseMap::from([
+    let render = |entries| Extension::from(StateConfig::default().with_phrases(entries));
+    let shared = Arc::new(entries.clone());
+    let one = render(shared.clone());
+    let also_one = render(shared);
+    let two = render(Arc::new(PhraseMap::from([
         (units("key"), units("lower")),
         (units("other"), units("second")),
-    ]));
-    let duplicate = render(entries);
+    ])));
+    let duplicate = render(Arc::new(entries));
     let maps = Compartment::new();
     let policies = Compartment::new();
     let policy = |sep: &str, tab: usize, multi, read| {
@@ -100,9 +102,25 @@ fn configured_stock_values_and_translated_phrases_match_pinned_state() {
             None,
             vec![maps.reconfigure(Extension::group([
                 one.clone().with_precedence(Precedence::Low),
-                one.with_precedence(Precedence::High),
+                one.clone().with_precedence(Precedence::High),
                 two.clone(),
             ]))],
+        ),
+        (
+            None,
+            vec![maps.reconfigure(Extension::group([
+                one.clone(),
+                also_one.clone(),
+                two.clone(),
+            ]))],
+        ),
+        (
+            None,
+            vec![maps.reconfigure(Extension::group([also_one.clone(), one, two.clone()]))],
+        ),
+        (
+            None,
+            vec![maps.reconfigure(Extension::group([also_one, two.clone()]))],
         ),
         (
             None,
@@ -149,6 +167,7 @@ fn configured_stock_values_and_translated_phrases_match_pinned_state() {
                 "blank": String::from_utf16(&state.phrase(&units("blank"), &[&units("x")])).unwrap(),
                 "fallback": String::from_utf16(&state.phrase(&units("other"), &[])).unwrap(),
                 "noArgs": wire(&state.phrase(&units("key"), &[])), "selection": state.selection().ranges().len(),
+                "phraseMaps": state.config().phrase_maps().len(),
             }),
             expected
         );

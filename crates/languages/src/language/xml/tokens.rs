@@ -99,6 +99,8 @@ fn scan_tag(
     if input.peek(0)? != Some(60) {
         return Ok(None);
     }
+    // Save the start before advancing. Across ranges, `</` need not occupy
+    // two consecutive source positions. The missing close is zero-width.
     let missing = input.token(MISSING_CLOSE_TAG);
     match input.advance(1)? {
         Some(33 | 63) => Ok(None), // ! or ?
@@ -151,6 +153,8 @@ pub(super) fn delimited_content(term: u16, end: &'static [u16]) -> Tokenizer {
                 }
                 next = input.advance(1)?;
             }
+            // Like Lezer's acceptToken without an offset, end at the cursor,
+            // even when advance crossed a gap to reach the delimiter.
             Ok((input.position() != start).then(|| input.token(term)))
         },
     ))

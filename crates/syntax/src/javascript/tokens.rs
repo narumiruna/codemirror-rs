@@ -1,8 +1,8 @@
 // Tokenizers from @lezer/javascript 1.5.7. See the upstream license notice.
 use super::tables;
 use crate::{
-    ContextTracker, ExternalOptions, ExternalToken, ExternalTokenizer, ParseError, StackView,
-    TokenInput, Tokenizer,
+    ContextTracker, ExternalOptions, ExternalToken, ExternalTokenizer, LocalTokenGroup, ParseError,
+    StackView, TokenInput, Tokenizer,
 };
 
 const INCDEC: u16 = 1;
@@ -31,7 +31,7 @@ fn after_newline(stack: &StackView<'_>) -> bool {
     stack.context::<bool>().copied().unwrap_or(false)
 }
 
-pub(super) fn tokenizers(jsx_enabled: bool) -> [Tokenizer; 20] {
+pub(super) fn tokenizers(jsx_enabled: bool, exact_units: bool) -> [Tokenizer; 20] {
     let contextual = ExternalOptions {
         contextual: true,
         ..ExternalOptions::default()
@@ -80,15 +80,22 @@ pub(super) fn tokenizers(jsx_enabled: bool) -> [Tokenizer; 20] {
                 )
             },
         )),
-        Tokenizer::External(ExternalTokenizer::new_deterministic(
-            ExternalOptions::default(),
-            |input, _| local(input, tables::TEMPLATE_DFA, 141, 341),
-        )),
-        Tokenizer::External(ExternalTokenizer::new_deterministic(
-            ExternalOptions::default(),
-            |input, _| local(input, tables::COMMENT_DFA, 25, 324),
-        )),
+        local_group(exact_units, tables::TEMPLATE_DFA, 141, 341),
+        local_group(exact_units, tables::COMMENT_DFA, 25, 324),
     ]
+}
+
+fn local_group(exact_units: bool, data: &'static [u16], prec: usize, otherwise: u16) -> Tokenizer {
+    if exact_units {
+        // Probe every input unit. An unpaired high surrogate must not hide
+        // the following delimiter in a template or block comment.
+        Tokenizer::Local(LocalTokenGroup::from_words(data, prec, Some(otherwise)).unwrap())
+    } else {
+        Tokenizer::External(ExternalTokenizer::new_deterministic(
+            ExternalOptions::default(),
+            move |input, _| local(input, data, prec, otherwise),
+        ))
+    }
 }
 
 const fn unit(ascii: u8) -> Option<u16> {

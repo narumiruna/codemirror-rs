@@ -64,6 +64,7 @@ fn replay_pinned_commit_keys_and_current_edits() {
         let name = row["name"].as_str().unwrap();
         let mut workspace = workspace(&header);
         let list = decode(&workspace, &header, &row);
+        let item = row.get("itemIndex").map_or(0, offset);
         let before = row["before"].as_array().unwrap();
         if !before.is_empty() {
             let changes = ChangeSet::new(
@@ -87,8 +88,8 @@ fn replay_pinned_commit_keys_and_current_edits() {
         let plan = if row["ctrlKey"] == true {
             None
         } else {
-            list.plan_commit(&workspace, 0, row["key"].as_str().unwrap())
-                .unwrap()
+            list.plan_commit(&workspace, item, row["key"].as_str().unwrap())
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
         };
         assert_eq!(plan.is_some(), row["committed"], "{name}");
         match plan {
@@ -100,23 +101,35 @@ fn replay_pinned_commit_keys_and_current_edits() {
                 );
                 if !before.is_empty() {
                     assert!(matches!(
-                        list.plan(&workspace, 0, CompletionEditMode::Insert),
+                        list.plan(&workspace, item, CompletionEditMode::Insert),
                         Err(FeatureError::StaleResponse { .. })
                     ));
+                } else if row["result"]["items"][item]["textEdit"].is_object() {
+                    let strict = list
+                        .plan(&workspace, item, CompletionEditMode::Insert)
+                        .unwrap();
+                    let mut explicit = draft.clone();
+                    strict.changes.apply_to(&mut explicit).unwrap();
+                    assert_eq!(explicit.as_str(), "// old\nprint", "explicit item range");
                 }
                 plan.changes.apply_to(&mut draft).unwrap();
                 // The planner did not insert the key. The host handles it next.
                 assert_eq!(draft.as_str(), row["after"], "{name}");
             }
             Some(CompletionCommitPlan::Snippet(plan)) => {
-                assert_eq!(name, "snippet");
-                assert_eq!(plan.range, 11..13);
-                assert_eq!(plan.template, "print(${1:arg})${0}");
-                assert_eq!(
-                    Some(plan),
-                    list.plan_snippet(&workspace, 0, CompletionEditMode::Insert)
-                        .unwrap()
-                );
+                assert_eq!(plan.range, 11..13, "{name}");
+                assert_eq!(plan.template, "print(${1:arg})${0}", "{name}");
+                let strict = list
+                    .plan_snippet(&workspace, item, CompletionEditMode::Insert)
+                    .unwrap()
+                    .unwrap();
+                let strict_range = if name == "default-range-over-snippet-item" {
+                    7..13
+                } else {
+                    11..13
+                };
+                assert_eq!(strict.range, strict_range, "{name}");
+                assert_eq!(strict.template, plan.template, "{name}");
             }
             None => assert_eq!(draft.as_str(), row["after"], "{name}"),
         }
@@ -163,23 +176,5 @@ fn commit_rejects_invalid_reuse_or_replaced_attachment() {
     assert!(matches!(
         list.plan_commit(&workspace, 0, "."),
         Err(FeatureError::StaleResponse { .. })
-    ));
-}
-
-#[test]
-fn commit_does_not_apply_outside_the_active_filter_range() {
-    let mut rows = fixture();
-    let header = rows.next().unwrap();
-    let mut row = rows.next().unwrap();
-    row["result"]["items"][0]["textEdit"] = json!({
-        "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 4}},
-        "newText": "print",
-    });
-    let workspace = workspace(&header);
-    let list = decode(&workspace, &header, &row);
-    assert!(list.plan(&workspace, 0, CompletionEditMode::Insert).is_ok());
-    assert!(matches!(
-        list.plan_commit(&workspace, 0, "."),
-        Err(FeatureError::Unsupported(_))
     ));
 }

@@ -1,0 +1,13 @@
+{"case":"filename","order":null,"query":"sample.m","match":"Mathematica"}
+{"case":"filename","order":["Octave","Mathematica"],"query":"sample.m","match":"Octave"}
+{"case":"filename","order":["Mathematica","Octave"],"query":"sample.m","match":"Mathematica"}
+{"case":"filename","order":["Octave"],"query":"sample.M","match":null}
+{"case":"filename","order":["Octave","Python"],"query":"BUILD","match":"Python"}
+{"case":"name","order":["JSON","JSON-LD"],"query":"JsOnLd","fuzzy":true,"match":"JSON-LD"}
+{"case":"name","order":["Java","JavaScript"],"query":"JaVaScRiPt","fuzzy":true,"match":"JavaScript"}
+{"case":"name","order":["Java","JavaScript"],"query":"source JavaScript","fuzzy":false,"match":null}
+{"case":"name","order":["Java","JavaScript"],"query":"source JavaScript","fuzzy":true,"match":"Java"}
+{"case":"name","order":["JavaScript","Java"],"query":"source JavaScript","fuzzy":true,"match":"JavaScript"}
+{"case":"load","order":["Octave","Mathematica"],"query":"sample.m","alias":"oCtAvE","trace":{"coldAfterLookup":true,"sameAttempt":true,"pendingAfterDrop":true,"sameCachedAttempt":true,"sameCachedSupport":true,"otherCold":true}}
+{"case":"load","order":["JSON","JSON-LD"],"query":"sample.json","alias":"jSoN5","trace":{"coldAfterLookup":true,"sameAttempt":true,"pendingAfterDrop":true,"sameCachedAttempt":true,"sameCachedSupport":true,"otherCold":true}}
+{"case":"loadedParser","parserName":"wast","exact":null,"fuzzy":null}

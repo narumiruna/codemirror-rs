@@ -1,0 +1,4 @@
+{"name":"gain","focused":true,"calls":[["high",true,[55296],1],["default",true,[55296],1]],"transaction":true,"marker":true,"docChanged":false,"selectionSet":false,"messages":[[108,97,116,101,56320]]}
+{"name":"lose","focused":false,"calls":[["high",false,[55296],1],["default",false,[55296],1]],"transaction":true,"marker":true,"docChanged":false,"selectionSet":false,"messages":[[55296,101,97,114,108,121]]}
+{"name":"no-provider-effect","focused":true,"calls":[["high",true,[55296],1],["default",true,[55296],1]],"transaction":false,"marker":false,"docChanged":false,"selectionSet":false,"messages":[]}
+{"name":"filtered-effect","focused":true,"calls":[["high",true,[55296],1],["default",true,[55296],1]],"transaction":true,"marker":false,"docChanged":false,"selectionSet":false,"messages":[]}

@@ -3,8 +3,8 @@
 use crate::{Assoc, EditError};
 
 use super::{
-    Change, ChangeSet, EditorSelection, EditorState, SelectionRange, StateEffect, TextInput,
-    TransactionPlan,
+    Change, ChangeSet, EditorSelection, EditorState, EffectMapping, SelectionRange, StateEffect,
+    TextInput, TransactionPlan,
 };
 
 /// An edit for one selected range. The changes use the original document's
@@ -93,11 +93,11 @@ impl EditorState {
             for range in &mut updated {
                 *range = range.map(mapped.desc(), Assoc::Before)?;
             }
-            let before_next = changes.mapped_desc(next.changes.desc(), true)?;
-            updated.push(next.selection.map(&before_next, Assoc::Before)?);
+            let before_next = changes.map_sections(next.changes.desc(), true)?;
+            updated.push(next.selection.map(before_next.desc(), Assoc::Before)?);
             changes = changes.compose(&mapped)?;
-            effects = StateEffect::map_all(&effects, mapped.desc());
-            effects.extend(StateEffect::map_all(&next.effects, &before_next));
+            effects = EffectMapping::Full(&mapped).map_effects(&effects);
+            effects.extend(EffectMapping::Full(&before_next).map_effects(&next.effects));
         }
         Ok(SelectionEdit {
             changes,

@@ -14,7 +14,7 @@ use crate::{ConfigurationError, EditorState, Extension, Facet};
 
 mod legacy_codes;
 
-type KeymapInput = Arc<dyn Any + Send + Sync>;
+pub(super) type KeymapInput = Arc<dyn Any + Send + Sync>;
 pub type KeymapInputs = Arc<Vec<KeymapInput>>;
 static KEYMAP_INPUTS: LazyLock<Facet<KeymapInput, Vec<KeymapInput>>> =
     LazyLock::new(Facet::collect);

@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
-use crate::{ChangeSet, Text};
+use crate::{ChangeSet, Text, utf16};
 
-use super::{LspError, PositionIndex, Range};
+use super::{LspError, PositionIndex, Range, position::unit_position};
 
 // @codemirror/lsp-client 6.3.1 uses a full update below this document size.
 const FULL_SYNC_LIMIT: usize = 1024;
@@ -65,6 +65,56 @@ pub fn did_change(
     sync: SyncKind,
 ) -> Result<Option<Value>, LspError> {
     did_change_with_editor_draft(uri, version, before, changes, sync, None)
+}
+
+/// One protocol content change. `None` for `range` replaces the full text.
+/// The payload contains original UTF-16 units, not a JSON string.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Utf16ContentChange {
+    pub range: Option<Range>,
+    pub text: Vec<u16>,
+}
+
+/// Prepare sync content for an accepted lossless edit. Return no events when
+/// sync is disabled or the edit is empty. Full mode and incremental results
+/// shorter than 1,024 units replace the document. Otherwise return grouped
+/// edits in reverse order, with positions in the starting document.
+///
+/// A stored break emits LF. Content CR, LF, and lone surrogates are unchanged.
+/// This function does not encode JSON, assign a version, or send a request.
+pub fn content_changes_utf16(
+    before: &utf16::Text,
+    changes: &utf16::ChangeSet,
+    sync: SyncKind,
+) -> Result<Vec<Utf16ContentChange>, LspError> {
+    if sync == SyncKind::None || changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if changes.length() != before.len() {
+        return Err(LspError::InvalidChangeSet);
+    }
+    if sync == SyncKind::Full || changes.new_length() < FULL_SYNC_LIMIT {
+        let after = changes
+            .apply(before)
+            .map_err(|_| LspError::InvalidChangeSet)?;
+        return Ok(vec![Utf16ContentChange {
+            range: None,
+            text: after.to_units(),
+        }]);
+    }
+    let position = |at| unit_position(before, at)?.ok_or(LspError::InvalidChangeSet);
+    let mut events = Vec::new();
+    for (range, _, inserted) in changes.iter_changes(false) {
+        events.push(Utf16ContentChange {
+            range: Some(Range {
+                start: position(range.start)?,
+                end: position(range.end)?,
+            }),
+            text: inserted.to_units(),
+        });
+    }
+    events.reverse();
+    Ok(events)
 }
 
 pub(super) fn did_change_with_editor_draft(

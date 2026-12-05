@@ -15,7 +15,10 @@ use std::{
 use crate::{EditorState, Extension, Facet, StateEffect, StateEffectType};
 
 mod hover;
+pub(in crate::view) mod hover_timing;
 mod layout;
+
+pub(in crate::view) use layout::Installation;
 
 pub use hover::{
     CLOSE_HOVER_TOOLTIPS, HoverActive, HoverHide, HoverOptions, HoverPointer, HoverRequest,
@@ -27,7 +30,7 @@ pub use layout::{
     TooltipPositions, TooltipRect,
 };
 
-fn next_id() -> u64 {
+pub(in crate::view) fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("tooltip IDs exhausted")
@@ -43,7 +46,8 @@ impl TooltipId {
     pub const HOVER_HOST: Self = Self(0);
 }
 
-/// An anchor and display options. Positions are UTF-8 byte offsets.
+/// An anchor and display options. Positions count UTF-8 bytes in byte states
+/// and UTF-16 units in lossless states.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tooltip {
     id: TooltipId,
@@ -84,7 +88,14 @@ impl Tooltip {
 /// An input keeps the tooltip layout installed even when it contributes no box.
 pub static SHOW_TOOLTIP: LazyLock<Facet<Option<Tooltip>, Vec<Option<Tooltip>>>> =
     LazyLock::new(|| {
-        Facet::collect_with(|options| options.enables(|_| layout::INSTALLATION.extension()))
+        Facet::collect_with(|options| {
+            options.enables(|_| {
+                Extension::group([
+                    layout::INSTALLATION.extension(),
+                    super::stock_paint::BasePaint::Tooltip.extension(),
+                ])
+            })
+        })
     });
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -96,22 +107,43 @@ pub struct ActiveTooltip {
 
 pub fn active_tooltips(state: &EditorState) -> Vec<ActiveTooltip> {
     let context = state.context();
+    let tips = context.facet(&SHOW_TOOLTIP).expect("valid tooltip list");
+    collect_tooltips(&tips, |id| {
+        (id == TooltipId::HOVER_HOST).then(|| {
+            context
+                .facet(&hover::HOVER_SECTIONS)
+                .expect("valid hover sections")
+        })
+    })
+}
+
+pub(in crate::view) fn collect_tooltips(
+    inputs: &[Option<Tooltip>],
+    sections: impl Fn(TooltipId) -> Option<Arc<Vec<Tooltip>>>,
+) -> Vec<ActiveTooltip> {
     let mut seen = HashSet::new();
-    context
-        .facet(&SHOW_TOOLTIP)
-        .expect("valid tooltip list")
+    inputs
         .iter()
         .flatten()
         .filter(|tooltip| seen.insert(tooltip.id()))
         .map(|tooltip| ActiveTooltip {
             tooltip: tooltip.clone(),
-            sections: (tooltip.id() == TooltipId::HOVER_HOST).then(|| {
-                context
-                    .facet(&hover::HOVER_SECTIONS)
-                    .expect("valid hover sections")
-            }),
+            sections: sections(tooltip.id()),
         })
         .collect()
+}
+
+pub(in crate::view) fn hover_host(sections: &[Tooltip]) -> Option<Tooltip> {
+    let first = sections.first()?;
+    let mut host = Tooltip::with_id(TooltipId::HOVER_HOST, first.pos);
+    host.above = first.above;
+    host.pos = sections.iter().map(|section| section.pos).min()?;
+    host.end = sections
+        .iter()
+        .map(|section| section.end.unwrap_or(section.pos))
+        .max();
+    host.arrow = sections.iter().any(|section| section.arrow);
+    Some(host)
 }
 
 /// Look up an active tooltip container by ID. This returns data, not a widget.
@@ -143,20 +175,20 @@ pub struct TooltipConfig {
     pub tooltip_space: Option<TooltipRect>,
 }
 
-type MeasureSpace = dyn Fn(&EditorState, &TooltipGeometry) -> TooltipRect + Send + Sync;
+type MeasureSpace<S> = dyn Fn(&S, &TooltipGeometry) -> TooltipRect + Send + Sync;
 
 #[derive(Clone)]
-struct TooltipSettings {
-    config: TooltipConfig,
-    measure_space: Option<Arc<MeasureSpace>>,
+pub(in crate::view) struct TooltipSettings<S> {
+    pub config: TooltipConfig,
+    pub measure_space: Option<Arc<MeasureSpace<S>>>,
 }
 
-static TOOLTIP_CONFIG: LazyLock<Facet<TooltipSettings, TooltipSettings>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&TooltipSettings]| {
+impl<S> TooltipSettings<S> {
+    pub(in crate::view) fn combine(inputs: &[&Self]) -> Self {
         let space = inputs
             .iter()
             .find(|input| input.config.tooltip_space.is_some() || input.measure_space.is_some());
-        TooltipSettings {
+        Self {
             config: TooltipConfig {
                 position: inputs.iter().find_map(|input| input.config.position),
                 parent: inputs.iter().find_map(|input| input.config.parent),
@@ -164,8 +196,12 @@ static TOOLTIP_CONFIG: LazyLock<Facet<TooltipSettings, TooltipSettings>> = LazyL
             },
             measure_space: space.and_then(|input| input.measure_space.clone()),
         }
-    })
-});
+    }
+}
+
+type ByteSettings = TooltipSettings<EditorState>;
+static TOOLTIP_CONFIG: LazyLock<Facet<ByteSettings, ByteSettings>> =
+    LazyLock::new(|| Facet::new(TooltipSettings::combine));
 
 /// Configure tooltip positioning. The first defined value per option wins.
 /// Defaults are fixed positioning, the editor parent, and the measured viewport.
@@ -188,7 +224,7 @@ pub fn tooltip_space(
     })
 }
 
-fn tooltip_settings(state: &EditorState) -> Arc<TooltipSettings> {
+fn tooltip_settings(state: &EditorState) -> Arc<ByteSettings> {
     state
         .context()
         .facet(&TOOLTIP_CONFIG)

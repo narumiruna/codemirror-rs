@@ -31,6 +31,11 @@ fn editor(row: &Value) -> EditorState {
             format!("old {index} 🍏")
         }
     }));
+    let content_lf = row["contentLF"] == true;
+    if content_lf {
+        lines[0].push_str("\ncontinued 🍎");
+        lines[1000] = "\nhidden continuation 🍋".into();
+    }
     if !at_end {
         lines.push("tail".into());
     }
@@ -40,9 +45,12 @@ fn editor(row: &Value) -> EditorState {
     } else {
         end.into()
     };
-    let mut extensions = vec![unified_merge_view(UnifiedMergeConfig::new(Text::new(
-        lines.join(ending),
-    )))];
+    let original = if content_lf {
+        Text::from_lines(&lines.iter().map(String::as_str).collect::<Vec<_>>())
+    } else {
+        Text::new(lines.join(ending))
+    };
+    let mut extensions = vec![unified_merge_view(UnifiedMergeConfig::new(original))];
     if row["translated"] == true {
         extensions.push(PHRASES.of(Arc::new(
             [("$ more lines".into(), "show $ deleted rows".into())].into(),

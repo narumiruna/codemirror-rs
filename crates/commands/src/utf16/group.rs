@@ -3,7 +3,11 @@ use codemirror_state::{
     utf16::{EditorState, SelectionRange, TransactionPlan},
 };
 
-use super::{cluster_motion::move_while, move_selection};
+use codemirror_view::bidi::{Direction, line_bidi_spans_utf16, move_by_char_utf16};
+
+use super::{
+    cluster_motion::move_while, delete::delete_by, motion_atoms::MotionAtoms, move_selection,
+};
 
 /// Move each caret in document order past leading whitespace and the next
 /// group of word or non-word clusters. Collapse nonempty ranges to the edge
@@ -51,6 +55,167 @@ pub fn select_group_forward_win_logical(
     })
 }
 
+/// Walk visual clusters for the current snapshot using UTF-16 unit positions.
+/// The geometry supplies bidi order and caret metadata. The command looks
+/// up the word rule at the starting head on the first cluster and skips
+/// atomic ranges after the walk.
+pub trait GroupGeometry {
+    /// Pass each encountered nonempty cluster to `accept`, including the
+    /// first. Use `[10]` at a stored break. Stop before a rejection and
+    /// return the resulting raw caret. If no step is possible, return
+    /// `start` unchanged. `None` is a missing measurement.
+    fn move_by_char(
+        &mut self,
+        start: SelectionRange,
+        direction: Assoc,
+        accept: &mut dyn FnMut(&[u16]) -> bool,
+    ) -> Option<SelectionRange>;
+
+    /// Take at most one visual step. Override to avoid looking ahead to the
+    /// next cluster after the step.
+    fn move_single_char(
+        &mut self,
+        start: SelectionRange,
+        direction: Assoc,
+    ) -> Option<SelectionRange> {
+        let mut first = true;
+        self.move_by_char(start, direction, &mut |_| std::mem::take(&mut first))
+    }
+}
+
+/// Supply native horizontal geometry for commands on this exact snapshot.
+/// `direction_at` gives the base direction at each stored line start. The
+/// walk uses that line's installed bidi isolation marks and UTF-16 clusters.
+/// It does not use vertical or wrapped-line geometry. Commands still apply
+/// atomic ranges after each walk. An invalid order or cyclic group walk
+/// returns no geometry rather than publishing an invalid caret.
+pub fn bidi_group_geometry<'a>(
+    state: &'a EditorState,
+    direction_at: impl FnMut(usize) -> Direction + 'a,
+) -> impl GroupGeometry + 'a {
+    BidiGeometry {
+        state,
+        direction_at,
+    }
+}
+
+type AcceptCluster<'a> = &'a mut dyn FnMut(&[u16]) -> bool;
+
+struct BidiGeometry<'a, D> {
+    state: &'a EditorState,
+    direction_at: D,
+}
+
+impl<D: FnMut(usize) -> Direction> BidiGeometry<'_, D> {
+    fn walk(
+        &mut self,
+        start: SelectionRange,
+        direction: Assoc,
+        accept: Option<AcceptCluster<'_>>,
+    ) -> Option<SelectionRange> {
+        move_by_char_utf16(
+            self.state.text(),
+            start,
+            direction == Assoc::After,
+            |line, _| {
+                let base = (self.direction_at)(line.range.start);
+                Ok((base, line_bidi_spans_utf16(self.state, line.number, base)?))
+            },
+            accept,
+        )
+        .ok()
+    }
+}
+
+impl<D: FnMut(usize) -> Direction> GroupGeometry for BidiGeometry<'_, D> {
+    fn move_by_char(
+        &mut self,
+        start: SelectionRange,
+        direction: Assoc,
+        accept: &mut dyn FnMut(&[u16]) -> bool,
+    ) -> Option<SelectionRange> {
+        self.walk(start, direction, Some(accept))
+    }
+
+    fn move_single_char(
+        &mut self,
+        start: SelectionRange,
+        direction: Assoc,
+    ) -> Option<SelectionRange> {
+        self.walk(start, direction, None)
+    }
+}
+
+/// Move by a group in the host's visual order, or collapse each nonempty
+/// range to the boundary in `direction`. Skip atomic spans after a move.
+pub fn cursor_group(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_group(state, direction, false, GroupStyle::Standard, geometry)
+}
+
+/// Extend by a group in the host's visual order. Undirectional ranges can
+/// swap endpoints before extending.
+pub fn select_group(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_group(state, direction, true, GroupStyle::Standard, geometry)
+}
+
+/// Move forward by a visual group and trailing whitespace. A group that
+/// starts with whitespace stops before the first non-whitespace cluster.
+pub fn cursor_group_forward_win(
+    state: &EditorState,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_group(state, Assoc::After, false, GroupStyle::Windows, geometry)
+}
+
+/// Extend forward by a visual group using the Windows rule.
+pub fn select_group_forward_win(
+    state: &EditorState,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_group(state, Assoc::After, true, GroupStyle::Windows, geometry)
+}
+
+/// Delete the selection or to the next Windows-style visual group start.
+/// Apply motion atomic skipping first, then the normal deletion policy.
+/// A visual forward step can delete toward the start of the document.
+pub fn delete_group_forward_win(
+    state: &EditorState,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    if state.read_only() {
+        return Ok(None);
+    }
+    let atoms = MotionAtoms::new(state)?;
+    delete_by(state, |range| {
+        let mut accept = group_predicate(state, range.head(), GroupStyle::Windows);
+        let target = geometry.move_by_char(range, Assoc::After, &mut accept);
+        Ok(atoms.skip(range, target)?.head())
+    })
+}
+
+fn visual_group(
+    state: &EditorState,
+    direction: Assoc,
+    extend: bool,
+    style: GroupStyle,
+    geometry: &mut dyn GroupGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    let atoms = MotionAtoms::new(state)?;
+    move_selection(state, direction, extend, |range| {
+        let mut accept = group_predicate(state, range.head(), style);
+        let target = geometry.move_by_char(range, direction, &mut accept);
+        atoms.skip_walk(range, target)
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum GroupStyle {
     Standard,
@@ -70,10 +235,21 @@ pub(super) fn move_group(
         return Ok(start);
     }
 
-    let categorizer = state.char_categorizer(start.head());
+    let mut accept = group_predicate(state, start.head(), style);
+    move_while(text, start, direction, |cluster| Ok(accept(cluster)))
+}
+
+fn group_predicate(
+    state: &EditorState,
+    head: usize,
+    style: GroupStyle,
+) -> impl FnMut(&[u16]) -> bool {
+    let mut categorizer = None;
     let mut category = None;
-    move_while(text, start, direction, |cluster| {
-        let next = categorizer.category(cluster);
+    move |cluster| {
+        let next = categorizer
+            .get_or_insert_with(|| state.char_categorizer(head))
+            .category(cluster);
         let take = match (style, category) {
             (_, None) => true,
             (GroupStyle::Standard, Some(CharCategory::Space)) => true,
@@ -83,6 +259,6 @@ pub(super) fn move_group(
         if take {
             category = Some(next);
         }
-        Ok(take)
-    })
+        take
+    }
 }

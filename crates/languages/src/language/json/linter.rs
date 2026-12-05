@@ -1,10 +1,55 @@
-use crate::lint::{Diagnostic, Severity};
+use crate::{
+    EditError,
+    lint::{Diagnostic, Severity},
+    utf16::Text,
+};
 
-use super::lexer::{Issue, IssueKind, literal, number, skip_space, string};
+use super::{
+    JsonUnitDiagnostic,
+    lexer::{Issue, IssueKind, byte_at, literal, number, skip_space, string},
+};
 
 pub(super) fn diagnostic(source: &str) -> Option<Diagnostic> {
-    let (byte, message) = validate(source).err()?.describe(source);
+    let failure = validate(source.as_bytes()).err()?;
+    let (byte, message) = match failure.locate(|at| source[at..].encode_utf16().next()) {
+        Ok((byte, message)) => (
+            byte,
+            located_message(source[..byte].encode_utf16(), message),
+        ),
+        Err(byte) => (
+            0,
+            String::from_utf16_lossy(&unexpected_message(
+                source.encode_utf16(),
+                source[..byte].encode_utf16().count(),
+            )),
+        ),
+    };
     Some(Diagnostic::new(byte..byte, Severity::Error, message))
+}
+
+pub(super) fn unit_diagnostic(text: &Text) -> Result<Option<JsonUnitDiagnostic>, EditError> {
+    unit_diagnostic_with_lines(&text.to_units(), |number| {
+        text.line(number)
+            .map(|line| line.range.start)
+            .ok_or(EditError::InvalidRange)
+    })
+}
+
+pub(super) fn unit_diagnostic_with_lines(
+    source: &[u16],
+    line_start: impl FnOnce(usize) -> Result<usize, EditError>,
+) -> Result<Option<JsonUnitDiagnostic>, EditError> {
+    let Err(failure) = validate(source) else {
+        return Ok(None);
+    };
+    let message = match failure.locate(|at| source.get(at).copied()) {
+        Ok((unit, message)) => located_message(source[..unit].iter().copied(), message)
+            .encode_utf16()
+            .collect(),
+        Err(unit) => unexpected_message(source.iter().copied(), unit),
+    };
+    let position = error_position(&message, source.len(), line_start)?;
+    Ok(Some(JsonUnitDiagnostic { position, message }))
 }
 
 #[derive(Clone, Copy)]
@@ -22,20 +67,20 @@ enum Expect {
 enum Failure {
     Located(usize, &'static str),
     Unexpected(usize),
+    Lexical(Issue),
 }
 
 // Stop at the first error. The pending expectations use space proportional
 // to nesting depth, without recursion or a syntax tree.
-fn validate(source: &str) -> Result<(), Failure> {
+fn validate<T: Copy + Into<u16>>(input: &[T]) -> Result<(), Failure> {
     use Expect::*;
     use Failure::*;
 
-    let bytes = source.as_bytes();
     let mut pending = vec![End, Value];
     let mut at = 0;
     while let Some(expect) = pending.pop() {
-        at = skip_space(bytes, at);
-        at = match (expect, bytes.get(at).copied()) {
+        at = skip_space(input, at);
+        at = match (expect, byte_at(input, at)) {
             (Value, Some(b'[')) => {
                 pending.push(ArrayStart);
                 at + 1
@@ -44,18 +89,14 @@ fn validate(source: &str) -> Result<(), Failure> {
                 pending.push(ObjectStart);
                 at + 1
             }
-            (Value, Some(b't' | b'f' | b'n')) => {
-                literal(bytes, at)
-                    .map_err(|issue| Failure::lexical(source, issue))?
-                    .0
-            }
+            (Value, Some(b't' | b'f' | b'n')) => literal(input, at).map_err(Lexical)?.0,
             (Value, Some(b'-' | b'0'..=b'9')) => {
-                let (end, issue) = number(bytes, at);
+                let (end, issue) = number(input, at);
                 if let Some(issue) = issue {
-                    return Err(Failure::lexical(source, issue));
+                    return Err(Lexical(issue));
                 }
                 // The number scanner stops at a second digit after a leading zero.
-                if bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                if matches!(byte_at(input, end), Some(b'0'..=b'9')) {
                     return Err(Located(end, "Unexpected number in JSON"));
                 }
                 end
@@ -64,7 +105,7 @@ fn validate(source: &str) -> Result<(), Failure> {
                 if !matches!(expect, Value) {
                     pending.extend([ObjectSeparator, Value, ObjectColon]);
                 }
-                string(bytes, at + 1).map_err(|issue| Failure::lexical(source, issue))?
+                string(input, at + 1).map_err(Lexical)?
             }
             (ArrayStart | ArraySeparator, Some(b']'))
             | (ObjectStart | ObjectSeparator, Some(b'}'))
@@ -101,16 +142,24 @@ fn validate(source: &str) -> Result<(), Failure> {
 }
 
 impl Failure {
-    fn lexical(source: &str, Issue { at, kind }: Issue) -> Self {
+    fn locate(
+        self,
+        unit_at: impl FnOnce(usize) -> Option<u16>,
+    ) -> Result<(usize, &'static str), usize> {
+        let (at, kind) = match self {
+            Self::Located(at, message) => return Ok((at, message)),
+            Self::Unexpected(at) => (at, IssueKind::Literal),
+            Self::Lexical(Issue { at, kind }) => (at, kind),
+        };
         let message = match kind {
-            IssueKind::Literal => return Self::Unexpected(at),
-            IssueKind::Escape => {
-                // V8 reports EOF and non-Latin-1 escapes as unexpected tokens.
-                if !matches!(source[at..].chars().next(), Some('\0'..='\u{ff}')) {
-                    return Self::Unexpected(at);
-                }
-                "Bad escaped character in JSON"
-            }
+            IssueKind::Literal => match unit_at(at) {
+                Some(0x2d | 0x30..=0x39) => "Unexpected number in JSON",
+                Some(0x22) => "Unexpected string in JSON",
+                _ => return Err(at),
+            },
+            // V8 reports EOF and non-Latin-1 escapes as unexpected tokens.
+            IssueKind::Escape if !matches!(unit_at(at), Some(0..=0xff)) => return Err(at),
+            IssueKind::Escape => "Bad escaped character in JSON",
             IssueKind::UnicodeEscape => "Bad Unicode escape in JSON",
             IssueKind::ControlCharacter => "Bad control character in string literal in JSON",
             IssueKind::UnterminatedString => "Unterminated string in JSON",
@@ -118,62 +167,112 @@ impl Failure {
             IssueKind::MissingFraction => "Unterminated fractional number in JSON",
             IssueKind::MissingExponent => "Exponent part is missing a number in JSON",
         };
-        Self::Located(at, message)
-    }
-
-    fn describe(self, source: &str) -> (usize, String) {
-        let (byte, message) = match self {
-            Self::Located(byte, message) => (byte, message),
-            Self::Unexpected(byte) => match source.as_bytes().get(byte) {
-                Some(b'-' | b'0'..=b'9') => (byte, "Unexpected number in JSON"),
-                Some(b'"') => (byte, "Unexpected string in JSON"),
-                Some(_) => return (0, unexpected_token(source, byte)),
-                None => return (0, "Unexpected end of JSON input".into()),
-            },
-        };
-        let (position, line, column) = coordinates(&source[..byte]);
-        (
-            byte,
-            format!("{message} at position {position} (line {line} column {column})"),
-        )
+        Ok((at, message))
     }
 }
 
 // V8 prints a UTF-16 index and a one-based line and UTF-16 column.
-fn coordinates(prefix: &str) -> (usize, usize, usize) {
+fn located_message(prefix: impl Iterator<Item = u16>, message: &str) -> String {
     let (mut position, mut line, mut line_start) = (0, 1, 0);
     let mut follows_cr = false;
-    for ch in prefix.chars() {
-        position += ch.len_utf16();
-        if matches!(ch, '\r' | '\n') {
-            line += usize::from(ch == '\r' || !follows_cr);
+    for unit in prefix {
+        position += 1;
+        if matches!(unit, 0x0d | 0x0a) {
+            line += usize::from(unit == 0x0d || !follows_cr);
             line_start = position;
         }
-        follows_cr = ch == '\r';
+        follows_cr = unit == 0x0d;
     }
-    (position, line, position - line_start + 1)
+    let column = position - line_start + 1;
+    format!("{message} at position {position} (line {line} column {column})")
 }
 
-fn unexpected_token(source: &str, byte: usize) -> String {
-    if matches!(source, "undefined" | "NaN" | "Infinity" | "[object Object]") {
-        return format!("\"{source}\" is not valid JSON");
+fn unexpected_message(source: impl Iterator<Item = u16> + Clone, position: usize) -> Vec<u16> {
+    let Some(unit) = source.clone().nth(position) else {
+        return "Unexpected end of JSON input".encode_utf16().collect();
+    };
+    if ["undefined", "NaN", "Infinity", "[object Object]"]
+        .into_iter()
+        .any(|word| source.clone().eq(word.encode_utf16()))
+    {
+        return [0x22]
+            .into_iter()
+            .chain(source)
+            .chain("\" is not valid JSON".encode_utf16())
+            .collect();
     }
-    // V8 shows one UTF-16 code unit for the token. Rust strings cannot store
-    // a lone surrogate, including one at either end of the context snippet.
-    let token = char::from_u32(u32::from(source[byte..].encode_utf16().next().unwrap()))
-        .unwrap_or(char::REPLACEMENT_CHARACTER);
+    // A token and either edge of a V8 excerpt can split a surrogate pair.
     const CONTEXT: usize = 10;
-    let length = source.encode_utf16().count();
-    if length <= 2 * CONTEXT {
-        return format!("Unexpected token '{token}', \"{source}\" is not valid JSON");
+    let length = source.clone().count();
+    let (start, end, left, right) = if length <= 2 * CONTEXT {
+        (0, length, "", "")
+    } else {
+        let end = (position + CONTEXT).min(length);
+        (
+            position.saturating_sub(CONTEXT),
+            end,
+            if position >= CONTEXT { "..." } else { "" },
+            if end < length { "..." } else { "" },
+        )
+    };
+    let mut message: Vec<_> = "Unexpected token '".encode_utf16().collect();
+    message.push(unit);
+    message.extend("', ".encode_utf16());
+    message.extend(left.encode_utf16());
+    message.push(0x22);
+    message.extend(source.skip(start).take(end - start));
+    message.push(0x22);
+    message.extend(right.encode_utf16());
+    message.extend(" is not valid JSON".encode_utf16());
+    message
+}
+
+fn error_position(
+    message: &[u16],
+    len: usize,
+    line_start: impl FnOnce(usize) -> Result<usize, EditError>,
+) -> Result<isize, EditError> {
+    let suffixes = || (0..message.len()).map(|from| &message[from..]);
+    if let Some((position, _)) =
+        suffixes().find_map(|suffix| digits(strip_ascii(suffix, b"at position ")?))
+    {
+        return Ok(position.min(len) as isize);
     }
-    let position = source[..byte].encode_utf16().count();
-    let start = position.saturating_sub(CONTEXT);
-    let end = (position + CONTEXT).min(length);
-    let left = if position >= CONTEXT { "..." } else { "" };
-    let right = if end < length { "..." } else { "" };
-    let context: String = char::decode_utf16(source.encode_utf16().skip(start).take(end - start))
-        .map(|ch| ch.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect();
-    format!("Unexpected token '{token}', {left}\"{context}\"{right} is not valid JSON")
+    if let Some((line, column)) = suffixes().find_map(|suffix| {
+        let (line, rest) = digits(strip_ascii(suffix, b"at line ")?)?;
+        let (column, _) = digits(strip_ascii(rest, b" column ")?)?;
+        Some((line, column))
+    }) {
+        let start = line_start(line)?;
+        return Ok(if column == 0 {
+            start as isize - 1
+        } else {
+            start.saturating_add(column - 1).min(len) as isize
+        });
+    }
+    Ok(0)
+}
+
+fn strip_ascii<'a>(input: &'a [u16], ascii: &[u8]) -> Option<&'a [u16]> {
+    let (prefix, rest) = input.split_at_checked(ascii.len())?;
+    prefix
+        .iter()
+        .copied()
+        .eq(ascii.iter().copied().map(u16::from))
+        .then_some(rest)
+}
+
+fn digits(input: &[u16]) -> Option<(usize, &[u16])> {
+    let mut value = 0usize;
+    let mut rest = input;
+    while let Some((&unit, tail)) = rest.split_first() {
+        if !(0x30..=0x39).contains(&unit) {
+            break;
+        }
+        value = value
+            .saturating_mul(10)
+            .saturating_add(usize::from(unit - 0x30));
+        rest = tail;
+    }
+    (rest.len() != input.len()).then_some((value, rest))
 }

@@ -3,7 +3,7 @@ use codemirror_rs::{
     language::{
         HighlightLayer::{Active, Fallback},
         HighlightProperties, HighlightRule, HighlightSelector as Tag, HighlightStyle, HighlightTag,
-        HighlightTheme,
+        HighlightTheme, static_highlight_style,
     },
     theme_one_dark::{
         Color, EditorSurfaceColors, dark_appearance, dark_appearance_enabled,
@@ -14,17 +14,17 @@ use codemirror_rs::{
 };
 use serde_json::Value;
 
-const DARK: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+const DARK: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
     &[Tag::new("keyword")],
     HighlightProperties::color(Color::from_rgba32(0x80a0_ffff)),
 )])
 .with_theme(HighlightTheme::Dark);
-const LIGHT: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+const LIGHT: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
     &[Tag::new("keyword")],
     HighlightProperties::color(Color::from_rgba32(0x363e_70ff)),
 )])
 .with_theme(HighlightTheme::Light);
-const FALLBACK: HighlightStyle<'static> = HighlightStyle::define(&[
+const FALLBACK: HighlightStyle<'static> = static_highlight_style!(&[
     HighlightRule::new(
         &[Tag::new("keyword")],
         HighlightProperties::color(Color::from_rgba32(0x1155_33ff)),

@@ -78,6 +78,35 @@ pub type LegacyClikeHook = fn(&mut StringStream<'_>) -> LegacyClikeHookResult;
 pub type LegacyClikeTokenHook =
     fn(&StringStream<'_>, Option<&'static str>) -> LegacyClikeHookResult;
 
+/// The context selected for an indentation query.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LegacyClikeIndentKind {
+    Top,
+    Statement,
+    /// A delimiter context, identified by its closing character.
+    Delimiter(char),
+}
+
+/// Read-only indentation data. Columns count tab-expanded UTF-16 code units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LegacyClikeIndentContext {
+    pub kind: LegacyClikeIndentKind,
+    /// Base indentation. At the root, this is the negative of the start state's
+    /// indent unit. Values outside the `isize` range saturate.
+    pub indented: isize,
+    /// The column at which this context started.
+    pub column: usize,
+    /// `None` if no token or subsequent line has decided alignment yet.
+    pub align: Option<bool>,
+}
+
+/// The native form of `hooks.indent`. It receives the selected context, the
+/// text after the indent position, and the query's indent unit. Return `None`
+/// to use the built-in rule, or `Some(column)` to override it, including zero.
+/// The hook is not called inside a continued token or after a type at the end
+/// of a line in top scope.
+pub type LegacyClikeIndentHook = fn(LegacyClikeIndentContext, &str, usize) -> Option<usize>;
+
 /// Native options for [`clike`]. Defaults match `clike({})`, not the C mode.
 /// Pattern overrides use Rust [`Regex`]. Character patterns test one Unicode
 /// scalar. A number pattern must match a nonempty prefix at the cursor.
@@ -127,6 +156,8 @@ pub struct LegacyClikeConfig {
     /// Leading-character hooks. The first hook for a character is used.
     pub hooks: Vec<(char, LegacyClikeHook)>,
     pub token_hook: Option<LegacyClikeTokenHook>,
+    /// Override indentation after context selection and before built-in rules, including Allman.
+    pub indent_hook: Option<LegacyClikeIndentHook>,
     /// Add or replace entries in the default language data.
     pub language_data: Option<fn(LanguageData) -> LanguageData>,
 }
@@ -164,6 +195,7 @@ impl LegacyClikeConfig {
         allman_indentation: false,
         hooks: Vec::new(),
         token_hook: None,
+        indent_hook: None,
         language_data: None,
     };
 }
@@ -172,12 +204,12 @@ impl LegacyClikeConfig {
 /// This does not register a new concrete [`super::LegacyMode`].
 ///
 /// There is no JavaScript coercion, object-key ordering, regex state, or mutable
-/// parser state in hooks. Hooks cannot replace the continuation scanner, change
-/// punctuation or context, or override the scanner's indent method. Use
-/// [`StreamLanguage::with_indent`] to override document indentation. Namespace
-/// separators are literals, not patterns. Empty number matches are ignored to
-/// keep the scanner moving. Token ranges use UTF-8 bytes. Delimiter alignment
-/// uses tab-expanded UTF-16 columns. Negative indentation is clamped to zero.
+/// parser state in hooks. Hooks cannot replace the continuation scanner or
+/// change punctuation or context. The indent hook sees only the selected
+/// context, not the full parser state. Namespace separators are literals, not
+/// patterns. Empty number matches are ignored to keep the scanner moving.
+/// Token ranges use UTF-8 bytes. Delimiter alignment uses tab-expanded UTF-16
+/// columns. Negative indentation is clamped to zero.
 pub fn clike(config: LegacyClikeConfig) -> LegacyClike {
     LegacyClike(Arc::new(config))
 }

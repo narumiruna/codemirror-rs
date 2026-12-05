@@ -51,17 +51,25 @@ mod load;
 mod support;
 pub mod viewport;
 
-pub use crate::language::java::JavaTop;
+pub use crate::language::{
+    css::{CssLanguage, CssTop, css_language},
+    java::JavaTop,
+    javascript::{JavascriptLanguage, javascript_language},
+    jinja::{TemplateLanguage, jinja_language},
+    less::{LessLanguage, less_language},
+    liquid::liquid_language,
+    python::{PythonLanguage, python_language},
+};
 pub use async_load::{LanguageLoadFuture, NativeAsyncLanguageLoad};
 pub use load::NativeLanguageLoad;
 pub(crate) use support::HtmlProjection;
 pub use support::{
-    CloseBracketData, CppLanguage, GoCompletionSource, GoLanguage, JavaLanguage,
-    JinjaSupportConfig, JsonLanguage, LezerLanguage, LiquidSupportConfig, LrDataFacet,
-    NativeLanguageSupport, PhpBase, PhpSupportConfig, RustLanguage, ScriptCompletionSource,
-    SqlCompletionSource, StylesheetCompletionSource, SupportedDocument, SyntaxUpdateError,
-    TemplatePropertySource, WastLanguage, XmlCompletionSource, XmlLanguage, YamlLanguage,
-    angular_extension, angular_language_extension, angular_with_html_base,
+    CatalogInstallation, CatalogLanguageInfo, CloseBracketData, CppLanguage, GoCompletionSource,
+    GoLanguage, JavaLanguage, JinjaSupportConfig, JsonLanguage, LezerLanguage, LiquidSupportConfig,
+    LrDataFacet, NativeLanguageSupport, PhpBase, PhpSupportConfig, RustLanguage,
+    ScriptCompletionSource, SqlCompletionSource, StylesheetCompletionSource, SupportedDocument,
+    SyntaxUpdateError, TemplatePropertySource, WastLanguage, XmlCompletionSource, XmlLanguage,
+    YamlLanguage, angular_extension, angular_language_extension, angular_with_html_base,
     angular_with_html_options, attached_language_snapshot, cpp_language, go_extension, go_language,
     go_language_extension, html_with_base, java_language, jinja_configured,
     jinja_language_extension, jinja_with_html_base, json_language, lezer_language,
@@ -70,10 +78,7 @@ pub use support::{
     vue_with_html_base, wast_language, xml_auto_close_tags_extension, xml_extension, xml_language,
     xml_language_extension, xml_schema_source, yaml_language,
 };
-pub(crate) use support::{
-    LrConfig, WastConfig, active_lr_viewport, active_wast_viewport, fold_catalog_markdown_html,
-    indent_catalog_markdown_html,
-};
+pub(crate) use support::{LrConfig, WastConfig, active_lr_viewport, active_wast_viewport};
 pub use support::{
     plan_catalog_markdown_markup, reindent_json_viewport_input, reindent_lr_viewport_input,
 };
@@ -487,6 +492,7 @@ impl NativeSyntax {
     }
 
     /// Get a syntax fold for a logical line in this document.
+    /// Markdown heading folds come from a separate fold service.
     pub fn foldable(&self, start: usize, end: usize) -> Option<Range<usize>> {
         if !self.text().is_valid_range(start..end) {
             return None;
@@ -506,7 +512,7 @@ impl NativeSyntax {
             Self::Jinja(doc) => doc.foldable(start, end),
             Self::Json(doc) => doc.foldable(start, end),
             Self::LezerGrammar(doc) => doc.foldable(start, end),
-            Self::Markdown(doc) => doc.foldable(start, end),
+            Self::Markdown(doc) => doc.block_fold(start, end),
             Self::Python(doc) => doc.foldable(start, end),
             Self::Rust(doc) => doc.foldable(start, end),
             Self::Sql(doc) => doc.foldable(start, end),
@@ -627,7 +633,8 @@ impl LanguageDescription {
         })
     }
 
-    /// Create a reusable load handle for the catalog's composed services.
+    /// Create an independent load handle for the description's parser recipe
+    /// and query services. The result has no stock installation extensions.
     pub fn native_support_load(
         &self,
     ) -> NativeLanguageLoad<'_, NativeLanguageSupport, UnavailableLanguage> {
@@ -642,8 +649,9 @@ impl LanguageDescription {
         })
     }
 
-    /// Create a shared future for loading the catalog's composed services.
-    /// Bundled loaders do not wait for I/O.
+    /// Create an independent async load handle for the description's parser
+    /// recipe and query services, without stock installation extensions.
+    /// The loader does not wait for I/O.
     pub fn native_support_load_async(
         &self,
     ) -> NativeAsyncLanguageLoad<'_, NativeLanguageSupport, UnavailableLanguage> {
@@ -663,8 +671,21 @@ impl LanguageDescription {
     /// stateful pattern can update its index even if the lookup falls back to
     /// an extension. Use the input as given; do not extract a basename.
     pub fn match_filename<'a>(descriptions: &'a [Self], filename: &str) -> Option<&'a Self> {
+        Self::filename_in(descriptions.iter(), filename)
+    }
+
+    /// Match an ordered list of borrowed descriptions. This preserves the
+    /// original entry and its load handle in a reordered or filtered catalog.
+    pub fn match_filename_refs<'a>(descriptions: &[&'a Self], filename: &str) -> Option<&'a Self> {
+        Self::filename_in(descriptions.iter().copied(), filename)
+    }
+
+    fn filename_in<'a>(
+        mut descriptions: impl Iterator<Item = &'a Self> + Clone,
+        filename: &str,
+    ) -> Option<&'a Self> {
         if let Some(description) = descriptions
-            .iter()
+            .clone()
             .find(|d| d.filename.is_some_and(|pattern| pattern.is_match(filename)))
         {
             return Some(description);
@@ -674,9 +695,7 @@ impl LanguageDescription {
         if extension.is_empty() {
             return None;
         }
-        descriptions
-            .iter()
-            .find(|d| d.extensions.contains(&extension))
+        descriptions.find(|d| d.extensions.contains(&extension))
     }
 
     /// Return the first case-insensitive exact name or alias match. If there
@@ -684,8 +703,74 @@ impl LanguageDescription {
     /// Match custom aliases as if `LanguageDescription.of` had lowercased
     /// them and appended the canonical name. Upstream defaults to fuzzy mode.
     pub fn match_name<'a>(descriptions: &'a [Self], name: &str, fuzzy: bool) -> Option<&'a Self> {
+        Self::name_in(descriptions.iter(), name, fuzzy)
+    }
+
+    /// Match names or aliases in a list of borrowed descriptions. Exact
+    /// matches take priority without copying a description or its identity.
+    pub fn match_name_refs<'a>(
+        descriptions: &[&'a Self],
+        name: &str,
+        fuzzy: bool,
+    ) -> Option<&'a Self> {
+        Self::name_in(descriptions.iter().copied(), name, fuzzy)
+    }
+
+    /// Match against exact UTF-16 names, including unpaired surrogate units
+    /// in the query. The catalog's names and aliases are Unicode strings.
+    pub fn match_name_utf16<'a>(
+        descriptions: &'a [Self],
+        name: &[u16],
+        fuzzy: bool,
+    ) -> Option<&'a Self> {
+        Self::name_in_utf16(descriptions.iter(), name, fuzzy)
+    }
+
+    /// Like [`Self::match_name_utf16`] for a catalog in a caller-chosen order.
+    pub fn match_name_refs_utf16<'a>(
+        descriptions: &[&'a Self],
+        name: &[u16],
+        fuzzy: bool,
+    ) -> Option<&'a Self> {
+        Self::name_in_utf16(descriptions.iter().copied(), name, fuzzy)
+    }
+
+    fn name_in_utf16<'a>(
+        mut descriptions: impl Iterator<Item = &'a Self> + Clone,
+        name: &[u16],
+        fuzzy: bool,
+    ) -> Option<&'a Self> {
+        let name = lowercase_units(name);
+        if let Some(description) = descriptions.clone().find(|description| {
+            description.names().any(|alias| {
+                lowercase_name(alias)
+                    .encode_utf16()
+                    .eq(name.iter().copied())
+            })
+        }) {
+            return Some(description);
+        }
+        fuzzy
+            .then(|| {
+                descriptions.find(|description| {
+                    description.names().any(|alias| {
+                        fuzzy_match_units(
+                            &name,
+                            &lowercase_name(alias).encode_utf16().collect::<Vec<_>>(),
+                        )
+                    })
+                })
+            })
+            .flatten()
+    }
+
+    fn name_in<'a>(
+        mut descriptions: impl Iterator<Item = &'a Self> + Clone,
+        name: &str,
+        fuzzy: bool,
+    ) -> Option<&'a Self> {
         let name = lowercase_name(name);
-        if let Some(description) = descriptions.iter().find(|description| {
+        if let Some(description) = descriptions.clone().find(|description| {
             description
                 .names()
                 .any(|alias| lowercase_name(alias) == name)
@@ -695,7 +780,7 @@ impl LanguageDescription {
         if !fuzzy {
             return None;
         }
-        descriptions.iter().find(|description| {
+        descriptions.find(|description| {
             description
                 .names()
                 .any(|alias| fuzzy_match(&name, &lowercase_name(alias)))
@@ -716,6 +801,38 @@ fn lowercase_name(value: &str) -> std::borrow::Cow<'_, str> {
     } else {
         std::borrow::Cow::Borrowed(value)
     }
+}
+
+fn lowercase_units(value: &[u16]) -> Vec<u16> {
+    let mut output = Vec::with_capacity(value.len());
+    let mut run = String::new();
+    for unit in char::decode_utf16(value.iter().copied()) {
+        match unit {
+            Ok(ch) => run.push(ch),
+            Err(err) => {
+                // A lone surrogate is neither cased nor case-ignorable.
+                output.extend(lowercase_name(&run).encode_utf16());
+                run.clear();
+                output.push(err.unpaired_surrogate());
+            }
+        }
+    }
+    output.extend(lowercase_name(&run).encode_utf16());
+    output
+}
+
+fn fuzzy_match_units(name: &[u16], alias: &[u16]) -> bool {
+    if alias.is_empty() {
+        return false;
+    }
+    let Some(start) = name.windows(alias.len()).position(|window| window == alias) else {
+        return false;
+    };
+    let non_word = |unit: &u16| !matches!(*unit, 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a);
+    alias.len() > 2
+        || start > 0
+            && non_word(&name[start - 1])
+            && name.get(start + alias.len()).is_some_and(non_word)
 }
 
 fn fuzzy_match(name: &str, alias: &str) -> bool {

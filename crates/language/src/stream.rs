@@ -311,7 +311,8 @@ struct CachedToken {
     style: Arc<Style>,
 }
 
-/// A styled token, clipped to the requested UTF-8 byte range.
+/// A styled token or part of one. The producer specifies whether the range
+/// counts UTF-8 bytes or UTF-16 units.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HighlightSpan<'a> {
     pub range: Range<usize>,

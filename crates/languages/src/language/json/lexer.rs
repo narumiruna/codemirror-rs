@@ -131,40 +131,51 @@ impl Iterator for Lexer<'_> {
     }
 }
 
-pub(super) fn skip_space(bytes: &[u8], mut at: usize) -> usize {
-    while matches!(bytes.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+// Grammar tokens are ASCII. Units outside Latin-1 count as a non-ASCII byte,
+// never as EOF, an ASCII token, or a forbidden string control character.
+pub(super) fn byte_at<T: Copy + Into<u16>>(input: &[T], at: usize) -> Option<u8> {
+    input
+        .get(at)
+        .map(|unit| u8::try_from((*unit).into()).unwrap_or(u8::MAX))
+}
+
+pub(super) fn skip_space<T: Copy + Into<u16>>(input: &[T], mut at: usize) -> usize {
+    while matches!(byte_at(input, at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
         at += 1;
     }
     at
 }
 
-pub(super) fn literal(bytes: &[u8], at: usize) -> Result<(usize, JsonNodeKind), Issue> {
-    let (word, kind) = match bytes[at] {
+pub(super) fn literal<T: Copy + Into<u16>>(
+    input: &[T],
+    at: usize,
+) -> Result<(usize, JsonNodeKind), Issue> {
+    let (word, kind) = match byte_at(input, at).unwrap() {
         b't' => (b"true".as_slice(), True),
         b'f' => (b"false".as_slice(), False),
         b'n' => (b"null".as_slice(), Null),
         _ => unreachable!("only JSON literal prefixes are scanned"),
     };
-    for (offset, byte) in word.iter().enumerate() {
-        if bytes.get(at + offset) != Some(byte) {
+    for (offset, &byte) in word.iter().enumerate() {
+        if byte_at(input, at + offset) != Some(byte) {
             return Err(Issue::new(at + offset, IssueKind::Literal));
         }
     }
     Ok((at + word.len(), kind))
 }
 
-pub(super) fn string(bytes: &[u8], mut at: usize) -> Result<usize, Issue> {
+pub(super) fn string<T: Copy + Into<u16>>(input: &[T], mut at: usize) -> Result<usize, Issue> {
     loop {
-        match bytes.get(at) {
+        match byte_at(input, at) {
             Some(b'"') => return Ok(at + 1),
             Some(b'\\') => {
                 at += 1;
-                match bytes.get(at) {
+                match byte_at(input, at) {
                     Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {}
                     Some(b'u') => {
                         for _ in 0..4 {
                             at += 1;
-                            if !bytes.get(at).is_some_and(u8::is_ascii_hexdigit) {
+                            if !byte_at(input, at).is_some_and(|byte| byte.is_ascii_hexdigit()) {
                                 return Err(Issue::new(at, IssueKind::UnicodeEscape));
                             }
                         }
@@ -180,28 +191,28 @@ pub(super) fn string(bytes: &[u8], mut at: usize) -> Result<usize, Issue> {
     }
 }
 
-pub(super) fn number(bytes: &[u8], start: usize) -> (usize, Option<Issue>) {
-    let mut at = start + usize::from(bytes[start] == b'-');
-    match bytes.get(at) {
+pub(super) fn number<T: Copy + Into<u16>>(input: &[T], start: usize) -> (usize, Option<Issue>) {
+    let mut at = start + usize::from(byte_at(input, start) == Some(b'-'));
+    match byte_at(input, at) {
         Some(b'0') => at += 1,
-        Some(b'1'..=b'9') => at = digits(bytes, at + 1),
+        Some(b'1'..=b'9') => at = digits(input, at + 1),
         _ => {
             return (start, Some(Issue::new(at, IssueKind::MissingInteger)));
         }
     }
-    if bytes.get(at) == Some(&b'.') {
-        let end = digits(bytes, at + 1);
+    if byte_at(input, at) == Some(b'.') {
+        let end = digits(input, at + 1);
         if end == at + 1 {
             return (at, Some(Issue::new(end, IssueKind::MissingFraction)));
         }
         at = end;
     }
-    if matches!(bytes.get(at), Some(b'e' | b'E')) {
+    if matches!(byte_at(input, at), Some(b'e' | b'E')) {
         let mut exponent = at + 1;
-        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
+        if matches!(byte_at(input, exponent), Some(b'+' | b'-')) {
             exponent += 1;
         }
-        let end = digits(bytes, exponent);
+        let end = digits(input, exponent);
         if end == exponent {
             return (at, Some(Issue::new(end, IssueKind::MissingExponent)));
         }
@@ -210,8 +221,8 @@ pub(super) fn number(bytes: &[u8], start: usize) -> (usize, Option<Issue>) {
     (at, None)
 }
 
-fn digits(bytes: &[u8], mut at: usize) -> usize {
-    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+fn digits<T: Copy + Into<u16>>(input: &[T], mut at: usize) -> usize {
+    while matches!(byte_at(input, at), Some(b'0'..=b'9')) {
         at += 1;
     }
     at

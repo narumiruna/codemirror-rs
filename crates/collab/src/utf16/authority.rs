@@ -1,11 +1,14 @@
+use std::{borrow::Cow, convert::identity};
+
 use codemirror_state::{
     EditError, SerializationError,
     utf16::{ChangeDesc, ChangeSet, Text},
 };
 
-use super::{EchoMatching, Update};
+use super::{ClientId, EchoMatching, Update, effects::MappingChanges};
 
-/// The client and exact change geometry of an accepted update.
+/// A Rust string client ID and the exact change geometry of an accepted update.
+/// For arbitrary UTF-16 IDs, use [`AuthorityUpdate::DescriptionWithClientId`].
 #[derive(Clone, Copy, Debug)]
 pub struct UpdateDescription<'a> {
     pub client_id: &'a str,
@@ -18,34 +21,41 @@ pub struct UpdateDescription<'a> {
 pub enum AuthorityUpdate<'a> {
     Full(&'a Update),
     Description(UpdateDescription<'a>),
+    /// Exact client ID and change geometry without inserted text.
+    DescriptionWithClientId {
+        client_id: &'a ClientId,
+        changes: &'a ChangeDesc,
+    },
 }
 
 impl<'a> AuthorityUpdate<'a> {
-    fn description(self) -> UpdateDescription<'a> {
+    fn changes(self) -> &'a ChangeDesc {
         match self {
-            Self::Full(update) => UpdateDescription {
-                client_id: update.client_id(),
-                changes: update.changes().desc(),
-            },
-            Self::Description(update) => update,
+            Self::Full(update) => update.changes().desc(),
+            Self::Description(update) => update.changes,
+            Self::DescriptionWithClientId { changes, .. } => changes,
+        }
+    }
+
+    fn is_from(self, id: &ClientId) -> bool {
+        match self {
+            Self::Full(update) => update.client_id_lossless() == id,
+            Self::Description(update) => id.as_str() == Some(update.client_id),
+            Self::DescriptionWithClientId { client_id, .. } => client_id == id,
         }
     }
 
     fn matches(self, expected: &ChangeSet) -> bool {
         match self {
             Self::Full(update) => expected == update.changes(),
-            Self::Description(update) => expected.desc() == update.changes,
+            _ => expected.desc() == self.changes(),
         }
     }
 }
 
 /// Rebase a queue over full accepted updates, validating own echoes exactly.
 pub fn rebase_updates(updates: &[Update], over: &[Update]) -> Result<Vec<Update>, AuthorityError> {
-    rebase_and_finish(
-        updates,
-        over.iter().map(AuthorityUpdate::Full),
-        EchoMatching::Exact,
-    )
+    rebase_checked(updates, over.iter().map(AuthorityUpdate::Full))
 }
 
 /// Rebase a queue over accepted change descriptions without inserted text.
@@ -53,10 +63,9 @@ pub fn rebase_updates_described(
     updates: &[Update],
     over: &[UpdateDescription<'_>],
 ) -> Result<Vec<Update>, AuthorityError> {
-    rebase_and_finish(
+    rebase_checked(
         updates,
         over.iter().copied().map(AuthorityUpdate::Description),
-        EchoMatching::Exact,
     )
 }
 
@@ -64,6 +73,7 @@ pub fn rebase_updates_described(
 /// Both lists start in the same document. Drop matching own echoes and map
 /// remaining changes and effects over concurrent entries. Descriptions check
 /// only echo geometry. Mapped updates omit their local origin plans.
+/// All change transforms must succeed before effect mappers run.
 ///
 /// This operation cannot validate inserted text against an authority document.
 /// Use [`Authority::accept_updates`] when the full log and document are available.
@@ -71,30 +81,53 @@ pub fn rebase_updates_mixed(
     updates: &[Update],
     over: &[AuthorityUpdate<'_>],
 ) -> Result<Vec<Update>, AuthorityError> {
-    rebase_and_finish(updates, over.iter().copied(), EchoMatching::Exact)
+    rebase_checked(updates, over.iter().copied())
 }
 
 /// Rebase over full, described, or mixed history using Collab 6.1.1's
 /// queue-head ID matching. A matching ID retires that submitted update
-/// without checking its content or sections. Mapped updates drop origins;
-/// an unchanged suffix retains them. The histories must still have valid
-/// change lengths. For exact echo checks use [`rebase_updates_mixed`].
+/// without reading its changes. Mapped updates drop origins; an unchanged
+/// suffix retains them. The changes used in a map or composition still need
+/// compatible geometry. [`super::SharedEffectType`] mappers can read inserted
+/// text when the mapping remains a full set. A later change transform can
+/// fail after an earlier update's effect mappers run. For checked history use
+/// [`rebase_updates_mixed`].
 pub fn rebase_pinned_updates(
     updates: &[Update],
     over: &[AuthorityUpdate<'_>],
 ) -> Result<Vec<Update>, AuthorityError> {
-    if updates.is_empty() || over.is_empty() {
-        return Ok(updates.to_vec());
-    }
-    rebase_and_finish(updates, over.iter().copied(), EchoMatching::QueueHeadId)
+    rebase_pinned_updates_borrowed(updates, over).map(Cow::into_owned)
 }
 
-fn rebase_and_finish<'a>(
+/// Rebase with the same rules as [`rebase_pinned_updates`]. Return the original
+/// slice when either input is empty, or a borrowed suffix when history consists
+/// only of own echoes. This keeps the identity of retained updates. A map over
+/// peers returns owned updates.
+pub fn rebase_pinned_updates_borrowed<'a>(
+    updates: &'a [Update],
+    over: &[AuthorityUpdate<'_>],
+) -> Result<Cow<'a, [Update]>, AuthorityError> {
+    if updates.is_empty() || over.is_empty() {
+        return Ok(Cow::Borrowed(updates));
+    }
+    let result = rebase(
+        updates,
+        over.iter().copied(),
+        EchoMatching::QueueHeadId,
+        |update| update.finish(true),
+    )?;
+    Ok(match result {
+        RebasedBatch::Retained(suffix) => Cow::Borrowed(suffix),
+        RebasedBatch::Mapped(updates) => Cow::Owned(updates),
+    })
+}
+
+fn rebase_checked<'a>(
     updates: &[Update],
     over: impl Iterator<Item = AuthorityUpdate<'a>> + Clone,
-    matching: EchoMatching,
 ) -> Result<Vec<Update>, AuthorityError> {
-    Ok(rebase(updates, over, matching)?
+    Ok(rebase(updates, over, EchoMatching::Exact, identity)?
+        .materialize(RebasedUpdate::unchanged)
         .into_iter()
         .map(|update| update.finish(true))
         .collect())
@@ -218,7 +251,9 @@ impl Authority {
             updates,
             over.iter().map(AuthorityUpdate::Full),
             EchoMatching::Exact,
-        )?;
+            identity,
+        )?
+        .materialize(RebasedUpdate::unchanged);
         let from_version = self.version();
         from_version
             .checked_add(accepted.len())
@@ -239,12 +274,33 @@ impl Authority {
     }
 }
 
-struct RebasedUpdate<'a> {
-    source: &'a Update,
-    mapping: Option<(ChangeSet, ChangeDesc)>,
+enum RebasedBatch<'a, T> {
+    Retained(&'a [Update]),
+    Mapped(Vec<T>),
 }
 
-impl RebasedUpdate<'_> {
+impl<'a, T> RebasedBatch<'a, T> {
+    fn materialize(self, copy: impl FnMut(&'a Update) -> T) -> Vec<T> {
+        match self {
+            Self::Retained(updates) => updates.iter().map(copy).collect(),
+            Self::Mapped(updates) => updates,
+        }
+    }
+}
+
+struct RebasedUpdate<'a> {
+    source: &'a Update,
+    mapping: Option<(ChangeSet, MappingChanges)>,
+}
+
+impl<'a> RebasedUpdate<'a> {
+    fn unchanged(source: &'a Update) -> Self {
+        Self {
+            source,
+            mapping: None,
+        }
+    }
+
     fn changes(&self) -> &ChangeSet {
         self.mapping
             .as_ref()
@@ -254,7 +310,7 @@ impl RebasedUpdate<'_> {
     fn finish(self, keep_unmapped_origin: bool) -> Update {
         match self.mapping {
             Some((changes, mapping)) => {
-                let mut update = self.source.rebase(changes, &mapping);
+                let mut update = self.source.rebase(changes, mapping.as_mapping());
                 update.origin = None;
                 update
             }
@@ -270,40 +326,41 @@ impl RebasedUpdate<'_> {
 }
 
 // Collab 6.1.1 rebaseUpdates: accumulate peers, advance past the queue head
-// for each own echo, then map the rest of the queue in order.
-fn rebase<'a, 'b>(
+// for each own echo, then map the rest of the queue in order. Emit each update
+// so pinned callers can map effects inline and checked callers can defer them.
+fn rebase<'a, 'b, T>(
     mut pending: &'a [Update],
     over: impl Iterator<Item = AuthorityUpdate<'b>> + Clone,
     matching: EchoMatching,
-) -> Result<Vec<RebasedUpdate<'a>>, AuthorityError> {
-    let first = pending
-        .first()
-        .map(|update| update.changes().desc())
-        .or_else(|| {
-            over.clone()
-                .next()
-                .map(|update| update.description().changes)
-        });
-    let Some(first) = first else {
-        return Ok(Vec::new());
-    };
-    check_chain(
-        first.length(),
-        pending.iter().map(|update| update.changes().desc()),
-    )?;
-    check_chain(
-        first.length(),
-        over.clone().map(|update| update.description().changes),
-    )?;
-    let mut remote: Option<RemoteChanges> = None;
-    for update in over {
-        let Some((next, rest)) = pending.split_first() else {
-            return Ok(Vec::new());
+    mut emit: impl FnMut(RebasedUpdate<'a>) -> T,
+) -> Result<RebasedBatch<'a, T>, AuthorityError> {
+    if matching.exact() {
+        let first = pending
+            .first()
+            .map(|update| update.changes().desc())
+            .or_else(|| over.clone().next().map(AuthorityUpdate::changes));
+        let Some(first) = first else {
+            return Ok(RebasedBatch::Retained(pending));
         };
-        if update.description().client_id == next.client_id {
+        check_chain(
+            first.length(),
+            pending.iter().map(|update| update.changes().desc()),
+        )?;
+        check_chain(first.length(), over.clone().map(AuthorityUpdate::changes))?;
+    }
+    let mut remote: Option<MappingChanges> = None;
+    for update in over {
+        if pending.is_empty() && matching.exact() {
+            return Ok(RebasedBatch::Retained(pending));
+        }
+        if let Some((next, rest)) = pending.split_first()
+            && update.is_from(next.client_id_lossless())
+        {
             if matching.exact() {
                 let matches = match &remote {
-                    Some(remote) => update.matches(&remote.map_submitted(next.changes())?),
+                    Some(remote) => {
+                        update.matches(&remote.map_submitted(next.changes(), matching)?)
+                    }
                     None => update.matches(next.changes()),
                 };
                 if !matches {
@@ -311,36 +368,32 @@ fn rebase<'a, 'b>(
                 }
             }
             if let Some(remote) = &mut remote {
-                remote.map_over(next.changes())?;
+                remote.map_over(next.changes(), matching)?;
             }
             pending = rest;
         } else {
             remote = Some(match remote {
                 Some(remote) => remote.compose(update)?,
-                None => RemoteChanges::from(update),
+                None => MappingChanges::from(update),
             });
         }
     }
     let Some(mut remote) = remote else {
-        return Ok(pending
-            .iter()
-            .map(|source| RebasedUpdate {
-                source,
-                mapping: None,
-            })
-            .collect());
+        return Ok(RebasedBatch::Retained(pending));
     };
     pending
         .iter()
         .map(|update| {
-            let changes = remote.map_submitted(&update.changes)?;
-            remote.map_over(&update.changes)?;
-            Ok(RebasedUpdate {
+            let changes = remote.map_submitted(&update.changes, matching)?;
+            remote.map_over(&update.changes, matching)?;
+            let mapping = matching.effect_mapping(remote.as_mapping());
+            Ok(emit(RebasedUpdate {
                 source: update,
-                mapping: Some((changes, remote.desc().clone())),
-            })
+                mapping: Some((changes, mapping.snapshot())),
+            }))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(RebasedBatch::Mapped)
 }
 
 fn check_chain<'a>(
@@ -356,48 +409,42 @@ fn check_chain<'a>(
     Ok(())
 }
 
-// In the pin, composeDesc returns a description unless it takes an identity
-// shortcut. mapDesc on a full set, unlike on a description, always maps.
-enum RemoteChanges {
-    Full(ChangeSet),
-    Description(ChangeDesc),
-}
-
-impl From<AuthorityUpdate<'_>> for RemoteChanges {
+impl From<AuthorityUpdate<'_>> for MappingChanges {
     fn from(update: AuthorityUpdate<'_>) -> Self {
         match update {
             AuthorityUpdate::Full(update) => Self::Full(update.changes.clone()),
-            AuthorityUpdate::Description(update) => Self::Description(update.changes.clone()),
+            _ => Self::Description(update.changes().clone()),
         }
     }
 }
 
-impl RemoteChanges {
-    fn desc(&self) -> &ChangeDesc {
-        match self {
-            Self::Full(changes) => changes.desc(),
-            Self::Description(desc) => desc,
-        }
-    }
-
+// In the pin, composeDesc returns a description unless it takes an identity
+// shortcut. mapDesc on a full set, unlike on a description, always maps.
+impl MappingChanges {
     fn compose(self, next: AuthorityUpdate<'_>) -> Result<Self, EditError> {
-        let desc = next.description().changes;
-        if self.desc().is_empty() {
+        let desc = next.changes();
+        let current = self.as_mapping().desc();
+        if current.is_empty() {
             Ok(Self::from(next))
         } else if desc.is_empty() {
             Ok(self)
         } else {
-            Ok(Self::Description(self.desc().compose(desc)?))
+            Ok(Self::Description(current.compose(desc)?))
         }
     }
 
-    fn map_submitted(&self, local: &ChangeSet) -> Result<ChangeSet, EditError> {
-        local.map_desc(self.desc(), false)
+    fn map_submitted(
+        &self,
+        local: &ChangeSet,
+        matching: EchoMatching,
+    ) -> Result<ChangeSet, EditError> {
+        matching.map(local, self.as_mapping().desc(), false)
     }
 
-    fn map_over(&mut self, local: &ChangeSet) -> Result<(), EditError> {
+    fn map_over(&mut self, local: &ChangeSet, matching: EchoMatching) -> Result<(), EditError> {
         match self {
             Self::Full(changes) => *changes = changes.map_sections(local.desc(), true)?,
+            Self::Description(_) if !matching.exact() && local.is_empty() => {}
             Self::Description(desc) => *desc = desc.map(local.desc(), true)?,
         }
         Ok(())

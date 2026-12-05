@@ -44,7 +44,7 @@ fn replays_pinned_collaboration_on_different_surrogate_halves() {
                 let queue: Vec<_> = client.sendable_updates()[..count]
                     .iter()
                     .map(|update| {
-                        assert_eq!(update.client_id(), *id);
+                        assert_eq!(update.client_id(), Some(*id));
                         update.changes().to_json()
                     })
                     .collect();
@@ -57,7 +57,7 @@ fn replays_pinned_collaboration_on_different_surrogate_halves() {
                 assert_eq!(from.to_string(), *version, "{row}");
                 assert_eq!(accepted.len(), expected.len(), "{row}");
                 for (update, json) in accepted.iter().zip(expected) {
-                    assert_eq!(update.client_id(), *id, "{row}");
+                    assert_eq!(update.client_id(), Some(*id), "{row}");
                     assert_eq!(update.changes().to_json(), *json, "{row}");
                 }
                 assert_eq!(authority.version(), from + expected.len(), "{row}");
@@ -71,17 +71,18 @@ fn replays_pinned_collaboration_on_different_surrogate_halves() {
             }
             ["replica", id, version, confirmed, visible, queue] => {
                 let client = &clients[index(id)];
-                assert_eq!(client.client_id(), *id);
+                assert_eq!(client.client_id(), Some(*id));
                 assert_eq!(client.synced_version().to_string(), *version, "{row}");
-                assert_eq!(client.synced_text().to_json(), *confirmed, "{row}");
+                let authority_text = client.synced_text().unwrap();
+                assert_eq!(authority_text.to_json(), *confirmed, "{row}");
                 assert_eq!(client.text().to_json(), *visible, "{row}");
-                let mut reconstructed = client.synced_text().clone();
+                let mut reconstructed = authority_text.clone();
                 let pending: Vec<_> = client
                     .sendable_updates()
                     .iter()
                     .map(|update| {
                         let json = update.changes().to_json();
-                        let sender = update.client_id();
+                        let sender = update.client_id().unwrap();
                         reconstructed = Update::from_changes_json(sender, &json)
                             .unwrap()
                             .changes()
@@ -98,7 +99,7 @@ fn replays_pinned_collaboration_on_different_surrogate_halves() {
     }
     for client in clients {
         assert_eq!(client.text(), authority.text());
-        assert_eq!(client.synced_text(), authority.text());
+        assert_eq!(client.synced_text(), Some(authority.text()));
         assert_eq!(client.synced_version(), authority.version());
         assert!(client.sendable_updates().is_empty());
     }
@@ -201,7 +202,51 @@ fn rejects_malformed_batches_without_committing_a_valid_prefix() {
     client.receive_updates_json(7, &[peer, echo]).unwrap();
     assert_eq!(client.synced_version(), 9);
     assert_eq!(client.text().to_json(), r#"["AB\udc01!\ude00Z"]"#);
-    assert_eq!(client.text(), client.synced_text());
+    assert_eq!(client.synced_text(), Some(client.text()));
+    assert!(client.sendable_updates().is_empty());
+}
+
+#[test]
+fn pinned_acknowledgement_ignores_the_echo_base_length() {
+    let original = Text::from_json(r#"["a😀","\ud800"]"#).unwrap();
+    let mut client = Replica::new("me", 7, original.clone());
+    let local = ChangeSet::from_json(r#"[2,[0,"\udfff"],3]"#).unwrap();
+    let visible = local.apply(&original).unwrap();
+    client.apply_local(local).unwrap();
+    let echo = Update::from_changes_json("me", r#"[2,[0,"u"],4]"#).unwrap();
+    let echoes = std::slice::from_ref(&echo);
+
+    let pending = client.sendable_update_snapshot();
+    assert_eq!(
+        client.receive_updates(7, echoes),
+        Err(ReplicaError::Edit(EditError::MismatchedLength)),
+    );
+    assert_eq!(client.synced_version(), 7);
+    assert_eq!(client.synced_text(), Some(&original));
+    assert_eq!(client.text(), &visible);
+    assert_eq!(client.sendable_updates(), pending.as_slice());
+
+    let receipt = client.receive_pinned_updates(7, echoes).unwrap();
+    assert!(!receipt.has_peer_updates);
+    assert!(receipt.changes.is_empty());
+    assert!(receipt.effects.is_empty());
+    assert_eq!(client.synced_version(), 8);
+    assert_eq!(client.synced_text(), None);
+    assert_eq!(client.text(), &visible);
+    assert!(client.sendable_updates().is_empty());
+
+    let invalid_peer = Update::from_changes_json("peer", "[5]").unwrap();
+    assert!(matches!(
+        client.receive_pinned_updates(8, &[invalid_peer]),
+        Err(ReplicaError::Edit(EditError::MismatchedLength)),
+    ));
+    assert_eq!(
+        client.receive_updates(8, &[]),
+        Err(ReplicaError::UnknownSyncedText)
+    );
+    assert_eq!(client.synced_version(), 8);
+    assert_eq!(client.synced_text(), None);
+    assert_eq!(client.text(), &visible);
     assert!(client.sendable_updates().is_empty());
 }
 
@@ -231,7 +276,7 @@ fn own_echo_checks_section_boundaries_and_logical_line_breaks() {
         .unwrap();
     assert_eq!(client.synced_version(), 2);
     assert_eq!(client.text().to_lines(), [vec![10]]);
-    assert_eq!(client.text(), client.synced_text());
+    assert_eq!(client.synced_text(), Some(client.text()));
     assert!(client.sendable_updates().is_empty());
 }
 
@@ -259,7 +304,7 @@ fn a_fully_overwritten_edit_stays_queued_until_echoed() {
     client.receive_updates(from, accepted).unwrap();
     assert_eq!(client.synced_version(), 2);
     assert_eq!(client.text(), authority.text());
-    assert_eq!(client.text(), client.synced_text());
+    assert_eq!(client.synced_text(), Some(authority.text()));
     assert!(client.sendable_updates().is_empty());
     assert_eq!(
         authority.accept_updates(0, &original).unwrap(),
@@ -284,6 +329,6 @@ fn checks_local_length_and_receipt_version_overflow() {
     client.receive_updates_json(usize::MAX, &[]).unwrap();
     assert_eq!(client.synced_version(), usize::MAX);
     assert!(client.text().is_empty());
-    assert!(client.synced_text().is_empty());
+    assert!(client.synced_text().unwrap().is_empty());
     assert!(client.sendable_updates().is_empty());
 }

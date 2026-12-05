@@ -1,0 +1,8 @@
+{"step":"open","a":[[1,"solid","8b542eff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]]}
+{"step":"peer joins","a":[[1,"solid","bbbbbbff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]],"b":[[1,"solid","bbbbbbff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]]}
+{"step":"peer closes","a":[[1,"solid","bbbbbbff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]]}
+{"step":"isolated and stock editors","a":[[1,"solid","bbbbbbff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]],"c":[[1,"solid","8b542eff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]],"stock":[[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]]}
+{"step":"dark appearance","a":[null,null,null,null]}
+{"step":"One Dark","a":[null,null,null,null]}
+{"step":"highlight only","a":[[1,"solid","8b542eff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]]}
+{"step":"removed","a":[[1,"solid","8b542eff"],[1,"solid","10408080"],[1,"solid","bbbbbbff"],[1,"solid","bbbbbbff"]]}

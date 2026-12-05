@@ -180,15 +180,34 @@ pub fn run_host_event(
 }
 
 pub(super) fn observer_result(state: &EditorState, result: Result<(), ViewException>) {
-    if let Err(error) = result {
-        log_exception(state, &error.with_context("view event observer"));
-    }
+    report_observer_result(result, |error| {
+        log_exception(state, error);
+    });
 }
 
 pub(super) fn handler_result(
     state: &EditorState,
     event: &mut HostEvent<'_>,
     result: Result<bool, ViewException>,
+) -> bool {
+    apply_handler_result(event, result, |error| {
+        log_exception(state, error);
+    })
+}
+
+pub(super) fn report_observer_result(
+    result: Result<(), ViewException>,
+    report: impl FnOnce(&ViewException),
+) {
+    if let Err(error) = result {
+        report(&error.with_context("view event observer"));
+    }
+}
+
+pub(super) fn apply_handler_result(
+    event: &mut HostEvent<'_>,
+    result: Result<bool, ViewException>,
+    report: impl FnOnce(&ViewException),
 ) -> bool {
     match result {
         Ok(true) => {
@@ -197,7 +216,7 @@ pub(super) fn handler_result(
         }
         Ok(false) => false,
         Err(error) => {
-            log_exception(state, &error.with_context("view event handler"));
+            report(&error.with_context("view event handler"));
             false
         }
     }

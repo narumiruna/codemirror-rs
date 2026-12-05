@@ -7,7 +7,7 @@ use super::{
 };
 
 /// The CodeMirror default style. Both upstream setup presets use it as a fallback.
-pub const DEFAULT_HIGHLIGHT_STYLE: HighlightStyle<'static> = HighlightStyle::define(RULES);
+pub const DEFAULT_HIGHLIGHT_STYLE: HighlightStyle<'static> = crate::static_highlight_style!(RULES);
 
 const EMPTY: HighlightProperties = HighlightProperties::EMPTY;
 

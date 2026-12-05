@@ -37,6 +37,7 @@ impl Compartment {
     /// Read the slot's current content. An uninstalled slot has no content.
     pub fn get<'a>(&self, state: &'a EditorState) -> Option<&'a Extension> {
         state
+            .0
             .configuration
             .layout
             .as_ref()?
@@ -180,11 +181,18 @@ impl Configuration {
         })
     }
 
-    pub(super) fn next(&self, effects: &[StateEffect]) -> Result<Option<Self>, ConfigurationError> {
-        let mut changes = effects
+    fn changes(effects: &[StateEffect]) -> impl Iterator<Item = &ConfigChange> {
+        effects
             .iter()
             .filter_map(|effect| effect.get(&CONFIGURATION))
-            .peekable();
+    }
+
+    pub(super) fn has_changes(effects: &[StateEffect]) -> bool {
+        Self::changes(effects).next().is_some()
+    }
+
+    pub(super) fn next(&self, effects: &[StateEffect]) -> Result<Option<Self>, ConfigurationError> {
+        let mut changes = Self::changes(effects).peekable();
         if changes.peek().is_none() {
             return Ok(None);
         }

@@ -8,8 +8,9 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+codemirror-autocomplete.workspace = true
 codemirror-lint.workspace = true
 codemirror-state.workspace = true
 codemirror-view.workspace = true
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 unicode-segmentation = "1"

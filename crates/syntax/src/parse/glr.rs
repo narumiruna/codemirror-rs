@@ -1,12 +1,23 @@
-use std::{borrow::Cow, cmp::Reverse, collections::VecDeque};
+use std::{borrow::Cow, cmp::Reverse, collections::VecDeque, ops::Range};
 
 use super::{
-    super::tokenize::{ActionLimit, Candidate, Token, TokenCache},
-    Action, ActionKind, ParseError, Parser, Roots, Stack, State, SyntaxTree, TreeBuilder, Work,
-    reduction_base,
+    super::{
+        Tokenizer,
+        external::{RangedUnits, Source},
+        tokenize::{ActionLimit, Candidate, LOOKAHEAD_MARGIN, Token, TokenCache},
+    },
+    Action, ActionKind, ParseError, Parser, ReductionGotos, Roots, Stack, State, SyntaxTree,
+    TreeBuilder, Work, reduction_base,
 };
 
+mod cold_json;
+#[cfg(test)]
+#[path = "../../tests/fixtures/cold_json.rs"]
+mod cold_json_fixture;
 mod completed_prefix;
+mod go;
+mod json_capture;
+pub(super) mod json_reuse;
 mod recovery;
 pub mod session;
 #[cfg(test)]
@@ -22,11 +33,14 @@ pub(super) const MAX_STACK_DEPTH: usize = 2800;
 const CUT_DEPTH: usize = MAX_STACK_DEPTH + 1;
 // Lezer 1.4.13 retains at most 12 stacks after it advances a position.
 const EDITOR_FRONTIER: usize = 12;
+// Lezer's buffer-pressure rule uses 500 words, with four words per record.
+const LONG_BRANCH_RECORDS: usize = 125;
 // The pinned C++ corpus peaks at 36 live branches before pruning. Allow
 // one more frontier of transient branches, but still bound every split.
+// Go also needs more than 32 live branches within one position round.
 const EDITOR_MAX_BRANCHES: usize = 4 * EDITOR_FRONTIER;
-// The nested C++ template case uses 123k units in 108 bytes. This budget
-// gives it 138k units, including the fixed grammar allowance.
+// Covers the pinned nested C++ templates and Go calls with type arguments.
+// This is still one metered budget for all branches, including discarded ones.
 const EDITOR_WORK_PER_BYTE: usize = 768;
 const GLR_WORK_PER_BYTE: usize = 512;
 
@@ -38,6 +52,34 @@ pub(super) enum GlrMode {
     Recovering,
     WastRecovering,
     JsonRecovering,
+}
+
+impl GlrMode {
+    fn uses_go_profile(self, parser: &Parser) -> bool {
+        parser.go_glr_profile
+            && matches!(self, Self::Strict | Self::EditorStrict | Self::Recovering)
+    }
+
+    fn uses_editor_limits(self, parser: &Parser) -> bool {
+        self == Self::Pruned || self.uses_go_profile(parser)
+    }
+
+    fn work_budget(self, parser: &Parser, len: usize) -> Work {
+        let per_byte = if self.uses_editor_limits(parser) {
+            EDITOR_WORK_PER_BYTE
+        } else {
+            GLR_WORK_PER_BYTE
+        };
+        parser.work_budget_for_len(len, per_byte)
+    }
+
+    fn stock_json(strict: bool) -> Self {
+        if strict {
+            Self::EditorStrict
+        } else {
+            Self::JsonRecovering
+        }
+    }
 }
 
 impl Parser {
@@ -77,11 +119,208 @@ impl Parser {
 
     pub(super) fn run_glr(&self, source: &str, mode: GlrMode) -> Result<SyntaxTree, ParseError> {
         let mut parse = Glr::new(self, Cow::Borrowed(source), mode);
-        loop {
-            if let Some(roots) = parse.round()? {
-                return parse.finish(roots).map(|(tree, _)| tree);
-            }
+        parse.enable_json_capture();
+        parse.drive()
+    }
+
+    /// Parse exact UTF-16 input with the built-in DFA and context-free text
+    /// specializers. This uses editor-strict GLR or ordinary bounded GLR
+    /// recovery. Node ranges and error offsets count units. There is no reuse.
+    ///
+    /// Panics if the grammar uses a local or external tokenizer, a context
+    /// tracker, or a byte-only specialization callback.
+    #[doc(hidden)]
+    pub fn parse_dfa_utf16(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+        let mode = self.dfa_unit_mode(strict);
+        Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode).drive()
+    }
+
+    /// Parse selected UTF-16 ranges with the same DFA profile as the direct
+    /// unit parse. Tree positions retain gaps from the first selected range.
+    /// Errors use absolute source offsets. See [`Self::parse_lr_utf16_ranges`]
+    /// for range requirements and [`Self::parse_dfa_utf16`] for grammar requirements.
+    #[doc(hidden)]
+    pub fn parse_dfa_utf16_ranges(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        strict: bool,
+    ) -> Result<SyntaxTree, ParseError> {
+        self.parse_unit_ranges(source, ranges, self.dfa_unit_mode(strict))
+    }
+
+    /// Parse exact UTF-16 units with the grammar's tokenizers and context
+    /// tracker. Hooks must use unit coordinates and preserve the input units.
+    /// Specializers must be context-free and match exact units, not use a
+    /// byte-only callback. Ranges and error offsets count units.
+    /// There is no reuse.
+    #[doc(hidden)]
+    pub fn parse_lr_utf16(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+        let mode = self.lr_unit_mode(strict);
+        Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode).drive()
+    }
+
+    /// Parse ordered, nonoverlapping parts of exact UTF-16 input. A selection
+    /// of multiple parts cannot include empty ranges. Tokenizers, context
+    /// trackers, and context-free specializers must support exact units as
+    /// in [`Self::parse_lr_utf16`]. Tokenizers and specializers see only the
+    /// selected units. Tree positions count from the first range and retain
+    /// gaps. Parse errors use absolute source offsets. This uses the direct
+    /// UTF-16 parser's limits and does not reuse trees.
+    #[doc(hidden)]
+    pub fn parse_lr_utf16_ranges(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        strict: bool,
+    ) -> Result<SyntaxTree, ParseError> {
+        self.parse_unit_ranges(source, ranges, self.lr_unit_mode(strict))
+    }
+
+    fn parse_unit_ranges(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        mode: GlrMode,
+    ) -> Result<SyntaxTree, ParseError> {
+        let input = RangedUnits::new(Cow::Borrowed(source), ranges)?;
+        // Lezer can observe excluded units next to an empty interior range.
+        // Do not pass such ranges to the ranged-hook API.
+        if ranges.len() > 1
+            && let Some(range) = ranges.iter().find(|range| range.is_empty())
+        {
+            return Err(ParseError::InvalidInputRange {
+                offset: range.start,
+                end: range.end,
+            });
         }
+        let origin = ranges.first().map_or(0, |range| range.start);
+        Glr::with_source(self, Source::Ranged(input), mode)
+            .drive()
+            .map_err(|error| match error {
+                ParseError::InvalidTokenEnd { offset, end } => ParseError::InvalidTokenEnd {
+                    offset: offset + origin,
+                    end: end.saturating_add(origin),
+                },
+                _ => error.map_offset(|position| position + origin),
+            })
+    }
+
+    fn lr_unit_mode(&self, strict: bool) -> GlrMode {
+        assert!(
+            self.specializers.iter().all(|s| s.is_context_free()),
+            "UTF-16 LR parsing requires context-free specialization"
+        );
+        if strict {
+            GlrMode::EditorStrict
+        } else {
+            GlrMode::Recovering
+        }
+    }
+
+    fn dfa_unit_mode(&self, strict: bool) -> GlrMode {
+        assert!(
+            self.context_tracker.is_none()
+                && self.specializers.iter().all(|s| s.is_context_free())
+                && self
+                    .tokenizers
+                    .iter()
+                    .all(|t| matches!(t, crate::Tokenizer::Internal(_))),
+            "UTF-16 DFA parsing requires built-in tokenizers and context-free specialization"
+        );
+        if strict {
+            GlrMode::EditorStrict
+        } else {
+            GlrMode::Recovering
+        }
+    }
+
+    /// Parse exact UTF-16 units with the stock WAST tables and cut policy.
+    /// Recovery can reuse a failed block-comment suffix. The work limit does
+    /// not change. Use the built-in DFA and immutable specialization.
+    #[doc(hidden)]
+    pub fn parse_wast_units(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+        let mode = self.wast_unit_mode(strict);
+        Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode).drive()
+    }
+
+    /// Use the stock WAST recovery profile on selected UTF-16 ranges.
+    /// Positions follow [`Self::parse_lr_utf16_ranges`]. Work limits and the
+    /// stack cut are unchanged. The tokenizer does not read excluded units.
+    #[doc(hidden)]
+    pub fn parse_wast_unit_ranges(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        strict: bool,
+    ) -> Result<SyntaxTree, ParseError> {
+        self.parse_unit_ranges(source, ranges, self.wast_unit_mode(strict))
+    }
+
+    fn wast_unit_mode(&self, strict: bool) -> GlrMode {
+        match self.dfa_unit_mode(strict) {
+            GlrMode::Recovering => GlrMode::WastRecovering,
+            mode => mode,
+        }
+    }
+
+    /// Use the JSON recovery profile with ranges in exact UTF-16 units.
+    /// The caller must use the stock JSON tables, without specializers.
+    /// On an unmodified [`Self::stock_json`] parser, an ordinary cold parse
+    /// builds named output from the pinned packed layout if its words preserve
+    /// exact UTF-16 positions and do not expose lookahead as syntax. Otherwise
+    /// it keeps the native tree. Recovery uses native output and can retain
+    /// bounded closure evidence. Neither path reuses earlier output.
+    #[doc(hidden)]
+    pub fn parse_json_units(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+        self.parse_json_source(Source::Units(Cow::Borrowed(source)), strict, true)
+    }
+
+    /// Parse disjoint unit ranges with the stock JSON DFA. Output starts at
+    /// the first range. Parse errors retain absolute source offsets.
+    #[doc(hidden)]
+    pub fn parse_json_unit_ranges(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        strict: bool,
+    ) -> Result<SyntaxTree, ParseError> {
+        let source = self.json_ranged_source(Cow::Borrowed(source), ranges)?;
+        let origin = ranges.first().map_or(0, |range| range.start);
+        self.parse_json_source(source, strict, false)
+            .map_err(|error| error.map_offset(|position| position + origin))
+    }
+
+    fn json_ranged_source<'a>(
+        &self,
+        source: Cow<'a, [u16]>,
+        ranges: &[Range<usize>],
+    ) -> Result<Source<'a>, ParseError> {
+        assert!(self.context_tracker.is_none() && self.specializers.is_empty());
+        assert!(
+            self.tokenizers
+                .iter()
+                .all(|token| matches!(token, crate::Tokenizer::Internal(_)))
+        );
+        RangedUnits::new(source, ranges).map(Source::Ranged)
+    }
+
+    pub(super) fn parse_json_source(
+        &self,
+        source: Source<'_>,
+        strict: bool,
+        cold: bool,
+    ) -> Result<SyntaxTree, ParseError> {
+        assert!(
+            self.specializers.is_empty(),
+            "specializers require byte input"
+        );
+        let mut parse = Glr::with_source(self, source, GlrMode::stock_json(strict));
+        parse.enable_json_capture();
+        if cold {
+            parse.enable_cold_json();
+        }
+        parse.drive()
     }
 }
 
@@ -103,27 +342,56 @@ struct Glr<'parser, 'input> {
     failure: Option<(usize, ParseError)>,
     recovery_distance: usize,
     large_reductions: Option<LargeReductions>,
+    json_capture: Option<Box<json_capture::Capture>>,
+    json_reuse: Option<json_reuse::Reuse<'input>>,
+    cold_json: Option<cold_json::Tape<'static>>,
 }
 
 impl<'parser, 'input> Glr<'parser, 'input> {
     fn new(parser: &'parser Parser, source: Cow<'input, str>, mode: GlrMode) -> Self {
+        Self::with_source(parser, Source::Bytes(source), mode)
+    }
+
+    fn with_source(parser: &'parser Parser, source: Source<'input>, mode: GlrMode) -> Self {
         let recover = matches!(
             mode,
             GlrMode::Recovering | GlrMode::WastRecovering | GlrMode::JsonRecovering
         );
-        let (max_branches, work_per_byte) = if mode == GlrMode::Pruned {
-            (EDITOR_MAX_BRANCHES, EDITOR_WORK_PER_BYTE)
+        let max_branches = if mode.uses_editor_limits(parser) {
+            EDITOR_MAX_BRANCHES
         } else {
-            (MAX_BRANCHES, GLR_WORK_PER_BYTE)
+            MAX_BRANCHES
         };
-        let work = parser.work_budget(&source, work_per_byte);
-        let mut tokens = TokenCache::new(source, parser, recover);
-        // After the cap drops the comparison branch, Java can run repair
-        // trials on every remaining branch. Reuse exact gotos within this parse.
-        if matches!(mode, GlrMode::Strict | GlrMode::EditorStrict)
+        let work = mode.work_budget(parser, source.len());
+        let pruned_dfa = parser.prune_recovery_frontier
+            && matches!(mode, GlrMode::EditorStrict | GlrMode::Recovering)
+            && parser.context_tracker.is_none()
+            && parser
+                .tokenizers
+                .iter()
+                .all(|t| matches!(t, Tokenizer::Internal(_)));
+        // Even a strict scan can invalidate the flat buffer count. It still
+        // must not add recovery records to the tree.
+        let mut tokens = TokenCache::with_source(source, parser, recover || pruned_dfa);
+        if mode == GlrMode::WastRecovering {
+            tokens.memoize_wast_block_misses(parser);
+        }
+        let go_profile = mode.uses_go_profile(parser);
+        if go_profile {
+            tokens.memoize_single_actions();
+        } else if parser.prune_recovery_frontier
+            && matches!(mode, GlrMode::EditorStrict | GlrMode::Recovering)
+        {
+            // Java's competing type and expression branches alternate among
+            // action lists. Keep exact singleton matches across those scans.
+            tokens.memoize_indexed_single_actions();
+        }
+        // Reuse exact gotos within this parse, including Go's recovering job.
+        if go_profile
+            || matches!(mode, GlrMode::Strict | GlrMode::EditorStrict)
             || (mode == GlrMode::Recovering && parser.prune_recovery_frontier)
         {
-            tokens.reduction_gotos = Some(Box::default());
+            tokens.reduction_gotos = Some(ReductionGotos::new(go_profile));
         }
         Self {
             parser,
@@ -144,8 +412,11 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 idle: parser.progress_budget(1),
                 score: 0,
                 records: 0,
+                skipped_records: 0,
+                records_match_buffer: pruned_dfa,
                 lookahead: 0,
                 delete_tail: false,
+                json_opening: None,
             }]),
             advanced: Vec::new(),
             split: false,
@@ -155,7 +426,21 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             },
             failure: None,
             recovery_distance: 0,
-            large_reductions: (mode == GlrMode::JsonRecovering).then(LargeReductions::default),
+            // The pinned parser can unwind a deeply nested tree even after
+            // recovery has shrunk the LR stack below the stack-depth cut.
+            large_reductions: (mode == GlrMode::JsonRecovering || pruned_dfa)
+                .then(LargeReductions::default),
+            json_capture: None,
+            json_reuse: None,
+            cold_json: None,
+        }
+    }
+
+    fn drive(mut self) -> Result<SyntaxTree, ParseError> {
+        loop {
+            if let Some(roots) = self.round()? {
+                return self.finish(roots).map(|(tree, _)| tree);
+            }
         }
     }
 
@@ -163,9 +448,20 @@ impl<'parser, 'input> Glr<'parser, 'input> {
     // pruning. A round can scan a whole token or process the virtual second
     // UTF-16 deletion step at the same byte offset.
     fn round(&mut self) -> Result<Option<Roots>, ParseError> {
-        let (parser, mode, recover, max_branches) =
-            (self.parser, self.mode, self.recover, self.max_branches);
+        let (parser, mode, recover) = (self.parser, self.mode, self.recover);
+        // Recovery::keep assumes the advanced frontier fits its 32-branch
+        // cap. At the first stall it is empty; later repair rounds must
+        // also fit that cap before they try new insertions or reductions.
+        let max_branches = if self.recovery_distance == 0 {
+            self.max_branches
+        } else {
+            MAX_BRANCHES
+        };
         let cut_depth = recover || mode == GlrMode::EditorStrict;
+        let go_profile = mode.uses_go_profile(parser);
+        // Go's non-editor GLR also has a hard stack bound, but cannot force
+        // a reduction or insert an error marker to get below it.
+        let check_depth = cut_depth || go_profile;
         let Self {
             work,
             tokens,
@@ -178,6 +474,9 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             failure,
             recovery_distance,
             large_reductions,
+            json_capture,
+            json_reuse,
+            cold_json,
             ..
         } = self;
         let work = &*work;
@@ -188,12 +487,23 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             tokens,
             large_reductions: large_reductions.as_mut(),
         };
-        if pending.len() == 1 {
-            recovery.unwind_large_reductions(pending.front_mut().expect("one live branch"))?;
+        let sole = pending.len() == 1;
+        if sole
+            && recovery.unwind_large_reductions(pending.front_mut().expect("one live branch"))?
+        {
+            *split = true;
+            if json_capture
+                .take()
+                .is_some_and(|capture| !capture.is_staged())
+            {
+                recovery.tokens.reads = None;
+            }
+            *json_reuse = None;
+            *cold_json = None;
         }
         let position = cursor.byte;
         let mut stopped = Vec::new();
-        let mut accepted: Option<(i64, _)> = None;
+        let mut accepted: Option<(i64, Roots, bool)> = None;
         'branches: while let Some(mut branch) = pending.pop_front() {
             if branch.position(branch.stack.pos) != *cursor {
                 advanced.push(branch);
@@ -209,6 +519,10 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             // Process all reductions (and zero-width shifts) at the earliest
             // position before moving on. Other branches may be further ahead.
             while branch.stack.pos == position {
+                let work_before = json_capture.as_mut().map_or(0, |capture| {
+                    capture.begin_step(position, recovery.tokens.reads.as_ref());
+                    work.remaining() + capture.cold_tape_work
+                });
                 work.spend(position, 1)?;
                 branch.idle.spend(position, 1)?;
                 let state = parser
@@ -216,10 +530,12 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                     .state(branch.stack.state())
                     .expect("validated state");
                 if let Some(action) = state.default_reduce {
-                    if cut_depth {
+                    if check_depth {
                         branch.stack.check_depth(action)?;
                     }
-                    recovery.apply(
+                    recovery.apply_cold_ordinary(
+                        cold_json.as_mut(),
+                        json_capture.as_deref_mut(),
                         &mut branch,
                         state,
                         (
@@ -229,11 +545,31 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                                 end: position,
                             },
                         ),
+                        work_before,
                     )?;
                     continue;
                 }
+                if sole
+                    && *recovery_distance == 0
+                    && pending.is_empty()
+                    && advanced.is_empty()
+                    && stopped.is_empty()
+                    && accepted.is_none()
+                    && let (Some(reuse), Some(capture)) =
+                        (json_reuse.as_ref(), json_capture.as_deref_mut())
+                    && recovery.reuse_json(&mut branch, reuse, capture)
+                {
+                    break;
+                }
                 let state = if cut_depth && branch.stack.frames.len() > MAX_STACK_DEPTH {
                     *split = true;
+                    *cold_json = None;
+                    if json_capture
+                        .take()
+                        .is_some_and(|capture| !capture.is_staged())
+                    {
+                        recovery.tokens.reads = None;
+                    }
                     recovery.cut_stack(&mut branch)?
                 } else {
                     state
@@ -245,11 +581,25 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                     ActionLimit::Split(available),
                     actions,
                 )?;
-                branch.observe_lookahead(scan.lookahead, work, recovery.tree)?;
+                if scan.lookahead != 0
+                    && let Some(tape) = cold_json.as_mut()
+                {
+                    let before = work.remaining();
+                    tape.observe(scan.lookahead, position, work)?;
+                    if let Some(capture) = json_capture {
+                        capture.cold_tape_work += before - work.remaining();
+                    }
+                }
+                if recover {
+                    branch.observe_lookahead(scan.lookahead, work, recovery.tree)?;
+                } else if scan.lookahead > 0 {
+                    branch.records_match_buffer = false;
+                }
                 let Some((last, alternatives)) = actions.split_last() else {
                     if recovery.tokens.at_eof(position) && state.is_accepting() {
-                        if accepted.is_none_or(|(score, _)| branch.score > score) {
-                            accepted = Some((branch.score, branch.stack.roots));
+                        if accepted.is_none_or(|(score, _, _)| branch.score > score) {
+                            accepted =
+                                Some((branch.score, branch.stack.roots, branch.lookahead == 0));
                         }
                     } else if recover {
                         stopped.push(Stopped {
@@ -267,14 +617,33 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                     }
                     break;
                 };
+                // The live tape is single-writer. A staged close can borrow
+                // it, but a live fork or recovery trial cannot.
+                if !alternatives.is_empty() {
+                    *cold_json = None;
+                    if json_capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.is_staged())
+                    {
+                        *json_capture = None;
+                    }
+                }
                 // As in Lezer, run the last action on the original stack.
                 for &candidate in alternatives {
                     *split = true;
                     if cut_depth {
                         branch.stack.check_action_depth(parser, candidate, work)?;
+                    } else if check_depth {
+                        branch.stack.check_depth(candidate.0)?;
                     }
                     let mut fork = branch.fork(work)?;
-                    recovery.apply(&mut fork, state, candidate)?;
+                    recovery.apply_ordinary(
+                        json_capture.as_deref_mut(),
+                        &mut fork,
+                        state,
+                        candidate,
+                        work_before,
+                    )?;
                     if fork.stack.pos > position {
                         advanced.push(fork);
                     } else {
@@ -283,21 +652,47 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 }
                 if cut_depth {
                     branch.stack.check_action_depth(parser, *last, work)?;
+                } else if check_depth {
+                    branch.stack.check_depth(last.0)?;
                 }
-                recovery.apply(&mut branch, state, *last)?;
+                recovery.apply_cold_ordinary(
+                    cold_json.as_mut(),
+                    json_capture.as_deref_mut(),
+                    &mut branch,
+                    state,
+                    *last,
+                    work_before,
+                )?;
             }
             if branch.stack.pos > position {
                 advanced.push(branch);
             }
         }
-        let mut finished = accepted.map(|(_, roots)| roots);
+        let mut finished = accepted.map(|(_, roots, no_lookahead)| {
+            if let Some(capture) = json_capture {
+                capture.pack_eligible = no_lookahead;
+            }
+            roots
+        });
         if recover && finished.is_none() && !stopped.is_empty() {
+            *cold_json = None;
+            if json_capture
+                .as_ref()
+                .is_some_and(|capture| capture.is_staged())
+            {
+                *json_capture = None;
+            }
             if advanced.is_empty() && *recovery_distance == 0 {
                 *recovery_distance = recovery::DISTANCE;
             }
             if *recovery_distance > 0 {
                 *split = true;
-                finished = recovery.run(position, stopped, advanced)?;
+                finished =
+                    recovery.run(position, stopped, advanced, mode == GlrMode::JsonRecovering)?;
+                if finished.is_some() {
+                    // EOF repair can return partial output with a full root span.
+                    *json_capture = None;
+                }
             }
         }
         if finished.is_some() {
@@ -307,9 +702,20 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             return Err(failure.expect("at least one stopped branch").1);
         }
         if *recovery_distance == 0 {
-            merge_equivalent(advanced, position, work)?;
-            let prune = mode == GlrMode::Pruned
-                || (mode == GlrMode::Recovering && parser.prune_recovery_frontier);
+            let prune_recovery_frontier = parser.prune_recovery_frontier
+                && matches!(mode, GlrMode::EditorStrict | GlrMode::Recovering);
+            let comparison = if go_profile {
+                FrameComparison::TopFirst
+            } else if prune_recovery_frontier {
+                // Java's type and expression stacks differ near the base.
+                FrameComparison::BaseFirst
+            } else {
+                FrameComparison::Precharged
+            };
+            prune_branches(advanced, position, work, comparison)?;
+            // Strict and recovering editor parses use the same normal cap
+            // for grammars that opt in. Only recovery can repair a stall.
+            let prune = mode.uses_editor_limits(parser) || prune_recovery_frontier;
             if prune && advanced.len() > EDITOR_FRONTIER {
                 work.spend(position, advanced.len())?;
                 // Lezer sorts by score only. Stable sort keeps earlier branches on ties.
@@ -329,14 +735,68 @@ impl<'parser, 'input> Glr<'parser, 'input> {
         Ok(None)
     }
 
-    fn finish(self, roots: Roots) -> Result<(SyntaxTree, usize), ParseError> {
+    fn finish(mut self, roots: Roots) -> Result<(SyntaxTree, usize), ParseError> {
         let end = self.cursor.byte;
         let before = self.work.remaining();
+        if let Some(mut tape) = self.cold_json.take() {
+            debug_assert_eq!(end, self.tokens.input_source().len());
+            if let Some(tree) = tape.build(self.parser, end, &self.work)? {
+                return Ok((tree, before - self.work.remaining()));
+            }
+        }
         if self.recover {
             self.work.spend(end, roots.len)?;
         }
         let tree = if self.split || self.recover {
-            self.tree.finish_glr(self.parser, roots, end, &self.work)?
+            let source = self.tokens.input_source();
+            let packing = self.json_capture.as_ref().and_then(|capture| {
+                if !capture.pack_eligible || end != source.len() || capture.closures.is_empty() {
+                    return None;
+                }
+                // Compaction must not fail because of this optional projection.
+                // Use a capped local allowance; charge shared work only if the
+                // projection can be kept after mandatory output and read proof.
+                let limit = self
+                    .work
+                    .remaining()
+                    .min(crate::tree::json_recovery::PACK_WORK);
+                let budget = Work::new(limit);
+                let pack = self.tree.pack_json(
+                    roots,
+                    source,
+                    &capture.closures,
+                    capture.reused,
+                    &budget,
+                )?;
+                Some((pack, limit - budget.remaining()))
+            });
+            let reused = self
+                .json_capture
+                .as_ref()
+                .and_then(|capture| capture.reused);
+            let closures = self
+                .json_capture
+                .as_mut()
+                .map_or(&mut [][..], |capture| capture.closures.as_mut_slice());
+            let mut tree = self
+                .tree
+                .finish_glr(self.parser, roots, end, &self.work, closures)?;
+            if end == source.len() && !closures.is_empty() {
+                let layout_claim = packing.as_ref().map(|((claim, _), _)| *claim).or(reused);
+                tree.retain_json_recovery(self.parser, source, closures, layout_claim, &self.work);
+                if let (Some(index), Some(reuse)) = (reused, &self.json_reuse) {
+                    tree.share_winning_json_recovery(
+                        &closures[index],
+                        reuse.old,
+                        &reuse.selection,
+                        &self.work,
+                    );
+                }
+                if let Some((pack, cost)) = packing {
+                    tree.attach_json_pack(closures, source, pack, cost, &self.work);
+                }
+            }
+            tree
         } else {
             self.tree.finish(self.parser, roots, end, None)
         };
@@ -402,8 +862,16 @@ struct Branch {
     idle: Work,
     score: i64,
     records: usize,
+    // With ordinary records, ends are nondecreasing: shifts append, and
+    // reductions sink before the records that end later. This suffix is
+    // local to the branch and contains only ends strictly past reduce_pos.
+    skipped_records: usize,
+    // Error merging and lookahead records need more than the suffix count.
+    // When the count is not exact, use LR equality only.
+    records_match_buffer: bool,
     lookahead: usize,
     delete_tail: bool,
+    json_opening: Option<u8>,
 }
 
 impl Branch {
@@ -427,19 +895,29 @@ impl Branch {
             work.spend(pos, 1)?;
             tree.lookahead_barrier(&mut self.stack.roots, pos);
             self.lookahead = end;
+            self.records_match_buffer = false;
         }
         Ok(())
     }
 
     fn fork(&self, work: &Work) -> Result<Self, ParseError> {
         work.spend(self.stack.pos, self.stack.frames.len())?;
+        let skipped_records = if self.records_match_buffer {
+            self.skipped_records
+        } else {
+            0
+        };
         Ok(Self {
             stack: self.stack.clone(),
             idle: self.idle.clone(),
             score: self.score,
-            records: 0,
+            // Lezer copies the local suffix, not the parent's records.
+            records: skipped_records,
+            skipped_records,
+            records_match_buffer: self.records_match_buffer,
             lookahead: self.lookahead,
             delete_tail: self.delete_tail,
+            json_opening: self.json_opening,
         })
     }
 
@@ -455,7 +933,19 @@ impl Branch {
         let start = self.stack.pos;
         let (action, token) = candidate;
         let recorded = match action.kind() {
-            ActionKind::Reduce { term, repeat, .. } => {
+            ActionKind::Reduce {
+                term,
+                depth,
+                repeat,
+                ..
+            } => {
+                // Lezer may emit a lookahead record before a reduction
+                // across a long skipped gap. Byte widths can overestimate units.
+                if self.records_match_buffer {
+                    self.records_match_buffer = start.saturating_sub(self.stack.reduce_pos)
+                        <= LOOKAHEAD_MARGIN
+                        && !(depth == 0 && repeat);
+                }
                 let score = parser
                     .dynamic_precedence
                     .get(usize::from(term))
@@ -465,12 +955,28 @@ impl Branch {
                 self.score = self.score.saturating_add(i64::from(score));
                 repeat || usize::from(term) < parser.names.len()
             }
-            ActionKind::Shift(_) | ActionKind::Skip => usize::from(token.term) < parser.names.len(),
+            ActionKind::Shift(_) | ActionKind::Skip => {
+                let named = usize::from(token.term) < parser.names.len();
+                // The pin can record anonymous node terms as tokens too.
+                if !named && token.term < parser.eof {
+                    self.records_match_buffer = false;
+                }
+                named
+            }
             ActionKind::Goto(_) => false,
         };
         self.records += usize::from(recorded);
         self.stack
             .apply(parser, state, candidate, work, tree, tokens)?;
+        if self.records_match_buffer {
+            // An advancing reduce_pos catches up to pos and clears the suffix.
+            // If the gap stays open, only a record ending at pos extends it.
+            if self.stack.pos == self.stack.reduce_pos {
+                self.skipped_records = 0;
+            } else if recorded && (!action.is_reduce() || state.is_skipped()) {
+                self.skipped_records += 1;
+            }
+        }
         if self.stack.pos > start {
             self.idle = parser.progress_budget(self.stack.frames.len());
         }
@@ -500,6 +1006,7 @@ impl Branch {
         position: usize,
         work: &Work,
         compare_starts: bool,
+        comparison: FrameComparison,
     ) -> Result<bool, ParseError> {
         work.spend(position, 1)?;
         let (a, b) = (&self.stack, &other.stack);
@@ -511,28 +1018,67 @@ impl Branch {
         {
             return Ok(false);
         }
-        work.spend(position, a.frames.len())?;
         // Reduce hooks can read input at a frame's start. Old tree nodes do
         // not affect future actions. Keep the winner's ranges and roots intact.
-        Ok(a.frames
-            .iter()
-            .zip(&b.frames)
-            .all(|(a, b)| a.state == b.state && (!compare_starts || a.start == b.start))
-            && a.context == b.context)
+        let same_frame = |a: &super::Frame, b: &super::Frame| {
+            a.state == b.state && (!compare_starts || a.start == b.start)
+        };
+        let mut frames = a.frames.iter().zip(&b.frames);
+        let equal = match comparison {
+            // Go branches often share base frames but differ near the top.
+            FrameComparison::TopFirst => compare_frames(frames.rev(), work, position, same_frame)?,
+            FrameComparison::BaseFirst => compare_frames(frames, work, position, same_frame)?,
+            FrameComparison::Precharged => {
+                work.spend(position, a.frames.len())?;
+                frames.all(|(a, b)| same_frame(a, b))
+            }
+        };
+        Ok(equal && a.context == b.context)
     }
 }
 
-fn merge_equivalent(
+#[derive(Clone, Copy)]
+enum FrameComparison {
+    Precharged,
+    BaseFirst,
+    TopFirst,
+}
+
+fn compare_frames<'a>(
+    frames: impl Iterator<Item = (&'a super::Frame, &'a super::Frame)>,
+    work: &Work,
+    position: usize,
+    same_frame: impl Fn(&super::Frame, &super::Frame) -> bool,
+) -> Result<bool, ParseError> {
+    for (a, b) in frames {
+        work.spend(position, 1)?;
+        if !same_frame(a, b) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn prune_branches(
     branches: &mut Vec<Branch>,
     position: usize,
     work: &Work,
+    comparison: FrameComparison,
 ) -> Result<(), ParseError> {
     let mut i = 0;
     'next: while i + 1 < branches.len() {
         let mut j = i + 1;
         while j < branches.len() {
             let (a, b) = (&branches[i], &branches[j]);
-            if a.equivalent(b, position, work, a.stack.context.is_some())? {
+            // Two long-lived Java alternatives do not need equal LR states
+            // to compete. Lezer drops the lower score (then shorter buffer).
+            let both_long = a.records_match_buffer
+                && b.records_match_buffer
+                && a.records > LONG_BRANCH_RECORDS
+                && b.records > LONG_BRANCH_RECORDS;
+            if both_long
+                || a.equivalent(b, position, work, a.stack.context.is_some(), comparison)?
+            {
                 let loser = if (a.score, a.records) > (b.score, b.records) {
                     j
                 } else {

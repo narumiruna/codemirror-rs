@@ -6,7 +6,9 @@
 //! pass's checkpoints for later edits. On invalid input up to 16 KiB, if bounded
 //! recovery fails, the fallback can add up to eight closing tokens at EOF or
 //! keep a prefix that parses. Recovery can differ from upstream Lezer.
-//! Positions and ranges are UTF-8 bytes in the original text. Legacy
+//! Byte APIs use UTF-8 positions and ranges in the original text. Use
+//! [`parse_raw_utf16`] or [`JavaLanguage::parse_utf16`](crate::language_data::JavaLanguage::parse_utf16)
+//! to parse exact UTF-16 units without projecting line breaks. Legacy
 //! [`JavaDocument`] constructors use raw input for syntax and highlights.
 //! On documents with lone CR, their editor services use projected lines.
 //! The synchronous [`JavaLanguage`](crate::language_data::JavaLanguage)
@@ -14,6 +16,14 @@
 //! A nonempty explicit line separator keeps lone CR as line content, including
 //! when the editor checks the line prefix for indentation after typing.
 //! The opt-in viewport attachment also uses this policy for its parse jobs.
+//! Use [`JavaLanguage::utf16_extension`](crate::language_data::JavaLanguage::utf16_extension)
+//! for a synchronous lossless state. It parses content units as stored, with
+//! one LF per stored break, and reports UTF-16 positions. Use
+//! [`JavaLanguage::viewport_extension_utf16`](crate::language_data::JavaLanguage::viewport_extension_utf16)
+//! for manual publication, or
+//! [`JavaLanguage::stock_viewport_extension_utf16`](crate::language_data::JavaLanguage::stock_viewport_extension_utf16)
+//! to publish bounded prefixes at installation and on edits. Use
+//! [`JavaUnitViewport`] or [`JavaUnitClockScheduler`] to extend coverage.
 
 use std::{
     ops::Range,
@@ -41,15 +51,25 @@ mod indent;
 mod job;
 mod parser;
 mod tables;
+mod unit_indent;
+mod unit_syntax;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use brackets::published_quote_syntax;
 pub use brackets::{mounted_bracket_gap, viewport_bracket_gap};
-pub use job::{JavaParseJob, JavaParseOutput, JavaParseStep};
-pub use parser::{Mode as JavaTop, class_content_parser, parser};
+pub use job::{JavaParseJob, JavaParseOutput, JavaParseStep, JavaUnitParseJob};
+pub use parser::{
+    Mode as JavaTop, class_content_parser, parse_raw_utf16, parse_raw_utf16_ranges, parser,
+};
 pub(crate) use parser::{parse_raw, stock_data_facet, stock_node_types};
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    JavaUnitClockScheduler, JavaUnitIdleClock, JavaUnitIdleStep, JavaUnitIdleWork, JavaUnitSyntax,
+    JavaUnitViewport, JavaUnitViewportError, java_syntax_utf16,
+};
+pub(crate) use unit_syntax::{JavaUnitMode, install_java_utf16};
 
 pub const NAME: &str = "java";
 pub const LINE_COMMENT: &str = "//";

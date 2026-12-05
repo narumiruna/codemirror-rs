@@ -408,14 +408,13 @@ fn continuation_keeps_recovery_depth_and_does_not_commit_staged_output() {
 }
 
 #[test]
-fn recovery_keeps_tokenizer_work_limits_and_projects_the_error_offset() {
-    // An unterminated block comment can make the tokenizer scan far ahead
-    // at many positions. Deferring repeat lists does not change this work.
-    let input = "(;".repeat(512);
+fn recovery_keeps_fork_work_limits_and_projects_the_error_offset() {
+    // Failed `(@` expressions still incur ordinary recovery work.
+    let input = "(@".repeat(2048);
     let limit = |offset| ParseError::LimitExceeded { offset };
-    assert_eq!(PARSER.parse_recovering(&input).unwrap_err(), limit(845));
+    assert_eq!(PARSER.parse_recovering(&input).unwrap_err(), limit(3339));
     let mut job = WastParseJob::new(Text::new(&input));
-    assert_eq!(drive(&mut job, input.len(), 17).unwrap_err(), limit(845));
+    assert_eq!(drive(&mut job, input.len(), 17).unwrap_err(), limit(3339));
     assert!(job.advance(input.len(), 1).unwrap().output.is_none());
 
     let normalized = format!("\n{input}");

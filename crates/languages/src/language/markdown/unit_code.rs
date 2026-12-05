@@ -1,0 +1,648 @@
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    ops::Range,
+    ptr,
+    sync::{Arc, OnceLock},
+};
+
+use crate::{
+    Assoc, ConfigurationError, LanguageData,
+    language::{
+        css::{CssLanguage, utf16::Options},
+        javascript::{JavascriptLanguage, JavascriptTop, LocalScopes, jsx_data_utf16},
+        less::LessLanguage,
+        lezer::{LanguageFacet, ParseError, SyntaxNode, SyntaxTree, UnitNode, disjoint_contains},
+        python::utf16::LocalScopes as PythonScopes,
+        sass::SassLanguage,
+    },
+    language_data::{
+        CppLanguage, GoLanguage, JavaLanguage, JsonLanguage, LanguageDescription, LezerLanguage,
+        NativeAsyncLanguageLoad, PythonLanguage, RustLanguage, UnavailableLanguage, WastLanguage,
+        XmlLanguage, YamlLanguage,
+    },
+    utf16::StateContext,
+};
+
+use super::{MarkdownNodeKind, MarkdownSyntaxSource, MarkdownUnitSyntax};
+
+/// A configured parser for a lossless Markdown code block. Selecting a
+/// parser does not install its editor extension or completion sources.
+#[derive(Clone)]
+pub enum MarkdownUnitCodeParser {
+    /// Parse C or C++ with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Cpp(CppLanguage),
+    Css(CssLanguage),
+    /// Parse Go with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Go(GoLanguage),
+    /// Parse Java with the handle's top rule, node properties, and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Java(JavaLanguage),
+    Javascript(JavascriptLanguage),
+    Json(JsonLanguage),
+    /// Parse Lezer grammar files with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Lezer(LezerLanguage),
+    /// Parse a Less stylesheet with the configured node rows and strictness.
+    Less(LessLanguage),
+    /// Parse Python `Script` with the handle's node properties and strictness.
+    /// Disjoint code ranges must retain the LF before each gap. Their full
+    /// span is limited to 2^20 units. Native recovery can differ from Lezer.
+    /// A failed parse omits the overlay without using the default.
+    Python(PythonLanguage),
+    /// Parse Rust with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Rust(RustLanguage),
+    /// Parse SCSS or indented Sass with the configured top, rows, and strictness.
+    Sass(SassLanguage),
+    /// Parse WAT or WAST with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Wast(WastLanguage),
+    /// Parse XML with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Xml(XmlLanguage),
+    /// Parse YAML with the handle's node properties and strictness.
+    /// A strict failure omits the overlay without using the default.
+    Yaml(YamlLanguage),
+}
+
+impl PartialEq for MarkdownUnitCodeParser {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Cpp(a), Self::Cpp(b)) => a == b,
+            (Self::Css(a), Self::Css(b)) => a.same_configuration(b),
+            (Self::Go(a), Self::Go(b)) => a == b,
+            (Self::Java(a), Self::Java(b)) => a == b,
+            (Self::Javascript(a), Self::Javascript(b)) => a.same_configuration(b),
+            (Self::Json(a), Self::Json(b)) => a == b,
+            (Self::Lezer(a), Self::Lezer(b)) => a == b,
+            (Self::Less(a), Self::Less(b)) => a.same_configuration(b),
+            (Self::Python(a), Self::Python(b)) => a.same_configuration(b),
+            (Self::Rust(a), Self::Rust(b)) => a == b,
+            (Self::Sass(a), Self::Sass(b)) => a.same_configuration(b),
+            (Self::Wast(a), Self::Wast(b)) => a == b,
+            (Self::Xml(a), Self::Xml(b)) => a == b,
+            (Self::Yaml(a), Self::Yaml(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for MarkdownUnitCodeParser {}
+
+impl MarkdownUnitCodeParser {
+    fn parse(&self, units: &[u16], ranges: &[Range<usize>]) -> Result<SyntaxTree, ParseError> {
+        match self {
+            Self::Cpp(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Css(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Go(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Java(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Less(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Python(language) => language.parse_markdown_utf16(units, ranges),
+            Self::Rust(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Sass(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Javascript(language) => {
+                language.parse_top_utf16_ranges(JavascriptTop::Script, units, ranges)
+            }
+            Self::Json(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Lezer(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Wast(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Xml(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Yaml(language) => language.parse_utf16_ranges(units, ranges),
+        }
+    }
+}
+
+/// Synchronous code-language selection for lossless CommonMark.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct MarkdownUnitCodeConfig {
+    /// Match the first word of `CodeInfo` against these exact UTF-16 sequences
+    /// in order. Matching is case-sensitive and does not decode escapes or
+    /// replace surrogates. ECMAScript whitespace ends the word. An empty key
+    /// matches info that starts with such whitespace, not a fence without info.
+    pub code_languages: Arc<[(Vec<u16>, MarkdownUnitCodeParser)]>,
+    /// Use this parser for unmatched fences, fences without info, and indented
+    /// code blocks. A selected parser's failure does not select the default.
+    pub default_code_language: Option<MarkdownUnitCodeParser>,
+}
+
+impl MarkdownUnitCodeConfig {
+    pub(super) fn is_empty(&self) -> bool {
+        self.code_languages.is_empty() && self.default_code_language.is_none()
+    }
+}
+
+/// Select an existing parser using the exact UTF-16 units of the first word
+/// of a nonempty `CodeInfo`. Return `None` to use the default parser.
+/// The resolver can run while evaluating a transaction that is not applied.
+/// Keep it deterministic and free of side effects.
+pub type MarkdownUnitCodeResolver = dyn Fn(&[u16]) -> Option<MarkdownUnitCodeParser> + Send + Sync;
+
+/// Select from an ordered catalog of descriptions and their already loaded
+/// parsers. Match names like the stock synchronous Markdown array: an exact
+/// match wins before a fuzzy match. Matching does not start a load.
+pub fn markdown_code_catalog_utf16(
+    entries: impl IntoIterator<Item = (LanguageDescription, MarkdownUnitCodeParser)>,
+) -> Arc<MarkdownUnitCodeResolver> {
+    let (descriptions, parsers): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+    Arc::new(move |word| {
+        let index = catalog_index(&descriptions, word)?;
+        Some(parsers[index].clone())
+    })
+}
+
+/// A shared deferred parser for a lossless Markdown fence. The host polls it.
+pub type MarkdownUnitCodeLoad =
+    NativeAsyncLanguageLoad<'static, MarkdownUnitCodeParser, UnavailableLanguage>;
+
+/// A selected parser, or the load that will provide it. A selected load does
+/// not use the default parser while pending or after failure.
+#[derive(Clone)]
+pub enum MarkdownUnitCodeChoice {
+    Ready(MarkdownUnitCodeParser),
+    Load(Arc<MarkdownUnitCodeLoad>),
+}
+
+/// Select a parser or shared load by the exact UTF-16 first word of the info.
+/// Return `None` to use the default. Reuse the load for the same description.
+pub type MarkdownUnitCodeLoadResolver =
+    dyn Fn(&[u16]) -> Option<MarkdownUnitCodeChoice> + Send + Sync;
+
+/// Make a resolver for a caller-supplied catalog of shared parser loads.
+/// Name matching uses the catalog's order. A lookup does not start a load.
+pub fn markdown_code_catalog_loads_utf16(
+    entries: impl IntoIterator<Item = Arc<MarkdownUnitCodeLoad>>,
+) -> Arc<MarkdownUnitCodeLoadResolver> {
+    let loads = entries.into_iter().collect::<Vec<_>>();
+    let descriptions = loads
+        .iter()
+        .map(|load| *load.description())
+        .collect::<Vec<_>>();
+    Arc::new(move |word| {
+        let index = catalog_index(&descriptions, word)?;
+        Some(MarkdownUnitCodeChoice::Load(loads[index].clone()))
+    })
+}
+
+fn catalog_index(descriptions: &[LanguageDescription], word: &[u16]) -> Option<usize> {
+    let found = LanguageDescription::match_name_utf16(descriptions, word, true)?;
+    descriptions.iter().position(|entry| ptr::eq(entry, found))
+}
+
+#[derive(Clone)]
+pub(in crate::language) enum MarkdownUnitCodeSelection {
+    Rules(MarkdownUnitCodeConfig),
+    Resolve {
+        resolve: Arc<MarkdownUnitCodeResolver>,
+        default: Option<MarkdownUnitCodeParser>,
+    },
+    Deferred {
+        resolve: Arc<MarkdownUnitCodeLoadResolver>,
+        default: Option<MarkdownUnitCodeParser>,
+    },
+}
+
+impl PartialEq for MarkdownUnitCodeSelection {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rules(a), Self::Rules(b)) => a == b,
+            (
+                Self::Resolve {
+                    resolve: a,
+                    default: ad,
+                },
+                Self::Resolve {
+                    resolve: b,
+                    default: bd,
+                },
+            ) => Arc::ptr_eq(a, b) && ad == bd,
+            (
+                Self::Deferred {
+                    resolve: a,
+                    default: ad,
+                },
+                Self::Deferred {
+                    resolve: b,
+                    default: bd,
+                },
+            ) => Arc::ptr_eq(a, b) && ad == bd,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for MarkdownUnitCodeSelection {}
+
+impl MarkdownUnitCodeSelection {
+    fn select(&self, info: Option<&[u16]>) -> Option<MarkdownUnitCodeChoice> {
+        // The pin tests the info before running /\S*/, which can return an empty word.
+        let word = info.filter(|info| !info.is_empty()).and_then(|info| {
+            info.split(|&unit| {
+                matches!(
+                    unit,
+                    0x0009..=0x000d | 0x0020 | 0x00a0 | 0x1680 | 0x2000..=0x200a
+                        | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff
+                )
+            })
+            .next()
+        });
+        match self {
+            Self::Rules(config) => word
+                .and_then(|word| {
+                    config
+                        .code_languages
+                        .iter()
+                        .find_map(|(key, parser)| (key == word).then_some(parser))
+                })
+                .or(config.default_code_language.as_ref())
+                .cloned()
+                .map(MarkdownUnitCodeChoice::Ready),
+            Self::Resolve { resolve, default } => word
+                .and_then(|word| resolve(word))
+                .or_else(|| default.clone())
+                .map(MarkdownUnitCodeChoice::Ready),
+            Self::Deferred { resolve, default } => word
+                .and_then(|word| resolve(word))
+                .or_else(|| default.clone().map(MarkdownUnitCodeChoice::Ready)),
+        }
+    }
+}
+
+/// Match one exact, case-sensitive first word of a fenced code info string.
+/// Use the given JSON parser without installing its editor extension.
+#[derive(Clone, Eq, PartialEq)]
+pub struct MarkdownJsonFence {
+    word: Arc<[u16]>,
+    language: JsonLanguage,
+}
+
+impl MarkdownJsonFence {
+    /// A fence with no info never matches. The word must be nonempty and
+    /// contain no ECMAScript whitespace to match any fence.
+    pub fn new(word: &str, language: JsonLanguage) -> Self {
+        Self {
+            word: word.encode_utf16().collect(),
+            language,
+        }
+    }
+
+    pub(super) fn into_code_config(self) -> MarkdownUnitCodeConfig {
+        MarkdownUnitCodeConfig {
+            code_languages: if self.word.is_empty() {
+                Arc::default()
+            } else {
+                Arc::new([(
+                    self.word.to_vec(),
+                    MarkdownUnitCodeParser::Json(self.language),
+                )])
+            },
+            default_code_language: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CodeOverlay {
+    kind: MarkdownNodeKind,
+    host: Range<usize>,
+    ranges: Vec<Range<usize>>,
+    tree: SyntaxTree,
+    completion: CodeCompletion,
+}
+
+#[derive(Debug)]
+enum CodeCompletion {
+    None,
+    Stylesheet(OnceLock<Options>),
+    Javascript { scopes: LocalScopes, jsx: bool },
+    Python(PythonScopes),
+    Xml,
+}
+
+/// A fence whose selected parser was not available for this snapshot.
+#[derive(Clone)]
+pub struct MarkdownUnitPendingCode {
+    kind: MarkdownNodeKind,
+    host: Range<usize>,
+    ranges: Vec<Range<usize>>,
+    load: Arc<MarkdownUnitCodeLoad>,
+}
+
+impl MarkdownUnitPendingCode {
+    /// The original fenced block in document UTF-16 units.
+    pub fn host_range(&self) -> Range<usize> {
+        self.host.clone()
+    }
+
+    /// The exact code ranges. The list is empty for a fence with no body.
+    pub fn included_ranges(&self) -> &[Range<usize>] {
+        &self.ranges
+    }
+
+    /// The shared loader. Poll its pending attempt outside the transaction.
+    pub fn load(&self) -> &Arc<MarkdownUnitCodeLoad> {
+        &self.load
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CodeOverlays {
+    pub(super) code: Vec<MarkdownUnitCode>,
+    pub(super) json: Vec<MarkdownUnitJson>,
+    pub(super) pending: Vec<MarkdownUnitPendingCode>,
+}
+
+impl CodeOverlays {
+    pub(super) fn collect(
+        syntax: &MarkdownUnitSyntax,
+        selection: &MarkdownUnitCodeSelection,
+    ) -> Self {
+        use MarkdownNodeKind::{CodeBlock, CodeInfo, CodeText, FencedCode};
+
+        let mut nodes = vec![syntax.root()];
+        let mut result = Self::default();
+        let mut source = None;
+        let mut loaded = HashMap::new();
+        while let Some(node) = nodes.pop() {
+            let kind = node.kind();
+            if !matches!(kind, FencedCode | CodeBlock) {
+                nodes.extend(node.children().rev());
+                continue;
+            }
+            let info = node
+                .children()
+                .find(|child| child.kind() == CodeInfo)
+                .map(|info| &source.get_or_insert_with(|| units(syntax.source()))[info.range()]);
+            let Some(choice) = selection.select(info) else {
+                continue;
+            };
+            let ranges = node
+                .children()
+                .filter(|child| child.kind() == CodeText)
+                .map(|child| child.range())
+                .filter(|range| !range.is_empty())
+                .collect::<Vec<_>>();
+            let host = node.range();
+            let parser = match choice {
+                MarkdownUnitCodeChoice::Ready(parser) => parser,
+                MarkdownUnitCodeChoice::Load(load) => {
+                    let (_, parser) = loaded.entry(Arc::as_ptr(&load)).or_insert_with(|| {
+                        let support = load.support();
+                        if support.is_none() {
+                            drop(load.load());
+                        }
+                        (load.clone(), support)
+                    });
+                    let Some(parser) = parser else {
+                        result.pending.push(MarkdownUnitPendingCode {
+                            kind,
+                            host,
+                            ranges,
+                            load,
+                        });
+                        continue;
+                    };
+                    parser.as_ref().clone()
+                }
+            };
+            if !ranges.is_empty() {
+                result.mount(
+                    &parser,
+                    kind,
+                    host,
+                    ranges,
+                    source.get_or_insert_with(|| units(syntax.source())),
+                );
+            }
+        }
+        result
+    }
+
+    pub(super) fn refresh(&self, source: &MarkdownSyntaxSource) -> Option<Self> {
+        let mut ready = HashMap::new();
+        for fence in &self.pending {
+            ready
+                .entry(Arc::as_ptr(&fence.load))
+                .or_insert_with(|| fence.load.support());
+        }
+        if ready.values().all(Option::is_none) {
+            return None;
+        }
+        let mut result = Self {
+            code: self.code.clone(),
+            json: self.json.clone(),
+            pending: Vec::new(),
+        };
+        let mut input = None;
+        for fence in &self.pending {
+            match &ready[&Arc::as_ptr(&fence.load)] {
+                Some(parser) => {
+                    if !fence.ranges.is_empty() {
+                        result.mount(
+                            parser,
+                            fence.kind,
+                            fence.host.clone(),
+                            fence.ranges.clone(),
+                            input.get_or_insert_with(|| units(source)),
+                        );
+                    }
+                }
+                None => result.pending.push(fence.clone()),
+            }
+        }
+        result
+            .code
+            .sort_unstable_by_key(|overlay| overlay.host_range().start);
+        result
+            .json
+            .sort_unstable_by_key(|overlay| overlay.host_range().start);
+        Some(result)
+    }
+
+    fn mount(
+        &mut self,
+        parser: &MarkdownUnitCodeParser,
+        kind: MarkdownNodeKind,
+        host: Range<usize>,
+        ranges: Vec<Range<usize>>,
+        source: &[u16],
+    ) {
+        // A failed inner parse leaves the outer tree and other mounts available.
+        let Ok(tree) = parser.parse(source, &ranges) else {
+            return;
+        };
+        use MarkdownUnitCodeParser::{
+            Cpp, Css, Go, Java, Javascript, Json, Less, Lezer, Python, Rust, Sass, Wast, Xml, Yaml,
+        };
+        let overlay = MarkdownUnitCode(Arc::new(CodeOverlay {
+            kind,
+            host,
+            ranges,
+            tree,
+            completion: match parser {
+                Css(_) | Less(_) | Sass(_) => CodeCompletion::Stylesheet(OnceLock::new()),
+                Javascript(language) => CodeCompletion::Javascript {
+                    scopes: LocalScopes::default(),
+                    jsx: language.options().jsx,
+                },
+                Python(_) => CodeCompletion::Python(PythonScopes::default()),
+                Xml(_) => CodeCompletion::Xml,
+                Cpp(_) | Go(_) | Java(_) | Json(_) | Lezer(_) | Rust(_) | Wast(_) | Yaml(_) => {
+                    CodeCompletion::None
+                }
+            },
+        }));
+        if matches!(parser, Json(_)) {
+            self.json.push(MarkdownUnitJson(overlay.clone()));
+        }
+        self.code.push(overlay);
+    }
+}
+
+fn units(source: &MarkdownSyntaxSource) -> Cow<'_, [u16]> {
+    match source {
+        MarkdownSyntaxSource::Raw(units) => Cow::Borrowed(units.as_slice()),
+        MarkdownSyntaxSource::Stored(text) => Cow::Owned(text.to_units()),
+    }
+}
+
+/// A published code overlay. Positions count UTF-16 units, with one LF per
+/// stored break. This does not grant edit access to the mounted parser.
+#[derive(Clone, Debug)]
+pub struct MarkdownUnitCode(Arc<CodeOverlay>);
+
+impl MarkdownUnitCode {
+    /// The outer `FencedCode` or `CodeBlock` node kind.
+    pub fn host_kind(&self) -> MarkdownNodeKind {
+        self.0.kind
+    }
+
+    /// The full outer code block, including any fence markers.
+    pub fn host_range(&self) -> Range<usize> {
+        self.0.host.clone()
+    }
+
+    /// The exact `CodeText` ranges in document order. Gaps are not parsed.
+    pub fn included_ranges(&self) -> &[Range<usize>] {
+        &self.0.ranges
+    }
+
+    /// The configured tree. Its origin is the first included range's start.
+    /// Node ranges retain gaps between the selected ranges.
+    pub fn tree(&self) -> &SyntaxTree {
+        &self.0.tree
+    }
+
+    /// The mounted root and its descendants in document coordinates.
+    pub fn root_in_source(&self) -> SyntaxNode<'_> {
+        self.tree()
+            .root_at(self.0.ranges[0].start)
+            .expect("overlay ranges fit the source")
+    }
+
+    pub(crate) fn data_facet(&self) -> Option<&LanguageFacet> {
+        self.tree().root().node_type()?.data_facet()
+    }
+
+    pub(in crate::language) fn stylesheet_variables(&self) -> Option<&OnceLock<Options>> {
+        match &self.0.completion {
+            CodeCompletion::Stylesheet(cache) => Some(cache),
+            _ => None,
+        }
+    }
+
+    pub(in crate::language) fn xml_root_before(&self, position: usize) -> Option<SyntaxNode<'_>> {
+        let index = self.0.ranges.partition_point(|range| range.end < position);
+        let range = self.0.ranges.get(index)?;
+        // Language data enters both sides of a fenced segment's start.
+        // The schema source resolves inner syntax on the preceding side only.
+        (matches!(self.0.completion, CodeCompletion::Xml) && range.start < position)
+            .then(|| self.root_in_source())
+    }
+
+    pub(in crate::language) fn local_scopes(&self) -> Option<&LocalScopes> {
+        match &self.0.completion {
+            CodeCompletion::Javascript { scopes, .. } => Some(scopes),
+            _ => None,
+        }
+    }
+
+    pub(in crate::language) fn python_scopes(&self) -> Option<&PythonScopes> {
+        match &self.0.completion {
+            CodeCompletion::Python(scopes) => Some(scopes),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn data_at(
+        &self,
+        state: &StateContext<'_>,
+        position: usize,
+        side: Assoc,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        let Some(facet) = self.data_facet() else {
+            return Ok(Vec::new());
+        };
+        let mut data = facet.read_utf16(state)?;
+        if matches!(
+            self.0.completion,
+            CodeCompletion::Javascript { jsx: true, .. }
+        ) {
+            // The pin resolves a root-relative argument against document ranges.
+            let at = position - self.included_ranges()[0].start;
+            let mut node = UnitNode::unmounted(self.root_in_source());
+            while let Some(child) = node.enter_child(at, Some(side)) {
+                node = child;
+            }
+            if node.syntax().name().starts_with("JSX") {
+                data.insert(0, jsx_data_utf16());
+            }
+        }
+        Ok(data)
+    }
+
+    pub(super) fn contains(&self, position: usize, side: Assoc) -> bool {
+        if self.0.kind != MarkdownNodeKind::FencedCode {
+            return disjoint_contains(&self.0.ranges, position, Some(side));
+        }
+        // EnterBracketed accepts both sides of a CodeText edge, but only
+        // after the side-sensitive walk has entered the outer FencedCode.
+        if position < self.0.host.start || position == self.0.host.start && side == Assoc::Before {
+            return false;
+        }
+        let index = self.0.ranges.partition_point(|range| range.end < position);
+        self.0
+            .ranges
+            .get(index)
+            .is_some_and(|range| range.start <= position)
+    }
+}
+
+/// A configured JSON overlay on one Markdown code block. Positions count
+/// UTF-16 units, with one LF per stored break.
+#[derive(Clone, Debug)]
+pub struct MarkdownUnitJson(MarkdownUnitCode);
+
+impl MarkdownUnitJson {
+    /// The full outer code block, including any fence markers.
+    pub fn host_range(&self) -> Range<usize> {
+        self.0.host_range()
+    }
+
+    /// The selected `CodeText` ranges in document order. Gaps are not parsed.
+    pub fn included_ranges(&self) -> &[Range<usize>] {
+        self.0.included_ranges()
+    }
+
+    /// The configured tree. Its origin is the first included range's start.
+    pub fn tree(&self) -> &SyntaxTree {
+        self.0.tree()
+    }
+
+    /// The JSON root and its descendants in document coordinates.
+    pub fn root_in_source(&self) -> SyntaxNode<'_> {
+        self.0.root_in_source()
+    }
+}

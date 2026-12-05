@@ -1,29 +1,25 @@
 //! Run the published HTML grammar with native element and token contexts.
 
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 use super::{
     super::lezer::{
-        ExternalOptions, ExternalToken, ExternalTokenizer, ParseError, Parser, StackView,
-        SyntaxTree, TokenInput, Tokenizer, TreeFragment,
+        ExternalOptions, ExternalTokenizer, ParseError, Parser, StackView, SyntaxTree, TokenInput,
+        Tokenizer, TreeFragment,
     },
     HtmlNodeKind, HtmlOptions, Node, tables,
     tag_context::{self, Token},
 };
+
+static RAW_PARSERS: [LazyLock<Parser>; 4] = parsers::<true>();
 
 pub(super) fn parse(
     source: &str,
     options: HtmlOptions,
     fragment: Option<TreeFragment<'_>>,
 ) -> Option<(Vec<Node>, Option<Box<SyntaxTree>>)> {
-    static PARSERS: [LazyLock<Parser>; 4] = [
-        LazyLock::new(|| parser(false, false)),
-        LazyLock::new(|| parser(false, true)),
-        LazyLock::new(|| parser(true, false)),
-        LazyLock::new(|| parser(true, true)),
-    ];
-    let parser = &PARSERS
-        [usize::from(options.self_closing_tags) * 2 + usize::from(options.match_closing_tags)];
+    static PARSERS: [LazyLock<Parser>; 4] = parsers::<false>();
+    let parser = &PARSERS[parser_index(options)];
     match parser.parse_incremental(source, fragment) {
         Ok(tree) => Some((collect(&tree, source.len()), Some(Box::new(tree)))),
         Err(ParseError::Ambiguous { .. }) => {
@@ -32,6 +28,58 @@ pub(super) fn parse(
         }
         Err(_) => None,
     }
+}
+
+const fn parsers<const RAW_UNITS: bool>() -> [LazyLock<Parser>; 4] {
+    [
+        LazyLock::new(|| parser(false, false, RAW_UNITS)),
+        LazyLock::new(|| parser(false, true, RAW_UNITS)),
+        LazyLock::new(|| parser(true, false, RAW_UNITS)),
+        LazyLock::new(|| parser(true, true, RAW_UNITS)),
+    ]
+}
+
+fn parser_index(options: HtmlOptions) -> usize {
+    usize::from(options.self_closing_tags) * 2 + usize::from(options.match_closing_tags)
+}
+
+/// Parse the stock HTML grammar without nesting or editor services.
+/// Input can contain unpaired surrogates. Ranges and error offsets count UTF-16
+/// code units. `options` selects the same dialects as the byte parser.
+/// Use `strict` to disable error recovery. The Rust LR engine uses bounded
+/// recovery, not a full port of Lezer's recovery. Work and stack limits apply
+/// in both modes. This function does not use the byte parser's local recovery,
+/// mount other parsers, or reuse an earlier tree.
+pub fn parse_raw_utf16(
+    source: &[u16],
+    options: HtmlOptions,
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    RAW_PARSERS[parser_index(options)]
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+/// Parse only the selected parts of the original UTF-16 input with the stock
+/// HTML grammar. The ranges must be in bounds, ordered, and nonoverlapping.
+/// An empty list or a single empty range selects empty input. If there is
+/// more than one range, each range must be nonempty. Tokens and element
+/// context see only selected units, including unpaired surrogates. Tree
+/// positions count from the first range and retain gaps. Parse errors use
+/// absolute input offsets.
+/// Dialects, recovery, work limits, and the lack of mounts or reuse are as in
+/// [`parse_raw_utf16`].
+pub fn parse_raw_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    options: HtmlOptions,
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    RAW_PARSERS[parser_index(options)]
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 fn collect(tree: &SyntaxTree, len: usize) -> Vec<Node> {
@@ -55,11 +103,14 @@ fn collect(tree: &SyntaxTree, len: usize) -> Vec<Node> {
     nodes
 }
 
-fn parser(self_closing: bool, match_closing: bool) -> Parser {
-    tag_context::install(tables::parser(tokenizers(self_closing, match_closing)))
+fn parser(self_closing: bool, match_closing: bool, raw_units: bool) -> Parser {
+    tag_context::install(
+        tables::parser(tokenizers(self_closing, match_closing, raw_units)),
+        raw_units,
+    )
 }
 
-fn tokenizers(self_closing: bool, match_closing: bool) -> [Tokenizer; 12] {
+fn tokenizers(self_closing: bool, match_closing: bool, raw_units: bool) -> [Tokenizer; 12] {
     fn external(
         contextual: bool,
         scan: impl Fn(&mut TokenInput<'_>, &StackView<'_>) -> Token + Send + Sync + 'static,
@@ -81,7 +132,7 @@ fn tokenizers(self_closing: bool, match_closing: bool) -> [Tokenizer; 12] {
             tag_context::end(input, stack, self_closing)
         }),
         external(true, move |input, stack| {
-            tag_context::start(input, stack, match_closing)
+            tag_context::start(input, stack, match_closing, raw_units)
         }),
         external(false, |input, _| comment(input)),
         0.into(),
@@ -100,8 +151,8 @@ fn comment(input: &mut TokenInput<'_>) -> Token {
         if ch == 45 {
             dashes += 1;
         } else if ch == 62 && dashes >= 2 {
-            let end = input.position() - 2;
-            return Ok((end > start).then_some(ExternalToken { term: 59, end }));
+            let token = input.token_at_offset(59, -2)?;
+            return Ok((token.end > start).then_some(token));
         } else {
             dashes = 0;
         }
@@ -123,20 +174,23 @@ fn raw(input: &mut TokenInput<'_>, name: &[u8], text: u16, close: u16) -> Token 
         };
         if ch == u16::from(expected) {
             if matched == end_state {
-                let end = input.position() - matched;
-                return Ok(Some(if end == start {
-                    ExternalToken {
-                        term: close,
-                        end: start + 2,
-                    }
+                let back = -(matched as isize);
+                let body = input.token_at_offset(text, back)?;
+                return Ok(Some(if body.end == start {
+                    input.token_at_offset(close, back + 2)?
                 } else {
-                    ExternalToken { term: text, end }
+                    body
                 }));
             }
             matched += 1;
         } else if matches!(ch, 10 | 13) && input.position() > start {
-            input.advance(1)?;
-            return Ok(Some(input.token(text)));
+            let token = input.token_at_offset(text, 1)?;
+            // Keep the direct parser's lookahead. Lezer's relative end does
+            // not look across the gap after a line break in a ranged parse.
+            if !input.is_ranged() {
+                input.advance(1)?;
+            }
+            return Ok(Some(token));
         } else {
             matched = 0;
         }

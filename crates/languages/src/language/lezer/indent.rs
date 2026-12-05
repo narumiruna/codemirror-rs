@@ -349,6 +349,8 @@ impl MarkdownMount {
         matches!(self.syntax(), NativeSyntax::Rust(_))
     }
 
+    /// Let Markdown check the typed overlay at segment edges and quote prefixes.
+    /// The host's overlay bounds still decide which prefix positions can enter.
     pub(crate) fn accepts_prefix_indent(&self) -> bool {
         matches!(
             self.code_parser(),
@@ -356,6 +358,8 @@ impl MarkdownMount {
                 MarkdownCodeParser::Cpp(_)
                     | MarkdownCodeParser::Go(_)
                     | MarkdownCodeParser::Java(_)
+                    | MarkdownCodeParser::Wast(_)
+                    | MarkdownCodeParser::Xml(_)
                     | MarkdownCodeParser::Yaml(_)
             )
         )

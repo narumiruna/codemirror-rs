@@ -4,8 +4,8 @@ use codemirror_history::utf16::History;
 use codemirror_state::{
     AnnotationType, Assoc, EditError, HistoryIsolation, MapMode, Transaction as ByteTransaction,
     utf16::{
-        ChangePermission, ChangeSet, EditorSelection, EditorState, StateConfig, StateEffect,
-        StateEffectType, Text, TextInput, TransactionChanges, TransactionExtension,
+        ChangePermission, ChangeSet, EditorSelection, EditorState, EffectMapping, StateConfig,
+        StateEffect, StateEffectType, Text, TextInput, TransactionChanges, TransactionExtension,
         TransactionFilterResult, TransactionPlan, TransactionSpec,
     },
 };
@@ -33,7 +33,12 @@ impl Trace {
         let output = calls.clone();
         Self {
             calls,
-            point: StateEffectType::with_mapping(move |&(at, delta), desc| {
+            point: StateEffectType::with_effect_mapping(move |&(at, delta), mapping| {
+                let desc = mapping.desc();
+                let wire = match mapping {
+                    EffectMapping::Full(changes) => Some(changes.to_json()),
+                    EffectMapping::Description(_) => None,
+                };
                 let mapped = desc.map_pos(at, Assoc::Before, MapMode::TrackDel);
                 output.lock().unwrap().push(json!([
                     "map",
@@ -41,7 +46,8 @@ impl Trace {
                     delta,
                     desc.length(),
                     desc.new_length(),
-                    mapped
+                    mapped,
+                    wire,
                 ]));
                 mapped.map(|at| (at, delta))
             }),

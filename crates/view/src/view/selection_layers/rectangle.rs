@@ -339,7 +339,7 @@ impl CrosshairCursor {
 }
 
 impl CrosshairModifier {
-    fn name(self) -> &'static str {
+    pub(in crate::view) fn name(self) -> &'static str {
         match self {
             Self::Alt => "Alt",
             Self::Control => "Control",

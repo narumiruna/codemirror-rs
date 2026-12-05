@@ -1,0 +1,70 @@
+{"package":"@codemirror/view@6.44.0","integrity":"sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ==","line":[120,55357,56832,55296,121,122]}
+{"trace":"dwell uses the last move and each source delay","times":[0,100]}
+{"step":{"at":0,"move":[2,2,null]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":100}}
+{"step":{"at":60,"move":[2,2,null]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":100}}
+{"step":{"at":100,"hit":[2,-1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":160}}
+{"step":{"at":159},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":160}}
+{"step":{"at":160,"replies":[["short",[2,3]]]},"post":{"calls":[["short",1,2,-1]],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[2,3]]}],"deadline":300}}
+{"step":{"at":300},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[2,3]]}],"deadline":360}}
+{"step":{"at":360,"hit":[2,1],"replies":[["stock",[2,null]]]},"post":{"calls":[["stock",0,2,1]],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":361,"move":[2,3,false]},"post":{"calls":[],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[[2,3]]}],"deadline":461}}
+{"step":{"at":362,"move":[5,5,true]},"post":{"calls":[],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[[2,3]]}],"deadline":461}}
+{"step":{"at":363,"leave":true},"post":{"calls":[],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":364,"boxLeave":true},"post":{"calls":[],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":365,"leave":true},"post":{"calls":[],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":366,"boxLeave":false},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":null}}
+{"trace":"same-deadline calls dispatch in order and refresh against current hits","times":[0,0]}
+{"step":{"at":0,"move":[2,2,null],"hit":[2,-1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":300}}
+{"step":{"at":300,"replies":[["stale","defer"],["sibling",[3,4]]]},"post":{"calls":[["stale",0,2,-1],["sibling",1,2,-1]],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[3,4]]}],"deadline":320}}
+{"step":{"at":301,"resolve":["stale",[2,null]]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[3,4]]}],"deadline":320}}
+{"step":{"at":319},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[3,4]]}],"deadline":320}}
+{"step":{"at":320,"hit":[1,1],"replies":[["stale-again","defer"]]},"post":{"calls":[["stale-again",0,1,1]],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[3,4]]}],"deadline":null}}
+{"step":{"at":321,"insert":[55296]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[4,5]]}],"deadline":341}}
+{"step":{"at":322,"resolve":["stale-again",[1,null]]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[[4,5]]}],"deadline":341}}
+{"step":{"at":330,"leave":false},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":341}}
+{"step":{"at":340},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":341}}
+{"step":{"at":341,"hit":[3,-1],"replies":[["refreshed","defer"]]},"post":{"calls":[["refreshed",0,3,-1]],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":342,"resolve":["refreshed",[3,null]]},"post":{"calls":[],"active":[{"locked":false,"tips":[[3,null]]},{"locked":false,"tips":[]}],"deadline":null}}
+{"trace":"moving off a pending point retries but leaving does not cancel the reply","times":[0]}
+{"step":{"at":0,"move":[2,2,null],"hit":[2,1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":300}}
+{"step":{"at":300,"replies":[["old","defer"]]},"post":{"calls":[["old",0,2,1]],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":301,"move":[3,3,null],"hit":[3,1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":321}}
+{"step":{"at":302,"resolve":["old",[2,null]]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":321}}
+{"step":{"at":310,"leave":false},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":321}}
+{"step":{"at":321,"replies":[["retry","defer"]]},"post":{"calls":[["retry",0,3,1]],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":322,"leave":false},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":323,"resolve":["retry",[3,4]]},"post":{"calls":[],"active":[{"locked":false,"tips":[[3,4]]}],"deadline":null}}
+{"step":{"at":324,"move":[5,5,null]},"post":{"calls":[],"active":[{"locked":false,"tips":[[3,4]]}],"deadline":624}}
+{"step":{"at":325,"move":[5,5,false]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":624}}
+{"trace":"activation and locks follow facet order after reconfigure","times":[0,0]}
+{"step":{"at":0,"order":[1,0]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":1,"activate":[2,-1],"replies":[["second",[2,3]],["first",[2,null]]]},"post":{"calls":[["second",1,2,-1],["first",0,2,-1]],"active":[{"locked":true,"tips":[[2,null]]},{"locked":true,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":2,"move":[5,5,false]},"post":{"calls":[],"active":[{"locked":true,"tips":[[2,null]]},{"locked":true,"tips":[[2,3]]}],"deadline":302}}
+{"step":{"at":3,"leave":false},"post":{"calls":[],"active":[{"locked":true,"tips":[[2,null]]},{"locked":true,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":4,"selection":5},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":5,"move":[2,2,null],"hit":[2,1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":305}}
+{"step":{"at":305,"replies":[["first-listener",null],["second-listener",null]]},"post":{"calls":[["first-listener",0,2,1],["second-listener",1,2,1]],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":null}}
+{"trace":"one move dispatches a close before the next source checks pending","times":[0,0]}
+{"step":{"at":0,"move":[2,2,null],"hit":[2,1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":false,"tips":[]}],"deadline":300}}
+{"step":{"at":300,"replies":[["unlocked",[2,null]],["empty",null]]},"post":{"calls":[["unlocked",0,2,1],["empty",1,2,1]],"active":[{"locked":false,"tips":[[2,null]]},{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":301,"activate":[2,1,1],"replies":[["locked",[2,3]]]},"post":{"calls":[["locked",1,2,1]],"active":[{"locked":false,"tips":[[2,null]]},{"locked":true,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":302,"activate":[3,1,1],"replies":[["pending","defer"]]},"post":{"calls":[["pending",1,3,1]],"active":[{"locked":false,"tips":[[2,null]]},{"locked":true,"tips":[[2,3]]}],"deadline":null}}
+{"step":{"at":303,"move":[5,5,false]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":true,"tips":[[2,3]]}],"deadline":323}}
+{"step":{"at":304,"resolve":["pending",[3,null]]},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":true,"tips":[[2,3]]}],"deadline":323}}
+{"step":{"at":305,"leave":false},"post":{"calls":[],"active":[{"locked":false,"tips":[]},{"locked":true,"tips":[[2,3]]}],"deadline":323}}
+{"step":{"at":323,"hit":[5,1],"replies":[["restart-over-lock",null]]},"post":{"calls":[["restart-over-lock",1,5,1]],"active":[{"locked":false,"tips":[]},{"locked":true,"tips":[[2,3]]}],"deadline":null}}
+{"trace":"a retry can fire before dwell without consuming its check","times":[0]}
+{"step":{"at":0,"move":[2,2,null],"hit":[2,1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":300}}
+{"step":{"at":1,"activate":[2,-1],"replies":[["pending","defer"]]},"post":{"calls":[["pending",0,2,-1]],"active":[{"locked":false,"tips":[]}],"deadline":300}}
+{"step":{"at":270,"selection":0},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":290}}
+{"step":{"at":290,"replies":[["retry",null]]},"post":{"calls":[["retry",0,2,1]],"active":[{"locked":false,"tips":[]}],"deadline":300}}
+{"step":{"at":300,"replies":[["dwell",[2,null]]]},"post":{"calls":[["dwell",0,2,1]],"active":[{"locked":false,"tips":[[2,null]]}],"deadline":null}}
+{"trace":"a synchronous empty reply does not replace a deferred call","times":[0]}
+{"step":{"at":0,"activate":[2,1,0],"replies":[["deferred","defer"]]},"post":{"calls":[["deferred",0,2,1]],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":1,"activate":[3,-1,0],"replies":[["empty",null]]},"post":{"calls":[["empty",0,3,-1]],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":2,"resolve":["deferred",[2,null]]},"post":{"calls":[],"active":[{"locked":true,"tips":[[2,null]]}],"deadline":null}}
+{"step":{"at":3,"selection":5},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":4,"activate":[2,1],"replies":[["unmoved","defer"]]},"post":{"calls":[["unmoved",0,2,1]],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":5,"selection":0},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":25}}
+{"step":{"at":25,"hit":[2,1]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":null}}
+{"step":{"at":26,"resolve":["unmoved",[2,null]]},"post":{"calls":[],"active":[{"locked":false,"tips":[]}],"deadline":null}}

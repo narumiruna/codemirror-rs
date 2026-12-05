@@ -6,6 +6,9 @@ use super::{
 };
 
 mod arena;
+pub(crate) mod json_cold;
+pub(super) mod json_recovery;
+mod lezer_identity;
 mod stage;
 
 use arena::Arena;
@@ -23,7 +26,7 @@ struct Node {
 
 // Stacks share immutable nodes and root lists. A fork need not copy any of
 // its output, and reductions cannot change the roots of another branch.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct Roots {
     tail: Option<usize>,
     pub(super) len: usize,
@@ -104,6 +107,57 @@ impl TreeBuilder {
 
     pub(super) fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(super) fn freeze_subtrees(&mut self) {
+        self.nodes.freeze();
+    }
+
+    pub(super) fn graft(
+        &mut self,
+        roots: &mut Roots,
+        old: &SyntaxTree,
+        nodes: Range<usize>,
+        position_shift: isize,
+    ) {
+        self.nodes.share(&old.nodes, nodes, position_shift);
+        self.append(roots, self.nodes.len() - 1);
+    }
+
+    // All the named records made by this section must leave exactly one
+    // output root above the original roots, with no skipped siblings.
+    pub(super) fn closes_subtree(
+        &self,
+        roots: Roots,
+        prefix: Roots,
+        term: u16,
+        range: Range<usize>,
+    ) -> bool {
+        let mut remaining = roots;
+        roots.len == prefix.len + 1
+            && self.pop(&mut remaining) == Some(self.nodes.len() - 1)
+            && remaining.tail == prefix.tail
+            && self.nodes[self.nodes.len() - 1].term == term
+            && self.nodes[self.nodes.len() - 1].range == range
+    }
+
+    pub(super) fn last_root(&self, roots: Roots) -> Option<usize> {
+        roots.tail.map(|link| self.links[link].0)
+    }
+
+    pub(super) fn single_root_above(&self, mut roots: Roots, prefix: Roots) -> Option<usize> {
+        let node = self.pop(&mut roots)?;
+        (roots == prefix).then_some(node)
+    }
+
+    pub(super) fn is_record(&self, node: usize, term: u16, range: Range<usize>) -> bool {
+        let record = &self.nodes[node];
+        record.term == term && record.range == range
+    }
+
+    fn node_end(&self, id: usize) -> usize {
+        let (node, shift) = self.nodes.view(id);
+        node.range.end.wrapping_add_signed(shift.bytes)
     }
 
     pub(super) fn copy_within_budget(&self, limit: usize) -> Option<Self> {
@@ -201,7 +255,7 @@ impl TreeBuilder {
             || (Some(term) == self.defer_repeat && count >= MIN_DEFERRED_REPEAT_CHILDREN);
         if defer {
             let tail = roots.tail.expect("nonempty roots");
-            if self.nodes[self.links[tail].0].range.end <= range.end {
+            if self.node_end(self.links[tail].0) <= range.end {
                 // The tail has no skipped record to move. The frame's saved
                 // prefix is immutable. Keep the suffix without copying it.
                 // Materialize it only if this node is in the selected tree.
@@ -227,7 +281,7 @@ impl TreeBuilder {
         while roots.len > base {
             let node = self.pop(roots).expect("root above base");
             // Leave trailing skipped nodes outside the new node.
-            if children.is_empty() && self.nodes[node].range.end > range.end {
+            if children.is_empty() && self.node_end(node) > range.end {
                 trailing.push(node);
             } else {
                 children.push(node);
@@ -271,9 +325,10 @@ impl TreeBuilder {
         roots: Roots,
         end: usize,
         work: &Work,
+        closures: &mut [json_recovery::Closure],
     ) -> Result<SyntaxTree, ParseError> {
         self.finish_root(parser, roots, end);
-        self.compact_glr_output(parser.names.len(), end, work)?;
+        self.compact_glr_output(parser.names.len(), end, work, closures)?;
         Ok(self.into_tree(parser, None))
     }
 
@@ -294,6 +349,7 @@ impl TreeBuilder {
         SyntaxTree {
             names: Arc::clone(&parser.names),
             nodes: self.nodes,
+            json_recovery: None,
             incremental: history.map(|history| IncrementalOutput {
                 history,
                 prefix_nodes: None,
@@ -318,6 +374,7 @@ pub struct SyntaxTree {
     names: Arc<[Box<str>]>,
     nodes: Arena<Node>,
     incremental: Option<IncrementalOutput>,
+    json_recovery: Option<Box<json_recovery::Witnesses>>,
 }
 
 impl TreeBuilder {
@@ -326,6 +383,7 @@ impl TreeBuilder {
         named: usize,
         end: usize,
         work: &Work,
+        closures: &mut [json_recovery::Closure],
     ) -> Result<(), ParseError> {
         let mut deferred = self.deferred.iter().rev().peekable();
         let links = &self.links;
@@ -392,6 +450,12 @@ impl TreeBuilder {
             new_id += 1;
             true
         });
+        // A closure follows its exact named node, not its range or arena
+        // neighbors. Unreachable records (including losing trial output)
+        // have no new ID. This also checks the two actual shifted leaves.
+        for closure in closures {
+            closure.remap(&ids, work);
+        }
         nodes.shrink_to_fit();
         Ok(())
     }
@@ -456,16 +520,19 @@ impl SyntaxTree {
         self
     }
 
-    /// Check whether the tree can supply checkpoints for a later parse.
+    /// Check whether the tree retains checkpoints or structural evidence.
+    /// A staged JSON closure is evidence only; it does not enable reuse.
     pub fn has_incremental_state(&self) -> bool {
-        self.incremental.is_some()
+        self.incremental.is_some() || self.json_recovery.is_some()
     }
 
     pub(super) fn checkpoint_history(&self) -> Option<&CheckpointHistory> {
         self.incremental.as_ref().map(|output| &output.history)
     }
 
-    pub(super) fn belongs_to(&self, parser: &Parser) -> bool {
+    /// Check the parser's grammar identity without comparing names or node properties.
+    #[doc(hidden)]
+    pub fn belongs_to(&self, parser: &Parser) -> bool {
         Arc::ptr_eq(&self.names, &parser.names)
     }
 
@@ -478,9 +545,13 @@ impl SyntaxTree {
         mut destination: impl for<'a> FnMut(SyntaxNode<'a>, SyntaxNode<'a>) -> Option<SyntaxNode<'a>>,
     ) {
         assert!(
-            self.incremental.is_none(),
+            self.incremental.is_none()
+                && !self.has_json_recovery_candidate()
+                && !self.reused_json_recovery(),
             "cached parse records are immutable"
         );
+        self.discard_staged_json_closure();
+        self.json_recovery = None;
         // The parser adds each parent after its children. Edit each child
         // list in place, after all its subtrees have been processed.
         for parent in 0..self.nodes.len() {
@@ -508,6 +579,15 @@ impl SyntaxTree {
         }
     }
 
+    #[doc(hidden)]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(super) fn node_record(&self, id: usize) -> Option<SyntaxNode<'_>> {
+        (id < self.nodes.len()).then_some(SyntaxNode { tree: self, id })
+    }
+
     /// The root covers the entire input, including skipped text.
     pub fn root(&self) -> SyntaxNode<'_> {
         SyntaxNode {
@@ -525,6 +605,11 @@ pub struct SyntaxNode<'a> {
 }
 
 impl<'a> SyntaxNode<'a> {
+    /// Test whether both nodes belong to the same syntax snapshot.
+    pub fn same_tree(self, other: Self) -> bool {
+        std::ptr::eq(self.tree, other.tree)
+    }
+
     /// The grammar-local node ID.
     pub fn term(self) -> u16 {
         self.tree.nodes[self.id].term
@@ -539,16 +624,25 @@ impl<'a> SyntaxNode<'a> {
         self.term() == 0
     }
 
-    /// A UTF-8 byte range in the original input.
+    /// A range in the parser's input coordinates.
     pub fn range(self) -> Range<usize> {
-        self.tree.nodes[self.id].range.clone()
+        let (node, shift) = self.tree.nodes.view(self.id);
+        shift.range(&node.range)
     }
 
     /// The direct children in source order, including named skipped nodes.
     pub fn children(self) -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator + 'a {
-        self.tree.nodes[self.id]
-            .children
-            .iter()
-            .map(move |&id| Self { id, ..self })
+        let (node, shift) = self.tree.nodes.view(self.id);
+        node.children.iter().map(move |&id| Self {
+            id: id.wrapping_add_signed(shift.ids),
+            ..self
+        })
+    }
+
+    /// Check whether two nodes refer to the same immutable output record.
+    /// Shared records can have different ranges in different trees.
+    #[doc(hidden)]
+    pub fn shares_record(self, other: Self) -> bool {
+        std::ptr::eq(&self.tree.nodes[self.id], &other.tree.nodes[other.id])
     }
 }

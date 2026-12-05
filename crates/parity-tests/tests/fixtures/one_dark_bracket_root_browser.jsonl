@@ -1,0 +1,27 @@
+{"name":"theme first","step":"opens","a":[[3134257223,null],[3134257223,null]]}
+{"name":"theme first","step":"peer joins","a":[[848069202,null],[3142931780,null]]}
+{"name":"theme first","step":"peer closes","a":[[848069202,null],[3142931780,null]]}
+{"name":"theme first","step":"independent root","a":[[848069202,null],[3142931780,null]],"c":[[3134257223,null],[3134257223,null]]}
+{"name":"theme first","step":"A remounts","a":[[3134257223,null],[3134257223,null]]}
+{"name":"theme first","step":"A drops theme and overrides","a":[[848069202,null],[3142931780,null]]}
+{"name":"stock first","step":"opens","a":[[848069202,null],[3142931780,null]]}
+{"name":"stock first","step":"peer joins","a":[[3134257223,null],[3134257223,null]]}
+{"name":"stock first","step":"peer closes","a":[[3134257223,null],[3134257223,null]]}
+{"name":"stock first","step":"independent root","a":[[3134257223,null],[3134257223,null]],"c":[[848069202,null],[3142931780,null]]}
+{"name":"stock first","step":"A remounts","a":[[848069202,null],[3142931780,null]]}
+{"name":"stock first","step":"A drops theme and overrides","a":[[848069202,null],[3142931780,null]]}
+{"name":"host first","step":"opens","a":[[610839680,[2,2882400255]],[0,[2,4275878655]]]}
+{"name":"host first","step":"peer joins","a":[[3134257223,[2,2882400255]],[3134257223,[2,4275878655]]]}
+{"name":"host first","step":"peer closes","a":[[3134257223,[2,2882400255]],[3134257223,[2,4275878655]]]}
+{"name":"host first","step":"independent root","a":[[3134257223,[2,2882400255]],[3134257223,[2,4275878655]]],"c":[[610839680,[2,2882400255]],[0,[2,4275878655]]]}
+{"name":"host first","step":"A remounts","a":[[610839680,[2,2882400255]],[0,[2,4275878655]]]}
+{"name":"host first","step":"A blurs","a":[[1884315840,[2,2882400255]],[2151702783,[2,4275878655]]]}
+{"name":"host first","step":"host still scoped","a":[[610839680,[2,2882400255]],[0,[2,4275878655]]],"d":[[3134257223,null],[3134257223,null]]}
+{"name":"host first","step":"A drops theme and overrides","a":[[848069202,null],[3142931780,null]]}
+{"name":"bracket paint","step":"opens","a":{"blurred":[[1884315840,[2,2882400255]],[0,null]],"focused":[[3134257223,null],[3134257223,[1,1698898431]]]}}
+{"name":"bracket paint","step":"peer joins","a":{"blurred":[[0,null],[2151702783,[2,4275878655]]],"focused":[[3134257223,[1,305420031]],[3134257223,null]]}}
+{"name":"bracket paint","step":"peer reverses order","a":{"blurred":[[1884315840,[2,2882400255]],[0,null]],"focused":[[3134257223,null],[3134257223,[1,1698898431]]]}}
+{"name":"bracket paint","step":"peer restores its order","a":{"blurred":[[0,null],[2151702783,[2,4275878655]]],"focused":[[3134257223,[1,305420031]],[3134257223,null]]}}
+{"name":"bracket paint","step":"peer closes","a":{"blurred":[[0,null],[2151702783,[2,4275878655]]],"focused":[[3134257223,[1,305420031]],[3134257223,null]]}}
+{"name":"bracket paint","step":"independent root and unstyled peer","a":{"blurred":[[0,null],[2151702783,[2,4275878655]]],"focused":[[3134257223,[1,305420031]],[3134257223,null]]},"c":{"blurred":[[1884315840,[2,2882400255]],[0,null]],"focused":[[3134257223,null],[3134257223,[1,1698898431]]]},"d":{"blurred":[[0,null],[0,null]],"focused":[[3134257223,null],[3134257223,null]]}}
+{"name":"bracket paint","step":"A drops overrides","a":{"blurred":[[0,null],[0,null]],"focused":[[3134257223,null],[3134257223,null]]}}

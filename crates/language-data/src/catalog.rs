@@ -13,8 +13,9 @@ use codemirror_languages::language::{
 use codemirror_state::Extension;
 
 use super::{
-    FilenamePattern, LanguageDescription, LoadInvocation::*, LoadSource, NativeAsyncLanguageLoad,
-    NativeLanguageSupport, UnavailableLanguage,
+    CatalogInstallation, CatalogLanguageInfo, FilenamePattern, LanguageDescription,
+    LoadInvocation::*, LoadSource, NativeAsyncLanguageLoad, NativeLanguageSupport,
+    UnavailableLanguage, parser_info::PARSER_INFO,
 };
 
 pub type SupportLoad = NativeAsyncLanguageLoad<'static, NativeLanguageSupport, UnavailableLanguage>;
@@ -37,8 +38,9 @@ impl CatalogLanguageExt for LanguageDescription {
 /// Set this as `MarkdownParserConfig::code_languages` to use the same name
 /// matching and shared handles as the stock catalog. The fallback applies
 /// only when no catalog entry matches, not while a matched load is pending.
-/// A published legacy stream mount reads the loaded description's metadata
-/// facet without installing its extension as a root language.
+/// Published legacy stream, Python, SQL, JavaScript-family, and supported HTML
+/// template fences can read the effective metadata facet. The resolver
+/// does not install the selected language's support or replace the Markdown root.
 ///
 /// Parsing starts or joins attempts but does not poll them. The host can find
 /// unfinished attempts with [`CatalogLanguageExt::catalog_support_load`] and
@@ -48,14 +50,52 @@ impl CatalogLanguageExt for LanguageDescription {
 pub fn deferred_catalog_code_languages(
     fallback: Option<MarkdownCodeParser>,
 ) -> MarkdownCodeLanguages {
+    deferred_code_languages(
+        |name| LanguageDescription::match_name(LANGUAGES, name, true),
+        fallback,
+    )
+}
+
+/// Use an ordered subset of [`LANGUAGES`] for deferred Markdown fences.
+/// Exact names and aliases take priority over fuzzy matches, then the first
+/// matching entry in `catalog` wins. Custom descriptions and copies are ignored.
+/// Selected entries share the same load as in [`deferred_catalog_code_languages`].
+/// The fallback applies only when no selected entry matches.
+pub fn deferred_catalog_code_languages_for(
+    catalog: impl IntoIterator<Item = &'static LanguageDescription>,
+    fallback: Option<MarkdownCodeParser>,
+) -> MarkdownCodeLanguages {
+    let descriptions: Vec<_> = catalog
+        .into_iter()
+        .filter(|entry| catalog_index(entry).is_some())
+        .collect();
+    deferred_code_languages(
+        move |name| LanguageDescription::match_name_refs(&descriptions, name, true),
+        fallback,
+    )
+}
+
+/// Select an original stock description for a custom Markdown code resolver.
+/// This joins the same load as filename and name lookups. Selecting a description
+/// does not start its load. Return `None` for copies and custom descriptions.
+pub fn catalog_code_selection(description: &LanguageDescription) -> Option<MarkdownCodeSelection> {
+    catalog_load(description).map(|load| MarkdownCodeSelection::Load(Arc::clone(load)))
+}
+
+fn deferred_code_languages(
+    select: impl Fn(&str) -> Option<&'static LanguageDescription> + Send + Sync + 'static,
+    fallback: Option<MarkdownCodeParser>,
+) -> MarkdownCodeLanguages {
     MarkdownCodeLanguages::Deferred {
-        resolve: Arc::new(|name| {
-            let description = LanguageDescription::match_name(LANGUAGES, name, true)?;
-            let load = catalog_load(description)?;
-            Some(MarkdownCodeSelection::Load(Arc::clone(load)))
-        }),
+        resolve: Arc::new(move |name| select(name).and_then(catalog_code_selection)),
         fallback,
     }
+}
+
+fn catalog_index(description: &LanguageDescription) -> Option<usize> {
+    LANGUAGES
+        .iter()
+        .position(|entry| ptr::eq(entry, description))
 }
 
 fn catalog_load(description: &LanguageDescription) -> Option<&'static Arc<SupportLoad>> {
@@ -65,9 +105,10 @@ fn catalog_load(description: &LanguageDescription) -> Option<&'static Arc<Suppor
         [const { OnceLock::new() }; LANGUAGES.len()];
     static STREAM_BUNDLES: [OnceLock<(Extension, LanguageFacet)>; LANGUAGES.len()] =
         [const { OnceLock::new() }; LANGUAGES.len()];
-    let id = LANGUAGES
-        .iter()
-        .position(|entry| ptr::eq(entry, description))?;
+    static INSTALLATIONS: [CatalogInstallation; LANGUAGES.len()] =
+        [const { CatalogInstallation::new() }; LANGUAGES.len()];
+    let id = catalog_index(description)?;
+    let (name, allows_nesting) = PARSER_INFO[id];
     Some(LOADS[id].get_or_init(|| {
         Arc::new(NativeAsyncLanguageLoad::new(
             &LANGUAGES[id],
@@ -76,6 +117,13 @@ fn catalog_load(description: &LanguageDescription) -> Option<&'static Arc<Suppor
                     .built_in()
                     .map(|language| {
                         NativeLanguageSupport::for_catalog(language, &STREAM_BUNDLES[id])
+                            .with_catalog_language_info(
+                                CatalogLanguageInfo {
+                                    name,
+                                    allows_nesting,
+                                },
+                                &INSTALLATIONS[id],
+                            )
                     })
                     .ok_or(UnavailableLanguage {
                         name: description.name,

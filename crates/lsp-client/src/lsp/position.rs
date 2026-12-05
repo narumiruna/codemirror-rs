@@ -2,11 +2,18 @@ use std::ops;
 
 use serde_json::{Value, json};
 
-use crate::Text;
+use crate::{Text, utf16};
 
 use super::LspError;
 
 const MAX_UINTEGER: u32 = i32::MAX as u32;
+
+pub(super) fn coordinate(value: usize) -> Result<u32, LspError> {
+    u32::try_from(value)
+        .ok()
+        .filter(|&number| number <= MAX_UINTEGER)
+        .ok_or(LspError::PositionOverflow)
+}
 
 /// A zero-based line and a UTF-16 code unit offset within that line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +71,46 @@ impl Range {
     }
 }
 
+/// Locate a code unit offset on a stored line. Offsets past EOF have no position.
+pub(super) fn unit_position(
+    doc: &utf16::Text,
+    offset: usize,
+) -> Result<Option<Position>, LspError> {
+    doc.line_at(offset)
+        .map(|line| {
+            Ok(Position {
+                line: coordinate(line.number - 1)?,
+                character: coordinate(offset - line.range.start)?,
+            })
+        })
+        .transpose()
+}
+
+/// Resolve an LSP range against stored lines. Every code unit boundary is
+/// valid, including inside a surrogate pair.
+pub(super) fn unit_range(doc: &utf16::Text, range: Range) -> Result<ops::Range<usize>, LspError> {
+    let offset = |position: Position| {
+        let invalid = LspError::InvalidPosition(position);
+        if position.line > MAX_UINTEGER || position.character > MAX_UINTEGER {
+            return Err(invalid);
+        }
+        let line = doc
+            .line(position.line as usize + 1)
+            .ok_or(invalid.clone())?;
+        let column = position.character as usize;
+        if column > line.range.len() {
+            return Err(invalid);
+        }
+        Ok(line.range.start + column)
+    };
+    let start = offset(range.start)?;
+    let end = offset(range.end)?;
+    if start > end {
+        return Err(LspError::ReversedRange(range));
+    }
+    Ok(start..end)
+}
+
 /// An index of one text snapshot for converting between byte and LSP positions.
 ///
 /// [`Self::new`] reads protocol text, not the logical lines in [`Text`]. LF,
@@ -112,6 +159,23 @@ impl<'a> PositionIndex<'a> {
         }
     }
 
+    pub(super) fn with_unit_starts(&self) -> UnitStarts<'_, 'a> {
+        let mut start = 0;
+        let starts = self
+            .lines
+            .iter()
+            .map(|line| {
+                let offset = start;
+                start += self.source[line.clone()].encode_utf16().count() + 1;
+                offset
+            })
+            .collect();
+        UnitStarts {
+            index: self,
+            starts,
+        }
+    }
+
     /// Return a UTF-8 byte offset. Reject columns past the end of a line or
     /// inside a surrogate pair. Do not clamp a position.
     pub fn offset(&self, position: Position) -> Result<usize, LspError> {
@@ -146,15 +210,34 @@ impl<'a> PositionIndex<'a> {
         let prefix = self.source[line.clone()]
             .get(..offset - line.start)
             .ok_or(LspError::InvalidByteOffset(offset))?;
-        let coordinate = |value| {
-            u32::try_from(value)
-                .ok()
-                .filter(|&number| number <= MAX_UINTEGER)
-                .ok_or(LspError::PositionOverflow)
-        };
         Ok(Position {
             line: coordinate(number)?,
             character: coordinate(prefix.encode_utf16().count())?,
+        })
+    }
+}
+
+pub(super) struct UnitStarts<'a, 'text> {
+    index: &'a PositionIndex<'text>,
+    starts: Vec<usize>,
+}
+
+impl UnitStarts<'_, '_> {
+    pub(super) fn width(&self, range: ops::Range<usize>) -> Result<usize, LspError> {
+        Ok(self.unit(range.end)? - self.unit(range.start)?)
+    }
+
+    pub(super) fn unit(&self, byte: usize) -> Result<usize, LspError> {
+        let pos = self.index.position(byte)?;
+        Ok(self.starts[pos.line as usize] + pos.character as usize)
+    }
+
+    pub(super) fn byte(&self, unit: usize) -> Result<usize, LspError> {
+        let index = self.starts.partition_point(|&start| start <= unit) - 1;
+        let coordinate = |value| u32::try_from(value).map_err(|_| LspError::PositionOverflow);
+        self.index.offset(Position {
+            line: coordinate(index)?,
+            character: coordinate(unit - self.starts[index])?,
         })
     }
 }

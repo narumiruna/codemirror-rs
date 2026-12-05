@@ -1,4 +1,4 @@
-//! Frozen `StringStream.match` results from `@codemirror/streamparser` 6.0.0
+//! Frozen `StringStream` RegExp results from `@codemirror/streamparser` 6.0.0
 //! on Node 26.10.0. The npm tarball matches `docs/codemirror-upstream.json`.
 //! The Rust tests do not run JavaScript.
 
@@ -14,7 +14,24 @@ const CRAB: &[u16] = &[LEAD, TRAIL];
 
 #[test]
 fn regexp_cases_match_pinned_streamparser() {
-    let fixture = include_str!("fixtures/stream_parser_utf16_regexp.jsonl");
+    assert_pinned_cases(include_str!("fixtures/stream_parser_utf16_regexp.jsonl"));
+}
+
+#[test]
+fn legacy_backreference_folding_matches_pinned_streamparser() {
+    assert_pinned_cases(include_str!(
+        "fixtures/stream_parser_legacy_backreference_folding.jsonl"
+    ));
+}
+
+#[test]
+fn isolated_non_word_boundary_matches_pinned_streamparser() {
+    assert_pinned_cases(include_str!(
+        "fixtures/stream_parser_non_word_boundary.jsonl"
+    ));
+}
+
+fn assert_pinned_cases(fixture: &str) {
     for row in fixture.lines() {
         let case: Value = serde_json::from_str(row).unwrap();
         let source = case["source"].as_str().unwrap();
@@ -63,9 +80,11 @@ fn regexp_cases_match_pinned_streamparser() {
                 },
                 operation => panic!("unknown fixture operation: {operation}"),
             };
-            assert_eq!(result, step[2], "{row}");
-            assert_eq!(json!(stream.pos), step[3], "{row}");
-            assert_eq!(json!(regex.last_index), step[4], "{row}");
+            assert_eq!(
+                [result, json!(stream.pos), json!(regex.last_index)].as_slice(),
+                &step.as_array().unwrap()[2..],
+                "{row}"
+            );
         }
     }
 }

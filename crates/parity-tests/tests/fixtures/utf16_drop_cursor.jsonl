@@ -1,0 +1,14 @@
+{"name":"initial","frame":null,"head":2,"lines":[[97,55357,56832,122,13,10],[55296,113],[56320]]}
+{"name":"surrogate-interior","frame":[20,2,11],"accepted":1,"head":2,"lines":[[97,55357,56832,122,13,10],[55296,113],[56320]]}
+{"name":"same-target","frame":[20,2,11],"accepted":0,"head":2,"lines":[[97,55357,56832,122,13,10],[55296,113],[56320]]}
+{"name":"insertion-sticks-before","frame":[20,2,11],"head":2,"lines":[[97,55357,55296,10],[56832,122,13,10],[55296,113],[56320]]}
+{"name":"move-to-inserted-break","frame":[40,2,11],"accepted":1,"head":2,"lines":[[97,55357,55296,10],[56832,122,13,10],[55296,113],[56320]]}
+{"name":"delete-through-target","frame":[10,2,11],"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320]]}
+{"name":"hidden-missing-measurement","frame":"hidden","head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,33]]}
+{"name":"restore-measurement","frame":[10,2,11],"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}
+{"name":"leave-clears","frame":null,"accepted":1,"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}
+{"name":"leave-empty","frame":null,"accepted":0,"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}
+{"name":"temporarily-reacquire","frame":[20,2,11],"accepted":1,"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}
+{"name":"disable-removes","frame":null,"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}
+{"name":"disabled-ignores-hit","frame":null,"accepted":0,"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}
+{"name":"reenable-empty","frame":null,"head":1,"lines":[[97,56832,122,13,10],[55296,113],[56320,63,33]]}

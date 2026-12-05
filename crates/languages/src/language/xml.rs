@@ -1,7 +1,8 @@
 //! Native XML language services based on `@codemirror/lang-xml` 6.1.0 and
 //! `@lezer/xml` 1.0.6. See `docs/licenses/codemirror-lang-xml.txt`.
 //!
-//! All ranges use UTF-8 bytes into the original [`Text`]. The native Lezer
+//! Byte APIs use UTF-8 ranges into the original [`Text`]. [`XmlUnitSyntax`]
+//! uses exact UTF-16 units and keeps the original logical lines. The native Lezer
 //! runtime parses the published grammar and can reuse deterministic prefixes.
 //! Invalid input uses bounded LR recovery, with a local fallback. Recovery can
 //! differ from upstream Lezer. The parser does not validate a schema, interpret
@@ -29,23 +30,35 @@ mod highlight;
 mod job;
 mod lr;
 
-pub use job::{XmlParseJob, XmlParseOutput, XmlParseStep};
+pub use job::{XmlParseJob, XmlParseOutput, XmlParseStep, XmlUnitParseJob};
 mod native;
 mod parser;
 mod quotes;
 mod tables;
 mod tokens;
+mod unit_close_tags;
+mod unit_syntax;
 
 pub use bidi::viewport_bidi_isolate_marks;
 pub use close_tags::{auto_close_tags, auto_close_tags_in};
 pub(crate) use close_tags::{close_tag_at, close_tags_after, html_policy_end_tag_name};
+pub use completion::utf16;
 pub use completion::{
     XmlAttrSpec, XmlAttribute, XmlCompletion, XmlCompletionResult, XmlCompletionValidity,
     XmlElementSpec, XmlSchema, XmlValue, xml_completion_source,
 };
 pub(crate) use completion::{published_schema_completion, schema_completion_source};
-pub(crate) use lr::{parse_raw, stock_data_facet, stock_node_types};
+pub(crate) use lr::{
+    parse_raw, parse_raw_utf16, parse_unit_ranges, stock_data_facet, stock_node_types,
+};
 pub use native::NativeXmlSchemaExtension;
+pub use unit_close_tags::{auto_close_tag_input_utf16, auto_close_tags_utf16};
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    XmlUnitClockScheduler, XmlUnitIdleClock, XmlUnitIdleStep, XmlUnitIdleWork, XmlUnitScheduler,
+    XmlUnitSyntax, XmlUnitViewport, XmlUnitViewportError, xml_syntax_utf16,
+};
+pub(crate) use unit_syntax::{XmlUnitMode, install_xml_utf16};
 
 /// Block comment delimiters from the upstream language data.
 pub const BLOCK_COMMENT: (&str, &str) = ("<!--", "-->");

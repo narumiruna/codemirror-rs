@@ -26,13 +26,14 @@ pub(super) fn update<E>(
     let windows = plan(chunks, side, previous, edited, other, changes)?;
     // Check that the exact callback windows can be grouped on real lines before
     // calling an override. Use only unchanged padding, outside retained chunks.
-    let groups = if previous.is_some() {
+    let groups = if let Some(previous) = previous {
         Some(grouping_windows(
             &windows,
             chunks,
             side,
             (edited, other),
-            changes.length(),
+            previous,
+            changes,
         )?)
     } else {
         None
@@ -229,22 +230,45 @@ fn grouping_windows(
     chunks: &[Chunk],
     side: Side,
     (edited, other): (&Text, &Text),
-    old_len: usize,
+    previous: &Text,
+    changes: &ChangeDesc,
 ) -> Option<Vec<(Range<usize>, Range<usize>)>> {
     let mut groups = Vec::with_capacity(windows.len());
-    let (mut end_edit, mut end_other) = (0, 0);
+    let mut gaps = changes.gaps().peekable();
+    let (mut end_old, mut end_edit, mut end_other) = (0, 0, 0);
     for window in windows {
         let edit = line_window(edited, &window.edited)?;
         let peer = line_window(other, &window.other)?;
-        if edit.start < end_edit || peer.start < end_other {
-            return None;
-        }
         let old_start = window
             .old
             .start
             .checked_sub(window.edited.start - edit.start)?;
         let old_end = window.old.end.checked_add(edit.end - window.edited.end)?;
-        if old_end > old_len
+        if edit.start < end_edit || peer.start < end_other {
+            // Exact diff windows stay disjoint. Check that the shared line
+            // fits in one unchanged gap before comparing its text.
+            let old = old_start..end_old;
+            let shared = edit.start..end_edit;
+            let stable = peer.start..end_other;
+            while gaps.next_if(|(gap, _)| gap.end <= old.start).is_some() {}
+            let (old_gap, new_gap) = gaps.peek()?;
+            if old.is_empty()
+                || shared.is_empty()
+                || stable.is_empty()
+                || old.start < old_gap.start
+                || old.end > old_gap.end
+                || old.start - old_gap.start != shared.start.checked_sub(new_gap.start)?
+                || old.end - old_gap.start != shared.end.checked_sub(new_gap.start)?
+                || line_window(previous, &old)? != old
+            {
+                return None;
+            }
+            let context = edited.slice_owned(shared)?;
+            if previous.slice_owned(old)? != context || other.slice_owned(stable)? != context {
+                return None;
+            }
+        }
+        if old_end > previous.len()
             || chunks
                 .get(..window.chunks.start)?
                 .last()
@@ -263,7 +287,7 @@ fn grouping_windows(
         {
             return None;
         }
-        (end_edit, end_other) = (edit.end, peer.end);
+        (end_old, end_edit, end_other) = (old_end, edit.end, peer.end);
         groups.push((edit, peer));
     }
     Some(groups)

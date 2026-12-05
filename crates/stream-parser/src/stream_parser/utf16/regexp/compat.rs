@@ -3,11 +3,15 @@
 use std::{borrow::Cow, cmp::Reverse};
 
 mod case_fold;
+mod character_property_sets;
+mod class_set_punctuation;
 mod composite_string_sets;
+
+pub(super) use class_set_punctuation::backend_pattern as unicode_set_backend_pattern;
 
 const MAX_LEGACY_FOLD_PATTERN_UNITS: usize = 256;
 
-/// Adapt legacy escapes, standalone letter atoms, and simple character classes.
+/// Adapt legacy escapes, short letter atoms, simple classes, and some adjacent references.
 pub(super) fn legacy_pattern(
     pattern: &[u16],
     mut icase: bool,
@@ -16,14 +20,39 @@ pub(super) fn legacy_pattern(
     // Valid patterns this short have room for an extra group at any nesting
     // level. Length also bounds the work and output of the range rewrite.
     let small_pattern = pattern.len() <= MAX_LEGACY_FOLD_PATTERN_UNITS;
-    let mut saved_flags = Vec::new();
+    let mut scopes = Vec::new();
+    let mut in_lookbehind = false;
+    let mut backwards = false;
+    let mut capture_count = 0;
+    let mut pending_reference = None;
     let mut class = false;
     let mut i = 0;
     while i < pattern.len() {
+        if let Some((start, end, capture)) = pending_reference
+            && i == start
+        {
+            result.replace(i, end, legacy_unit_backref(capture).encode_utf16());
+            pending_reference = None;
+            i = end;
+            continue;
+        }
+        if small_pattern
+            && icase
+            && backwards
+            && !class
+            && let Some((capture, close, atom)) =
+                legacy_backward_case_backref(pattern, i, capture_count + 1)
+        {
+            result.replace(i, capture, atom.encode_utf16());
+            result.replace(capture + 1, close, atom.encode_utf16());
+            capture_count += 1;
+            i = close + 1;
+            continue;
+        }
         if small_pattern
             && icase
             && !class
-            && let Some((end, atom)) = legacy_letter_atom(pattern, i)
+            && let Some((end, atom)) = legacy_case_atom(pattern, i)
         {
             result.replace(i, end, atom.encode_utf16());
             i = end;
@@ -83,7 +112,40 @@ pub(super) fn legacy_pattern(
             }
             Some(b']') => class = false,
             Some(b'(') if small_pattern && !class => {
-                saved_flags.push(icase);
+                if ascii(pattern, i + 1) != Some(b'?') {
+                    capture_count += 1;
+                    if icase && !in_lookbehind {
+                        if let Some((atom_end, ref_end, atom)) =
+                            legacy_case_backref(pattern, i + 1, capture_count)
+                        {
+                            result.replace(i + 1, atom_end, atom.encode_utf16());
+                            result.replace(atom_end + 1, ref_end, atom.encode_utf16());
+                            i = ref_end;
+                            continue;
+                        }
+                        if let Some(close) = legacy_single_unit_end(pattern, i + 1)
+                            && ascii(pattern, close) == Some(b')')
+                            && let Some(end) =
+                                adjacent_backref_end(pattern, close + 1, capture_count)
+                        {
+                            pending_reference = Some((close + 1, end, capture_count));
+                        }
+                    }
+                }
+                scopes.push((icase, in_lookbehind, backwards));
+                // A lookahead executes forward even when nested inside a lookbehind.
+                match (
+                    ascii(pattern, i + 1),
+                    ascii(pattern, i + 2),
+                    ascii(pattern, i + 3),
+                ) {
+                    (Some(b'?'), Some(b'<'), Some(b'=' | b'!')) => {
+                        in_lookbehind = true;
+                        backwards = true;
+                    }
+                    (Some(b'?'), Some(b'=' | b'!'), _) => backwards = false,
+                    _ => (),
+                }
                 if let Some((body, value)) = modifier_group(pattern, i + 1) {
                     icase = value.unwrap_or(icase);
                     i = body;
@@ -91,8 +153,10 @@ pub(super) fn legacy_pattern(
                 }
             }
             Some(b')') if small_pattern && !class => {
-                if let Some(value) = saved_flags.pop() {
-                    icase = value;
+                if let Some((case, behind, reverse)) = scopes.pop() {
+                    icase = case;
+                    in_lookbehind = behind;
+                    backwards = reverse;
                 }
             }
             _ => {}
@@ -102,8 +166,95 @@ pub(super) fn legacy_pattern(
     Ok(result.finish())
 }
 
-fn legacy_letter_atom(pattern: &[u16], start: usize) -> Option<(usize, &'static str)> {
-    let (unit, end) = if pattern[start] == u16::from(b'\\') {
+fn legacy_case_backref(
+    pattern: &[u16],
+    body: usize,
+    capture: usize,
+) -> Option<(usize, usize, Cow<'static, str>)> {
+    let (atom_end, atom) = legacy_case_atom(pattern, body)?;
+    if ascii(pattern, atom_end) != Some(b')') {
+        return None;
+    }
+    let ref_end = adjacent_backref_end(pattern, atom_end + 1, capture)?;
+    // The required capture is immediately to the left and matched this same
+    // legacy case class. Its reference matches the class regardless of which
+    // member was captured. Leave both atoms separate so quantifiers bind as before.
+    Some((atom_end, ref_end, atom))
+}
+
+fn legacy_backward_case_backref(
+    pattern: &[u16],
+    reference: usize,
+    capture: usize,
+) -> Option<(usize, usize, Cow<'static, str>)> {
+    let open = adjacent_backref_end(pattern, reference, capture)?;
+    if ascii(pattern, open) != Some(b'(') {
+        return None;
+    }
+    let (close, atom) = legacy_case_atom(pattern, open + 1)?;
+    // In a backwards branch this capture runs before its reference. Require
+    // the capture to run exactly once, so no match can use an unset capture.
+    if ascii(pattern, close) != Some(b')')
+        || matches!(ascii(pattern, close + 1), Some(b'?' | b'+' | b'*' | b'{'))
+    {
+        return None;
+    }
+    Some((open, close, atom))
+}
+
+fn adjacent_backref_end(pattern: &[u16], reference: usize, capture: usize) -> Option<usize> {
+    // Named references have already become a noncapturing group of numbered
+    // references. Accept the group only if it contains this single reference.
+    let grouped = pattern[reference..].starts_with(&b"(?:".map(u16::from));
+    let slash = reference + if grouped { 3 } else { 0 };
+    let digits = slash + 1;
+    if ascii(pattern, slash) != Some(b'\\') || !matches!(ascii(pattern, digits), Some(b'1'..=b'9'))
+    {
+        return None;
+    }
+    let end = after_digits(pattern, digits);
+    if decimal_value(&pattern[digits..end]) != capture
+        || (grouped && ascii(pattern, end) != Some(b')'))
+    {
+        return None;
+    }
+    Some(end + usize::from(grouped))
+}
+
+fn legacy_single_unit_end(pattern: &[u16], body: usize) -> Option<usize> {
+    match ascii(pattern, body) {
+        Some(b'.') => Some(body + 1),
+        Some(b'[') => {
+            let mut at = body + 1;
+            while at < pattern.len() {
+                match ascii(pattern, at) {
+                    Some(b']') => return Some(at + 1),
+                    Some(b'\\') => at += 2,
+                    _ => at += 1,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn legacy_unit_backref(capture: usize) -> String {
+    // regress 0.12 uses simple uppercase mappings for legacy references.
+    // ECMAScript excludes non-ASCII to ASCII mappings and uppercase expansions.
+    // Only reject crosses between these two sets; the reference still checks
+    // that the units belong to the same backend case class.
+    let left = r"[IiSs\u1f80-\u1f87\u1f90-\u1f97\u1fa0-\u1fa7\u1fb3\u1fc3\u1ff3]";
+    let right = r"[\u0131\u017f\u1f88-\u1f8f\u1f98-\u1f9f\u1fa8-\u1faf\u1fbc\u1fcc\u1ffc]";
+    // The previous unit is the captured unit on the first iteration. On
+    // each repeat it already passed the same legacy case check.
+    // Keep the guard and reference in one atom so quantifiers apply to both.
+    format!(r"(?:(?-i:(?!(?<={left}){right}|(?<={right}){left}))\{capture})")
+}
+
+fn legacy_case_atom(pattern: &[u16], start: usize) -> Option<(usize, Cow<'static, str>)> {
+    let unit = *pattern.get(start)?;
+    let (unit, end) = if unit == u16::from(b'\\') {
         match ascii(pattern, start + 1)? {
             b'x' => (hex(pattern, start + 2, 2)?, start + 4),
             b'u' => (hex(pattern, start + 2, 4)?, start + 6),
@@ -111,7 +262,7 @@ fn legacy_letter_atom(pattern: &[u16], start: usize) -> Option<(usize, &'static 
             _ => return None,
         }
     } else {
-        (pattern[start], start + 1)
+        (unit, start + 1)
     };
     // Keep only the two ASCII cases. Long s, dotless i, and Kelvin sign
     // remain distinct in legacy canonicalization; Unicode modes differ.
@@ -122,9 +273,14 @@ fn legacy_letter_atom(pattern: &[u16], start: usize) -> Option<(usize, &'static 
         0x131 => r"(?-i:\u0131)",
         0x17f => r"(?-i:\u017f)",
         0x212a => r"(?-i:\u212a)",
+        // Legacy canonicalization keeps a unit if its uppercase form expands.
+        // These Greek letters otherwise fold in regress's simple case table.
+        0x1f80..=0x1faf | 0x1fb3 | 0x1fbc | 0x1fc3 | 0x1fcc | 0x1ff3 | 0x1ffc => {
+            return Some((end, Cow::Owned(format!(r"(?-i:\u{unit:04x})"))));
+        }
         _ => return None,
     };
-    Some((end, replacement))
+    Some((end, Cow::Borrowed(replacement)))
 }
 
 fn legacy_word_atom(escape: u8) -> &'static str {
@@ -353,30 +509,6 @@ pub(super) fn unicode_escapes(pattern: &[u16]) -> Result<Cow<'_, [u16]>, regress
     Ok(result.finish())
 }
 
-/// Give the backend a literal backspace for `\b` inside a `v` class before it
-/// checks range ordering. Outside classes, `\b` remains a word boundary.
-pub(super) fn unicode_set_backspaces(pattern: &[u16]) -> Cow<'_, [u16]> {
-    let mut result = Rewrite::new(pattern);
-    let mut depth = 0_usize;
-    let mut i = 0;
-    while i < pattern.len() {
-        match ascii(pattern, i) {
-            Some(b'[') => depth += 1,
-            Some(b']') => depth = depth.saturating_sub(1),
-            Some(b'\\') => {
-                if depth != 0 && ascii(pattern, i + 1) == Some(b'b') {
-                    result.replace(i, i + 2, [0x08]);
-                }
-                i += 2;
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    result.finish()
-}
-
 // ECMAScript WordCharacters in Unicode mode with IgnoreCase. Both sets are
 // closed under simple case folding. The explicit complement can be inserted
 // into a class without relying on how the backend folds a negated class.
@@ -518,13 +650,32 @@ pub(super) fn wrap_negated_string_properties(pattern: &[u16]) -> Cow<'_, [u16]> 
 pub(super) fn unicode_pattern(
     pattern: &[u16],
     sets: bool,
-    mut icase: bool,
+    icase: bool,
+) -> Result<Cow<'_, [u16]>, regress::Error> {
+    let property_sets = sets
+        && pattern.len() <= MAX_NEGATED_PROPERTY_PATTERN_UNITS
+        && pattern.windows(3).any(|window| {
+            window[0] == u16::from(b'\\')
+                && matches!(ascii(window, 1), Some(b'p' | b'P'))
+                && window[2] == u16::from(b'{')
+        });
+    rewrite_unicode_pattern(pattern, sets, icase, property_sets)
+}
+
+fn rewrite_unicode_pattern(
+    pattern: &[u16],
+    sets: bool,
+    initial_icase: bool,
+    property_sets: bool,
 ) -> Result<Cow<'_, [u16]>, regress::Error> {
     let mut result = Rewrite::new(pattern);
     let mut saved_flags = Vec::new();
     let mut classes = Vec::<ClassSet>::new();
     let composite_sets = sets && composite_string_sets::may_rewrite_pattern(pattern);
     let mut folded_budget = composite_string_sets::MAX_FOLDED_OUTPUT_UNITS;
+    let mut property_units = 0;
+    let mut icase = initial_icase;
+    let mut backwards = false;
     let mut i = 0;
     while i < pattern.len() {
         match ascii(pattern, i) {
@@ -570,6 +721,41 @@ pub(super) fn unicode_pattern(
                     Some(b'p' | b'P') if sets && ascii(pattern, end) == Some(b'{') => {
                         let start = i;
                         i = after_braces(pattern, end);
+                        let name = &pattern[end + 1..i - 1];
+                        if icase
+                            && saved_flags.len() < character_property_sets::MAX_SCOPE_DEPTH
+                            && pattern.len() <= MAX_NEGATED_PROPERTY_PATTERN_UNITS
+                            && property_is(name, "ASCII")
+                        {
+                            // The pin keeps ASCII exact in `iv`, even when
+                            // a Kelvin sign or long s folds to an ASCII letter.
+                            let negated = escape == Some(b'P');
+                            let atom = match classes.as_slice() {
+                                [] => Some((start, i, negated)),
+                                [class]
+                                    if class.may_contain_strings.is_none()
+                                        && ascii(pattern, i) == Some(b']') =>
+                                {
+                                    Some((
+                                        start - 1 - usize::from(class.negated),
+                                        i + 1,
+                                        negated ^ class.negated,
+                                    ))
+                                }
+                                _ => None,
+                            };
+                            if let Some((from, to, negated)) = atom {
+                                let replacement = if negated {
+                                    r"(?-i:[^\x00-\x7f])"
+                                } else {
+                                    r"(?-i:[\x00-\x7f])"
+                                };
+                                result.replace(from, to, replacement.encode_utf16());
+                                classes.pop();
+                                i = to;
+                                continue;
+                            }
+                        }
                         if escape == Some(b'P')
                             && icase
                             && pattern.len() <= MAX_NEGATED_PROPERTY_PATTERN_UNITS
@@ -603,7 +789,6 @@ pub(super) fn unicode_pattern(
                                 continue;
                             }
                         }
-                        let name = &pattern[end + 1..i - 1];
                         let strings = escape == Some(b'p') && is_string_property(name);
                         if let Some(class) = classes.last_mut() {
                             class.add(strings);
@@ -661,7 +846,7 @@ pub(super) fn unicode_pattern(
             }
             Some(b'&') if sets && !classes.is_empty() => {
                 if ascii(pattern, i + 1) == Some(b'&') {
-                    if ascii(pattern, i + 2) == Some(b'&') {
+                    if matches!(ascii(pattern, i + 2), Some(b'&' | b']')) {
                         return Err(regress::Error {
                             text: "Invalid Unicode set intersection".into(),
                         });
@@ -676,25 +861,67 @@ pub(super) fn unicode_pattern(
                 // a raw `&` instead of an intersection after that operand.
                 result.replace(i, i + 1, r"\x26".encode_utf16());
             }
-            Some(b'-') if sets && !classes.is_empty() && ascii(pattern, i + 1) == Some(b'-') => {
-                classes.last_mut().expect("open class set").operation = SetOperation::Subtraction;
-                i += 2;
-                continue;
+            Some(b'-') if sets && !classes.is_empty() => {
+                let subtraction = ascii(pattern, i + 1) == Some(b'-');
+                if ascii(pattern, i + 1 + usize::from(subtraction)) == Some(b']') {
+                    return Err(regress::Error {
+                        text: "Missing Unicode set operand".into(),
+                    });
+                }
+                if subtraction {
+                    classes.last_mut().expect("open class set").operation =
+                        SetOperation::Subtraction;
+                    i += 2;
+                    continue;
+                }
+                classes.last_mut().expect("open class set").add(false);
             }
             Some(b'[') if sets || classes.is_empty() => {
+                if property_sets
+                    && icase
+                    && classes.is_empty()
+                    && let Some((end, replacement)) = character_property_sets::rewrite(
+                        pattern,
+                        i,
+                        backwards,
+                        saved_flags.len(),
+                        folded_budget,
+                    )
+                {
+                    folded_budget -= replacement.len();
+                    property_units += replacement.len();
+                    result.replace(i, end, replacement);
+                    i = end;
+                    continue;
+                }
                 if composite_sets
                     && classes.is_empty()
                     && (!icase
                         || saved_flags.len() <= composite_string_sets::MAX_FOLDED_SCOPE_DEPTH)
-                    && let Some((end, replacement)) =
-                        composite_string_sets::rewrite(pattern, i, icase.then_some(folded_budget))
                 {
-                    if icase {
-                        folded_budget -= replacement.len();
+                    if let Some((end, replacement)) =
+                        composite_string_sets::rewrite(pattern, i, icase.then_some(folded_budget))
+                    {
+                        if icase {
+                            folded_budget -= replacement.len();
+                        }
+                        result.replace(i, end, replacement);
+                        i = end;
+                        continue;
                     }
-                    result.replace(i, end, replacement);
-                    i = end;
-                    continue;
+                    if icase
+                        && property_units != 0
+                        && composite_string_sets::rewrite(
+                            pattern,
+                            i,
+                            Some(folded_budget + property_units),
+                        )
+                        .is_some()
+                    {
+                        // Keep the older rewrites if the two paths compete for
+                        // the budget. This retry cannot make another retry.
+                        return rewrite_unicode_pattern(pattern, sets, initial_icase, false);
+                    }
                 }
                 let negated = sets && ascii(pattern, i + 1) == Some(b'^');
                 classes.push(ClassSet {
@@ -710,14 +937,21 @@ pub(super) fn unicode_pattern(
                 }
             }
             Some(b'(') if classes.is_empty() => {
-                saved_flags.push(icase);
+                saved_flags.push((icase, backwards));
                 if let Some(value) = modified_icase(pattern, i + 1) {
                     icase = value;
                 }
+                if ascii(pattern, i + 1) == Some(b'?') {
+                    match (ascii(pattern, i + 2), ascii(pattern, i + 3)) {
+                        (Some(b'<'), Some(b'=' | b'!')) => backwards = true,
+                        (Some(b'=' | b'!'), _) => backwards = false,
+                        _ => {}
+                    }
+                }
             }
             Some(b')') if classes.is_empty() => {
-                if let Some(value) = saved_flags.pop() {
-                    icase = value;
+                if let Some(flags) = saved_flags.pop() {
+                    (icase, backwards) = flags;
                 }
             }
             _ => {
@@ -917,6 +1151,13 @@ fn check_boundary_quantifier(pattern: &[u16], start: usize) -> Result<(), regres
     Ok(())
 }
 
+pub(super) fn decimal_value(digits: &[u16]) -> usize {
+    digits.iter().fold(0usize, |n, digit| {
+        n.saturating_mul(10)
+            .saturating_add(usize::from(*digit - u16::from(b'0')))
+    })
+}
+
 pub(super) fn after_digits(pattern: &[u16], mut i: usize) -> usize {
     while matches!(ascii(pattern, i), Some(b'0'..=b'9')) {
         i += 1;
@@ -948,7 +1189,7 @@ fn modified_icase(pattern: &[u16], start: usize) -> Option<bool> {
     modifier_group(pattern, start).and_then(|(_, value)| value)
 }
 
-fn modifier_group(pattern: &[u16], start: usize) -> Option<(usize, Option<bool>)> {
+pub(super) fn modifier_group(pattern: &[u16], start: usize) -> Option<(usize, Option<bool>)> {
     if ascii(pattern, start) != Some(b'?') {
         return None;
     }
@@ -1037,11 +1278,66 @@ mod tests {
     }
 
     #[test]
-    fn v_negated_property_rewrites_keep_the_pattern_length_cap() {
+    fn legacy_letter_backreferences_keep_the_pattern_length_cap() {
+        let source = r"(s)\1";
+        let pad = "x".repeat(MAX_LEGACY_FOLD_PATTERN_UNITS - source.len());
+        let mut pattern: Vec<_> = [source, &pad].concat().encode_utf16().collect();
+        let rewritten = legacy_pattern(&pattern, true).unwrap();
+        assert_eq!(
+            String::from_utf16(&rewritten).unwrap(),
+            [r"((?-i:[Ss]))(?-i:[Ss])", &pad].concat()
+        );
+        pattern.push(u16::from(b'!'));
+        assert!(matches!(
+            legacy_pattern(&pattern, true),
+            Ok(Cow::Borrowed(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_dot_backreferences_keep_the_pattern_length_cap() {
+        let source = r"(.)\1";
+        let pad = "x".repeat(MAX_LEGACY_FOLD_PATTERN_UNITS - source.len());
+        let mut pattern: Vec<_> = [source, &pad].concat().encode_utf16().collect();
+        let rewritten = legacy_pattern(&pattern, true).unwrap();
+        assert_eq!(
+            String::from_utf16(&rewritten).unwrap(),
+            format!("(.){}{pad}", legacy_unit_backref(1))
+        );
+        pattern.push(u16::from(b'!'));
+        assert!(matches!(
+            legacy_pattern(&pattern, true),
+            Ok(Cow::Borrowed(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_unit_backreferences_require_their_adjacent_forward_capture() {
+        for source in [
+            r"(?<=(.)\1)",
+            r"(?<!(.)\1)",
+            r"(.)?\1",
+            r"(.)a\1",
+            r"(.)\2(.)",
+            r"(.)(?:\1\2)(.)",
+        ] {
+            let pattern: Vec<_> = source.encode_utf16().collect();
+            assert!(
+                matches!(legacy_pattern(&pattern, true), Ok(Cow::Borrowed(_))),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn v_property_atom_rewrites_keep_the_pattern_length_cap() {
         for (source, replacement) in [
             (r"\P{Ll}", r"[^\p{Ll}]"),
             (r"[\P{Ll}]", r"[^\p{Ll}]"),
             (r"[^\P{Ll}]", r"[\p{Ll}]"),
+            (r"\p{ASCII}", r"(?-i:[\x00-\x7f])"),
+            (r"[\P{ASCII}]", r"(?-i:[^\x00-\x7f])"),
+            (r"[^\P{ASCII}]", r"(?-i:[\x00-\x7f])"),
         ] {
             let tail = "x".repeat(MAX_NEGATED_PROPERTY_PATTERN_UNITS - source.len());
             let mut pattern: Vec<_> = [source, &tail].concat().encode_utf16().collect();

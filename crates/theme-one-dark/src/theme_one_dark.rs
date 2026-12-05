@@ -15,15 +15,30 @@
 //! cascaded view color declarations, [`tooltip_surface_colors`] for ordinary
 //! tooltip colors, [`tooltip_frame`] for body edges, [`tooltip_style`] for arrows,
 //! [`tooltip_section_separator`] for grouped hover sections, and
-//! [`completion_selection_colors`] for selected completion rows. Use [`gutter_style`],
+//! [`completion_selection_colors`] for selected completion rows. These paint
+//! queries honor installed, lowest-precedence base rules for folding, Find,
+//! selection matches, tooltips, and completion. If the host draws a role without
+//! its feature, the stock default is a fallback, not a ranked declaration.
+//! For shared paint order, call [`mount_highlight_root`] when each editor joins
+//! and [`update_highlight_root`] after a state update. Use
+//! [`fold_placeholder_frame_in_root`], [`search_match_paint_in_root`],
+//! [`selection_match_paint_in_root`], [`bracket_match_paint_in_root`], [`tooltip_style_in_root`],
+//! [`tooltip_surface_colors_in_root`], [`tooltip_frame_in_root`],
+//! [`completion_selection_colors_in_root`], [`gutter_style_in_root`], [`editor_surface_colors_in_root`],
+//! [`active_line_background_in_root`], [`selection_paint_in_root`],
+//! [`drop_cursor_color_in_root`], or [`panel_style_in_root`].
+//! A peer can change the order without changing this editor's state. Its
+//! modules stay mounted when it closes. State-only queries use local order.
+//! Use [`gutter_style`],
 //! [`fold_placeholder_style`], [`panel_style`], and [`text_field_style`] for text,
 //! fills, and borders. Use [`button_style`] for stock panel button paint,
 //! [`special_char_foreground`] for replacement glyphs, [`snippet_field_background`]
 //! for non-empty snippet fields, and [`snippet_field_position_style`] for empty
 //! snippet fields. Use [`snippet_field_position_layout`] to place and hit-test
 //! a stock empty marker with the host's text metrics.
-//! Use [`lint_active_range_background`] for the active Diagnostics panel mark
-//! and [`active_line_background`] for active body lines.
+//! Use [`lint_panel_row_style`] for Diagnostics list rows and
+//! [`lint_active_range_background`] for the separate active range in the editor.
+//! Use [`active_line_background`] for active body lines.
 //! Use [`editor_focus_outline`] for the stock outline around the focused editor.
 //! Use [`selection_paint`] for native and drawn selection layers,
 //! [`selection_handle_color`] for iOS selection handle fill, and
@@ -34,7 +49,9 @@
 //! the transparent fill inside Find marks. Use [`bracket_match_paint`] for
 //! effective bracket paint with the current focus.
 //! The syntax resolver uses native properties, not CSS classes or ancestor
-//! decoration. WAST spans can use an exact root row or its language-data facet.
+//! decoration. One Dark's link and strike declarations set the line and reset
+//! competing decoration style, color, and thickness at their own precedence.
+//! WAST spans can use an exact root row or its language-data facet.
 //!
 //! See `docs/licenses/codemirror-theme-one-dark.txt` for the upstream MIT notice.
 
@@ -44,31 +61,42 @@ mod install;
 mod match_styles;
 mod selection;
 mod snippet_position;
+mod stock_cascade;
+pub mod utf16;
 mod view_colors;
 
 pub use focus_outline::{FocusOutline, editor_focus_outline, override_editor_focus_outline};
 pub use highlight::{
     Color, HighlightLayer, HighlightStyle, ONE_DARK_HIGHLIGHT_STYLE, TextDecoration,
-    highlight_style, layered_highlight_style,
+    TextDecorationColor, TextDecorationStyle, TextDecorationThickness, highlight_style,
+    layered_highlight_style,
 };
 pub use install::{
-    EditorSurfaceColors, active_line_background, bracket_match_paint, button_style,
-    completion_selection_colors, dark_appearance, dark_appearance_enabled, editor_surface_colors,
-    fold_placeholder_frame, fold_placeholder_style, gutter_style, highlight_configuration,
-    highlight_layer, highlighting_for, highlighting_for_language, lint_active_range_background,
-    match_paint, one_dark, one_dark_highlighting, one_dark_theme, override_editor_surface,
-    override_match_paint, override_view_color, panel_style, search_match_paint,
-    selection_match_paint, snippet_field_background, special_char_foreground, text_field_style,
-    tooltip_frame, tooltip_section_separator, tooltip_style, tooltip_surface_colors, view_color,
+    active_line_background, active_line_background_in_root, bracket_match_paint,
+    bracket_match_paint_in_root, button_style, completion_selection_colors,
+    completion_selection_colors_in_root, dark_appearance, dark_appearance_enabled,
+    editor_surface_colors, editor_surface_colors_in_root, fold_placeholder_frame,
+    fold_placeholder_frame_in_root, fold_placeholder_style, gutter_style, gutter_style_in_root,
+    highlight_configuration, highlight_layer, highlighting_for, highlighting_for_language,
+    lint_active_range_background, lint_panel_row_style, match_paint, mount_highlight_root,
+    one_dark, one_dark_highlighting, one_dark_theme, override_editor_surface, override_match_paint,
+    override_view_color, panel_style, panel_style_in_root, search_match_paint,
+    search_match_paint_in_root, selection_match_paint, selection_match_paint_in_root,
+    snippet_field_background, special_char_foreground, text_field_style, tooltip_frame,
+    tooltip_frame_in_root, tooltip_section_separator, tooltip_style, tooltip_style_in_root,
+    tooltip_surface_colors, tooltip_surface_colors_in_root, update_highlight_root, view_color,
     view_style,
 };
 pub use match_styles::{MatchOutline, MatchPaint, MatchPaintRole};
-pub use selection::{SelectionPaint, drop_cursor_color, selection_handle_color, selection_paint};
+pub use selection::{
+    SelectionPaint, drop_cursor_color, drop_cursor_color_in_root, selection_handle_color,
+    selection_paint, selection_paint_in_root,
+};
 pub use snippet_position::{
     SnippetFieldPositionLayout, SnippetFieldPositionStyle, snippet_field_position_layout,
     snippet_field_position_style,
 };
-pub use view_colors::{ViewColorProperty, ViewColorRole};
+pub use view_colors::{EditorSurfaceColors, ViewColorProperty, ViewColorRole};
 
 const fn rgb(rgb: u32) -> Color {
     Color::from_rgba32((rgb << 8) | 0xff)
@@ -119,6 +147,15 @@ pub const COLOR: Palette = Palette {
 pub struct SurfaceStyle {
     pub foreground: Color,
     pub background: Color,
+}
+
+/// Resolved paint for an option in the stock Diagnostics list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LintPanelRowStyle {
+    /// Row text color and its own fill, separate from the panel fill.
+    pub surface: SurfaceStyle,
+    /// Underline an existing action access key, not the whole button label.
+    pub underline_action_key: bool,
 }
 
 /// A stroke's width and color. Convert the width from CSS pixels to native logical pixels.

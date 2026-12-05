@@ -1,0 +1,113 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+# @codemirror/view 6.44.0 sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ==
+# ms action deadline status caret doc rows selection events
+case	active	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	prefix	-	active	6	d801.61.d83d.de00.d800.7c.dc00.7a	3:6:d811	0	map:0:2:-:6:7:0-0-0-1
+52	low	-	active	7	d801.61.d83d.de00.d800.7c.dc00.dc01.7a	3:7:d812	0	map:1:0:0:7:8:6-6-6-7,valid:2:3:7:7:de00.d800.7c.dc00.dc01
+53	high	-	active	8	d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a	4:8:d814	0	map:2:0:0:8:9:7-7-7-8,valid:3:3:8:8:de00.d800.7c.dc00.dc01.d802,update:3:0:0:3:8:8:0:d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a
+54	unselect	-	active	8	d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a	4:8:d814	-	-
+55	empty	-	active	8	d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a	5:9:d815	0	valid:4:4:8:8:d800.7c.dc00.dc01.d802,update:4:4:-:4:8:8:0:d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a
+56	unselect	-	active	8	d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a	5:9:d815	-	-
+57	empty	-	active	8	d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a	5:9:d815	-	valid:5:5:9:8:dc00.dc01.d802.7a,update:5:5:9:5:9:8:0:d801.61.d83d.de00.d800.7c.dc00.dc01.d802.7a
+58	back	-	active	7	d801.61.d83d.de00.d800.7c.dc00.dc01.7a	6:7:d817	0	map:5:5:9:9:8:7-8-7-7,valid:6:5:8:7:dc00.dc01.7a,update:6:0:0:5:8:7:0:d801.61.d83d.de00.d800.7c.dc00.dc01.7a
+59	touch	-	inactive	7	d801.61.d83d.de00.d800.7c.dc00.dc01.d801.7a	-	-	-
+case	active-retry	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	high	151	pending	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	map:0:2:-:6:7:5-5-5-6,valid:1:2:6:6:de00.d800.7c.dc00.d802,update:1:0:0:2:6:6:0:61.d83d.de00.d800.7c.dc00.d802.7a
+150	poll	151	pending	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	-
+151	poll	-	active	6	61.d83d.de00.d800.7c.dc00.d802.7a	2:6:d810	0	call:1:151:6:1:61.d83d.de00.d800.7c.dc00.d802.7a
+case	drop-typing	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	low	151	pending	6	61.d83d.de00.d800.7c.dc00.dc01.7a	-	-	map:0:2:-:6:7:5-5-5-6
+150	poll	151	pending	6	61.d83d.de00.d800.7c.dc00.dc01.7a	-	-	-
+151	poll	-	active	6	61.d83d.de00.d800.7c.dc00.dc01.7a	2:6:d810	0	call:1:151:6:0:61.d83d.de00.d800.7c.dc00.dc01.7a
+case	drop-other	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	prefix	-	inactive	6	d801.61.d83d.de00.d800.7c.dc00.7a	-	-	map:0:2:-:6:7:0-0-0-1
+case	guard-caret	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	past	151	pending	7	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	map:0:2:-:6:7:5-5-5-6
+case	guard-backspace	sync
+0	low	100	pending	6	61.d83d.de00.d800.7c.dc00.dc01.7a	-	-	-
+99	poll	100	pending	6	61.d83d.de00.d800.7c.dc00.dc01.7a	-	-	-
+100	poll	-	active	6	61.d83d.de00.d800.7c.dc00.dc01.7a	5:6:d810	0	call:0:100:6:0:61.d83d.de00.d800.7c.dc00.dc01.7a
+101	back	-	inactive	5	61.d83d.de00.d800.7c.dc00.7a	-	-	map:0:5:-:7:6:5-6-5-5
+case	stale-update	deferred
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	empty	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+52	type-start	-	pending	6	61.d83d.d801.de00.d800.7c.dc00.7a	-	-	-
+53	high	-	pending	7	61.d83d.d801.de00.d800.7c.dc00.d802.7a	-	-	-
+54	empty-selected	-	pending	7	61.d83d.d801.de00.d800.7c.dc00.d802.7a	-	-	-
+55	reply	-	active	7	61.d83d.d801.de00.d800.7c.dc00.d802.7a	4:8:d814	0	reply:0:0,map:0:2:-:6:7:2-2-2-3,valid:1:2:6:6:d801.de00.d800.7c.dc00,map:1:0:0:7:8:6-6-6-7,valid:2:2:7:7:d801.de00.d800.7c.dc00.d802,update:2:0:0:2:7:7:0:61.d83d.d801.de00.d800.7c.dc00.d802.7a,valid:3:3:7:7:de00.d800.7c.dc00.d802,update:3:3:-:3:7:7:0:61.d83d.d801.de00.d800.7c.dc00.d802.7a
+56	low	-	active	8	61.d83d.d801.de00.d800.7c.dc00.d802.dc01.7a	5:8:d816	0	map:4:4:8:8:9:7-7-7-8,valid:5:4:9:8:d800.7c.dc00.d802.dc01.7a,update:5:0:0:4:9:8:0:61.d83d.d801.de00.d800.7c.dc00.d802.dc01.7a
+57	accept	-	inactive	6	61.d83d.d801.de00.d800.7c.d816.7a	-	-	-
+case	stale-retry	deferred
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	high	-	pending	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	-
+52	reply	-	pending	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	reply:0:0,map:0:2:-:6:7:5-5-5-6,valid:1:2:6:6:de00.d800.7c.dc00.d802,update:1:0:0:2:6:6:0:61.d83d.de00.d800.7c.dc00.d802.7a,call:1:52:6:1:61.d83d.de00.d800.7c.dc00.d802.7a
+53	fresh	-	active	6	61.d83d.de00.d800.7c.dc00.d802.7a	2:6:d810	0	reply:1:0
+case	drop-stale	deferred
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	low	-	pending	6	61.d83d.de00.d800.7c.dc00.dc01.7a	-	-	-
+52	reply	-	pending	6	61.d83d.de00.d800.7c.dc00.dc01.7a	-	-	reply:0:0,map:0:2:-:6:7:5-5-5-6,call:1:52:6:1:61.d83d.de00.d800.7c.dc00.dc01.7a
+53	fresh	-	active	6	61.d83d.de00.d800.7c.dc00.dc01.7a	2:6:d810	0	reply:1:0
+case	stale-canceled	deferred
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	move	-	inactive	2	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+52	reply	-	inactive	2	61.d83d.de00.d800.7c.dc00.7a	-	-	reply:0:1
+case	stale-dismissed	deferred
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	high	-	pending	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	-
+52	close	-	inactive	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	-
+53	type-unit	-	pending	7	61.d83d.de00.d800.7c.dc00.d802.dc01.7a	-	-	-
+154	reply	-	pending	7	61.d83d.de00.d800.7c.dc00.d802.dc01.7a	-	-	reply:0:0,map:0:2:-:6:7:5-5-5-6,valid:1:2:6:6:de00.d800.7c.dc00.d802,update:1:0:0:2:6:6:0:61.d83d.de00.d800.7c.dc00.d802.7a,call:1:154:7:0:61.d83d.de00.d800.7c.dc00.d802.dc01.7a
+155	fresh	-	active	7	61.d83d.de00.d800.7c.dc00.d802.dc01.7a	2:7:d810	0	reply:1:0
+case	get-match-sync	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810:1.2	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a,match:0:d810
+51	unselect	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810:1.2	-	-
+52	empty	-	active	5	61.d83d.de00.d800.7c.dc00.7a	3:6:d811:2.3	0	valid:0:2:5:5:de00.d800.7c.dc00,update:0:2:-:2:5:5:0:61.d83d.de00.d800.7c.dc00.7a,match:1:d811
+53	prefix	-	active	6	d801.61.d83d.de00.d800.7c.dc00.7a	4:7:d812:1.2	0	map:1:3:6:6:7:0-0-0-1,match:2:d812
+54	high	-	active	7	d801.61.d83d.de00.d800.7c.dc00.d802.7a	5:7:d814:-	0	map:2:0:0:7:8:6-6-6-7,valid:3:4:8:7:d800.7c.dc00.d802.7a,update:3:0:0:4:8:7:0:d801.61.d83d.de00.d800.7c.dc00.d802.7a
+55	low	-	active	8	d801.61.d83d.de00.d800.7c.dc00.d802.dc01.7a	5:8:d815:2.3	0	map:4:5:-:8:9:7-7-7-8,valid:5:5:8:8:dc00.d802.dc01,match:5:d815
+56	empty	-	active	8	d801.61.d83d.de00.d800.7c.dc00.d802.dc01.7a	5:8:d815:2.3	0	valid:5:5:8:8:dc00.d802.dc01
+case	get-match-deferred	deferred
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a
+51	high	-	pending	6	61.d83d.de00.d800.7c.dc00.d802.7a	-	-	-
+52	reply	-	active	6	61.d83d.de00.d800.7c.dc00.d802.7a	3:6:d812:1.2	0	reply:0:0,map:0:2:-:6:7:5-5-5-6,valid:1:2:6:6:de00.d800.7c.dc00.d802,update:1:0:0:2:6:6:0:61.d83d.de00.d800.7c.dc00.d802.7a,match:2:d812
+53	empty	-	active	6	61.d83d.de00.d800.7c.dc00.d802.7a	4:7:d813:-	0	valid:2:3:6:6:d800.7c.dc00.d802,update:2:3:-:3:6:6:0:61.d83d.de00.d800.7c.dc00.d802.7a
+54	low	-	active	7	61.d83d.de00.d800.7c.dc00.d802.dc01.7a	5:7:d815:-	0	map:3:4:7:7:8:6-6-6-7,valid:4:4:8:7:dc00.d802.dc01.7a,update:4:0:0:4:8:7:0:61.d83d.de00.d800.7c.dc00.d802.dc01.7a
+55	unselect	-	active	7	61.d83d.de00.d800.7c.dc00.d802.dc01.7a	5:7:d815:-	-	-
+case	get-match-retain	sync
+0	start	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+49	poll	50	pending	5	61.d83d.de00.d800.7c.dc00.7a	-	-	-
+50	poll	-	active	5	61.d83d.de00.d800.7c.dc00.7a	2:5:d810:1.2	0	call:0:50:5:1:61.d83d.de00.d800.7c.dc00.7a,match:0:d810
+51	prefix	-	active	6	d801.61.d83d.de00.d800.7c.dc00.7a	3:6:d810:1.2	0	-
+52	unselect	-	active	6	d801.61.d83d.de00.d800.7c.dc00.7a	3:6:d810:1.2	-	-
+53	empty	-	active	6	d801.61.d83d.de00.d800.7c.dc00.7a	3:6:d810:1.2	-	-
+54	low	-	active	7	d801.61.d83d.de00.d800.7c.dc00.dc01.7a	3:7:d810:1.2	0	match:0:d810

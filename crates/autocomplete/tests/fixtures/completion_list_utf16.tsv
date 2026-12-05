@@ -1,0 +1,34 @@
+# Autocomplete 6.20.4 / State 6.7.6; hexadecimal UTF-16 units, *count for repeated units
+query	word	raw	e9,20,5f,41,7a,39,21	-	61,62,63;61,78,79	6	2:6/5f,41,7a,39	2:6/5f,41,7a,39
+query	word-miss	lines	61,a	-	61,62,63	2	-	2:2/
+query	pair-end	raw	e9,20,d83d,de00,7a	-	d83d,de00,74,61,69,6c	3	2:3/d83d	2:3/d83d
+query	pair-start	raw	e9,20,d83d,de00,7a	-	de00,74,61,69,6c	4	3:4/de00	3:4/de00
+query	lone-units	lines	21,d800,78,dc00,7a	-	d800,78,dc00	4	1:4/d800,78,dc00	1:4/d800,78,dc00
+query	class-union	lines	21,61,d83d,dc00,7a	-	61,d83d,de00;21,d801,dc00	4	1:4/61,d83d,dc00	1:4/61,d83d,dc00
+query	tail-miss	lines	21,61,d83d,de04,7a	-	61,d83d,de00;21,d801,dc00	4	-	4:4/
+query	empty-label	raw	61,5f	-		2	1:2/5f	1:2/5f
+query	empty-list	raw	61,5f	-	-	2	0:2/61,5f	0:2/61,5f
+query	empty-doc	raw		-	-	0	-	0:0/
+query	literal-crlf	raw	70,d800,7c,61,d,a,79	d800,7c	61,d,a,79	6	2:6/61,d,a,79	2:6/61,d,a,79
+query	literal-separator	lines	61,d800,7c,7a	d800,7c	61,d800,7c,7a	4	0:4/61,d800,7c,7a	0:4/61,d800,7c,7a
+query	stored-break-before	raw	61,d800,7c,78	d800,7c	61,d800,7c,78	1	0:1/61	0:1/61
+query	stored-break-after	raw	61,d800,7c,78	d800,7c	61,d800,7c,78	3	2:3/78	2:3/78
+query	window-249	raw	d83d,de00,61*247	-	d83d,de00,61	249	0:249/d83d,de00,61*247	0:249/d83d,de00,61*247
+query	window-250	raw	d83d,de00,61*248	-	d83d,de00,61	250	0:250/d83d,de00,61*248	0:250/d83d,de00,61*248
+query	window-251-keep-low	raw	d83d,de00,61*249	-	de00,61	251	1:251/de00,61*249	1:251/de00,61*249
+query	window-251-drop-high	raw	d83d,de00,61*249	-	d83d,de00,61	251	-	251:251/
+query	window-word	lines	61,78*300	-	61,62,63	301	51:301/78*250	51:301/78*250
+valid	separator-reject	lines	61;78	3a*2	61,a,78	0	3	61,3a*2,78	0
+valid	pair-end	raw	d83d,de00	-	d83d,de00,78	0	1	d83d	1
+valid	pair-start	raw	d83d,de00	-	de00,78	1	2	de00	1
+valid	lone-low-as-tail	raw	61,dc00	-	61,d83d,de00,d800,7c,dc00	0	2	61,dc00	1
+valid	low-not-first	raw	61,dc00	-	61,d83d,de00,d800,7c,dc00	1	2	dc00	0
+valid	not-replacement	raw	61,fffd	-	61,d83d,de00,d800,7c,dc00	0	2	61,fffd	0
+valid	separator-accept	lines	61;dc00	d800,7c	61,d83d,de00,d800,7c,dc00	0	3	61,d800,7c,dc00	1
+valid	default-lf-accept	lines	61;dc00	-	61,a,dc00	0	3	61,a,dc00	1
+valid	literal-crlf	lines	61,d,a	d800,7c	61,d,a	0	3	61,d,a	1
+valid	word-anchored	raw	21,61	-	61,62,63	0	2	21,61	0
+valid	word-trailing-lf	lines	61,a	-	61,62,63	0	2	61,a	0
+valid	word-empty	raw		-	61,62,63	0	0		1
+valid	mixed-empty	raw		-	61,d83d,de00,d800,7c,dc00	0	0		0
+valid	no-validity-window	raw	61*251	-	61,62,63	0	251	61*251	1

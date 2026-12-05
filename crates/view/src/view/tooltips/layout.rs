@@ -6,8 +6,8 @@ use std::{
 };
 
 use super::{
-    ActiveTooltip, SHOW_TOOLTIP, Tooltip, TooltipId, TooltipParentId, TooltipPosition,
-    active_tooltips, tooltip_settings,
+    ActiveTooltip, SHOW_TOOLTIP, Tooltip, TooltipConfig, TooltipId, TooltipParentId,
+    TooltipPosition, active_tooltips, tooltip_settings,
 };
 use crate::{EditorState, StateField, StateFieldOptions};
 
@@ -15,18 +15,16 @@ pub(super) static INSTALLATION: LazyLock<StateField<Installation>> = LazyLock::n
     StateField::define_shared(
         |state| Ok(Installation::new(state.facet(&SHOW_TOOLTIP)?, None)),
         |previous, update| {
-            let inputs = update.state().facet(&SHOW_TOOLTIP)?;
-            Ok(if Arc::ptr_eq(&inputs, &previous.inputs) {
-                previous.clone()
-            } else {
-                Installation::new(inputs, Some(previous))
-            })
+            Ok(Installation::update(
+                previous,
+                update.state().facet(&SHOW_TOOLTIP)?,
+            ))
         },
         StateFieldOptions::default(),
     )
 });
 
-pub(super) struct Installation {
+pub(in crate::view) struct Installation {
     lifetime: Arc<()>,
     inputs: Arc<Vec<Option<Tooltip>>>,
     boxes: HashMap<TooltipId, Arc<InstalledBox>>,
@@ -37,7 +35,21 @@ struct InstalledBox {
 }
 
 impl Installation {
-    fn new(inputs: Arc<Vec<Option<Tooltip>>>, previous: Option<&Self>) -> Arc<Self> {
+    pub(in crate::view) fn update(
+        previous: &Arc<Self>,
+        inputs: Arc<Vec<Option<Tooltip>>>,
+    ) -> Arc<Self> {
+        if Arc::ptr_eq(&inputs, &previous.inputs) {
+            previous.clone()
+        } else {
+            Self::new(inputs, Some(previous))
+        }
+    }
+
+    pub(in crate::view) fn new(
+        inputs: Arc<Vec<Option<Tooltip>>>,
+        previous: Option<&Self>,
+    ) -> Arc<Self> {
         // The manager persists while a registration is installed. Each box
         // only persists while its ID is present in every accepted state.
         let mut boxes = HashMap::new();
@@ -179,13 +191,38 @@ impl TooltipLayout {
         &mut self,
         state: &EditorState,
         geometry: TooltipGeometry,
-        mut measure: impl FnMut(&ActiveTooltip) -> TooltipMeasurement,
+        measure: impl FnMut(&ActiveTooltip) -> TooltipMeasurement,
     ) -> TooltipPositions {
         let installation = state
             .context()
             .field(&INSTALLATION)
             .expect("valid tooltip installation");
-        let lifetime = installation.as_ref().map(|installed| &installed.lifetime);
+        let settings = tooltip_settings(state);
+        self.position_from(
+            installation.as_deref(),
+            active_tooltips(state),
+            settings.config,
+            geometry,
+            |geometry| {
+                settings
+                    .measure_space
+                    .as_ref()
+                    .map(|measure| measure(state, geometry))
+            },
+            measure,
+        )
+    }
+
+    pub(in crate::view) fn position_from(
+        &mut self,
+        installation: Option<&Installation>,
+        active: Vec<ActiveTooltip>,
+        config: TooltipConfig,
+        geometry: TooltipGeometry,
+        measure_space: impl FnOnce(&TooltipGeometry) -> Option<TooltipRect>,
+        mut measure: impl FnMut(&ActiveTooltip) -> TooltipMeasurement,
+    ) -> TooltipPositions {
+        let lifetime = installation.map(|installed| &installed.lifetime);
         if self
             .installation
             .as_ref()
@@ -197,7 +234,7 @@ impl TooltipLayout {
                 ..Self::default()
             };
         }
-        if let Some(installed) = &installation {
+        if let Some(installed) = installation {
             self.boxes.retain(|id, previous| {
                 installed
                     .boxes
@@ -205,9 +242,6 @@ impl TooltipLayout {
                     .is_some_and(|current| Arc::ptr_eq(&previous.lifetime, current))
             });
         }
-        let settings = tooltip_settings(state);
-        let config = settings.config;
-        let active = active_tooltips(state);
         let should_measure = geometry.in_view && !active.is_empty();
         let mut position = config.position.unwrap_or_default();
         if position == TooltipPosition::Fixed && should_measure {
@@ -225,11 +259,9 @@ impl TooltipLayout {
                 TooltipPoint { x: 1.0, y: 1.0 },
             )
         };
-        let space = settings
-            .measure_space
-            .as_ref()
-            .filter(|_| should_measure)
-            .map(|measure| measure(state, &geometry))
+        let space = should_measure
+            .then(|| measure_space(&geometry))
+            .flatten()
             .or(config.tooltip_space)
             .unwrap_or(geometry.viewport);
         let mut others = Vec::new();
@@ -238,7 +270,7 @@ impl TooltipLayout {
             .map(|tip| {
                 let id = tip.tooltip.id();
                 let previous = self.boxes.entry(id).or_insert_with(|| PlacementState {
-                    lifetime: installation.as_ref().expect("installed tooltip").boxes[&id].clone(),
+                    lifetime: installation.expect("installed tooltip").boxes[&id].clone(),
                     above: tip.tooltip.above,
                     left: 0.0,
                     arrow_left: None,

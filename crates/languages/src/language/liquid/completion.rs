@@ -25,12 +25,12 @@ pub struct LiquidCompletionConfig<'a> {
 }
 
 pub(crate) struct Catalog {
-    tags: Arc<[CompletionItem]>,
-    filters: Arc<[CompletionItem]>,
-    expressions: Arc<[CompletionItem]>,
+    pub(crate) tags: Arc<[CompletionItem]>,
+    pub(crate) filters: Arc<[CompletionItem]>,
+    pub(crate) expressions: Arc<[CompletionItem]>,
 }
 
-static BUILTINS: LazyLock<Catalog> = LazyLock::new(|| Catalog {
+pub(crate) static BUILTINS: LazyLock<Catalog> = LazyLock::new(|| Catalog {
     tags: items(
         "cycle comment endcomment raw endraw echo increment decrement liquid if elsif \
          else endif unless endunless case endcase for endfor tablerow endtablerow break continue \
@@ -48,9 +48,9 @@ static BUILTINS: LazyLock<Catalog> = LazyLock::new(|| Catalog {
     expressions: items("empty forloop tablerowloop in with as", "keyword"),
 });
 
-static FORLOOP: LazyLock<Arc<[CompletionItem]>> =
+pub(crate) static FORLOOP: LazyLock<Arc<[CompletionItem]>> =
     LazyLock::new(|| items("first index index0 last length rindex", "property"));
-static TABLEROWLOOP: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
+pub(crate) static TABLEROWLOOP: LazyLock<Arc<[CompletionItem]>> = LazyLock::new(|| {
     items(
         "col col0 col_first col_last first index index0 last length rindex rindex0 row",
         "property",

@@ -57,10 +57,20 @@ impl Context {
 
 // Frames are immutable. Checkpoints restore the full context, and the
 // indentation read during a shift is part of the recorded input extent.
-pub(super) fn tracker() -> ContextTracker<Context> {
+pub(super) fn tracker(exact_units: bool) -> ContextTracker<Context> {
     ContextTracker::new(Context::default())
-        .with_shift(|cx, term, stack, input| match term {
-            INDENT => cx.push(count_indent(input)?, 0, stack.byte_offset()),
+        .with_shift(move |cx, term, stack, input| match term {
+            INDENT => {
+                let end = stack.byte_offset();
+                let indent = if exact_units {
+                    // In unit mode the stack offset is the end of the shifted
+                    // span. An inserted indent has no text, even before spaces.
+                    count_indent_to(input, end)?
+                } else {
+                    count_indent(input)?
+                };
+                cx.push(indent, 0, end)
+            }
             DEDENT => Ok(cx.pop()),
             PAREN_L | BRACKET_L | BRACE_L | REPLACEMENT_START => {
                 cx.push(0, BRACKETED, stack.byte_offset())
@@ -117,7 +127,7 @@ fn context<'a>(stack: &'a StackView<'_>) -> &'a Context {
     stack.context().expect("Python grammar context")
 }
 
-pub(super) fn tokenizers() -> [Tokenizer; 9] {
+pub(super) fn tokenizers(exact_units: bool) -> [Tokenizer; 9] {
     [
         Tokenizer::External(ExternalTokenizer::new_deterministic(
             ExternalOptions::default(),
@@ -137,7 +147,7 @@ pub(super) fn tokenizers() -> [Tokenizer; 9] {
         )),
         Tokenizer::External(ExternalTokenizer::new_deterministic(
             ExternalOptions::default(),
-            strings,
+            move |input, stack| strings(input, stack, exact_units),
         )),
         0.into(),
         1.into(),
@@ -169,8 +179,7 @@ fn newlines(
     };
     if context(stack).flags() & BRACKETED != 0 {
         if matches!(next, LF | CR) {
-            input.advance(1)?;
-            return Ok(Some(input.token(NEWLINE_BRACKETED)));
+            return line_break(input, NEWLINE_BRACKETED);
         }
     } else if matches!(input.peek(-1)?, None | Some(LF | CR))
         && stack.can_shift(BLANK_LINE_START)?
@@ -181,20 +190,45 @@ fn newlines(
             return Ok(Some(blank));
         }
     } else if matches!(next, LF | CR) {
-        input.advance(1)?;
-        return Ok(Some(input.token(NEWLINE)));
+        return line_break(input, NEWLINE);
     }
     Ok(None)
+}
+
+// Lezer accepts these fixed widths without advancing. At a gap the token
+// ends on the left; consuming a unit and then accepting ends on the right.
+fn line_break(input: &mut TokenInput<'_>, term: u16) -> Result<Option<ExternalToken>, ParseError> {
+    if input.is_ranged() {
+        return input.token_at_offset(term, 1).map(Some);
+    }
+    input.advance(1)?;
+    Ok(Some(input.token(term)))
 }
 
 fn count_indent(input: &mut TokenInput<'_>) -> Result<usize, ParseError> {
     let mut depth = 0;
     let mut next = input.peek(0)?;
     while let Some(SPACE | TAB) = next {
-        depth += if next == Some(TAB) { 8 - depth % 8 } else { 1 };
+        depth = indent_step(depth, next);
         next = input.advance(1)?;
     }
     Ok(depth)
+}
+
+fn count_indent_to(input: &mut TokenInput<'_>, end: usize) -> Result<usize, ParseError> {
+    let mut depth = 0;
+    if input.position() < end {
+        let mut next = input.peek(0)?;
+        while input.position() < end {
+            depth = indent_step(depth, next);
+            next = input.advance(1)?;
+        }
+    }
+    Ok(depth)
+}
+
+fn indent_step(depth: usize, next: Option<u16>) -> usize {
+    depth + if next == Some(TAB) { 8 - depth % 8 } else { 1 }
 }
 
 fn indentation(
@@ -241,6 +275,7 @@ fn legacy_print(input: &mut TokenInput<'_>) -> Result<Option<ExternalToken>, Par
 fn strings(
     input: &mut TokenInput<'_>,
     stack: &StackView<'_>,
+    exact_units: bool,
 ) -> Result<Option<ExternalToken>, ParseError> {
     let flags = context(stack).flags();
     let quote = if flags & DOUBLE_QUOTE != 0 {
@@ -259,6 +294,9 @@ fn strings(
             if input.peek(1)? == Some(OPEN_BRACE) {
                 next = input.advance(2)?;
             } else if at_start {
+                if input.is_ranged() {
+                    return input.token_at_offset(REPLACEMENT_START, 1).map(Some);
+                }
                 input.advance(1)?;
                 return Ok(Some(input.token(REPLACEMENT_START)));
             } else {
@@ -269,8 +307,9 @@ fn strings(
                 break;
             }
             if let Some(escaped) = input.advance(1)? {
-                // Do not end a native token between UTF-16 surrogate halves.
-                let width = if (0xD800..=0xDBFF).contains(&escaped) {
+                // Byte tokens must end at scalar boundaries. Lezer's
+                // exact unit escape consumes only the first surrogate half.
+                let width = if !exact_units && (0xD800..=0xDBFF).contains(&escaped) {
                     2
                 } else {
                     1
@@ -285,12 +324,19 @@ fn strings(
             && (!long || input.peek(1)? == Some(quote) && input.peek(2)? == Some(quote))
         {
             if at_start {
-                input.advance(if long { 3 } else { 1 })?;
+                let width = if long { 3 } else { 1 };
+                if input.is_ranged() {
+                    return input.token_at_offset(STRING_END, width).map(Some);
+                }
+                input.advance(width as usize)?;
                 return Ok(Some(input.token(STRING_END)));
             }
             break;
-        } else if ch == LF && !long {
-            if at_start {
+        } else if ch == LF && (exact_units || !long) {
+            if long {
+                // Lezer ends each long-string content token after LF.
+                input.advance(1)?;
+            } else if at_start {
                 return Ok(Some(input.token(STRING_END)));
             }
             break;

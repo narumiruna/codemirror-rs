@@ -14,14 +14,14 @@ use codemirror_rs::{
 use serde_json::{Value, json};
 
 const CUSTOM_COLOR: Color = Color::from_rgba32(0x2468_acff);
-const CUSTOM: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+static CUSTOM_RULES: [HighlightRule<'static>; 1] = [HighlightRule::new(
     &[HighlightSelector::new("keyword")],
     HighlightProperties {
         foreground: Some(CUSTOM_COLOR),
         italic: true,
         ..HighlightProperties::EMPTY
     },
-)]);
+)];
 
 fn fresh_one_dark_style() -> HighlightStyle<'static> {
     let stock: Value =
@@ -55,23 +55,22 @@ fn fresh_one_dark_style() -> HighlightStyle<'static> {
             selectors.swap(0, 1);
         }
         let style = &rule["style"];
-        rules.push(HighlightRule::new(
-            selectors.leak(),
-            HighlightProperties {
-                foreground: style["color"]
-                    .as_str()
-                    .map(|value| Color::from_rgba32(u32::from_str_radix(value, 16).unwrap())),
-                bold: style["fontWeight"] == "700",
-                italic: style["fontStyle"] == "italic",
-                text_decoration: style["textDecorationLine"]
-                    .as_str()
-                    .map(|value| match value {
-                        "line-through" => TextDecoration::LineThrough,
-                        "underline" => TextDecoration::Underline,
-                        _ => panic!("unexpected decoration: {value}"),
-                    }),
-            },
-        ));
+        let mut properties = HighlightProperties {
+            foreground: style["color"]
+                .as_str()
+                .map(|value| Color::from_rgba32(u32::from_str_radix(value, 16).unwrap())),
+            bold: style["fontWeight"] == "700",
+            italic: style["fontStyle"] == "italic",
+            ..HighlightProperties::EMPTY
+        };
+        if let Some(line) = style["textDecorationLine"].as_str() {
+            properties = properties.with_text_decoration_shorthand(match line {
+                "line-through" => TextDecoration::LineThrough,
+                "underline" => TextDecoration::Underline,
+                _ => panic!("unexpected decoration: {line}"),
+            });
+        }
+        rules.push(HighlightRule::new(selectors.leak(), properties));
     }
     let fresh = HighlightStyle::define(rules.leak());
     assert_eq!(fresh, ONE_DARK_HIGHLIGHT_STYLE);
@@ -79,12 +78,12 @@ fn fresh_one_dark_style() -> HighlightStyle<'static> {
 }
 
 #[test]
-fn earlier_fallback_registration_changes_paint_only_for_active_stock_one_dark() {
+fn earlier_fallback_registration_changes_paint_without_activating_a_style() {
     let mut rows = include_str!("fixtures/one_dark_highlight_fallback_browser.jsonl")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());
     let setup = rows.next().unwrap();
-    assert_eq!(rows.clone().count(), 14);
+    assert_eq!(rows.clone().count(), 21);
     let doc = setup["doc"].as_str().unwrap();
     let anchor = usize::try_from(setup["anchor"].as_u64().unwrap()).unwrap();
     let selection = EditorSelection::single(anchor, anchor);
@@ -97,8 +96,13 @@ fn earlier_fallback_registration_changes_paint_only_for_active_stock_one_dark() 
     let fresh = fresh_one_dark_style();
     let fresh_active = highlight_layer(HighlightLayer::Active(fresh));
     let fresh_fallback = highlight_layer(HighlightLayer::Fallback(fresh));
-    let other_fallback = highlight_layer(HighlightLayer::Fallback(CUSTOM));
-    let custom = highlight_layer(HighlightLayer::Active(CUSTOM));
+    let define_custom = || HighlightStyle::define(&CUSTOM_RULES);
+    let custom_style = define_custom();
+    let fresh_custom_style = define_custom();
+    assert_eq!(custom_style, fresh_custom_style);
+    let other_fallback = highlight_layer(HighlightLayer::Fallback(custom_style));
+    let fresh_custom_fallback = highlight_layer(HighlightLayer::Fallback(fresh_custom_style));
+    let custom = highlight_layer(HighlightLayer::Active(custom_style));
     let mut mismatches = Vec::new();
 
     for row in rows {
@@ -117,6 +121,7 @@ fn earlier_fallback_registration_changes_paint_only_for_active_stock_one_dark() 
                     "freshActive" => fresh_active.clone(),
                     "freshFallback" => fresh_fallback.clone(),
                     "otherFallback" => other_fallback.clone(),
+                    "freshCustomFallback" => fresh_custom_fallback.clone(),
                     "custom" => custom.clone(),
                     label => panic!("unexpected layer: {label}"),
                 });
@@ -148,13 +153,14 @@ fn earlier_fallback_registration_changes_paint_only_for_active_stock_one_dark() 
 #[test]
 fn different_configuration_does_not_share_the_stock_registration_rank() {
     let stock = ONE_DARK_HIGHLIGHT_STYLE;
+    let custom = HighlightStyle::define(&CUSTOM_RULES);
     let light_only = stock.with_theme(HighlightTheme::Light);
     for (fallback, active) in [(stock, light_only), (light_only, stock)] {
         let state = EditorState::with_extensions(
             "",
             Extension::group([
                 highlight_layer(HighlightLayer::Fallback(fallback)),
-                highlight_layer(HighlightLayer::Active(CUSTOM)),
+                highlight_layer(HighlightLayer::Active(custom)),
                 highlight_layer(HighlightLayer::Active(active)),
             ]),
         )

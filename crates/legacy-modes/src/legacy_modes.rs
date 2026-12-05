@@ -51,7 +51,8 @@ mod vendor_modes;
 mod web_modes;
 
 pub use clike::{
-    LegacyClike, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult, LegacyClikeState,
+    LegacyClike, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult,
+    LegacyClikeIndentContext, LegacyClikeIndentHook, LegacyClikeIndentKind, LegacyClikeState,
     LegacyClikeTokenHook, LegacyClikeWords, clike,
 };
 pub use script_modes::python_factory::{

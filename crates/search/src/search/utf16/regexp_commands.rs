@@ -58,7 +58,7 @@ impl From<EditError> for RegExpCommandError {
     }
 }
 
-/// Select the next bounded regex match after the main selection's end, or
+/// Select the next regex match after the main selection's end, or
 /// wrap to the prefix ending there. Unlike literal navigation, a regex can
 /// select an empty match at the current position. Return `None` for an empty
 /// pattern or no match. Report an error for an invalid or unsupported pattern.
@@ -86,7 +86,7 @@ pub fn find_next_regexp_with_options(
     find_regexp(state, pattern, options, true)
 }
 
-/// Select the previous bounded regex match before the main selection's start,
+/// Select the previous regex match before the main selection's start,
 /// or wrap into the suffix starting there. Search in widening windows, as
 /// in the pinned command. Use the same error and no-match policy as
 /// [`find_next_regexp`].
@@ -142,7 +142,7 @@ fn find_regexp(
     )))
 }
 
-/// Select the next bounded regex match at or after the main selection start,
+/// Select the next regex match at or after the main selection start,
 /// or wrap to the prefix ending there. If the first match equals the current
 /// selection, replace it and map the following selection through that edit.
 /// Expand replacement tokens as in [`replace_all_regexp_command`].

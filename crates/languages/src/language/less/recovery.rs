@@ -12,6 +12,8 @@ mod tests;
 const MAX_REPAIRS: usize = 12;
 const MAX_REPAIR_BYTES: usize = 256 * 1024;
 const MAX_OPEN: usize = 128;
+// The space keeps the number separate from the preceding token.
+const RIGHT_OPERAND: &str = " 0";
 
 pub(super) struct Repair<'a> {
     original: &'a str,
@@ -20,7 +22,16 @@ pub(super) struct Repair<'a> {
     erased: Vec<Range<usize>>,
 }
 
-impl Repair<'_> {
+impl<'a> Repair<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            original: source,
+            input: source.to_owned(),
+            inserted: Vec::new(),
+            erased: Vec::new(),
+        }
+    }
+
     fn insert(&mut self, at: usize, text: &str) {
         self.input.insert_str(at, text);
         let i = self.inserted.partition_point(|edit| edit.end <= at);
@@ -69,17 +80,26 @@ pub(super) fn repair(source: &str, error: ParseError) -> Option<(SyntaxTree, Rep
         return None;
     }
     let mut offset = unexpected(error)?;
-    let mut repair = Repair {
-        original: source,
-        input: source.to_owned(),
-        inserted: Vec::new(),
-        erased: Vec::new(),
+    if let Some(result) = repair_subscripts(source, offset) {
+        return Some(result);
+    }
+    let mut repair = Repair::new(source);
+    let (mut suffix, open) = scan(source)?;
+    // Try once on the unmodified input. Keep a real boundary only if one
+    // missing operand explains the failure and the rest of the tree parses.
+    let delimiter = match source.as_bytes().get(offset) {
+        Some(b';') => Some(";"),
+        Some(b'}') => Some("}"),
+        Some(b',') => Some(","),
+        Some(b']') => Some("]"),
+        _ => None,
     };
-    if let Some(tree) = repair_subscript(source, offset) {
-        repair.insert(offset, "]");
+    if let Some(delimiter) = delimiter
+        && let Some(tree) = repair_binary_operand(source, offset, Some(delimiter))
+    {
+        repair.insert(offset, RIGHT_OPERAND);
         return Some((tree, repair));
     }
-    let (mut suffix, open) = scan(source)?;
     suffix.extend(open.into_iter().rev().map(char::from));
     if !suffix.is_empty() {
         repair.insert(source.len(), &suffix);
@@ -97,19 +117,12 @@ pub(super) fn repair(source: &str, error: ParseError) -> Option<(SyntaxTree, Rep
             return None;
         }
         let trailing = repair.input.get(offset..)?;
-        if trailing.starts_with(')') {
-            // Keep a real or synthesized closer if the grammar only needs a
-            // right operand. The inserted number maps back to an empty error.
-            let mut candidate = repair.input.clone();
-            let text = " 0";
-            candidate.insert_str(offset, text);
-            let operand = offset + 1..offset + text.len();
-            if let Ok(tree) = parse_tree(&candidate)
-                && is_binary_operand(&tree, operand)
-            {
-                repair.insert(offset, text);
-                return Some((tree, repair));
-            }
+        // This existing retry also accepts a `)` synthesized at EOF.
+        if trailing.starts_with(')')
+            && let Some(tree) = repair_binary_operand(&repair.input, offset, None)
+        {
+            repair.insert(offset, RIGHT_OPERAND);
+            return Some((tree, repair));
         }
         if let Some(text) = missing_text(&repair.input[..offset], trailing) {
             // Only keep an insertion if it completes the parse or moves the
@@ -157,24 +170,50 @@ pub(super) fn repair(source: &str, error: ParseError) -> Option<(SyntaxTree, Rep
     None
 }
 
-// Keep the real delimiter only when inserting one bracket yields a complete
-// tree. The synthetic bracket must close a subscript, with the delimiter as
-// a following sibling of the subscript or of a node that ends there.
-fn repair_subscript(source: &str, offset: usize) -> Option<SyntaxTree> {
-    let delimiter = match *source.as_bytes().get(offset)? {
+// Keep the real delimiters only when the bracket inserts yield a complete
+// tree and each insert closes a subscript before its original delimiter.
+fn repair_subscripts(source: &str, mut offset: usize) -> Option<(SyntaxTree, Repair<'_>)> {
+    let mut delimiter = subscript_delimiter(source, offset)?;
+    let mut repair = Repair::new(source);
+    let mut inserts = Vec::new();
+    for _ in 0..MAX_REPAIRS {
+        repair.insert(offset, "]");
+        inserts.push((offset, delimiter));
+        match parse_tree(&repair.input) {
+            Ok(tree) => {
+                for (at, delimiter) in inserts {
+                    check_subscript(&tree, at, delimiter)?;
+                }
+                return Some((tree, repair));
+            }
+            Err(error) => {
+                let next = unexpected(error)?;
+                if next <= offset + 1 {
+                    return None;
+                }
+                offset = next;
+                delimiter = subscript_delimiter(&repair.input, offset)?;
+            }
+        }
+    }
+    None
+}
+
+fn subscript_delimiter(source: &str, offset: usize) -> Option<&'static str> {
+    if !source.get(..offset)?.contains('[') {
+        return None;
+    }
+    Some(match *source.as_bytes().get(offset)? {
         b';' => ";",
         b'}' => "}",
         b')' => ")",
         b',' => ",",
         b'{' => "{",
         _ => return None,
-    };
-    if !source[..offset].contains('[') {
-        return None;
-    }
-    let mut candidate = source.to_owned();
-    candidate.insert(offset, ']');
-    let tree = parse_tree(&candidate).ok()?;
+    })
+}
+
+fn check_subscript(tree: &SyntaxTree, offset: usize, delimiter: &str) -> Option<()> {
     let mut node = tree.root();
     let mut has_delimiter = false;
     loop {
@@ -198,21 +237,40 @@ fn repair_subscript(source: &str, offset: usize) -> Option<SyntaxTree> {
         }
         node = child;
     }
-    has_delimiter.then_some(tree)
+    has_delimiter.then_some(())
 }
 
-fn is_binary_operand(tree: &SyntaxTree, operand: Range<usize>) -> bool {
+// The inserted number must be a direct child of a binary expression. It maps
+// to an empty error. When required, the real delimiter must follow the operand
+// or one of its ancestors as a sibling, not become part of another token.
+fn repair_binary_operand(
+    source: &str,
+    offset: usize,
+    delimiter: Option<&str>,
+) -> Option<SyntaxTree> {
+    let mut candidate = source.to_owned();
+    candidate.insert_str(offset, RIGHT_OPERAND);
+    let operand = offset + 1..offset + RIGHT_OPERAND.len();
+    let tree = parse_tree(&candidate).ok()?;
     let mut node = tree.root();
-    while let Some(child) = node.children().find(|child| {
-        let range = child.range();
-        range.start <= operand.start && operand.end <= range.end
-    }) {
+    let mut has_delimiter = delimiter.is_none();
+    let valid = loop {
+        let mut children = node.children();
+        let child = children.find(|child| {
+            let range = child.range();
+            range.start <= operand.start && operand.end <= range.end
+        })?;
+        if let Some(delimiter) = delimiter {
+            has_delimiter |= children.next().is_some_and(|next| {
+                next.name() == delimiter && next.range() == (operand.end..operand.end + 1)
+            });
+        }
         if child.name() == "NumberLiteral" && child.range() == operand {
-            return node.name() == "BinaryExpression";
+            break node.name() == "BinaryExpression" && has_delimiter;
         }
         node = child;
-    }
-    false
+    };
+    valid.then_some(tree)
 }
 
 fn unexpected(error: ParseError) -> Option<usize> {

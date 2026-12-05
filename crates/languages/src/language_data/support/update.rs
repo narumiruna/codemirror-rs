@@ -4,6 +4,7 @@ use crate::{
     ChangeSet, EditError,
     language::{
         StreamUpdateError,
+        editor_line_policy::EditorLinePolicy,
         lezer::{ParseError, ReuseStats},
     },
     stream_parser::TokenizeError,
@@ -85,25 +86,26 @@ impl SupportedDocument {
                         NativeSyntax::Yaml(doc) => doc.node_types(),
                         _ => unreachable!("strict LR attachment has the corresponding grammar"),
                     };
-                    let lone_cr_breaks = match &self.syntax {
-                        NativeSyntax::Cpp(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::Go(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::Java(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::Json(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::LezerGrammar(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::Rust(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::Xml(doc) => doc.uses_lone_cr_breaks(),
-                        NativeSyntax::Yaml(doc) => doc.uses_lone_cr_breaks(),
-                        _ => true,
+                    let policy = EditorLinePolicy::from_lone_cr_breaks;
+                    let line_policy = match &self.syntax {
+                        NativeSyntax::Cpp(doc) => policy(doc.uses_lone_cr_breaks()),
+                        NativeSyntax::Go(doc) => policy(doc.uses_lone_cr_breaks()),
+                        NativeSyntax::Java(doc) => policy(doc.uses_lone_cr_breaks()),
+                        NativeSyntax::Json(doc) => policy(doc.uses_lone_cr_breaks()),
+                        NativeSyntax::LezerGrammar(doc) => doc.line_policy(),
+                        NativeSyntax::Rust(doc) => policy(doc.uses_lone_cr_breaks()),
+                        NativeSyntax::Xml(doc) => policy(doc.uses_lone_cr_breaks()),
+                        NativeSyntax::Yaml(doc) => policy(doc.uses_lone_cr_breaks()),
+                        _ => EditorLinePolicy::Default,
                     };
-                    grammar.parse_editor(text, true, node_types, lone_cr_breaks)
+                    grammar.parse_editor(text, true, node_types, line_policy)
                 }
                 StrictParser::Wast(config) => {
                     let NativeSyntax::Wast(doc) = &self.syntax else {
                         unreachable!("strict WAST attachment has WAST syntax");
                     };
                     config
-                        .parse_document(text, doc.line_policy())
+                        .parse_document(text, doc.line_policy(), Some((doc, changes)))
                         .map(NativeSyntax::Wast)
                 }
             }
@@ -129,7 +131,7 @@ impl SupportedDocument {
 
     fn reparse_permissive(&self, changes: &ChangeSet) -> Result<NativeSyntax, SyntaxUpdateError> {
         if let Some(base) = &self.html_base {
-            return self.reparse_html_base(base, changes).map_err(Into::into);
+            return self.reparse_html_base(base, changes);
         }
         let stream = |lone_cr_breaks| {
             // Stream checkpoints support in-place updates only.

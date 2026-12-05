@@ -1,10 +1,11 @@
 //! Runtime-only grouping for the lossless history field.
 
-use std::fmt;
+use codemirror_state::{
+    EditError, HistoryIsolation,
+    utf16::{ChangeSet, EditorSelection},
+};
 
-use codemirror_state::{HistoryIsolation, HistoryPolicy, Transaction, utf16::TransactionPlan};
-
-use super::{ChangeSet, EditorSelection, Entry};
+use super::journal::Entry;
 
 /// Optional inputs to the Commands 6.11.2 grouping policy.
 #[derive(Clone, Copy, Debug, Default)]
@@ -21,19 +22,7 @@ pub struct UpdateMetadata<'a> {
     pub isolation: Option<HistoryIsolation>,
 }
 
-impl<'a> UpdateMetadata<'a> {
-    pub(super) fn from_plan(plan: &'a TransactionPlan) -> Self {
-        Self {
-            time: plan.annotation(Transaction::time_annotation()).copied(),
-            user_event: plan
-                .annotation(Transaction::user_event_annotation())
-                .map(String::as_str),
-            isolation: plan
-                .annotation(Transaction::history_isolation_annotation())
-                .copied(),
-        }
-    }
-
+impl UpdateMetadata<'_> {
     pub(super) fn isolate_before(self) -> bool {
         matches!(
             self.isolation,
@@ -49,55 +38,7 @@ impl<'a> UpdateMetadata<'a> {
     }
 }
 
-type JoinPredicate = dyn Fn(&ChangeSet, UpdateMetadata<'_>, bool) -> bool + Send + Sync;
-
-pub(super) struct Config {
-    pub min_depth: usize,
-    pub delay: u64,
-    pub join_to_event: Option<Box<JoinPredicate>>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            min_depth: 100,
-            delay: HistoryPolicy::DEFAULT_DELAY,
-            join_to_event: None,
-        }
-    }
-}
-
-impl fmt::Debug for Config {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Config")
-            .field("min_depth", &self.min_depth)
-            .field("delay", &self.delay)
-            .field("has_join_to_event", &self.join_to_event.is_some())
-            .finish()
-    }
-}
-
-impl Config {
-    fn within_delay(&self, time: u64, previous: u64) -> bool {
-        // Upstream compares signed elapsed time to the delay, strictly.
-        time.checked_sub(previous)
-            .is_none_or(|elapsed| elapsed < self.delay)
-    }
-
-    fn joins(
-        &self,
-        previous: &ChangeSet,
-        changes: &ChangeSet,
-        metadata: UpdateMetadata<'_>,
-    ) -> bool {
-        let adjacent = adjacent(previous, changes);
-        self.join_to_event
-            .as_ref()
-            .map_or(adjacent, |join| join(changes, metadata, adjacent))
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Grouping {
     time: Option<u64>,
     selection_event: Option<String>,
@@ -140,19 +81,23 @@ impl Grouping {
         previous: &Entry,
         changes: &ChangeSet,
         metadata: UpdateMetadata<'_>,
-        config: &Config,
-    ) -> bool {
+        delay: u64,
+        join: impl FnOnce(bool) -> Result<bool, EditError>,
+    ) -> Result<bool, EditError> {
         let Some((time, prev_time)) = metadata.time.zip(self.time) else {
-            return false;
+            return Ok(false);
         };
-        !previous.changes.is_empty()
-            && metadata.user_event.is_none_or(|event| {
-                event.is_empty() || in_family(event, "input.type") || in_family(event, "delete")
+        if previous.edit.changes.is_empty()
+            || metadata.user_event.is_some_and(|event| {
+                !event.is_empty() && !in_family(event, "input.type") && !in_family(event, "delete")
             })
-            && ((previous.selections_after.is_empty()
-                && config.within_delay(time, prev_time)
-                && config.joins(&previous.changes, changes, metadata))
-                || metadata.user_event == Some("input.type.compose"))
+        {
+            return Ok(false);
+        }
+        Ok((previous.selections_after().is_empty()
+            && within_delay(time, prev_time, delay)
+            && join(adjacent(&previous.edit.changes, changes))?)
+            || metadata.user_event == Some("input.type.compose"))
     }
 
     pub fn joins_selection(
@@ -160,14 +105,14 @@ impl Grouping {
         previous: Option<&EditorSelection>,
         incoming: &EditorSelection,
         metadata: UpdateMetadata<'_>,
-        config: &Config,
+        delay: u64,
     ) -> bool {
         let Some((time, prev_time)) = metadata.time.zip(self.time) else {
             return false;
         };
         self.selection_event.is_some()
             && metadata.user_event == self.selection_event.as_deref()
-            && config.within_delay(time, prev_time)
+            && within_delay(time, prev_time, delay)
             && previous.is_some_and(|previous| {
                 previous.ranges().len() == incoming.ranges().len()
                     && previous
@@ -177,6 +122,12 @@ impl Grouping {
                         .all(|(a, b)| a.is_empty() == b.is_empty())
             })
     }
+}
+
+fn within_delay(time: u64, previous: u64, delay: u64) -> bool {
+    // Upstream compares signed elapsed time to the delay, strictly.
+    time.checked_sub(previous)
+        .is_none_or(|elapsed| elapsed < delay)
 }
 
 fn in_family(event: &str, family: &str) -> bool {

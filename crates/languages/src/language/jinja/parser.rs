@@ -20,9 +20,9 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
             },
             node_names: tables::NODE_NAMES,
             max_term: 173,
-            repeat_node_count: 13,
+            repeat_node_count: tables::REPEAT_NODE_COUNT,
             tokenizers: &tokens::tokenizers(),
-            top_rule: [0, 5],
+            top_rule: tables::TOP_RULE,
             token_prec: 3602,
         },
         &[
@@ -47,6 +47,17 @@ impl Node {
     pub(super) fn name(&self) -> &'static str {
         NAMES[usize::from(self.term)]
     }
+}
+
+/// Parse the outer Jinja grammar without mounts or editor services.
+/// Preserve original UTF-16 units and line endings. Node ranges and strict
+/// errors use unit offsets. Permissive mode uses the bounded LR recovery,
+/// not the byte editor's fallback. Native parser limits apply in both modes.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 pub(super) fn parse(

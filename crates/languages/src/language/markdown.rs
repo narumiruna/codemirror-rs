@@ -40,6 +40,11 @@ mod paste_link;
 mod quotes;
 mod selection;
 mod table;
+mod unit_code;
+mod unit_commands;
+mod unit_html;
+mod unit_install;
+mod unit_syntax;
 
 use super::line_projection::EditorOffsets;
 pub(crate) use mounts::MarkdownSourceMap;
@@ -53,14 +58,38 @@ pub use commands::{
     MarkdownEdit, MarkdownMarkupCommand, MarkdownNewlineConfig, delete_markup_backward,
     insert_newline_continue_markup, insert_newline_continue_markup_command, markdown_keymap,
 };
+pub use completion::utf16::{markdown_completion_source_utf16, markdown_completion_support_utf16};
 pub use completion::{markdown_completion_source, markdown_completion_start};
 pub use install::{
     MarkdownCompletionSource, MarkdownConfig, configured_markdown_parser, markdown,
     markdown_completions, markdown_keymap_for, markdown_snapshot, markdown_with_parser,
     plan_markdown_markup, plan_markdown_paste, plan_markdown_refresh,
 };
-pub use paste_link::paste_url_as_link;
-pub use selection::select_markdown_parent_syntax;
+pub use paste_link::{paste_url_as_link, paste_url_as_link_utf16};
+pub use selection::{select_markdown_parent_syntax, select_markdown_parent_syntax_utf16};
+pub(super) use unit_code::MarkdownUnitCodeSelection;
+pub use unit_code::{
+    MarkdownJsonFence, MarkdownUnitCode, MarkdownUnitCodeChoice, MarkdownUnitCodeConfig,
+    MarkdownUnitCodeLoad, MarkdownUnitCodeLoadResolver, MarkdownUnitCodeParser,
+    MarkdownUnitCodeResolver, MarkdownUnitJson, MarkdownUnitPendingCode,
+    markdown_code_catalog_loads_utf16, markdown_code_catalog_utf16,
+};
+pub use unit_commands::{
+    delete_markup_backward_utf16, insert_newline_continue_markup_command_utf16,
+    insert_newline_continue_markup_utf16,
+};
+pub(super) use unit_html::MarkdownHtml;
+pub use unit_html::MarkdownUnitHtml;
+pub use unit_install::{
+    MarkdownUnitConfig, commonmark_utf16_extension, extended_markdown_utf16_extension,
+    markdown_data_facet_utf16, markdown_syntax_utf16, markdown_utf16_configured,
+    markdown_utf16_extension, markdown_utf16_with_code_language_resolver,
+    markdown_utf16_with_code_languages, markdown_utf16_with_config,
+    markdown_utf16_with_deferred_code_languages, markdown_utf16_with_html_base,
+    markdown_utf16_with_json_fence, prepare_markdown_code_refresh_utf16,
+};
+pub(in crate::language) use unit_install::{syntax_in_context, unit_syntax_field};
+pub use unit_syntax::{MarkdownSyntaxSource, MarkdownUnitNode, MarkdownUnitSyntax};
 
 pub const NAME: &str = "markdown";
 pub const BLOCK_COMMENT: (&str, &str) = ("<!--", "-->");
@@ -234,6 +263,83 @@ impl MarkdownNode {
     pub fn children(&self) -> impl DoubleEndedIterator<Item = &Self> + ExactSizeIterator {
         self.children.iter()
     }
+
+    fn heading_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+        let heading_path = self.path(line_end, true).collect::<Vec<_>>();
+        for (node, following) in heading_path
+            .into_iter()
+            .rev()
+            .take_while(|(node, _)| node.range.start >= line_start)
+        {
+            if let Some(level) = node.kind.heading_level() {
+                let last = following
+                    .iter()
+                    .take_while(|next| next.kind.heading_level().is_none_or(|l| l > level))
+                    .last()
+                    .unwrap_or(node);
+                if last.range.end > line_end {
+                    return Some(line_end..last.range.end);
+                }
+            }
+        }
+        None
+    }
+
+    fn block_fold(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        line_end_at: impl Fn(usize) -> Option<usize>,
+    ) -> Option<Range<usize>> {
+        self.block_fold_from(
+            line_start,
+            line_end,
+            line_end_at,
+            MarkdownNodeKind::fold_block,
+            None,
+        )
+    }
+
+    fn block_fold_from(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        line_end_at: impl Fn(usize) -> Option<usize>,
+        can_fold: impl Fn(MarkdownNodeKind) -> bool,
+        mut fold: Option<Range<usize>>,
+    ) -> Option<Range<usize>> {
+        let path = self.path(line_end, false).collect::<Vec<_>>();
+        for (node, _) in path.into_iter().rev() {
+            if fold.is_some() && node.range.start < line_start {
+                break;
+            }
+            if can_fold(node.kind) && node.range.end > line_end {
+                let start = line_end_at(node.range.start)?;
+                if (line_start..=line_end).contains(&start) {
+                    fold = Some(start..node.range.end);
+                }
+            }
+        }
+        fold
+    }
+
+    fn path(&self, position: usize, left: bool) -> impl Iterator<Item = (&Self, &[Self])> {
+        let mut next = Some((self, &[][..]));
+        std::iter::from_fn(move || {
+            let (node, following) = next?;
+            let i = node.children.partition_point(|child| {
+                child.range.end < position || (!left && child.range.end == position)
+            });
+            next = node
+                .children
+                .get(i)
+                .filter(|child| {
+                    child.range.start < position || (!left && child.range.start == position)
+                })
+                .map(|child| (child, &node.children[i + 1..]));
+            Some((node, following))
+        })
+    }
 }
 
 /// Source ranges for an optional nested language. They exclude the host's
@@ -368,7 +474,7 @@ impl MarkdownDocument {
             .get_or_init(|| Arc::new(EditorOffsets::for_text(&self.text)))
     }
 
-    pub(crate) fn wast_sublanguage_position(&self, at: usize, origin: usize) -> usize {
+    pub(crate) fn mounted_sublanguage_position(&self, at: usize, origin: usize) -> usize {
         let offsets = self.editor_offsets();
         // CodeMirror calls top.resolve(pos - top.from, side) on a node whose
         // positions still refer to the host. The subtraction uses UTF-16.
@@ -463,41 +569,13 @@ impl MarkdownDocument {
     }
 
     pub(crate) fn heading_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
-        let heading_path = self.path(line_end, true).collect::<Vec<_>>();
-        for (node, following) in heading_path
-            .into_iter()
-            .rev()
-            .take_while(|(node, _)| node.range.start >= line_start)
-        {
-            if let Some(level) = node.kind.heading_level() {
-                let last = following
-                    .iter()
-                    .take_while(|next| next.kind.heading_level().is_none_or(|l| l > level))
-                    .last()
-                    .unwrap_or(node);
-                if last.range.end > line_end {
-                    return Some(line_end..last.range.end);
-                }
-            }
-        }
-        None
+        self.root().heading_fold(line_start, line_end)
     }
 
-    fn block_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
-        let mut fold = None;
-        let path = self.path(line_end, false).collect::<Vec<_>>();
-        for (node, _) in path.into_iter().rev() {
-            if fold.is_some() && node.range.start < line_start {
-                break;
-            }
-            if node.kind.fold_block() && node.range.end > line_end {
-                let start = self.syntax_lines().line_at(node.range.start)?.range.end;
-                if (line_start..=line_end).contains(&start) {
-                    fold = Some(start..node.range.end);
-                }
-            }
-        }
-        fold
+    pub(crate) fn block_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+        self.root().block_fold(line_start, line_end, |position| {
+            Some(self.syntax_lines().line_at(position)?.range.end)
+        })
     }
 
     /// Markdown's root indent rule preserves the existing indentation.
@@ -572,21 +650,7 @@ impl MarkdownDocument {
         position: usize,
         left: bool,
     ) -> impl Iterator<Item = (&MarkdownNode, &[MarkdownNode])> {
-        let mut next = Some((self.root(), &[][..]));
-        std::iter::from_fn(move || {
-            let (node, following) = next?;
-            let i = node.children.partition_point(|child| {
-                child.range.end < position || (!left && child.range.end == position)
-            });
-            next = node
-                .children
-                .get(i)
-                .filter(|child| {
-                    child.range.start < position || (!left && child.range.start == position)
-                })
-                .map(|child| (child, &node.children[i + 1..]));
-            Some((node, following))
-        })
+        self.root().path(position, left)
     }
 }
 
@@ -599,6 +663,15 @@ fn raw_editor_lines(text: &Text) -> Option<Text> {
 }
 
 fn parse_root(text: &Text, range: Range<usize>, dialect: MarkdownDialect) -> MarkdownNode {
+    parse_root_with(text, range, dialect, false)
+}
+
+fn parse_root_with(
+    text: &Text,
+    range: Range<usize>,
+    dialect: MarkdownDialect,
+    utf16: bool,
+) -> MarkdownNode {
     let source = &text.as_str()[range.clone()];
     let (input, blocks) = if text.has_explicit_lines() {
         let input = NormalizedInput::with_crlf_filter(source, false, |at| {
@@ -614,6 +687,7 @@ fn parse_root(text: &Text, range: Range<usize>, dialect: MarkdownDialect) -> Mar
         blocks.as_deref().unwrap_or(&input.text),
         &input.text,
         dialect,
+        utf16,
     );
     if input.text.len() != source.len() {
         restore_ranges(&mut root, &input);

@@ -7,7 +7,11 @@
 //! GLR and recovery run from scratch. On a token error, bounded grammar
 //! recovery runs on the original input before any suffix repair. The module
 //! provides completion, tag input, and an adapter for host-supplied ESLint
-//! findings. Native ranges use UTF-8 bytes in the original text.
+//! findings. The byte document uses ranges in its original UTF-8 text.
+//!
+//! [`JavascriptLanguage::parse_job_utf16`] can stage prefixes of one whole
+//! `Script` without changing the synchronous UTF-16 attachment or publishing
+//! to a viewport. It does not use the byte parser's suffix repair.
 
 use std::{ops::Range, sync::OnceLock};
 
@@ -21,12 +25,25 @@ use super::{
 mod brackets;
 mod close_tags;
 mod completion;
+pub(in crate::language) use completion::utf16::LocalScopes;
 mod eslint;
 mod highlight;
 mod indent;
+mod job;
+pub use job::{JavascriptParseOutput, JavascriptParseStep, JavascriptUnitParseJob};
 mod parser;
 mod quotes;
 mod recovery;
+mod unit_close_tags;
+mod unit_indent;
+mod unit_rows;
+mod unit_syntax;
+
+pub(super) use unit_rows::jsx_data as jsx_data_utf16;
+pub use unit_syntax::{
+    JavascriptLanguage, JavascriptUnitSyntax, javascript_language, javascript_syntax_utf16,
+};
+pub(super) use unit_syntax::{data_at as data_at_utf16, unit_syntax_field};
 
 mod specialize {
     pub(super) use codemirror_syntax::javascript::identifier;
@@ -38,13 +55,18 @@ mod tables {
 
 pub(crate) use close_tags::close_tags_after;
 pub use close_tags::{auto_close_tags, auto_close_tags_in};
+pub use completion::utf16;
 pub use completion::{
     CompletionPath, JavascriptScope, JavascriptScopeProperty, JavascriptScopeValue,
     JavascriptSnippet, SNIPPETS, TYPESCRIPT_SNIPPETS, completion_path,
     javascript_completion_snippet, javascript_completion_source, local_completion_source,
     scope_completion_source,
 };
-pub use eslint::{EslintFinding, EslintFix, es_lint};
+pub use eslint::{
+    EslintFinding, EslintFix, es_lint,
+    utf16::{EslintUnitFinding, EslintUnitFix, es_lint_utf16},
+};
+pub use unit_close_tags::auto_close_tag_input_utf16;
 
 pub const NAME: &str = "javascript";
 pub const LINE_COMMENT: &str = "//";
@@ -70,6 +92,63 @@ fn trim_js_space(text: &str) -> &str {
 pub struct JavascriptOptions {
     pub typescript: bool,
     pub jsx: bool,
+}
+
+/// The top rule for a raw JavaScript parse.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JavascriptTop {
+    /// Parse a complete script.
+    #[default]
+    Script,
+    /// Parse one expression, without a statement wrapper.
+    SingleExpression,
+}
+
+/// Parse the complete original UTF-16 input with the selected top and dialect.
+/// Ranges and error offsets count code units, including unpaired surrogates.
+/// Line breaks are not normalized. The tree has no configured node properties
+/// or checkpoints. Strict mode skips recovery. Permissive mode uses bounded
+/// grammar recovery, which can differ from Lezer. It does not use the byte
+/// document's local repairs. Both modes can return a parser limit error,
+/// including for inputs over 2^20 units.
+pub fn parse_raw_utf16(
+    top: JavascriptTop,
+    options: JavascriptOptions,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    codemirror_syntax::javascript::parse_raw_utf16(
+        options.typescript,
+        options.jsx,
+        top == JavascriptTop::SingleExpression,
+        source,
+        strict,
+    )
+    .map(SyntaxTree::from_raw)
+}
+
+/// Parse ordered, nonoverlapping, in-bounds parts of the original UTF-16 input.
+/// An empty list or a single empty range selects empty input. If there is more
+/// than one range, each range must be nonempty. Tokens and specializers read
+/// only selected units. Tree positions count from the first range and retain
+/// gaps. Parse errors use absolute input offsets. The input buffer has the same
+/// size limit as in [`parse_raw_utf16`].
+pub fn parse_raw_utf16_ranges(
+    top: JavascriptTop,
+    options: JavascriptOptions,
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    codemirror_syntax::javascript::parse_raw_utf16_ranges(
+        options.typescript,
+        options.jsx,
+        top == JavascriptTop::SingleExpression,
+        source,
+        ranges,
+        strict,
+    )
+    .map(SyntaxTree::from_raw)
 }
 
 /// A visible syntax node type from the JavaScript grammar.

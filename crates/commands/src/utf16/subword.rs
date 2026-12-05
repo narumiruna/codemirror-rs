@@ -1,9 +1,9 @@
 use codemirror_state::{
     Assoc, CharCategory, EditError,
-    utf16::{EditorState, SelectionRange, TransactionPlan},
+    utf16::{CharCategorizer, EditorSelection, EditorState, SelectionRange, TransactionPlan},
 };
 
-use super::{cluster_motion::move_while, move_selection};
+use super::{GroupGeometry, cluster_motion::move_while, motion_atoms::MotionAtoms, move_selection};
 
 /// Move each caret by one logical subword, or collapse a nonempty range to
 /// its edge in `direction`. Skip leading space, then move over a camel-case
@@ -32,10 +32,161 @@ pub fn select_subword_logical(
     })
 }
 
+/// Host visual geometry and locale word segmentation for subword motion.
+pub trait SubwordGeometry: GroupGeometry {
+    /// Return the first interior segment boundary for forward motion, or the
+    /// last one for backward motion. The offset is in the supplied UTF-16
+    /// text in document order. Return `None` for one segment, or when the host
+    /// does not have a locale segmenter.
+    fn word_boundary(&mut self, units: &[u16], direction: Assoc) -> Option<usize>;
+}
+
+/// Move by a subword in visual order. Collapse nonempty selections to their
+/// edge in `direction`. Atomic skipping runs before locale segmentation.
+pub fn cursor_subword(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn SubwordGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_subword(state, direction, false, geometry)
+}
+
+/// Extend each selection by a visual subword with the same rules as
+/// [`cursor_subword`].
+pub fn select_subword(
+    state: &EditorState,
+    direction: Assoc,
+    geometry: &mut dyn SubwordGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    visual_subword(state, direction, true, geometry)
+}
+
+fn visual_subword(
+    state: &EditorState,
+    direction: Assoc,
+    extend: bool,
+    geometry: &mut dyn SubwordGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    let atoms = MotionAtoms::new(state)?;
+    move_selection(state, direction, extend, |range| {
+        let mut scan = Scan::new(state, range, direction);
+        let target = geometry.move_by_char(range, direction, &mut |units| scan.take(units));
+        let target = atoms.skip_walk(range, target)?;
+        let linear = match direction {
+            Assoc::Before => range.from().checked_sub(scan.steps),
+            Assoc::After => range.from().checked_add(scan.steps),
+        };
+        if scan.category == Category::Normal(CharCategory::Word) && linear == Some(target.from()) {
+            let from = range.head().min(target.head());
+            let to = range.head().max(target.head());
+            let units = state.slice_doc(from..to)?;
+            if units.len() > 1
+                && units.iter().any(|&unit| unit >= 0x4e00)
+                && let Some(boundary) = geometry.word_boundary(&units, direction)
+            {
+                let at = from
+                    .checked_add(boundary)
+                    .ok_or(EditError::InvalidSelection)?;
+                if boundary == 0 || boundary >= units.len() || at > state.text().len() {
+                    return Err(EditError::InvalidSelection);
+                }
+                let assoc = if direction == Assoc::After {
+                    Assoc::Before
+                } else {
+                    Assoc::After
+                };
+                return Ok(EditorSelection::cursor(at, Some(assoc), None, None));
+            }
+        }
+        Ok(target)
+    })
+}
+
 #[derive(PartialEq, Eq)]
 enum Category {
     Normal(CharCategory),
     WordPunctuation,
+}
+
+struct Scan<'a> {
+    state: &'a EditorState,
+    categorizer: CharCategorizer,
+    forward: bool,
+    ahead: usize,
+    category: Category,
+    saw_upper: bool,
+    saw_lower: bool,
+    done: bool,
+    steps: usize,
+}
+
+impl<'a> Scan<'a> {
+    fn new(state: &'a EditorState, range: SelectionRange, direction: Assoc) -> Self {
+        // The pin resolves word rules and starts lookahead at `from`, not `head`.
+        Self {
+            state,
+            categorizer: state.char_categorizer(range.from()),
+            forward: direction == Assoc::After,
+            ahead: range.from(),
+            category: Category::Normal(CharCategory::Space),
+            saw_upper: false,
+            saw_lower: false,
+            done: false,
+            steps: 0,
+        }
+    }
+
+    fn take(&mut self, cluster: &[u16]) -> bool {
+        use Category::{Normal, WordPunctuation};
+        use CharCategory::{Space, Word};
+
+        if self.done {
+            return false;
+        }
+        if self.forward {
+            self.ahead = self.ahead.saturating_add(cluster.len());
+        }
+        let current = match self.categorizer.category(cluster) {
+            Word if cluster.first().is_some_and(|&unit| unit < 128)
+                && !cluster.iter().copied().all(is_ascii_alphanumeric) =>
+            {
+                WordPunctuation
+            }
+            normal => Normal(normal),
+        };
+        if self.category == Normal(Space) {
+            self.category = current;
+        } else if current != self.category {
+            return false;
+        }
+        if self.category == Normal(Word) {
+            if is_lowercase_form(cluster) {
+                if !self.forward && self.saw_upper {
+                    return false;
+                }
+                self.saw_lower = true;
+            } else if self.saw_lower {
+                if self.forward {
+                    return false;
+                }
+                self.done = true;
+            } else {
+                if self.forward && self.saw_upper && self.ahead < self.state.text().len() {
+                    // Even a half of a pair or the output separator can be the lookahead.
+                    let next = self
+                        .state
+                        .slice_doc(self.ahead..self.ahead + 1)
+                        .expect("one unit within the document");
+                    if self.categorizer.category(&next) == Word && is_lowercase_form(&next) {
+                        return false;
+                    }
+                }
+                self.saw_upper = true;
+            }
+        }
+        self.steps += 1;
+        true
+    }
 }
 
 fn move_subword(
@@ -43,53 +194,9 @@ fn move_subword(
     range: SelectionRange,
     direction: Assoc,
 ) -> Result<SelectionRange, EditError> {
-    use Category::{Normal, WordPunctuation};
-    use CharCategory::{Space, Word};
-
-    let forward = direction == Assoc::After;
-    // The pin resolves word rules at `from`, even for a directed selection.
-    // The acronym lookahead also counts traversed units from `from`, not `head`.
-    let categorizer = state.char_categorizer(range.from());
-    let mut ahead = range.from();
-    let mut category = Normal(Space);
-    let mut previous_lower = None;
-    let mut done = false;
+    let mut scan = Scan::new(state, range, direction);
     move_while(state.text(), range, direction, |cluster| {
-        if done {
-            return Ok(false);
-        }
-        let current = match categorizer.category(cluster) {
-            Word if cluster[0] < 128 && !cluster.iter().copied().all(is_ascii_alphanumeric) => {
-                WordPunctuation
-            }
-            normal => Normal(normal),
-        };
-        if category == Normal(Space) {
-            category = current;
-        } else if current != category {
-            return Ok(false);
-        }
-        if forward {
-            ahead += cluster.len();
-        }
-        if category == Normal(Word) {
-            let lower = is_lowercase_form(cluster);
-            match (forward, previous_lower, lower) {
-                (true, Some(true), false) | (false, Some(false), true) => return Ok(false),
-                (true, Some(false), false) if ahead < state.text().len() => {
-                    // Read one document unit, even if it splits a surrogate pair.
-                    // If it is a stored break, the pin sees the output separator.
-                    let next = state.slice_doc(ahead..ahead + 1)?;
-                    if categorizer.category(&next) == Word && is_lowercase_form(&next) {
-                        return Ok(false);
-                    }
-                }
-                (false, Some(true), false) => done = true,
-                _ => {}
-            }
-            previous_lower = Some(lower);
-        }
-        Ok(true)
+        Ok(scan.take(cluster))
     })
 }
 

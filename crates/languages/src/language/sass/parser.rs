@@ -7,8 +7,14 @@ use super::{
     Node, SassDialect, tables, tokens,
 };
 
-static SCSS: LazyLock<Parser> = LazyLock::new(|| parser(false));
-static INDENTED: LazyLock<Parser> = LazyLock::new(|| parser(true));
+static SCSS: LazyLock<Parser> = LazyLock::new(|| parser(false, tables::TOP_RULE));
+static INDENTED_BYTES: LazyLock<Parser> = LazyLock::new(|| {
+    parser(true, tables::TOP_RULE).with_deterministic_context_tracker(tokens::byte_tracker())
+});
+static INDENTED_UNITS: LazyLock<Parser> = LazyLock::new(|| indented_units_parser(tables::TOP_RULE));
+static SCSS_STYLES: LazyLock<Parser> = LazyLock::new(|| parser(false, tables::STYLES_RULE));
+static INDENTED_STYLES_UNITS: LazyLock<Parser> =
+    LazyLock::new(|| indented_units_parser(tables::STYLES_RULE));
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| tables::NODE_NAMES.split(' ').collect());
 
 const MAX_PARSE_BYTES: usize = 1 << 20;
@@ -18,8 +24,78 @@ pub(super) fn name(term: u16) -> &'static str {
     NAMES[usize::from(term)]
 }
 
-fn parser(indented: bool) -> Parser {
-    let parser = Parser::deserialize_with_hooks(
+/// The top rule for a raw Sass or SCSS parse.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SassTop {
+    /// Parse a full stylesheet (`StyleSheet`).
+    #[default]
+    Sheet,
+    /// Parse block contents (`Styles`).
+    Styles,
+}
+
+impl SassTop {
+    pub(super) const fn term(self) -> u16 {
+        match self {
+            Self::Sheet => tables::TOP_RULE[1],
+            Self::Styles => tables::STYLES_RULE[1],
+        }
+    }
+}
+
+/// Parse one complete buffer of exact UTF-16 units, including lone surrogates.
+/// Node ranges and error offsets count units from the start of the buffer.
+/// The parser does not normalize line breaks or project stored editor lines.
+/// The bare tree has no configured node properties or checkpoints.
+/// Strict mode skips recovery. Permissive mode uses bounded grammar recovery,
+/// which can differ from Lezer and does not use the byte document's repairs.
+pub fn parse_raw_utf16(
+    dialect: SassDialect,
+    top: SassTop,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    unit_parser(dialect, top)
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+/// Parse selected parts without joining them. Ranges are relative to the
+/// first part and retain gaps. Strict errors report absolute source offsets.
+/// See [`parse_raw_utf16`] for recovery limits.
+pub fn parse_raw_utf16_ranges(
+    dialect: SassDialect,
+    top: SassTop,
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    unit_parser(dialect, top)
+        .raw()
+        .parse_lr_utf16_ranges(source, ranges, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+pub(in crate::language) fn unit_parser(dialect: SassDialect, top: SassTop) -> &'static Parser {
+    match (dialect, top) {
+        (SassDialect::Scss, SassTop::Sheet) => &SCSS,
+        (SassDialect::Indented, SassTop::Sheet) => &INDENTED_UNITS,
+        (SassDialect::Scss, SassTop::Styles) => &SCSS_STYLES,
+        (SassDialect::Indented, SassTop::Styles) => &INDENTED_STYLES_UNITS,
+    }
+}
+
+fn indented_units_parser(top_rule: [u16; 2]) -> Parser {
+    // The unit hook depends only on the immutable indentation chain and the
+    // pre/post shift positions. Opt in to read tracking for live viewport jobs.
+    // Direct raw parses still run without checkpoints.
+    parser(true, top_rule).with_deterministic_context_tracker(tokens::unit_tracker())
+}
+
+fn parser(indented: bool, top_rule: [u16; 2]) -> Parser {
+    // The tokenizers select the indented dialect. Both dialects share the LR tables.
+    Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
                 version: tables::VERSION,
@@ -32,7 +108,7 @@ fn parser(indented: bool) -> Parser {
             max_term: tables::MAX_TERM,
             repeat_node_count: tables::REPEAT_NODE_COUNT,
             tokenizers: &tokens::tokenizers(indented),
-            top_rule: tables::TOP_RULE,
+            top_rule,
             token_prec: tables::TOKEN_PREC,
         },
         &[
@@ -42,14 +118,7 @@ fn parser(indented: bool) -> Parser {
             Specializer::context_free(tables::QUERY_IDENTIFIER, tables::QUERY_IDENTIFIERS),
         ],
     )
-    .expect("valid tables for the pinned Sass grammar");
-    // In the published grammar the indented dialect is selected by the
-    // external tokenizers. The DFA, grammar states, and start rule are shared.
-    if indented {
-        parser.with_deterministic_context_tracker(tokens::tracker())
-    } else {
-        parser
-    }
+    .expect("valid tables for the pinned Sass grammar")
 }
 
 pub(super) fn parse(
@@ -66,7 +135,7 @@ pub(super) fn parse(
     let byte = |at| input.byte(at);
     let parser = match dialect {
         SassDialect::Scss => &*SCSS,
-        SassDialect::Indented => &*INDENTED,
+        SassDialect::Indented => &*INDENTED_BYTES,
     };
     let parse = |text: &str| {
         parser.parse(text).or_else(|error| match error {
@@ -128,12 +197,13 @@ fn recover_local(
     {
         return None;
     }
-    if name(nodes[parent].term) == "BinaryExpression" {
-        recover_operand(&nodes, id, parent, delimiter, span)?;
-    } else if boundary {
-        recover_closer(&nodes, id, &nodes[parent], delimiter, span)?;
-    } else {
-        return None;
+    match name(nodes[parent].term) {
+        "BinaryExpression" => recover_operand(&nodes, id, parent, delimiter, span)?,
+        "Declaration" if dialect == SassDialect::Scss && boundary => {
+            recover_empty_declaration(&nodes, id, parent, delimiter, span)?;
+        }
+        _ if boundary => recover_closer(&nodes, id, &nodes[parent], delimiter, span)?,
+        _ => return None,
     }
     Some(nodes)
 }
@@ -161,34 +231,79 @@ fn recover_operand(
     }
     let container_id = binary.parent?;
     let container = &nodes[container_id];
-    let keeps_delimiter = |parent| {
-        nodes.get(error + 1).is_some_and(|next| {
-            next.parent == Some(parent)
-                && name(next.term).as_bytes() == [delimiter]
-                && next.range == span
-        })
-    };
-    let accepted = match (name(container.term), delimiter) {
+    match (name(container.term), delimiter) {
         ("ArgList", b')' | b',') | ("ParenthesizedValue", b')') => {
-            keeps_delimiter(container_id)
+            (keeps_delimiter(nodes, error, container_id, delimiter, &span)
                 && std::iter::successors(container.parent, |&id| nodes[id].parent)
-                    .any(|id| name(nodes[id].term) == "Declaration")
+                    .any(|id| name(nodes[id].term) == "Declaration"))
+            .then_some(())
         }
-        ("Declaration", b';' | b'}' | b'\n') => {
-            let list = container.parent?;
-            let list_name = name(nodes[list].term);
-            container.range.end == span.start
-                && match delimiter {
-                    b'}' => list_name == "Block" && keeps_delimiter(list),
-                    b';' => matches!(list_name, "Block" | "StyleSheet") && keeps_delimiter(list),
-                    // Newlines in indented Sass do not have visible syntax nodes.
-                    b'\n' => matches!(list_name, "Block" | "StyleSheet"),
-                    _ => false,
-                }
-        }
-        _ => false,
-    };
-    accepted.then_some(())
+        ("Declaration", _) => declaration_boundary(nodes, error, container, delimiter, span),
+        _ => None,
+    }
+}
+
+fn recover_empty_declaration(
+    nodes: &[Node],
+    error: usize,
+    declaration: usize,
+    delimiter: u8,
+    span: Range<usize>,
+) -> Option<()> {
+    let declaration = &nodes[declaration];
+    // Before the inserted marker, only the declaration name, colon, and
+    // comments can remain. Do not accept a repair of a partial value.
+    let (_, children) = declaration.children.split_last()?;
+    let mut content = children
+        .iter()
+        .map(|&id| name(nodes[id].term))
+        .filter(|term| !matches!(*term, "Comment" | "LineComment"));
+    if !matches!(
+        content.next(),
+        Some("PropertyName" | "VariableName" | "SassVariableName" | "Interpolation")
+    ) || content.next() != Some(":")
+        || content.next().is_some()
+    {
+        return None;
+    }
+    declaration_boundary(nodes, error, declaration, delimiter, span)
+}
+
+fn declaration_boundary(
+    nodes: &[Node],
+    error: usize,
+    declaration: &Node,
+    delimiter: u8,
+    span: Range<usize>,
+) -> Option<()> {
+    let list = declaration.parent?;
+    let list_name = name(nodes[list].term);
+    (declaration.range.end == span.start
+        && match delimiter {
+            b'}' => list_name == "Block" && keeps_delimiter(nodes, error, list, delimiter, &span),
+            b';' => {
+                matches!(list_name, "Block" | "StyleSheet")
+                    && keeps_delimiter(nodes, error, list, delimiter, &span)
+            }
+            // Newlines in indented Sass do not have visible syntax nodes.
+            b'\n' => matches!(list_name, "Block" | "StyleSheet"),
+            _ => false,
+        })
+    .then_some(())
+}
+
+fn keeps_delimiter(
+    nodes: &[Node],
+    error: usize,
+    parent: usize,
+    delimiter: u8,
+    span: &Range<usize>,
+) -> bool {
+    nodes.get(error + 1).is_some_and(|next| {
+        next.parent == Some(parent)
+            && name(next.term).as_bytes() == [delimiter]
+            && next.range == *span
+    })
 }
 
 // Accept one missing `)` at a declaration separator or a SCSS block closer.

@@ -11,6 +11,17 @@ use super::{
 
 static PARSER: LazyLock<Parser> = LazyLock::new(|| tables::parser(tokens::tokenizers()));
 
+/// Parse the outer Liquid grammar without mounts or editor services.
+/// Preserve original UTF-16 units and line endings. Node ranges and strict
+/// errors use unit offsets. Permissive mode uses the bounded LR recovery,
+/// not the byte editor's fallback. Native parser limits apply in both modes.
+pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
 pub(super) fn parse(
     source: &str,
     prefix: Option<(&SyntaxTree, usize)>,

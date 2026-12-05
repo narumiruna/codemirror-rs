@@ -147,7 +147,11 @@ pub(super) fn close_on_open(parent: &str, next: &str) -> bool {
     if raw_kind(next).is_some() || is_void(next) {
         return false;
     }
-    match parent {
+    optional_end_on_open(parent, next).unwrap_or(false)
+}
+
+pub(super) fn optional_end_on_open(parent: &str, next: &str) -> Option<bool> {
+    Some(match parent {
         "dd" | "dt" => matches!(next, "dd" | "dt"),
         "li" => next == "li",
         "option" => matches!(next, "option" | "optgroup"),
@@ -187,8 +191,8 @@ pub(super) fn close_on_open(parent: &str, next: &str) -> bool {
         "td" | "th" => matches!(next, "td" | "th"),
         "tfoot" => next == "tbody",
         "tr" => next == "tr",
-        _ => false,
-    }
+        _ => return None,
+    })
 }
 
 // The pinned raw tokenizer only accepts the exact lowercase delimiter. It

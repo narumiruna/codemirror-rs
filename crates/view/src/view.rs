@@ -3,6 +3,7 @@
 
 use std::{ops::Range as ByteRange, sync::LazyLock};
 
+mod appearance;
 pub mod bidi;
 mod clipboard;
 pub mod cursor;
@@ -25,11 +26,14 @@ mod pointer_selection;
 mod scroll;
 mod scroll_handlers;
 pub mod selection_layers;
+#[doc(hidden)]
+pub mod stock_paint;
 mod tab_focus;
 pub mod tooltips;
 mod transactions;
 pub mod utf16;
 
+pub use appearance::{dark_appearance, dark_appearance_enabled};
 pub use tab_focus::TabFocusMode;
 pub use transactions::TransactionStep;
 
@@ -99,15 +103,22 @@ impl Viewport {
         interval: ByteRange<usize>,
         visible: impl IntoIterator<Item = ByteRange<usize>>,
     ) -> Result<Self, EditError> {
-        if text.slice(interval.clone()).is_none() {
+        Self::checked(interval, visible, |range| {
+            text.is_valid_range(range.clone())
+        })
+    }
+
+    fn checked(
+        interval: ByteRange<usize>,
+        visible: impl IntoIterator<Item = ByteRange<usize>>,
+        valid: impl Fn(&ByteRange<usize>) -> bool,
+    ) -> Result<Self, EditError> {
+        if !valid(&interval) {
             return Err(EditError::InvalidRange);
         }
         let mut ranges = Vec::new();
         for range in visible {
-            if range.start < interval.start
-                || range.end > interval.end
-                || text.slice(range.clone()).is_none()
-            {
+            if range.start < interval.start || range.end > interval.end || !valid(&range) {
                 return Err(EditError::InvalidRange);
             }
             ranges.push(range);
@@ -145,20 +156,36 @@ impl Viewport {
     }
 
     fn map(&self, changes: &ChangeDesc) -> Self {
+        self.map_with(|pos, assoc| changes.map_pos(pos, assoc, MapMode::Simple))
+    }
+
+    fn map_with(&self, map_pos: impl Fn(usize, Assoc) -> Option<usize>) -> Self {
         let map = |range: &ByteRange<usize>| {
-            map_viewport_range(range, changes).expect("viewport range was in the old document")
+            map_viewport_range(range, &map_pos).expect("viewport range was in the old document")
         };
         Self {
             interval: map(&self.interval),
             visible: normalize(self.visible.iter().map(map).collect()),
         }
     }
+
+    fn moved_from(&self, previous: &Self, map_pos: impl Fn(usize, Assoc) -> Option<usize>) -> bool {
+        previous.visible.len() != self.visible.len()
+            || previous
+                .visible
+                .iter()
+                .zip(&self.visible)
+                .any(|(old, new)| {
+                    old != new && map_viewport_range(old, &map_pos).as_ref() != Some(new)
+                })
+    }
 }
 
-fn map_viewport_range(range: &ByteRange<usize>, changes: &ChangeDesc) -> Option<ByteRange<usize>> {
-    let from = changes.map_pos(range.start, Assoc::Before, MapMode::Simple)?;
-    let to = changes.map_pos(range.end, Assoc::After, MapMode::Simple)?;
-    Some(from..to)
+fn map_viewport_range(
+    range: &ByteRange<usize>,
+    map_pos: impl Fn(usize, Assoc) -> Option<usize>,
+) -> Option<ByteRange<usize>> {
+    Some(map_pos(range.start, Assoc::Before)?..map_pos(range.end, Assoc::After)?)
 }
 
 fn normalize(mut ranges: Vec<ByteRange<usize>>) -> Vec<ByteRange<usize>> {
@@ -289,12 +316,9 @@ impl ViewUpdate<'_> {
     /// through the edit. A change in the number of ranges counts as movement,
     /// even when an edit caused the ranges to join.
     pub fn viewport_moved(&self) -> bool {
-        let before = self.start_viewport.visible_ranges();
-        let after = self.viewport.visible_ranges();
-        before.len() != after.len()
-            || before.iter().zip(after).any(|(old, new)| {
-                old != new && map_viewport_range(old, self.changes).as_ref() != Some(new)
-            })
+        self.viewport.moved_from(self.start_viewport, |pos, assoc| {
+            self.changes.map_pos(pos, assoc, MapMode::Simple)
+        })
     }
 
     /// Plain-text announcements for the host, in dispatch order.

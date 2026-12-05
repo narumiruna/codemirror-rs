@@ -75,6 +75,8 @@ pub enum EditError {
     OverlappingChanges,
     InvalidSelection,
     MismatchedLength,
+    /// A prepared transaction belongs to another starting snapshot.
+    MismatchedSnapshot,
     /// The replacement would make the document too long to address as a string.
     LengthOverflow,
     Configuration(ConfigurationError),

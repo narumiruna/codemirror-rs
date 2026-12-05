@@ -1,9 +1,11 @@
 use std::{cmp::Reverse, collections::HashSet, ops::Range};
 
+use super::cold_json::Tape;
 use super::{
     super::{TrialFrames, reduction_base},
-    ActionKind, ActionLimit, Branch, CUT_DEPTH, Candidate, GlrMode, MAX_BRANCHES, MAX_STACK_DEPTH,
-    ParseError, Parser, Position, State, SyntaxTree, Token, TokenCache, TreeBuilder, Work,
+    ActionKind, ActionLimit, Branch, CUT_DEPTH, Candidate, FrameComparison, GlrMode, MAX_BRANCHES,
+    MAX_STACK_DEPTH, ParseError, Parser, Position, State, SyntaxTree, Token, TokenCache,
+    TreeBuilder, Work,
 };
 use crate::{action, tree::Roots};
 
@@ -17,11 +19,11 @@ const MAX_FORCED_REDUCTIONS: usize = 10;
 // Upstream counts words in its stack of triplets, excluding the start frame.
 const DAMPEN_INSERT_DEPTH: usize = 40;
 const MAX_INSERT_DEPTH: usize = 100;
-const MIN_LARGE_REDUCTION: usize = 2000; // UTF-16 units
+pub(super) const MIN_LARGE_REDUCTION: usize = 2000; // UTF-16 units
 const MAX_LARGE_REDUCTION_COUNT: usize = 300;
 
 // Lezer 1.4.13 counts reductions across the parse, not per branch.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct LargeReductions {
     start: Option<usize>, // Byte offsets preserve equality and order.
     size: usize,
@@ -29,6 +31,10 @@ pub(super) struct LargeReductions {
 }
 
 impl LargeReductions {
+    pub(super) fn needs_unwind(&self) -> bool {
+        self.count > MAX_LARGE_REDUCTION_COUNT
+    }
+
     fn record(&mut self, start: usize, size: usize) {
         if size < MIN_LARGE_REDUCTION {
             return;
@@ -71,7 +77,8 @@ impl Parser {
     /// At EOF, it tries forced reductions but not insertions. If the winning
     /// trial spent all ten reductions and its stack shrank, only that branch
     /// can run more forced reductions. Each further batch of ten must shrink
-    /// the stack to allow another batch. If the branch cannot finish, it
+    /// the stack to allow another batch, except for Java, which uses the
+    /// existing work and progress budgets to bound this final pass. If the branch cannot finish, it
     /// returns partial output under the normal top node and adds an EOF marker
     /// unless the active frame's last output record is an error. The root spans
     /// the complete input.
@@ -153,17 +160,17 @@ impl Recovery<'_, '_> {
     pub(super) fn unwind_large_reductions(
         &mut self,
         branch: &mut Branch,
-    ) -> Result<(), ParseError> {
+    ) -> Result<bool, ParseError> {
         if self
             .large_reductions
             .as_ref()
-            .is_none_or(|r| r.count <= MAX_LARGE_REDUCTION_COUNT)
+            .is_none_or(|r| !r.needs_unwind())
         {
-            return Ok(());
+            return Ok(false);
         }
         // Force once before testing the stack start. Each reduction can move
         // the tracked start earlier, so read it again after each action.
-        while self.force_reduce(branch, true)? && branch.stack.frames.len() > 1 {
+        while self.force_reduce(branch, true, None)? && branch.stack.frames.len() > 1 {
             let top = branch.stack.frames.last().expect("pushed frame");
             let start = self
                 .large_reductions
@@ -177,7 +184,7 @@ impl Recovery<'_, '_> {
         let reductions = self.large_reductions.as_mut().expect("enabled counter");
         reductions.count = 0;
         reductions.size = 0;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn run(
@@ -185,6 +192,7 @@ impl Recovery<'_, '_> {
         position: usize,
         stopped: Vec<Stopped>,
         advanced: &mut Vec<Branch>,
+        journal_force_trial: bool,
     ) -> Result<Option<Roots>, ParseError> {
         let mut restarted = false;
         let mut finished: Option<(Branch, bool)> = None;
@@ -227,8 +235,9 @@ impl Recovery<'_, '_> {
                 continue;
             }
             if self.state(&branch).forced_reduce.is_some() {
-                // Only JSON recovery tracks large reductions.
-                if self.large_reductions.is_some() {
+                // The in-place trial is a JSON optimization, independent of
+                // the parse-wide reduction counter.
+                if journal_force_trial {
                     if let Some(fork) = self.trial_json(&mut branch)? {
                         self.keep(fork, advanced)?;
                     }
@@ -268,9 +277,9 @@ impl Recovery<'_, '_> {
                     (usize::from(token.term) < self.parser.names.len()).then_some(token.term),
                 ),
                 None => {
-                    let scalar = self.tokens.scalar_at(position).unwrap();
-                    branch.delete_tail = scalar.len_utf16() == 2;
-                    (position + scalar.len_utf8(), None)
+                    let (end, delete_tail) = self.tokens.skip_bad_unit(position);
+                    branch.delete_tail = delete_tail;
+                    (end, None)
                 }
             };
             self.mark(&mut branch, position..end, deleted);
@@ -307,6 +316,7 @@ impl Recovery<'_, '_> {
     }
 
     fn mark(&mut self, branch: &mut Branch, range: Range<usize>, deleted: Option<u16>) {
+        branch.records_match_buffer = false;
         let stack = &mut branch.stack;
         let frame_base = stack.frames.last().expect("start frame").output_base.len;
         self.tree
@@ -410,7 +420,7 @@ impl Recovery<'_, '_> {
 
     pub(super) fn cut_stack(&mut self, branch: &mut Branch) -> Result<State, ParseError> {
         debug_assert_eq!(branch.stack.frames.len(), CUT_DEPTH);
-        while branch.stack.frames.len() > CUT_TO && self.force_reduce(branch, true)? {}
+        while branch.stack.frames.len() > CUT_TO && self.force_reduce(branch, true, None)? {}
         if branch.stack.frames.len() > MAX_STACK_DEPTH {
             return Err(ParseError::LimitExceeded {
                 offset: branch.stack.pos,
@@ -430,6 +440,7 @@ impl Recovery<'_, '_> {
         let score = branch.score;
         let records = std::mem::take(&mut branch.records);
         let lookahead = branch.lookahead;
+        let json_opening = branch.json_opening;
         branch.stack.trial_frames = Some(TrialFrames {
             start: branch.stack.frames.len(),
             saved: Vec::new(),
@@ -461,12 +472,13 @@ impl Recovery<'_, '_> {
         branch.score = score;
         branch.records = records;
         branch.lookahead = lookahead;
+        branch.json_opening = json_opening;
         candidate
     }
 
     fn trial(&mut self, branch: &mut Branch) -> Result<Trial, ParseError> {
         for _ in 0..MAX_FORCED_REDUCTIONS {
-            if !self.force_reduce(branch, false)? {
+            if !self.force_reduce(branch, false, None)? {
                 return Ok(Trial::Stopped);
             }
             if self.advance(branch)? {
@@ -476,9 +488,14 @@ impl Recovery<'_, '_> {
         Ok(Trial::Exhausted)
     }
 
-    pub(super) fn close_at_cutoff(&mut self, branch: &mut Branch) -> Result<bool, ParseError> {
-        let accepting = self.force_close_at_cutoff(branch)?;
+    pub(super) fn close_at_cutoff(
+        &mut self,
+        branch: &mut Branch,
+        tape: &mut Option<Tape<'_>>,
+    ) -> Result<bool, ParseError> {
+        let accepting = self.force_close_at_cutoff(branch, tape)?;
         if !accepting {
+            *tape = None;
             let at = branch.stack.pos;
             self.mark(branch, at..at, None);
         }
@@ -490,9 +507,10 @@ impl Recovery<'_, '_> {
     pub(super) fn force_close_at_cutoff(
         &mut self,
         branch: &mut Branch,
+        tape: &mut Option<Tape<'_>>,
     ) -> Result<bool, ParseError> {
         while !self.state(branch).is_accepting() {
-            if !self.force_reduce(branch, false)? {
+            if !self.force_reduce(branch, false, Some(tape))? {
                 return Ok(false);
             }
         }
@@ -500,22 +518,28 @@ impl Recovery<'_, '_> {
     }
 
     // As in Lezer's forceAll, use only the forced slot after score selection.
-    // Unlike forceAll, require net stack progress to repeat a batch.
+    // Java can take a batch of reductions without shrinking the stack. Keep
+    // going on that branch within the existing work and progress budgets.
     fn finish_eof(&mut self, branch: &mut Branch) -> Result<(), ParseError> {
         loop {
             let depth = branch.stack.frames.len();
             for _ in 0..MAX_FORCED_REDUCTIONS {
-                if !self.force_reduce(branch, false)? {
+                if !self.force_reduce(branch, false, None)? {
                     return Ok(());
                 }
             }
-            if branch.stack.frames.len() >= depth {
+            if !self.parser.prune_recovery_frontier && branch.stack.frames.len() >= depth {
                 return Ok(());
             }
         }
     }
 
-    fn force_reduce(&mut self, branch: &mut Branch, before_scan: bool) -> Result<bool, ParseError> {
+    fn force_reduce(
+        &mut self,
+        branch: &mut Branch,
+        before_scan: bool,
+        tape: Option<&mut Option<Tape<'_>>>,
+    ) -> Result<bool, ParseError> {
         let position = branch.stack.pos;
         self.work.spend(position, 1)?;
         let state = self.state(branch);
@@ -563,22 +587,35 @@ impl Recovery<'_, '_> {
         }
         branch.idle.spend(position, 1)?;
         branch.stack.check_depth(action)?;
+        let mut fresh_error = false;
         if !ordinary {
+            let before = self.tree.node_count();
             self.mark(branch, position..position, None);
+            fresh_error = self.tree.node_count() == before + 1;
             branch.score = branch.score.saturating_sub(REDUCE_COST);
         }
         branch.stack.reduce_pos = position;
-        self.apply(
-            branch,
-            state,
-            (
-                action,
-                Token {
-                    term: self.parser.eof,
-                    end: position,
-                },
-            ),
-        )?;
+        if branch.json_opening.is_some() && term == crate::tree::json_recovery::OBJECT {
+            // Only an ordinary Object close can finish an open claim.
+            branch.json_opening = None;
+        }
+        let candidate = (
+            action,
+            Token {
+                term: self.parser.eof,
+                end: position,
+            },
+        );
+        if let Some(tape) = tape
+            && let Some(writer) = tape
+        {
+            if ordinary || (fresh_error && writer.cutoff_error(position, self.work)?) {
+                writer.action(&branch.stack, state, candidate, self)?;
+            } else {
+                *tape = None;
+            }
+        }
+        self.apply(branch, state, candidate)?;
         Ok(true)
     }
 
@@ -591,7 +628,13 @@ impl Recovery<'_, '_> {
             let same = if compare_states {
                 branch.same_recovery_state(other, self.work)?
             } else {
-                branch.equivalent(other, position, self.work, compare_starts)?
+                branch.equivalent(
+                    other,
+                    position,
+                    self.work,
+                    compare_starts,
+                    FrameComparison::Precharged,
+                )?
             };
             if same {
                 if branch.score > other.score {

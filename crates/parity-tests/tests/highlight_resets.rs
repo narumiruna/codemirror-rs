@@ -9,23 +9,19 @@ use codemirror_rs::{
         HighlightLayer::{Active, Fallback, Resolved},
         HighlightProperties, HighlightResets, HighlightRule, HighlightSelector as Tag,
         HighlightStyle, HighlightTag, HighlightTheme, TextDecoration, highlighting_for,
-        highlighting_for_native,
+        highlighting_for_native, static_highlight_style,
     },
     language_data::NativeLanguage,
 };
 use serde_json::Value;
 
-const EMPTY: HighlightProperties = HighlightProperties {
-    foreground: None,
-    bold: false,
-    italic: false,
-    text_decoration: None,
-};
+const EMPTY: HighlightProperties = HighlightProperties::EMPTY;
 const BASE: HighlightProperties = HighlightProperties {
     foreground: Some(Color::from_rgba32(0x234567ff)),
     bold: true,
     italic: true,
     text_decoration: Some(TextDecoration::Underline),
+    ..EMPTY
 };
 const RESET: HighlightResets = HighlightResets {
     normal_weight: true,
@@ -37,20 +33,20 @@ const RESET_KEYWORD: HighlightRule<'static> =
     HighlightRule::new(&[Tag::new("keyword")], EMPTY).with_resets(RESET);
 const RESET_COMMENT: HighlightRule<'static> =
     HighlightRule::new(&[Tag::new("comment")], EMPTY).with_resets(RESET);
-const DECORATED: HighlightStyle<'static> = HighlightStyle::define(&[POSITIVE]);
-const CLEARED: HighlightStyle<'static> = HighlightStyle::define(&[RESET_KEYWORD]);
-const ALL_CLEAR: HighlightStyle<'static> = HighlightStyle::define(&[]).with_all_resets(RESET);
+const DECORATED: HighlightStyle<'static> = static_highlight_style!(&[POSITIVE]);
+const CLEARED: HighlightStyle<'static> = static_highlight_style!(&[RESET_KEYWORD]);
+const ALL_CLEAR: HighlightStyle<'static> = static_highlight_style!(&[]).with_all_resets(RESET);
 
 #[test]
 fn same_span_resets_match_pinned_chromium() {
     const PARTIAL: HighlightStyle<'static> =
-        HighlightStyle::define(&[
+        static_highlight_style!(&[
             HighlightRule::new(&[Tag::new("keyword")], EMPTY).with_resets(HighlightResets {
                 normal_weight: true,
                 ..HighlightResets::NONE
             }),
         ]);
-    const PER_PROPERTY: HighlightStyle<'static> = HighlightStyle::define(&[
+    const PER_PROPERTY: HighlightStyle<'static> = static_highlight_style!(&[
         POSITIVE,
         RESET_COMMENT,
         HighlightRule::new(
@@ -61,7 +57,7 @@ fn same_span_resets_match_pinned_chromium() {
             },
         ),
     ]);
-    const DUPLICATE: HighlightStyle<'static> = HighlightStyle::define(&[
+    const DUPLICATE: HighlightStyle<'static> = static_highlight_style!(&[
         POSITIVE,
         RESET_COMMENT,
         HighlightRule::new(
@@ -105,6 +101,7 @@ fn same_span_resets_match_pinned_chromium() {
                 "none" => None,
                 value => panic!("unexpected decoration: {value}"),
             },
+            ..EMPTY
         };
         let mut scope = Some(NativeLanguage::Json);
         let layers = match name {

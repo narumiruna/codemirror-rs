@@ -1,6 +1,9 @@
 use crate::{
     Text,
-    language::lezer::{LrParseJob, NodeTypes, ParseError},
+    language::{
+        editor_line_policy::EditorLinePolicy,
+        lezer::{LrParseJob, LrUnitParseJob, NodeTypes, ParseError, session::RecoveringSession},
+    },
     language_data::NativeLanguage,
 };
 
@@ -31,7 +34,7 @@ impl JavaParseJob {
             NativeLanguage::Java,
             rows,
             strict,
-            lone_cr_breaks,
+            EditorLinePolicy::from_lone_cr_breaks(lone_cr_breaks),
         ))
     }
 
@@ -42,5 +45,71 @@ impl JavaParseJob {
     /// Panics if the adjusted cutoff is below a previous request.
     pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<JavaParseStep, ParseError> {
         self.0.advance(upto, rounds)
+    }
+}
+
+/// A caller-driven Java parse job over exact UTF-16 units. It retains live
+/// parser work between steps but does not publish a tree or save checkpoints.
+pub struct JavaUnitParseJob(LrUnitParseJob);
+
+impl JavaUnitParseJob {
+    pub(crate) fn configured(
+        source: Vec<u16>,
+        top: JavaTop,
+        rows: NodeTypes,
+        strict: bool,
+    ) -> Self {
+        Self(LrUnitParseJob::new(
+            source,
+            rows,
+            NativeLanguage::Java,
+            |source| RecoveringSession::new_dfa_units(top.parser().raw(), source, strict),
+        ))
+    }
+
+    /// Run up to `rounds` position rounds and stage the cutoff when reached.
+    /// Ranges and strict error positions count units. A cutoff can split a
+    /// surrogate pair. One scan can reach past the cutoff. Staging does not
+    /// advance the live frontier. A live error ends the job.
+    ///
+    /// # Panics
+    /// Panics if the cutoff, clamped to EOF, is lower than a previous one.
+    pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<JavaParseStep, ParseError> {
+        self.0.advance(upto, rounds)
+    }
+
+    pub(super) fn advance_viewport(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<JavaParseStep, ParseError> {
+        self.0.advance_viewport(upto, rounds)
+    }
+
+    pub(super) fn advance_prefix(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<Option<JavaParseOutput>, ParseError> {
+        self.0.advance_prefix(upto, rounds)
+    }
+
+    pub(super) fn stage_exhausted(
+        &mut self,
+        step: &mut JavaParseStep,
+        covered: usize,
+    ) -> Result<(), ParseError> {
+        self.0.stage_exhausted(step, covered)
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.0.is_live()
+    }
+
+    /// Retain live work only if the prefix matches and includes all observed
+    /// units. The prefix must end before EOF in both inputs. A rejection
+    /// preserves the current input and frontier.
+    pub fn rebind_unread_tail(&mut self, source: Vec<u16>, unchanged_prefix: usize) -> bool {
+        self.0.rebind_unread_tail(source, unchanged_prefix)
     }
 }

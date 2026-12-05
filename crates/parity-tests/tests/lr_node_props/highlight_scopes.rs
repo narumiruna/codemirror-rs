@@ -4,20 +4,18 @@ use codemirror_rs::{
     language::{
         HighlightContext, HighlightLayer::Active, HighlightProperties, HighlightRule,
         HighlightSelector, HighlightStyle, HighlightTag, HighlightTheme::Light,
-        highlighting_for_context, json,
+        highlighting_for_context, json, static_highlight_style,
     },
     language_data::wast_language,
 };
 
 use super::*;
 
-const STRING: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+const STRING: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
     &[HighlightSelector::new("string")],
     HighlightProperties {
-        foreground: None,
         bold: true,
-        italic: false,
-        text_decoration: None,
+        ..HighlightProperties::EMPTY
     },
 )]);
 

@@ -8,7 +8,7 @@ use crate::{
         markdown::markdown_snapshot,
         wast::WastPublication,
     },
-    language_data::{NativeSyntax, attached_language_snapshot, fold_catalog_markdown_html},
+    language_data::{NativeSyntax, attached_language_snapshot},
 };
 
 pub(crate) fn attached_fold_extension() -> Extension {
@@ -27,9 +27,9 @@ pub(crate) fn attached_fold_extension() -> Extension {
                     .map_or(AttachedFold::NoFold, AttachedFold::Fold);
             };
             let range = match snapshot.syntax() {
-                NativeSyntax::Markdown(host) => host
+                syntax @ NativeSyntax::Markdown(_) => syntax
                     .foldable(start, end)
-                    .or_else(|| fold_catalog_markdown_html(state, &snapshot, start, end)),
+                    .or_else(|| snapshot.markdown_html_fold(start, end)),
                 syntax => fold_native(state, syntax, start..end),
             };
             range.map_or(AttachedFold::NoFold, AttachedFold::Fold)
@@ -42,13 +42,10 @@ pub(crate) fn markdown_fold_extension() -> Extension {
     static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
         syntax_fold_default(|state, start, end| {
             let snapshot = markdown_snapshot(state)?;
-            snapshot.markdown_code_fold(state, start, end).or_else(|| {
-                let NativeSyntax::Markdown(doc) = snapshot.syntax() else {
-                    return None;
-                };
-                doc.foldable(start, end)
-                    .or_else(|| snapshot.markdown_html_fold(start, end))
-            })
+            snapshot
+                .markdown_code_fold(state, start, end)
+                .or_else(|| snapshot.syntax().foldable(start, end))
+                .or_else(|| snapshot.markdown_html_fold(start, end))
         })
     });
     EXTENSION.clone()

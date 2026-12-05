@@ -740,6 +740,11 @@ impl Extension {
         Self::new(ExtensionKind::Priority(precedence, self))
     }
 
+    /// Whether both values refer to the same extension, not just equivalent settings.
+    pub fn same_identity(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Replace the root configuration as part of a transaction.
     pub fn reconfigure(self) -> StateEffect {
         CONFIGURATION.of(ConfigurationChange::Replace(self))

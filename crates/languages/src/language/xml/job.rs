@@ -1,6 +1,8 @@
 use crate::{
     Text,
-    language::lezer::{LrParseJob, NodeTypes, ParseError},
+    language::lezer::{
+        LrParseJob, LrUnitParseJob, NodeTypes, ParseError, session::RecoveringSession,
+    },
     language_data::NativeLanguage,
 };
 
@@ -55,5 +57,70 @@ impl XmlParseJob {
     /// Panics if the adjusted cutoff is below a previous request.
     pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<XmlParseStep, ParseError> {
         self.0.advance(upto, rounds)
+    }
+}
+
+/// An owned XML parse job over exact UTF-16 units. It keeps the live tag
+/// context between steps. It does not publish trees or save edit checkpoints.
+pub struct XmlUnitParseJob(LrUnitParseJob);
+
+impl XmlUnitParseJob {
+    pub(crate) fn configured(source: Vec<u16>, rows: NodeTypes, strict: bool) -> Self {
+        Self(LrUnitParseJob::new(
+            source,
+            rows,
+            NativeLanguage::Xml,
+            |source| RecoveringSession::new_lr_units(PARSER.raw(), source, strict),
+        ))
+    }
+
+    /// Run at most `rounds` live position rounds. A round can scan a whole token.
+    /// `upto` counts exact units and clamps to EOF. A cutoff can split a
+    /// surrogate pair or CRLF. A token can extend past the cutoff.
+    ///
+    /// A zero-round call can stage an already reached cutoff. Staging uses
+    /// separate work and leaves the live frontier intact. A live parse error
+    /// ends the job.
+    ///
+    /// # Panics
+    /// Panics if the clamped cutoff is lower than an earlier request.
+    pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<XmlParseStep, ParseError> {
+        self.0.advance(upto, rounds)
+    }
+
+    pub(super) fn advance_prefix(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<Option<XmlParseOutput>, ParseError> {
+        self.0.advance_prefix(upto, rounds)
+    }
+
+    pub(super) fn advance_viewport(
+        &mut self,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<XmlParseStep, ParseError> {
+        self.0.advance_viewport(upto, rounds)
+    }
+
+    pub(super) fn stage_exhausted(
+        &mut self,
+        step: &mut XmlParseStep,
+        covered: usize,
+    ) -> Result<(), ParseError> {
+        self.0.stage_exhausted(step, covered)
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.0.is_live()
+    }
+
+    /// Replace unread input in a live job. `unchanged_prefix` is a unit offset
+    /// before EOF in both inputs. All units before it must match. No scanner
+    /// may have read past it or observed EOF. A failed check leaves the job
+    /// unchanged.
+    pub fn rebind_unread_tail(&mut self, source: Vec<u16>, unchanged_prefix: usize) -> bool {
+        self.0.rebind_unread_tail(source, unchanged_prefix)
     }
 }

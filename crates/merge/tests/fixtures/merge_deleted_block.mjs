@@ -3,11 +3,14 @@ import {getChunks, getOriginalDoc, originalDocChangeEffect, unifiedMergeView} fr
 import {ChangeSet, Text} from '@codemirror/state';
 import {EditorView} from '@codemirror/view';
 
-function offsets(raw) {
+const doc = input => Array.isArray(input) ? Text.of(input) : input;
+
+function offsets(input) {
     const bytes = new Map([[0, 0]]);
     const encoder = new TextEncoder();
     let unit = 0, byte = 0;
-    for (const ch of raw.match(/\r\n|[\s\S]/gu) ?? []) {
+    const items = Array.isArray(input) ? [...input.join('\n')] : input.match(/\r\n|[\s\S]/gu) ?? [];
+    for (const ch of items) {
         unit += ch === '\r\n' ? 1 : ch.length;
         byte += encoder.encode(ch).length;
         bytes.set(unit, byte);
@@ -59,11 +62,19 @@ const cases = [
     {name: 'two chunks after an edit to each document', a: 'old one\nkeep first\nkeep second\nkeep third\nold two',
         b: 'new one\nkeep first\nkeep second\nkeep third\nnew two', prefix: 'shared 😀\n'},
     {name: 'identical text', a: 'same 🐈', b: 'same 🐈'},
+    {name: 'content LF splits fallback block rows, including a blank row',
+        a: ['top', 'a 🍏 old\n\nwords\rstill', 'tail'], b: ['top', 'a 🍏 new and other', 'tail'], inline: true},
+    {name: 'content CR stays in the row before content LF',
+        a: ['top', 'keep 🐈 !\r\n<tail>X', 'tail'], b: ['top', 'keep 🐈 !?\n<tail>Y', 'tail']},
+    {name: 'leading and trailing content LF have blank rows without fine marks',
+        a: ['before', '\nold 🍏\n', 'after'], b: ['before', 'replacement 🍋', 'after'], highlight: false},
+    {name: 'content CR stays before a recorded LF',
+        a: ['top', 'old 🍏\r', 'next old', 'tail'], b: ['top', 'new 🍋', 'next new', 'tail']},
 ];
 
 globalThis.nativeSupport = cases.map(({name, a, b, highlight = true, inline = false, prefix = ''}) => {
-    const view = new EditorView({doc: b, parent: document.body, extensions: unifiedMergeView({
-        original: a, highlightChanges: highlight, allowInlineDiffs: inline, syntaxHighlightDeletions: false,
+    const view = new EditorView({doc: doc(b), parent: document.body, extensions: unifiedMergeView({
+        original: doc(a), highlightChanges: highlight, allowInlineDiffs: inline, syntaxHighlightDeletions: false,
     })});
     try {
         const original = a, editor = b;

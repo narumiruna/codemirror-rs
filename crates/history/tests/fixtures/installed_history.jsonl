@@ -1,0 +1,10 @@
+{"case":"dependent-before-history","depths":[0,1],"seen":[[true,1,1],[true,1,1]],"fieldCalls":1,"inverterCalls":1}
+{"case":"replacement-candidate","trace":["x","y"],"depths":[1,1],"same":false}
+{"case":"install-remove-start-inverter","trace":["old:a:false","new::true"],"depths":[1,1],"removed":true}
+{"case":"selection-replay-retain","trace":["filter","extender","extender"],"actual":[1,1,false,false,"extra"],"doc":[97],"head":1,"changed":true,"extras":2}
+{"case":"selection-replay-drop","trace":["filter"],"actual":[1,0,true,false,null],"doc":[97],"head":0,"changed":false,"extras":0}
+{"case":"selection-replay-fallback","trace":["extender"],"actual":[0,1,false,true,"extra"],"doc":[],"head":0,"changed":true,"extras":1}
+{"case":"selection-groups","steps":[[0,0,0,false,true],[2,0,0,true,false],[0,0,0,false,true]]}
+{"case":"stock-grouping","observations":[1,1,2,3,3],"replay":[["abc",2,1],["ab",1,2],["",0,3],["ab",1,2],["abc",2,1],["abcde",3,0]]}
+{"case":"retained-field-identity","steps":[[true,1,0],[true,1,0],[true,1,0],[false,1,0],[true,1,0]]}
+{"case":"mapped-wire","wire":{"done":[{"changes":[[1,"\ud800"],3],"mapped":[1,-1,0,1,2,-1],"startSelection":{"ranges":[{"anchor":1,"head":1}],"main":0},"selectionsAfter":[]}],"undone":[{"changes":[[0,"y"],4],"startSelection":{"ranges":[{"anchor":2,"head":2}],"main":0},"selectionsAfter":[]}]},"undo":[55296,33,10,56320],"redo":[121,120,33,10,56320]}

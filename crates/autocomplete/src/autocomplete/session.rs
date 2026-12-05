@@ -14,8 +14,8 @@ use std::{
 };
 
 use crate::{
-    AnnotationType, Assoc, ChangeDesc, EditError, EditorState, MapMode, RangeTouch, Transaction,
-    line_projection::EditorOffsets,
+    AnnotationType, Assoc, ChangeDesc, EditError, EditorState, MapMode, RangeTouch, StateEffect,
+    StateEffectType, Transaction, line_projection::EditorOffsets,
 };
 
 use super::{
@@ -52,6 +52,18 @@ static PICKED_COMPLETION: LazyLock<AnnotationType<CompletionItem>> =
 /// picks attach this annotation. Custom apply functions can attach it themselves.
 pub fn picked_completion() -> &'static AnnotationType<CompletionItem> {
     &PICKED_COMPLETION
+}
+
+static SET_SELECTED: LazyLock<StateEffectType<Option<usize>>> = LazyLock::new(StateEffectType::new);
+
+/// Select an index in the popup after the accepted transaction updates the
+/// list. Attach the effect with [`Transaction::with_effects`] and forward the
+/// accepted transaction through [`CompletionSession::update_after_apply`].
+/// Pass `None` to clear the selection. If there is no popup or the index is
+/// out of range, the effect does nothing. A disabled popup stores the choice
+/// but still hides it from public selection queries.
+pub fn set_selected_completion_effect(index: Option<usize>) -> StateEffect {
+    SET_SELECTED.of(index)
 }
 
 /// The host uses this key to identify a registered provider across updates.
@@ -102,6 +114,9 @@ impl CompletionQuery {
     }
 }
 
+/// Stock delay before keyboard navigation and acceptance.
+pub const DEFAULT_INTERACTION_DELAY: Duration = Duration::from_millis(75);
+
 #[derive(Clone, Copy, Debug)]
 pub struct CompletionConfig {
     pub activate_on_typing: bool,
@@ -125,7 +140,7 @@ impl Default for CompletionConfig {
             activate_on_typing: true,
             typing_delay: Duration::from_millis(100),
             update_sync_time: Duration::from_millis(100),
-            interaction_delay: Duration::from_millis(75),
+            interaction_delay: DEFAULT_INTERACTION_DELAY,
             select_on_open: true,
             match_mode: MatchMode::Fuzzy,
         }
@@ -655,13 +670,15 @@ impl CompletionSession {
             .map(|_| ())
     }
 
-    /// Forward a successfully applied transaction, including its pick annotation.
-    /// Pass the final proposal (after host planning) and the resolved transaction
-    /// (after editor filters). For example, capture `resolved` in the check of
+    /// Forward a successfully applied transaction, including its pick annotation
+    /// and selection effects from [`set_selected_completion_effect`]. Pass the
+    /// final proposal (after host planning) and the resolved transaction (after
+    /// editor filters). For example, capture `resolved` in the check of
     /// `EditorView::update_checked`, then call this only after it succeeds.
     /// A filtered pick does not activate completion. Filters must preserve the
-    /// pick, event, changes, selection, and proposed effects. Do not forward
-    /// rejected transactions. Return whether the pick asked the session to reactivate.
+    /// pick, event, changes, selection, and proposed effects. Only the resolved
+    /// selection effects are applied. Do not forward rejected transactions.
+    /// Return whether the pick asked the session to reactivate.
     pub fn update_after_apply(
         &mut self,
         state: &EditorState,
@@ -689,16 +706,34 @@ impl CompletionSession {
         };
         let mut changes = resolved.changes().clone();
         changes.remove_noops(self.state.text());
-        self.record_update(
+        let (reactivate, rebuilt) = self.record_update(
             state,
             &changes.desc(self.state.text().len())?,
             resolved.selection().is_some(),
             event,
             picked,
             now,
-        )
+        )?;
+        // Render only the final valid choice, not each intermediate effect.
+        if let Some(popup) = &mut self.popup
+            && let Some(index) = resolved
+                .effects()
+                .iter()
+                .filter_map(|effect| effect.get(&SET_SELECTED).copied())
+                .rfind(|index| index.is_none_or(|index| index < popup.options.len()))
+            && popup.select(index, self.max_rendered_options)
+        {
+            if rebuilt {
+                // A fresh list starts its window at the final choice, even if cleared.
+                popup.render_range =
+                    window_around(popup.options.len(), index, self.max_rendered_options);
+            }
+            self.schedule(now);
+        }
+        Ok(reactivate)
     }
 
+    // Return whether the pick requested activation and whether the popup was rebuilt.
     fn record_update(
         &mut self,
         state: &EditorState,
@@ -707,7 +742,7 @@ impl CompletionSession {
         user_event: Option<&str>,
         picked: Option<&CompletionItem>,
         now: Duration,
-    ) -> Result<bool, EditError> {
+    ) -> Result<(bool, bool), EditError> {
         if changes.length() != self.state.text().len() || changes.new_length() != state.text().len()
         {
             return Err(EditError::MismatchedLength);
@@ -754,7 +789,7 @@ impl CompletionSession {
             });
             if !affects_completion {
                 self.state = state.clone();
-                return Ok(false);
+                return Ok((false, false));
             }
         }
         let pending_edit = kind == Interaction::Other && self.is_pending();
@@ -831,7 +866,7 @@ impl CompletionSession {
         }
         self.state = state.clone();
         self.schedule(now);
-        self.update_popup(now, rebuild);
+        let rebuilt = self.update_popup(now, rebuild);
         if self.composition != Composition::None {
             if kind == Interaction::Typing {
                 self.composition = Composition::Typed;
@@ -839,7 +874,7 @@ impl CompletionSession {
                 self.composition = Composition::MovedAfterTyping;
             }
         }
-        Ok(reactivate)
+        Ok((reactivate, rebuilt))
     }
 
     /// The next timer deadline for queries, publication, or composition recovery.
@@ -1052,17 +1087,19 @@ impl CompletionSession {
         self.popup.as_ref().is_some_and(|popup| popup.disabled)
     }
 
-    fn update_popup(&mut self, now: Duration, rebuild: bool) {
+    fn update_popup(&mut self, now: Duration, rebuild: bool) -> bool {
         let pending = self.is_pending();
         if rebuild {
             if pending && let Some(popup) = &mut self.popup {
                 popup.disabled = true;
             } else {
                 self.rebuild_popup(now, pending);
+                return true;
             }
         } else if !pending && self.popup_disabled() {
             self.clear_popup();
         }
+        false
     }
 
     fn rebuild_popup(&mut self, now: Duration, pending: bool) {
@@ -1273,7 +1310,8 @@ impl CompletionSession {
     /// Select an index in the displayed list without waiting for the keyboard
     /// interaction delay. A disabled list keeps the selection but does not
     /// expose it. Pass `None` to clear it. Return false if there is no change
-    /// or the index is out of range.
+    /// or the index is out of range. Use [`set_selected_completion_effect`]
+    /// to select a row as part of an editor transaction.
     pub fn set_selected_completion(&mut self, index: Option<usize>) -> Result<bool, EditError> {
         let Some(popup) = &mut self.popup else {
             return Ok(false);

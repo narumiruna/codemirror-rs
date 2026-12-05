@@ -1,14 +1,19 @@
 // Capture with capture_browser_fixture.mjs, package @codemirror/merge.
 import {getChunks, getOriginalDoc, unifiedMergeView} from '@codemirror/merge';
-import {EditorState} from '@codemirror/state';
+import {EditorState, Text} from '@codemirror/state';
 import {EditorView} from '@codemirror/view';
 
-function texts(count, ending, atEnd, header) {
+function texts(count, ending, atEnd, header, contentLF) {
     const rows = Array.from({length: count}, (_, i) => i === 1000 ? '' : `old ${i} 🍏`);
+    if (contentLF) {
+        rows[0] += '\ncontinued 🍎';
+        rows[1000] = '\nhidden continuation 🍋';
+    }
     const prefix = header ? ['header'] : [];
+    const doc = lines => contentLF ? Text.of(lines) : lines.join(ending);
     return {
-        a: [...prefix, ...rows, ...(atEnd ? [] : ['tail'])].join(ending),
-        b: [...prefix, atEnd ? 'new' : 'tail'].join(ending),
+        a: doc([...prefix, ...rows, ...(atEnd ? [] : ['tail'])]),
+        b: doc([...prefix, atEnd ? 'new' : 'tail']),
     };
 }
 
@@ -29,11 +34,13 @@ const cases = [
     {name: 'CRLF and translated label', count: 2005, ending: '\r\n', translated: true},
     {name: 'unterminated EOF chunk without fine paint', count: 2010, atEnd: true, highlight: false},
     {name: 'upstream absolute offsets split later chunk rows', count: 2002, ending: '\r\n', header: true},
+    {name: 'content LF adds rows but does not trigger a gap at 2001 lines', count: 2001, contentLF: true, highlight: false},
+    {name: 'content LF moves the visual gap index and adds expanded rows', count: 2002, contentLF: true, highlight: false},
 ];
 
 globalThis.nativeSupport = cases.map(({name, count, ending = '\n', atEnd = false, header = false,
-    highlight = true, translated = false}) => {
-    const {a, b} = texts(count, ending, atEnd, header);
+    highlight = true, translated = false, contentLF = false}) => {
+    const {a, b} = texts(count, ending, atEnd, header, contentLF);
     const view = new EditorView({doc: b, parent: document.body, extensions: [
         EditorState.phrases.of(translated ? {'$ more lines': 'show $ deleted rows'} : {}),
         unifiedMergeView({original: a, highlightChanges: highlight, syntaxHighlightDeletions: false}),
@@ -57,7 +64,7 @@ globalThis.nativeSupport = cases.map(({name, count, ending = '\n', atEnd = false
             throw Error('expanding should only change the deletion widget');
         }
         return JSON.stringify({name, count, ending, atEnd, header, highlight, translated, at, gap: info,
-            initial: {length: initial.length, sample: sample(initial)},
+            ...(contentLF ? {contentLF} : {}), initial: {length: initial.length, sample: sample(initial)},
             expanded: {length: expanded.length, sample: sample(expanded)}});
     } finally {
         view.destroy();

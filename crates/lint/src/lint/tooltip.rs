@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     ops::Range,
     sync::{Arc, LazyLock},
     time::Instant,
@@ -14,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    ACTION_BUTTON_INTERVAL, Diagnostic, DiagnosticFilter, DiagnosticListFilter, LintState,
+    Diagnostic, DiagnosticFilter, DiagnosticListFilter, LintState, action_events::ActionEvents,
     lint_line_at, lint_lines, providers, published_diagnostics,
 };
 
@@ -190,10 +189,17 @@ impl LintTooltipPlan {
 #[derive(Debug, Default)]
 pub(super) struct TooltipActions {
     identities: Vec<Arc<Diagnostic>>,
-    fired: HashMap<(usize, usize), Instant>,
+    events: ActionEvents,
 }
 
 impl TooltipActions {
+    pub(super) fn new(identities: Vec<Arc<Diagnostic>>) -> Self {
+        Self {
+            identities,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn plan(
         &mut self,
         state: &EditorState,
@@ -207,17 +213,10 @@ impl TooltipActions {
         let Some(action) = diagnostic.actions.get(action_index) else {
             return Ok(None);
         };
-        let button = (diagnostic_index, action_index);
-        if self
-            .fired
-            .get(&button)
-            .is_some_and(|last| now.saturating_duration_since(*last) < ACTION_BUTTON_INTERVAL)
-        {
-            return Ok(None);
-        }
-        let transaction = action.plan_at_marker_range(state, diagnostic)?;
-        self.fired.insert(button, now);
-        Ok(transaction)
+        self.events
+            .handle((diagnostic_index, action_index), now, || {
+                action.plan_at_marker_range(state, diagnostic)
+            })
     }
 }
 
@@ -247,11 +246,11 @@ pub fn plan_lint_tooltip_at(
         }
     });
     Ok(found.map(|(range, source)| {
-        let (diagnostics, actions) =
+        let (diagnostics, identities) =
             filter_body_rows(state, TooltipRows::Shared(source.diagnostics()));
         LintTooltipPlan {
             tooltip: LintTooltip { range, diagnostics },
-            actions,
+            actions: TooltipActions::new(identities),
         }
     }))
 }
@@ -288,7 +287,7 @@ pub fn filter_tooltip_diagnostics(
 fn filter_body_rows(
     state: &EditorState,
     rows: TooltipRows<'_>,
-) -> (Vec<Diagnostic>, TooltipActions) {
+) -> (Vec<Diagnostic>, Vec<Arc<Diagnostic>>) {
     let context = state.context();
     let configs = context
         .facet(&providers::LINTERS)
@@ -318,7 +317,7 @@ impl TooltipRows<'_> {
         state: &StateContext<'_>,
         mut value_filters: impl Iterator<Item = &'a DiagnosticFilter>,
         list_filters: &[DiagnosticListFilter],
-    ) -> (Vec<Diagnostic>, TooltipActions) {
+    ) -> (Vec<Diagnostic>, Vec<Arc<Diagnostic>>) {
         let rows = if let Some(first) = value_filters.next() {
             let values = match self {
                 Self::Values(values) => values,
@@ -333,7 +332,7 @@ impl TooltipRows<'_> {
         let (preserve_identity, mut rows) = match rows {
             Self::Shared(rows) => (true, rows.to_vec()),
             Self::Values(values) if list_filters.is_empty() => {
-                return (values, TooltipActions::default());
+                return (values, Vec::new());
             }
             Self::Values(values) => (false, values.into_iter().map(Arc::new).collect()),
         };
@@ -347,10 +346,7 @@ impl TooltipRows<'_> {
         };
         (
             rows.into_iter().map(Arc::unwrap_or_clone).collect(),
-            TooltipActions {
-                identities,
-                ..Default::default()
-            },
+            identities,
         )
     }
 }

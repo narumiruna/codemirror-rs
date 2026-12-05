@@ -9,6 +9,7 @@ pub mod brackets {
 }
 pub mod cpp;
 pub mod css;
+pub(crate) mod editor_line_policy;
 pub mod fold;
 pub mod go;
 pub mod html;
@@ -33,6 +34,10 @@ pub(crate) mod stock_brackets;
 #[doc(hidden)]
 pub mod stock_folds;
 mod stylesheet_indent;
+mod template_completion_utf16;
+mod template_html_overlay;
+mod template_units;
+pub(crate) mod unit_language;
 pub mod vue;
 pub mod wast;
 pub mod xml;
@@ -41,13 +46,14 @@ pub mod yaml;
 pub(crate) use codemirror_language::bidi;
 pub use codemirror_language::{
     BidiIsolateOptions, Color, CustomTagModifier, DEFAULT_HIGHLIGHT_STYLE, HighlightContext,
-    HighlightLayer, HighlightProperties, HighlightResets, HighlightRule, HighlightSelector,
-    HighlightSpan, HighlightStyle, HighlightTag, HighlightTheme, IndentContext, IndentOptions,
-    LanguageData, LanguageId, LanguageRootId, ParseJob, ParseRequest, ParseService, ParseSkip,
-    ParseSnapshot, ParseStep, StreamDocument, StreamLanguage, StreamSettings, StreamUpdateError,
-    TagModifier, TextDecoration, TokenTable, bidi_isolates, configured_bidi_isolates,
-    highlighting_for, highlighting_for_context, highlighting_for_language, language_data_provider,
-    parse_service, whole_document,
+    HighlightLayer, HighlightPaintRoot, HighlightProperties, HighlightResets, HighlightRule,
+    HighlightSelector, HighlightSpan, HighlightStyle, HighlightTag, HighlightTheme, IndentContext,
+    IndentOptions, LanguageData, LanguageId, LanguageRootId, ParseJob, ParseRequest, ParseService,
+    ParseSkip, ParseSnapshot, ParseStep, StreamDocument, StreamLanguage, StreamSettings,
+    StreamUpdateError, TagModifier, TextDecoration, TokenTable, bidi_isolates,
+    configured_bidi_isolates, highlighting_for, highlighting_for_context,
+    highlighting_for_language, language_data_provider, parse_service, static_highlight_style,
+    whole_document,
 };
 #[doc(hidden)]
 pub use codemirror_state::line_projection;

@@ -8,7 +8,7 @@ import {pinnedModules} from './pinned_modules.mjs';
 
 export async function captureMountedLinePolicy({
     id, name, aliases = [id], body, invalid, probeIndent = false,
-    styleNode = 'String', commentTag = 'lineComment',
+    styleNode = 'String', commentTag = 'lineComment', materializeLf = false,
 }) {
     assert.equal(process.argv.length, 3, 'expected a directory of pinned npm archives');
     const scratch = mkdtempSync(join(tmpdir(), `${id}-mounted-lines.`));
@@ -73,13 +73,16 @@ export async function captureMountedLinePolicy({
             return [view.state, {regions, paint, data, indent}];
         }
         for (const [mode, prefix, suffix, host] of cases) {
-            const source = prefix + body + suffix;
-            const from = source.indexOf('鳥'), to = from + '鳥'.length, insert = '新しい鳥';
-            const at = index => source.slice(0, index).replaceAll('\r\n', '\n').length;
-            const {byteAt} = projectedOffsets(source);
-            const edit = [byteAt(at(from)), byteAt(at(to)), insert];
-            const edited = source.slice(0, from) + insert + source.slice(to);
             for (const separator of [null, '\n', '\r\n', '||']) {
+                const raw = prefix + body + suffix;
+                // The explicit-LF Lezer control has actual stored LF breaks.
+                // Its raw physical CRLF case has a separate oracle.
+                const source = materializeLf && separator === '\n' ? raw.replaceAll('\r\n', '\n') : raw;
+                const from = source.indexOf('鳥'), to = from + '鳥'.length, insert = '新しい鳥';
+                const at = index => source.slice(0, index).replaceAll('\r\n', '\n').length;
+                const {byteAt} = projectedOffsets(source);
+                const edit = [byteAt(at(from)), byteAt(at(to)), insert];
+                const edited = source.slice(0, from) + insert + source.slice(to);
                 const [start, before] = capture(open(source, host, separator), source);
                 const tr = start.update({changes: {from: at(from), to: at(to), insert}});
                 const [, after] = capture(tr.state, edited);

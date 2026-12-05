@@ -1,0 +1,21 @@
+tab-fallback	4:5:tab:2	8:9:tab:2	9:10:tab:2	10:11:char:a:2424:Control character newline	11:12:tab:3	13:14:tab:3	15:16:tab:4	16:17:tab:4	18:19:tab:3
+tab-clipped-prefix	4:5:tab:2	8:9:tab:2	9:10:tab:2
+tab-offset-prefix	8:9:tab:2	9:10:tab:2
+cache-initial	2:3:tab:3	5:6:tab:3
+cache-tab-size	2:3:tab:3	5:6:tab:3
+cache-selection	2:3:tab:3	5:6:tab:3
+cache-first-line-edit	3:4:tab:5	6:7:tab:3
+cache-moved	6:7:tab:7
+cache-delete-tab
+cache-fresh-view	3:4:tab:5
+native-tabs	10:11:char:a:2424:Control character newline
+inactive
+stock	0:1:char:0:2400:Control character null	1:2:char:7:2407:Control character bell	2:3:char:8:2408:Control character backspace	3:4:char:a:2424:Control character newline	4:5:char:b:240b:Control character vertical tab	5:6:char:d:240d:Control character carriage return	6:7:char:1b:241b:Control character escape	7:8:char:1f:241f:Control character 0x1f	9:10:char:7f:2022:Control character 0x7f	10:11:char:9f:2022:Control character 0x9f	11:12:char:ad:2022:Control character 0xad	12:13:char:61c:2022:Control character 0x61c	13:14:char:200b:2022:Control character zero width space	16:17:char:200e:2022:Control character left-to-right mark	17:18:char:200f:2022:Control character right-to-left mark	19:20:char:2028:2022:Control character line separator	20:21:char:2029:2022:Control character paragraph separator	23:24:char:202d:2022:Control character left-to-right override	24:25:char:202e:2022:Control character right-to-left override	25:26:char:2066:2022:Control character left-to-right isolate	26:27:char:2067:2022:Control character right-to-left isolate	28:29:char:2069:2022:Control character pop directional isolate	29:30:char:feff:2022:Control character zero width no-break space	31:32:char:fff9:2022:Control character 0xfff9	32:33:char:fffa:2022:Control character 0xfffa	33:34:char:fffb:2022:Control character 0xfffb	34:35:char:fffc:2022:Control character object replacement	41:42:char:1:2401:Control character 0x1
+default-breaks	2:3:char:0:2400:Control character null	4:5:char:7:2407:Control character bell	6:7:char:1b:241b:Control character escape
+literal-separator	1:2:char:d:240d:\ud800$!\ud83d\udca9 carriage return	2:3:char:a:2424:\ud800$!\ud83d\udca9 newline	4:5:char:200b:2022:\ud800$!\ud83d\udca9 zero width space	5:6:char:d:240d:\ud800$!\ud83d\udca9 carriage return	7:8:char:a:2424:\ud800$!\ud83d\udca9 newline	9:10:char:0:2400:\ud800$!\ud83d\udca9 null
+pair-interiors	3:4:char:7:2407:Control character bell
+pair-with-context	0:1:char:0:2400:Control character null	3:4:char:7:2407:Control character bell	6:7:char:8:2408:Control character backspace
+merged-context-with-hidden-line	1:2:char:0:2400:Control character null	3:4:char:7:2407:Control character bell	5:6:char:8:2408:Control character backspace	13:14:char:200b:2022:Control character zero width space
+empty-visible
+context-1000-units	6:7:char:1b:241b:Control character escape	1004:1005:char:1b:241b:Control character escape	1005:1006:char:1b:241b:Control character escape	1006:1007:char:1b:241b:Control character escape	1007:1008:char:1b:241b:Control character escape	2005:2006:char:1b:241b:Control character escape
+context-exact-edges	2:3:char:1b:241b:Control character escape	3:4:char:1b:241b:Control character escape	6:7:char:1b:241b:Control character escape	1004:1005:char:1b:241b:Control character escape	1005:1006:char:1b:241b:Control character escape	1006:1007:char:1b:241b:Control character escape	1007:1008:char:1b:241b:Control character escape	2005:2006:char:1b:241b:Control character escape	2008:2009:char:1b:241b:Control character escape

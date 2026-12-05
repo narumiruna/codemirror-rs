@@ -1,0 +1,13 @@
+{"name":"initial","operation":null,"value":null,"regions":[[[4,14]],[[25,27]],[]],"presence":[[[5,6,7,8,9,10,11,12,13,14],[4,5,6,7,8,9,10,11,12,13]],[[26,27],[25,26]],[[],[]]]}
+{"name":"shift body via header edit","operation":"edit","value":[10,10,"新"],"regions":[[[4,15]],[[26,28]],[]],"presence":[[[5,6,7,8,9,10,11,12,13,14,15],[4,5,6,7,8,9,10,11,12,13,14]],[[27,28],[26,27]],[[],[]]]}
+{"name":"XML body","operation":"body","value":"xml","regions":[[[4,15]],[],[[26,28]]],"presence":[[[5,6,7,8,9,10,11,12,13,14,15],[4,5,6,7,8,9,10,11,12,13,14]],[[],[]],[[27,28],[26,27]]]}
+{"name":"higher whole-document XML","operation":"higher","value":"xml","regions":[[],[],[[0,28]]],"presence":[[[],[]],[[],[]],[[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28],[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28]]]}
+{"name":"restore mounted XML","operation":"higher","value":null,"regions":[[[4,15]],[],[[26,28]]],"presence":[[[5,6,7,8,9,10,11,12,13,14,15],[4,5,6,7,8,9,10,11,12,13,14]],[[],[]],[[27,28],[26,27]]]}
+{"name":"XML body with YAML root data","operation":"body","value":"xml-yaml-data","regions":[[[4,15],[26,28]],[],[]],"presence":[[[5,6,7,8,9,10,11,12,13,14,15,27,28],[4,5,6,7,8,9,10,11,12,13,14,26,27]],[[],[]],[[],[]]]}
+{"name":"higher XML with YAML root data","operation":"higher","value":"xml-yaml-data","regions":[[],[],[[0,28]]],"presence":[[[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28],[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28]],[[],[]],[[],[]]]}
+{"name":"restore mounted alternate root data","operation":"higher","value":null,"regions":[[[4,15],[26,28]],[],[]],"presence":[[[5,6,7,8,9,10,11,12,13,14,15,27,28],[4,5,6,7,8,9,10,11,12,13,14,26,27]],[[],[]],[[],[]]]}
+{"name":"XML body without root data","operation":"body","value":"xml-no-data","regions":[[[4,15]],[],[]],"presence":[[[5,6,7,8,9,10,11,12,13,14,15],[4,5,6,7,8,9,10,11,12,13,14]],[[],[]],[[],[]]]}
+{"name":"empty header and body without root data","operation":"edit","value":[0,28,"---\n---\n"],"regions":[[[4,4]],[],[]],"presence":[[[],[]],[[],[]],[[],[]]]}
+{"name":"empty header and stock XML body","operation":"body","value":"xml","regions":[[[4,4]],[],[[8,8]]],"presence":[[[],[]],[[],[]],[[],[]]]}
+{"name":"two empty YAML mounts","operation":"body","value":"yaml","regions":[[[4,4],[8,8]],[],[]],"presence":[[[],[]],[[],[]],[[],[]]]}
+{"name":"retained initial","operation":"retained","value":null,"regions":[[[4,14]],[[25,27]],[]],"presence":[[[5,6,7,8,9,10,11,12,13,14],[4,5,6,7,8,9,10,11,12,13]],[[26,27],[25,26]],[[],[]]]}

@@ -27,6 +27,12 @@ pub struct Line {
 }
 
 impl Text {
+    /// Parse the default line endings (LF, CRLF, or CR) as stored breaks.
+    /// Keep all other units, including unpaired surrogates.
+    pub fn from_units(units: &[u16]) -> Result<Self, EditError> {
+        super::input::split_lines(units, &[])
+    }
+
     /// Create text with a stored break between each pair of lines.
     /// Return [`EditError::InvalidRange`] if there are no lines, or
     /// [`EditError::LengthOverflow`] if the result is too long.
@@ -181,6 +187,14 @@ impl Text {
         Ok(Self(split_packed(&tail, range.len()).0))
     }
 
+    /// Slice with CodeMirror's signed range clipping. Clamp the start to the
+    /// document, then clamp the end to the interval from that start to EOF.
+    /// Unlike [`Self::slice`], a reversed range produces empty text.
+    pub fn slice_clipped(&self, range: Range<isize>) -> Self {
+        self.slice(self.clip(range))
+            .expect("range clipped to the document")
+    }
+
     /// Concatenate two documents without adding a stored break.
     /// Return [`EditError::LengthOverflow`] if the result is too long.
     pub fn append(&self, other: &Self) -> Result<Self, EditError> {
@@ -199,6 +213,18 @@ impl Text {
         let (prefix, tail) = split_packed(&self.0, range.start);
         let (_, suffix) = split_packed(&tail, range.len());
         Ok(Self(concat(concat(prefix, insert.0.clone()), suffix)))
+    }
+
+    /// Replace with the same clipping as [`Self::slice_clipped`]. A reversed
+    /// range inserts at the clipped start without deleting any units.
+    pub fn replace_clipped(&self, range: Range<isize>, insert: &Self) -> Result<Self, EditError> {
+        self.replace(self.clip(range), insert)
+    }
+
+    fn clip(&self, range: Range<isize>) -> Range<usize> {
+        let clipped = |at| usize::try_from(at).unwrap_or(0).min(self.len());
+        let start = clipped(range.start);
+        start..clipped(range.end).max(start)
     }
 
     fn check_range(&self, range: &Range<usize>) -> Result<(), EditError> {

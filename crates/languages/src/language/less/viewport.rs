@@ -1,0 +1,310 @@
+use std::sync::Arc;
+
+use codemirror_view::view::utf16::{EditorView, ViewUpdate};
+
+pub use crate::language::unit_language::viewport::{
+    clock::Clock as LessUnitIdleClock,
+    scheduler::{IdleStep as LessUnitIdleStep, IdleWork as LessUnitIdleWork},
+};
+use crate::{
+    EditError,
+    language::{
+        lezer::{LrParseStep, LrUnitParseJob, ParseError},
+        unit_language::viewport::{
+            Publication, Revision,
+            clock::ClockScheduler,
+            scheduler::{ScheduledViewport, Status},
+        },
+    },
+    utf16::{EditorState, Text, Transaction, TransactionPlan},
+};
+
+use super::{
+    LessLanguage, LessUnitSyntax,
+    unit_syntax::{PUBLISH, attachment},
+};
+
+pub(super) fn parse_prefix(
+    language: &LessLanguage,
+    text: &Text,
+    target: usize,
+    rounds: usize,
+) -> Option<Arc<LessUnitSyntax>> {
+    // A live or staging failure does not reject an accepted edit.
+    let output = language
+        .viewport_job(text.to_units())
+        .advance_prefix(target, rounds)
+        .ok()??;
+    Some(Arc::new(LessUnitSyntax::from_tree(
+        language.clone(),
+        text,
+        output.tree,
+        output.parsed_to,
+        output.complete,
+    )))
+}
+
+/// Failure to parse, stage, or publish a Less snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LessUnitViewportError {
+    Parse(ParseError),
+    State(EditError),
+}
+
+impl From<EditError> for LessUnitViewportError {
+    fn from(error: EditError) -> Self {
+        Self::State(error)
+    }
+}
+
+/// Manual work for an opt-in lossless Less viewport. Use one worker per
+/// editor and pass its current state to every call.
+#[derive(Default)]
+pub struct LessUnitViewport {
+    binding: Option<Binding>,
+}
+
+struct Binding {
+    revision: Arc<Revision>,
+    job: LrUnitParseJob,
+    ready: Option<Arc<LessUnitSyntax>>,
+    error: Option<ParseError>,
+}
+
+impl LessUnitViewport {
+    fn ready(&self, revision: &Arc<Revision>) -> Option<&Arc<LessUnitSyntax>> {
+        self.binding
+            .as_ref()
+            .filter(|live| Arc::ptr_eq(revision, &live.revision))
+            .and_then(|live| live.ready.as_ref())
+    }
+
+    /// Check ready or published coverage without running the parser. Coverage
+    /// excludes token overrun and requires a complete tree at EOF. Returns
+    /// false if this state has no active Less viewport attachment.
+    pub fn available(&self, state: &EditorState, upto: usize) -> Result<bool, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(false);
+        };
+        let Some(revision) = &value.revision else {
+            return Ok(false);
+        };
+        Ok(self
+            .ready(revision)
+            .into_iter()
+            .chain(value.syntax.iter())
+            .any(|out| out.covers(upto)))
+    }
+
+    /// Run at most `rounds` live rounds without publishing. Return the rounds
+    /// used and any tree that covers `upto`. Targets need not increase. A round
+    /// can scan a full token. Input setup and staging are outside the quota.
+    /// A target beyond EOF does no work. Live errors are kept for the current
+    /// revision without clearing earlier coverage. Staging errors are not kept.
+    /// An adjacent edit can retain only verified unread-tail live work.
+    pub fn ensure(
+        &mut self,
+        state: &EditorState,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<(usize, Option<Arc<LessUnitSyntax>>), LessUnitViewportError> {
+        self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
+    }
+
+    fn ensure_with(
+        &mut self,
+        state: &EditorState,
+        upto: usize,
+        advance: impl FnOnce(&mut LrUnitParseJob, usize) -> Result<LrParseStep, ParseError>,
+    ) -> Result<(usize, Option<Arc<LessUnitSyntax>>), LessUnitViewportError> {
+        let value = attachment(state).map_err(EditError::from)?;
+        let Some((value, revision)) = value.as_ref().and_then(|v| Some((v, v.revision.as_ref()?)))
+        else {
+            self.binding = None;
+            return Ok((0, None));
+        };
+        if upto > state.text().len() {
+            return Ok((0, None));
+        }
+        if self
+            .binding
+            .as_ref()
+            .is_none_or(|live| !Arc::ptr_eq(&live.revision, revision))
+        {
+            if let Some(out) = value.syntax.as_ref().filter(|out| out.covers(upto)) {
+                return Ok((0, Some(out.clone())));
+            }
+            let retained = self.binding.take().and_then(|mut live| {
+                let edits = revision.changes_from(&live.revision)?;
+                let (first, _) = edits.changed_ranges().next()?;
+                // Retain only live work before a verified unread tail.
+                (live.job.is_live()
+                    && live
+                        .job
+                        .rebind_unread_tail(state.text().to_units(), first.start))
+                .then_some(live.job)
+            });
+            self.binding = Some(Binding {
+                revision: revision.clone(),
+                job: retained
+                    .unwrap_or_else(|| value.language.viewport_job(state.text().to_units())),
+                ready: None,
+                error: None,
+            });
+        }
+        let live = self.binding.as_mut().expect("bound Less viewport");
+        let snapshots = || live.ready.iter().chain(value.syntax.iter());
+        if let Some(out) = snapshots()
+            .filter(|out| out.covers(upto))
+            .max_by_key(|out| out.coverage())
+        {
+            return Ok((0, Some(out.clone())));
+        }
+        if let Some(error) = live.error {
+            return Err(LessUnitViewportError::Parse(error));
+        }
+        let covered = snapshots().map(|out| out.parsed_to()).max().unwrap_or(0);
+        let step = advance(&mut live.job, covered).map_err(|error| {
+            // Staging on a fork can fail without ending live work.
+            if !live.job.is_live() {
+                live.error = Some(error);
+            }
+            LessUnitViewportError::Parse(error)
+        })?;
+        let syntax = step.output.map(|out| {
+            Arc::new(LessUnitSyntax::from_tree(
+                value.language.clone(),
+                state.text(),
+                out.tree,
+                out.parsed_to,
+                out.complete,
+            ))
+        });
+        if syntax.is_some() {
+            live.ready.clone_from(&syntax);
+        }
+        Ok((step.rounds, syntax))
+    }
+
+    /// Plan adoption of a newer ready tree. A selection update can carry
+    /// this effect, but an edit or parser replacement invalidates it.
+    pub fn publication_plan(
+        &self,
+        state: &EditorState,
+    ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(live) = &self.binding else {
+            return Ok(None);
+        };
+        let Some(syntax) = &live.ready else {
+            return Ok(None);
+        };
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        Publication::plan(
+            &PUBLISH,
+            (&live.revision, syntax),
+            (value.revision.as_ref(), value.syntax.as_ref()),
+            state.text().len(),
+            LessUnitSyntax::coverage,
+        )
+    }
+
+    /// Ensure coverage and build an update for a newer ready tree. The caller
+    /// must adopt the returned state. This runs state fields, not transaction hooks.
+    pub fn force(
+        &mut self,
+        state: &EditorState,
+        upto: usize,
+        rounds: usize,
+    ) -> Result<Option<Transaction>, LessUnitViewportError> {
+        if self.ensure(state, upto, rounds)?.1.is_none() {
+            return Ok(None);
+        }
+        Ok(self
+            .publication_plan(state)?
+            .map(|plan| plan.apply(state))
+            .transpose()?)
+    }
+}
+
+impl ScheduledViewport for LessUnitViewport {
+    type Error = LessUnitViewportError;
+
+    fn status(&self, state: &EditorState) -> Result<Option<Status>, EditError> {
+        Ok(attachment(state)?.and_then(|value| {
+            let revision = value.revision.clone()?;
+            Some(Status {
+                ready: self.ready(&revision).map(|s| s.coverage()),
+                published: value.syntax.as_ref().map(|s| s.coverage()),
+                revision,
+            })
+        }))
+    }
+
+    fn ensure_target(
+        &mut self,
+        state: &EditorState,
+        target: usize,
+        rounds: usize,
+    ) -> Result<(usize, bool), Self::Error> {
+        self.ensure(state, target, rounds)
+            .map(|(used, syntax)| (used, syntax.is_some()))
+    }
+
+    fn publication_plan(&self, state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
+        self.publication_plan(state)
+    }
+}
+
+/// Host-clock scheduling for an opt-in lossless Less viewport. Forward each
+/// accepted external update, including focus and geometry, and deliver pending
+/// idle wakes. Use a new scheduler if the host replaces the view state.
+pub struct LessUnitClockScheduler(ClockScheduler<LessUnitViewport>);
+
+impl LessUnitClockScheduler {
+    /// Bind to a view and report initial work without parsing.
+    pub fn new(view: &EditorView) -> Result<Self, EditError> {
+        ClockScheduler::new(view).map(Self)
+    }
+
+    /// Observe an accepted external update. Do not forward the scheduler's own dispatch.
+    pub fn update(&mut self, update: &ViewUpdate) -> Result<(), EditError> {
+        self.0.update(update)
+    }
+
+    /// Return the current wake ticket, if any.
+    pub fn idle_work(&self) -> Option<LessUnitIdleWork> {
+        self.0.idle_work()
+    }
+
+    /// Consume one wake with the host's signals and live-round quota. Use the
+    /// shared 3,000 ms pool, 30-second window and at most 100 ms per slice.
+    /// When the pool runs out, stage behind the live frontier if that extends
+    /// coverage. Stale tickets do not run parser work or read the clock.
+    pub fn run_idle(
+        &mut self,
+        view: &mut EditorView,
+        work: &LessUnitIdleWork,
+        rounds: usize,
+        clock: LessUnitIdleClock<'_>,
+    ) -> Result<Option<LessUnitIdleStep>, LessUnitViewportError> {
+        self.0
+            .run_idle(view, work, clock, |slice, viewport, state, target| {
+                viewport
+                    .ensure_with(state, target, |job, covered| {
+                        let (mut step, used, exhausted) = slice.run(
+                            rounds,
+                            |quota| job.advance_viewport(target, quota),
+                            |step| (step.rounds, step.output.is_some()),
+                        )?;
+                        step.rounds = used;
+                        if exhausted {
+                            job.stage_exhausted(&mut step, covered)?;
+                        }
+                        Ok(step)
+                    })
+                    .map(|(used, tree)| (used, tree.is_some_and(|tree| tree.covers(target))))
+            })
+    }
+}

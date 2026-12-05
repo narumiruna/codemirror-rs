@@ -1,0 +1,17 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+queries	de00,d800,7c,dc00	a,d83d
+open	0	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+refresh-default	0	de00,d800,7c,dc00/2:5/1/0,4	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+next	1	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+refresh-keep	2	de00,d800,7c,dc00/2:5/1/0,4	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+refresh-return	1	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+previous	0	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+previous-wrap	2	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+next-wrap	0	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+pick	a,d83d,49;4a,a,d801;7a	7	de00,d800,7c,dc00	49,d800,7c,4a,a,d801	input.complete	1
+unselected	-1	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+unselected-pick	0
+unselected-previous	2	de00,d800,7c,dc00/2:5/0/0,4	a,d83d/0:2/0/0,2	de00,d800,7c,dc00,21/2:5/-100/-
+close	1	0	0	0
+read-only	0

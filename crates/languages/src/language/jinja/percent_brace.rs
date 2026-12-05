@@ -1,7 +1,9 @@
 //! Shared input handler from `@codemirror/lang-jinja` 6.0.1 and
 //! `@codemirror/lang-liquid` 6.3.4. See their MIT notices in `docs/licenses/`.
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
+
+use codemirror_view::view::utf16::{InputHandling, input_handler};
 
 use crate::{
     Change, ChangeSet, EditError, EditorState, RangeEdit, SelectionRange, Transaction,
@@ -70,6 +72,54 @@ pub(crate) fn plan_percent_brace_input(
         return Ok(None);
     }
     percent_pair(state).map(Some)
+}
+
+/// Install the lossless template handler for already-routed ordinary input.
+/// The host checks whether input is allowed and excludes composition. The
+/// reported input range must be an empty range between `{}`. The handler then
+/// replaces all selected ranges with `%%`, even at other positions.
+pub fn close_percent_brace_input_utf16() -> crate::utf16::Extension {
+    use crate::utf16::{Change, ChangeSet, EditorSelection, Extension, RangeEdit};
+
+    static HANDLER: LazyLock<Extension> = LazyLock::new(|| {
+        input_handler(|input| {
+            let state = input.state();
+            let range = input.range();
+            const PERCENT: u16 = b'%' as u16;
+            if !range.is_empty()
+                || range.start == 0
+                || range.end >= state.text().len()
+                || input.text().len() != 1
+                || input.text().slice_units(0..1, &[10])? != [PERCENT]
+                || state
+                    .text()
+                    .slice_units(range.start - 1..range.end + 1, &[10])?
+                    != [b'{' as u16, b'}' as u16]
+            {
+                return Ok(InputHandling::Pass);
+            }
+            let text = state.to_text(&[PERCENT; 2])?;
+            let mut plan = state
+                .change_by_range(|selection| {
+                    let from = selection.from();
+                    Ok(RangeEdit {
+                        changes: ChangeSet::of(
+                            state.text().len(),
+                            [Change::new(from..selection.to(), text.clone())],
+                        )?,
+                        selection: EditorSelection::cursor(from + 1, None, None, None),
+                        effects: Vec::new(),
+                    })
+                })?
+                .into_plan();
+            plan.annotations
+                .push(Transaction::user_event_annotation().of("input.type".into()));
+            plan.scroll_into_view = true;
+            let prepared = state.prepare_transaction(&[plan.as_spec()])?;
+            Ok(InputHandling::Propose(Box::new(prepared)))
+        })
+    });
+    HANDLER.clone()
 }
 
 fn percent_pair(state: &EditorState) -> Result<Transaction, EditError> {

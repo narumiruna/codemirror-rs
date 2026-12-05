@@ -43,6 +43,8 @@ try {
             pattern: '(?<=(\\p{Surrogate}))(X)(?=(.))', replacement: '$3$1$2'},
         {name: 'Unicode ignore-case still inserts the original units', input: ['Kſ KS ks'],
             pattern: '(\\w{2})', replacement: '$1', ignoreCase: true, before: [[8, 5]]},
+        {name: 'backreference replacements leave a partial-pair miss untouched', input: [high + pair + ' ' + high + high + ' ' + pair + pair],
+            pattern: '(\\p{Surrogate}|.)\\1', replacement: '[$1]'},
         {name: 'adjacent deletions map the old selection', input: ['xxyx'], pattern: '(x)|(y)', before: [[4, 3]]},
         {name: 'default separator parses expanded CR and LF together', input: ['A\r', 'B A\r\nB'],
             pattern: '(\\r)(\\n)', replacement: '$1$2', before: [[8, 5]]},

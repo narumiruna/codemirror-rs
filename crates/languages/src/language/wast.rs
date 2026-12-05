@@ -7,6 +7,10 @@
 //! The parser uses the published Lezer tables, with a local fallback when the
 //! runtime cannot finish. Error nodes can differ from upstream. This grammar
 //! describes expressions, not valid WebAssembly modules.
+//! Lossless trees from [`parse_raw_utf16`] or [`wast_syntax_utf16`] use UTF-16 offsets.
+//! For bounded install and edit prefixes, opt in with
+//! [`WastLanguage::stock_viewport_extension_utf16`](crate::language_data::WastLanguage::stock_viewport_extension_utf16)
+//! and drive idle work with [`WastUnitClockScheduler`].
 
 use std::{ops::Range, sync::LazyLock};
 
@@ -14,7 +18,7 @@ use crate::{Assoc, ChangeSet, EditError, EditorState, Text};
 
 use super::{
     HighlightSpan, HighlightTag,
-    lezer::{NormalizedEdges, ReuseStats, SyntaxTree},
+    lezer::{ReuseStats, SyntaxTree},
     line_projection::editor_lines,
     markdown::MarkdownSourceMap,
 };
@@ -31,9 +35,11 @@ mod parser;
 mod publication;
 mod style_tags;
 mod tables;
+mod unit_syntax;
 
 use super::bidi::IsolateRanges;
 use super::lezer::ConfiguredHighlights;
+pub(in crate::language) use brackets::{markdown_bracket_probe, markdown_bracket_root};
 use data::WastDataNodes;
 pub(crate) use data::stock_data_facet;
 pub use data::{WastDataFacet, WastSublanguage, WastSublanguageMode};
@@ -41,18 +47,28 @@ pub use editor_services::{
     select_wast_parent_syntax, viewport_bidi_isolate_marks, viewport_bracket_gap,
 };
 pub use indent::{WastIndentContext, WastIndentStrategy};
-pub use job::{WastParseJob, WastParseOutput, WastParseStep};
+pub use job::{WastParseJob, WastParseOutput, WastParseStep, WastUnitParseJob};
 pub(crate) use node_props::WastNodeTypes;
 pub use node_props::{
     BRACKET_MATCHING_HANDLE, CLOSED_BY, FOLD, GROUP, INDENT, ISOLATE, LANGUAGE_DATA, NodeProp,
-    OPENED_BY, SUBLANGUAGES, WastBracketHandle, WastFoldCallback, WastIsolation, WastNodeType,
-    WastPropSource, WastSyntaxTreeExt,
+    OPENED_BY, SUBLANGUAGES, UNIT_SUBLANGUAGES, WastBracketHandle, WastFoldCallback, WastIsolation,
+    WastNodeType, WastPropSource, WastSyntaxTreeExt,
 };
-pub use parser::parse_raw;
-pub(crate) use parser::parse_raw_with_node_types;
+pub(crate) use parser::{
+    parse_incremental_utf16_with_node_types, parse_raw_utf16_with_node_types,
+    parse_raw_with_node_types, parse_utf16_ranges_with_node_types,
+};
+pub use parser::{parse_raw, parse_raw_utf16};
 pub(crate) use publication::WastPublication;
 pub use publication::WastStateExt;
 pub use style_tags::{WastStyleSelectorError, WastStyleTags, WastSyntaxNodeExt, style_tags};
+pub(super) use unit_syntax::unit_syntax_field;
+pub use unit_syntax::{
+    WastUnitClockScheduler, WastUnitIdleClock, WastUnitIdleStep, WastUnitIdleWork,
+    WastUnitSublanguage, WastUnitSyntax, WastUnitViewport, WastUnitViewportError,
+    wast_syntax_utf16,
+};
+pub(crate) use unit_syntax::{WastUnitMode, install_wast_utf16, wast_data_at_utf16};
 
 /// Line comment marker from upstream language data.
 pub const LINE_COMMENT: &str = ";;";
@@ -173,6 +189,14 @@ enum Coordinates<'a> {
 }
 
 impl Coordinates<'_> {
+    fn same_projection(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Linear(a), Self::Linear(b)) => a == b,
+            (Self::Segmented(a), Self::Segmented(b)) => a.same_mapping(b),
+            _ => false,
+        }
+    }
+
     fn source(self, local: usize) -> usize {
         match self {
             Self::Linear(origin) => origin + local,
@@ -324,37 +348,12 @@ impl<'a> WastNode<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WastLinePolicy {
-    Default,
-    Explicit,
-    ExplicitLf,
-}
+pub(crate) use super::editor_line_policy::EditorLinePolicy as WastLinePolicy;
 
-impl WastLinePolicy {
-    pub(crate) fn for_editor(separator: Option<&str>) -> Self {
-        match separator {
-            None | Some("") => Self::Default,
-            Some("\n") => Self::ExplicitLf,
-            _ => Self::Explicit,
-        }
-    }
-
-    pub(crate) fn lone_cr_breaks(self) -> bool {
-        self == Self::Default
-    }
-
-    fn input(self, text: &Text) -> super::line_projection::NormalizedInput<'_> {
-        use super::line_projection::NormalizedInput;
-        if self == Self::ExplicitLf && !text.has_explicit_lines() {
-            NormalizedInput {
-                text: text.as_str().into(),
-                offsets: Default::default(),
-            }
-        } else {
-            NormalizedInput::for_text(text, self.lone_cr_breaks())
-        }
-    }
+#[derive(Debug)]
+enum PublishedTree {
+    Permissive(SyntaxTree),
+    Strict(SyntaxTree),
 }
 
 /// One WebAssembly text document and its recovered syntax tree.
@@ -367,7 +366,7 @@ pub struct WastDocument {
     node_types: WastNodeTypes,
     isolate_ranges: IsolateRanges,
     configured_highlights: Option<ConfiguredHighlights>,
-    published: Option<SyntaxTree>,
+    published: Option<PublishedTree>,
     reuse: ReuseStats,
 }
 
@@ -390,17 +389,14 @@ impl WastDocument {
 
     /// Apply edits after line-ending normalization. Strict parsing can reuse
     /// validated prefix checkpoints, even if the last tree needed recovery.
-    /// Only strict output can supply shifted suffix decisions.
+    /// A successful strict parse can also share a proven App in a shifted,
+    /// unchanged span. Recovery and local fallback do not share subtrees.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
-        let reuse = self
-            .published
-            .as_ref()
-            .map(|tree| NormalizedEdges::new(tree, self.text.len(), changes));
         Ok(Self::build(
             text,
-            reuse,
+            Some((self, changes)),
             self.node_types.clone(),
             self.line_policy,
         ))
@@ -414,22 +410,24 @@ impl WastDocument {
 
     /// Count consuming token decisions reused in the shifted suffix.
     pub fn reused_suffix_actions(&self) -> usize {
-        self.published
-            .as_ref()
-            .map_or(0, SyntaxTree::reused_suffix_actions)
+        match &self.published {
+            Some(PublishedTree::Permissive(tree)) => tree.reused_suffix_actions(),
+            _ => 0,
+        }
     }
 
     pub(crate) fn parse_strict(
         text: Text,
         node_types: WastNodeTypes,
         policy: WastLinePolicy,
+        reuse: Option<(&Self, &ChangeSet)>,
     ) -> Result<Self, super::lezer::ParseError> {
-        let nodes = parser::parse_strict(&text, policy)?;
+        let (nodes, tree) = parser::parse_strict(&text, reuse, policy)?;
         Ok(Self::from_nodes(
             text,
             nodes,
             node_types,
-            None,
+            tree.map(PublishedTree::Strict),
             ReuseStats::default(),
             policy,
         ))
@@ -437,19 +435,26 @@ impl WastDocument {
 
     fn build(
         text: Text,
-        fragments: Option<NormalizedEdges<'_>>,
+        reuse: Option<(&Self, &ChangeSet)>,
         node_types: WastNodeTypes,
         policy: WastLinePolicy,
     ) -> Self {
-        let (nodes, published, reuse) = parser::parse(&text, fragments, policy);
-        Self::from_nodes(text, nodes, node_types, published, reuse, policy)
+        let (nodes, published, reuse) = parser::parse(&text, reuse, policy);
+        Self::from_nodes(
+            text,
+            nodes,
+            node_types,
+            published.map(PublishedTree::Permissive),
+            reuse,
+            policy,
+        )
     }
 
     fn from_nodes(
         text: Text,
         nodes: Vec<Node>,
         node_types: WastNodeTypes,
-        published: Option<SyntaxTree>,
+        published: Option<PublishedTree>,
         reuse: ReuseStats,
         policy: WastLinePolicy,
     ) -> Self {

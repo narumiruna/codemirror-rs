@@ -7,7 +7,7 @@ use crate::{
 
 use super::{
     super::{LessDocument, less_completion_source},
-    repair_subscript,
+    MAX_REPAIRS, repair_binary_operand, repair_subscripts,
 };
 
 #[test]
@@ -39,15 +39,36 @@ fn subscript_before_paren_matches_pinned_less() {
 }
 
 #[test]
-fn subscript_before_paren_retry_requires_one_complete_subscript_repair() {
+fn subscript_retries_require_complete_subscripts_within_the_budget() {
+    let beyond_limit = format!(
+        ".a {{ {} }}",
+        "width: fn(@theme[key); ".repeat(MAX_REPAIRS + 1)
+    );
     for source in [
         ".mixin(@theme[key + ) {}",
         "@media (@theme[key + ) { .a {} }",
         ".a { width: fn(@theme[key + ); }",
-        ".a { width: fn(@theme[key); color: fn(@theme[key); }",
+        ".a { width: fn(@theme[key); color: fn(@theme[key + ); }",
+        &beyond_limit,
     ] {
         let at = source.find(')').unwrap();
-        assert!(repair_subscript(source, at).is_none(), "{source}");
+        assert!(repair_subscripts(source, at).is_none(), "{source}");
+    }
+}
+
+#[test]
+fn terminal_operand_retry_requires_one_complete_binary_expression_repair() {
+    for (before, after) in [
+        ("@base: ", "; .a { color: @base; }"),
+        (".a { width: + ", "; height: 2px; }"),
+        (".a { width: @base + ", "; height: 2px +; }"),
+        (".a { width: @base + ", "; height: 2px;"),
+    ] {
+        let source = format!("{before}{after}");
+        assert!(
+            repair_binary_operand(&source, before.len(), Some(";")).is_none(),
+            "{source}"
+        );
     }
 }
 

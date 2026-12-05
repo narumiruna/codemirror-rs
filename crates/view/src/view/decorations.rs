@@ -143,7 +143,8 @@ impl<W> Decoration<W> {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    /// Attach this decoration to byte offsets without checking a document.
+    /// Attach this decoration to offsets without checking a document. Use a
+    /// byte or lossless decoration set to validate document coordinates.
     /// Marks must not be empty. Widgets and line decorations must be empty.
     /// An empty replacement must include at least one edge.
     pub fn try_range(&self, range: ByteRange<usize>) -> Result<Range<Self>, EditError> {
@@ -153,7 +154,7 @@ impl<W> Decoration<W> {
         Ok(Range::new(range.start, range.end, self.clone()))
     }
 
-    fn valid_shape(&self, from: usize, to: usize) -> bool {
+    pub(super) fn valid_shape(&self, from: usize, to: usize) -> bool {
         if to < from {
             return false;
         }
@@ -263,6 +264,15 @@ impl fmt::Display for DecorationSetError {
 
 impl std::error::Error for DecorationSetError {}
 
+impl From<RangeSetError> for DecorationSetError {
+    fn from(error: RangeSetError) -> Self {
+        match error {
+            RangeSetError::ReversedRange => Self::InvalidRange,
+            RangeSetError::UnsortedRanges => Self::UnsortedRanges,
+        }
+    }
+}
+
 /// Validated decoration ranges for a document.
 #[derive(Debug)]
 pub struct DecorationSet<W = ()>(RangeSet<Decoration<W>>);
@@ -309,12 +319,7 @@ impl<W: PartialEq> DecorationSet<W> {
         }) {
             return Err(DecorationSetError::InvalidRange);
         }
-        RangeSet::of(ranges, sort)
-            .map(Self)
-            .map_err(|error| match error {
-                RangeSetError::ReversedRange => DecorationSetError::InvalidRange,
-                RangeSetError::UnsortedRanges => DecorationSetError::UnsortedRanges,
-            })
+        RangeSet::of(ranges, sort).map(Self).map_err(Into::into)
     }
 
     /// Map through accepted changes for the document that owns these ranges.

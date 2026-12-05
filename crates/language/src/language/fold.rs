@@ -277,7 +277,10 @@ pub fn fold_state() -> &'static StateField<FoldState> {
 
 /// Enable native folding state. This does not install a view or key bindings.
 pub fn code_folding() -> Extension {
-    fold_state().extension()
+    Extension::group([
+        fold_state().extension(),
+        codemirror_view::view::stock_paint::BasePaint::Fold.extension(),
+    ])
 }
 
 /// Get the current folds, or an empty set if folding is not enabled.

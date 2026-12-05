@@ -10,7 +10,7 @@ use super::{
             BracketConfig, BracketDirection, BracketDirection::Forward, BracketMatch,
             bracket_pairs, directional_bracket_near_text, match_configured_editor_text,
         },
-        lezer::{CLOSED_BY, LrParseOutput, LrPublication, LrSyntaxNode, match_lr_marked},
+        lezer::{CLOSED_BY, LrPublication, LrSyntaxNode, match_lr_marked},
         markdown::markdown_snapshot,
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
@@ -59,56 +59,36 @@ pub(crate) fn published_quote_syntax(
     state: &EditorState,
     use_syntax: &mut dyn FnMut(&dyn CloseBracketSyntax),
 ) {
-    if let Some((doc, output)) = LrPublication::json_document(state) {
-        use_syntax(&QuoteSyntax {
-            doc,
-            origin: 0,
-            output: Some(output),
-        });
+    if let Some((doc, _)) = LrPublication::json_document(state) {
+        use_syntax(&doc.quote_syntax_in(0));
     }
 }
 
 struct QuoteSyntax<'a> {
     doc: &'a JsonDocument,
     origin: usize,
-    output: Option<&'a LrParseOutput>,
-}
-
-impl QuoteSyntax<'_> {
-    fn covers(&self, at: usize) -> bool {
-        self.output
-            .is_none_or(|output| output.covers(at, self.doc.text().len()))
-    }
-
-    fn covered_node(&self, node: usize) -> Option<usize> {
-        self.covers(self.doc.range(node).end).then_some(node)
-    }
 }
 
 impl CloseBracketSyntax for QuoteSyntax<'_> {
     fn resolve(&self, pos: usize, side: Option<Assoc>) -> Option<usize> {
         let at = pos.checked_sub(self.origin)?;
-        if !self.covers(at) || self.doc.text().splits_raw_crlf(at) {
+        if self.doc.text().splits_raw_crlf(at) {
             return None;
         }
-        self.covered_node(self.doc.resolve(at, side)?)
+        self.doc.resolve(at, side)
     }
 
     fn range(&self, node: usize) -> std::ops::Range<usize> {
-        let mut range = self.doc.range(node);
-        if let Some(output) = self.output {
-            range.end = range.end.min(output.parsed_to);
-        }
+        let range = self.doc.range(node);
         self.origin + range.start..self.origin + range.end
     }
 
     fn parent(&self, node: usize) -> Option<usize> {
-        // The parent of a covered token can be an unfinished container.
         self.doc.parent(node)
     }
 
     fn first_child(&self, node: usize) -> Option<usize> {
-        self.covered_node(self.doc.first_child(node)?)
+        self.doc.first_child(node)
     }
 }
 
@@ -142,11 +122,7 @@ impl JsonDocument {
 
     /// Adapt the body tree for quote input in a host document at `origin`.
     pub fn quote_syntax_in(&self, origin: usize) -> impl CloseBracketSyntax + '_ {
-        QuoteSyntax {
-            doc: self,
-            origin,
-            output: None,
-        }
+        QuoteSyntax { doc: self, origin }
     }
 
     /// Match at this UTF-8 caret with default editor options and the current

@@ -12,7 +12,9 @@ try {
   const values = Facet.define();
   const watch = (name, dep, read) => values.compute([dep], state => { counts.push(name); return read(state); });
   const maps = new Compartment(), policies = new Compartment();
-  const one = EditorState.phrases.of({key: '\ud800<$01|$2|$$|$0|$20|$999999999999999999999999>', blank: ''});
+  const shared = {key: '\ud800<$01|$2|$$|$0|$20|$999999999999999999999999>', blank: ''};
+  const one = EditorState.phrases.of(shared);
+  const alsoOne = EditorState.phrases.of(shared);
   const two = EditorState.phrases.of({key: 'lower', other: 'second'});
   const duplicate = EditorState.phrases.of({key: '\ud800<$01|$2|$$|$0|$20|$999999999999999999999999>', blank: ''});
   const lenses = [
@@ -27,12 +29,16 @@ try {
   let state = EditorState.create({doc: Text.of(['\ud800', 'e😺']), extensions: [lenses, maps.of([one, two]), policies.of([])]});
   const print = name => console.log(JSON.stringify({name, values: state.facet(values), counts: counts.splice(0),
     blank: state.phrase('blank', 'x'), fallback: state.phrase('other'), noArgs: JSON.stringify(state.phrase('key')),
-    selection: state.selection.ranges.length}));
+    selection: state.selection.ranges.length,
+    phraseMaps: state.facet(EditorState.phrases).length}));
   print('initial');
   for (const [name, spec] of [
     ['explicit defaults do not invalidate the same effective values', {effects: policies.reconfigure([EditorState.tabSize.of(4), EditorState.readOnly.of(false), EditorState.allowMultipleSelections.of(false)])}],
     ['explicit LF is distinct from the default parse policy', {effects: policies.reconfigure(policy('\n', 4, false, false))}],
     ['higher duplicate map retains identity and order', {effects: maps.reconfigure([Prec.low(one), Prec.high(one), two])}],
+    ['distinct registrations of the same object both count', {effects: maps.reconfigure([one, alsoOne, two])}],
+    ['reordering two identical map inputs keeps the output', {effects: maps.reconfigure([alsoOne, one, two])}],
+    ['removing one of two identical maps invalidates', {effects: maps.reconfigure([alsoOne, two])}],
     ['equal text with a new map invalidates', {effects: maps.reconfigure([duplicate, two])}],
     ['map order chooses translations', {effects: maps.reconfigure([two, duplicate])}],
     ['new static policies read in reconfiguration but use old selection policy', {effects: policies.reconfigure(policy('\r\n', 8, true, true)),

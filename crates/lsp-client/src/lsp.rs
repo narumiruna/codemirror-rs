@@ -1,12 +1,15 @@
 //! Native protocol helpers based on `@codemirror/lsp-client` 6.3.1.
 //!
 //! Positions use UTF-16 code units, as in the upstream default capabilities.
-//! Native text and change sets keep their UTF-8 bytes and original line endings.
+//! Byte text and change sets keep their UTF-8 bytes and original line endings.
+//! [`Utf16DocumentWorkspace`] tracks lossless documents and emits typed events.
+//! [`Utf16DocumentEvent::to_json`] encodes those events without losing code units.
 //! The RPC session supplies framing and request state. The document workspace
 //! tracks open files and maps request positions. The host runs I/O and loads files.
 
 use std::fmt;
 
+mod anchors;
 mod client;
 mod diagnostics;
 mod edits;
@@ -19,15 +22,23 @@ pub mod signature;
 mod support;
 mod sync;
 pub mod transport;
+mod utf16_workspace;
 mod window;
+mod wire;
 mod workspace;
 
 pub use client::LspClient;
-pub use diagnostics::{DiagnosticPublication, DiagnosticsSyncTimer, server_diagnostics};
+pub use diagnostics::{
+    DiagnosticPublication, DiagnosticsSyncTimer, Utf16DiagnosticPublication, Utf16ServerDiagnostic,
+    server_diagnostics, server_diagnostics_from_json_utf16, server_diagnostics_utf16,
+};
 pub use edits::{
     DocumentChanges, DocumentSnapshot, EditRequest, FormattingOptions, RenamePrompt,
-    RenamePromptAction, TextEdit, WorkspaceEdit, formatting_request, rename_request, rename_symbol,
-    text_edits, workspace_edit,
+    RenamePromptAction, TextEdit, Utf16DocumentChanges, Utf16FormattingRequest, Utf16RenameParams,
+    Utf16RenameRequest, Utf16TextDocumentEdit, Utf16TextEdit, Utf16WorkspaceEdit,
+    Utf16WorkspaceEditPlan, Utf16WorkspaceEditRequest, WorkspaceEdit, formatting_edits_utf16,
+    formatting_request, formatting_request_utf16, rename_request, rename_request_utf16,
+    rename_symbol, text_edits, workspace_edit,
 };
 pub use notification::{
     NotificationAction, NotificationConfig, NotificationExtension, NotificationHandler,
@@ -38,8 +49,15 @@ pub use support::{
     LanguageServerCommand, LanguageServerExtensions, language_server_extensions,
     language_server_support,
 };
-pub use sync::{SyncKind, did_change};
-pub use window::{WindowLogLevel, WindowMessage, server_window_message};
+pub use sync::{SyncKind, Utf16ContentChange, content_changes_utf16, did_change};
+pub use utf16_workspace::{
+    Utf16DiagnosticsSyncTimer, Utf16DocumentEvent, Utf16DocumentId, Utf16DocumentWorkspace,
+    Utf16WorkspaceFile,
+};
+pub use window::{
+    Utf16WindowMessage, WindowLogLevel, WindowMessage, server_window_message,
+    server_window_message_utf16,
+};
 pub use workspace::{DocumentWorkspace, WorkspaceFile, WorkspaceMapping};
 
 /// Invalid or unsupported LSP data.

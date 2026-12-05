@@ -8,6 +8,9 @@ use std::{
 
 use super::{LocalTokenGroup, ParseError, StackView, parse::Work, tokenize::ReadExtent};
 
+mod ranged;
+pub(super) use ranged::RangedUnits;
+
 /// One slot in the grammar's tokenizer list. State masks index this list.
 #[derive(Clone, Debug)]
 pub enum Tokenizer {
@@ -102,7 +105,8 @@ impl fmt::Debug for ExternalTokenizer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExternalToken {
     pub term: u16,
-    /// Absolute UTF-16 offset. It must be in bounds and on a scalar boundary.
+    /// UTF-16 end position in the cursor's coordinates. It must be in bounds.
+    /// With UTF-8 input, it must also be on a scalar boundary.
     pub end: usize,
 }
 
@@ -118,13 +122,23 @@ pub enum Specialization {
 type Specialize =
     dyn Fn(&str, &StackView<'_>) -> Result<Option<Specialization>, ParseError> + Send + Sync;
 
+struct SpecializationTable {
+    bytes: HashMap<Box<str>, Specialization>,
+    units: HashMap<Box<[u16]>, Specialization>,
+}
+
 #[derive(Clone)]
 enum SpecializerKind {
-    ContextFree(Arc<HashMap<Box<str>, Specialization>>),
+    ContextFree(Arc<SpecializationTable>),
+    Match {
+        bytes: fn(&str) -> bool,
+        units: fn(&[u16]) -> bool,
+        result: Specialization,
+    },
     Callback(Arc<Specialize>),
 }
 
-/// A handler for one base term: a context-free text table or an external hook.
+/// A handler for one base term: a context-free text match or an external hook.
 /// The first handler for the term that returns a result wins.
 #[derive(Clone)]
 pub struct Specializer {
@@ -154,27 +168,53 @@ impl Specializer {
     /// Copy an exact-text specialization table. For duplicate keys, the last
     /// entry wins. Parser construction checks the base and result terms.
     /// Unlike callbacks, this table is eligible for incremental checkpoints
-    /// because its results depend only on the token bytes.
+    /// because its results depend only on the token text. A direct UTF-16
+    /// parse matches the same keys in their UTF-16 encoding.
     pub fn context_free(term: u16, entries: &[(&str, Specialization)]) -> Self {
-        let mut table = HashMap::with_capacity(entries.len());
+        let mut bytes = HashMap::with_capacity(entries.len());
+        let mut units = HashMap::with_capacity(entries.len());
         for &(text, result) in entries {
-            table.insert(text.into(), result);
+            bytes.insert(text.into(), result);
+            units.insert(text.encode_utf16().collect(), result);
         }
         Self {
             term,
-            kind: SpecializerKind::ContextFree(Arc::new(table)),
+            kind: SpecializerKind::ContextFree(Arc::new(SpecializationTable { bytes, units })),
+        }
+    }
+
+    /// Return a fixed result when the complete lexeme matches. Each predicate
+    /// sees the parser's original encoding. In particular, the unit predicate
+    /// must handle unpaired surrogates and must not decode the lexeme lossily.
+    /// Use pure predicates with the same result on equivalent text. Their
+    /// results can be cached and reused across strict prefix checkpoints.
+    pub fn context_free_match(
+        term: u16,
+        result: Specialization,
+        bytes: fn(&str) -> bool,
+        units: fn(&[u16]) -> bool,
+    ) -> Self {
+        Self {
+            term,
+            kind: SpecializerKind::Match {
+                bytes,
+                units,
+                result,
+            },
         }
     }
 
     pub(super) fn is_context_free(&self) -> bool {
-        matches!(self.kind, SpecializerKind::ContextFree(_))
+        !matches!(self.kind, SpecializerKind::Callback(_))
     }
 
     pub(super) fn result_terms_valid(&self, valid: impl Fn(u16) -> bool) -> bool {
+        let valid_result = |result| match result {
+            Specialization::Replace(term) | Specialization::Extend(term) => valid(term),
+        };
         match &self.kind {
-            SpecializerKind::ContextFree(entries) => entries.values().all(|result| match *result {
-                Specialization::Replace(term) | Specialization::Extend(term) => valid(term),
-            }),
+            SpecializerKind::ContextFree(table) => table.bytes.values().copied().all(valid_result),
+            SpecializerKind::Match { result, .. } => valid_result(*result),
             SpecializerKind::Callback(_) => true,
         }
     }
@@ -185,8 +225,19 @@ impl Specializer {
         stack: &StackView<'_>,
     ) -> Result<Option<Specialization>, ParseError> {
         match &self.kind {
-            SpecializerKind::ContextFree(entries) => Ok(entries.get(text).copied()),
+            SpecializerKind::ContextFree(table) => Ok(table.bytes.get(text).copied()),
+            SpecializerKind::Match { bytes, result, .. } => Ok(bytes(text).then_some(*result)),
             SpecializerKind::Callback(get) => get(text, stack),
+        }
+    }
+
+    pub(super) fn get_utf16(&self, text: &[u16]) -> Option<Specialization> {
+        match &self.kind {
+            SpecializerKind::ContextFree(table) => table.units.get(text).copied(),
+            SpecializerKind::Match { units, result, .. } => units(text).then_some(*result),
+            SpecializerKind::Callback(_) => {
+                unreachable!("unit parsing requires context-free specialization")
+            }
         }
     }
 }
@@ -202,7 +253,9 @@ impl fmt::Debug for Specializer {
 
 /// An external scanner's cursor. Positions and relative offsets count UTF-16
 /// code units, as in Lezer. A cursor can inspect either half of a surrogate
-/// pair, but a returned token cannot end between them.
+/// pair. Only with exact unit input can a token end between them. With ranges,
+/// positions count from the first range and include gaps, but relative offsets
+/// count only selected units.
 pub struct TokenInput<'a> {
     text: &'a Input<'a>,
     pos: usize,
@@ -222,21 +275,36 @@ impl<'a> TokenInput<'a> {
         self.pos
     }
 
+    /// Whether the cursor reads selected ranges instead of the whole input.
+    #[doc(hidden)]
+    pub fn is_ranged(&self) -> bool {
+        matches!(self.text.source, Source::Ranged(_))
+    }
+
     /// Read a code unit relative to the cursor. `None` means out of bounds.
     pub fn peek(&self, offset: isize) -> Result<Option<u16>, ParseError> {
         self.work.spend(self.start, 1)?;
-        // Arithmetic failure is independent of the input length.
-        Ok(self
-            .pos
-            .checked_add_signed(offset)
-            .and_then(|pos| self.read(pos)))
+        Ok(self.relative(offset, false).and_then(|pos| self.read(pos)))
     }
 
     /// Move forward by up to `units` code units and read the new unit.
     pub fn advance(&mut self, units: usize) -> Result<Option<u16>, ParseError> {
         self.work.spend(self.start, 1)?;
-        self.pos = self.pos.saturating_add(units).min(self.text.len());
+        self.pos = match &self.text.source {
+            Source::Ranged(input) => isize::try_from(units)
+                .ok()
+                .and_then(|offset| input.relative(self.pos, offset, false))
+                .unwrap_or(input.len()),
+            _ => self.pos.saturating_add(units).min(self.text.len()),
+        };
         Ok(self.read(self.pos))
+    }
+
+    fn relative(&self, offset: isize, token_end: bool) -> Option<usize> {
+        match &self.text.source {
+            Source::Ranged(input) => input.relative(self.pos, offset, token_end),
+            _ => self.pos.checked_add_signed(offset),
+        }
     }
 
     fn read(&self, pos: usize) -> Option<u16> {
@@ -255,7 +323,7 @@ impl<'a> TokenInput<'a> {
             let end = if unit.is_some() {
                 self.text.unit_byte_end(pos)
             } else {
-                self.text.source.len()
+                self.text.source().len()
             };
             ReadExtent::observe(self.reads, end, unit.is_none());
         }
@@ -269,11 +337,94 @@ impl<'a> TokenInput<'a> {
             end: self.pos,
         }
     }
+
+    /// Make a token with an end relative to the cursor, without moving it.
+    /// A positive offset that lands on a seam ends before the gap; a negative
+    /// offset ends at the selected unit after the gap. A zero offset uses
+    /// the current position. The parser checks the end against the scan start.
+    pub fn token_at_offset(&self, term: u16, offset: isize) -> Result<ExternalToken, ParseError> {
+        let end = self
+            .relative(offset, true)
+            .filter(|&end| end <= self.text.len())
+            .ok_or(ParseError::InvalidTokenEnd {
+                offset: self.start,
+                end: self.pos.saturating_add_signed(offset),
+            })?;
+        Ok(ExternalToken { term, end })
+    }
 }
 
-/// Index UTF-16 input once per parse. ASCII needs no index.
+pub(super) enum Source<'a> {
+    Bytes(Cow<'a, str>),
+    Units(Cow<'a, [u16]>),
+    Ranged(RangedUnits<'a>),
+}
+
+impl Source<'_> {
+    pub(super) fn borrow(&self) -> Source<'_> {
+        match self {
+            Self::Bytes(text) => Source::Bytes(Cow::Borrowed(text)),
+            Self::Units(units) => Source::Units(Cow::Borrowed(units)),
+            Self::Ranged(input) => Source::Ranged(input.borrow()),
+        }
+    }
+
+    pub(super) fn shares_prefix(&self, other: &Self, end: usize) -> bool {
+        match (self, other) {
+            (Self::Bytes(a), Self::Bytes(b)) => {
+                a.get(..end).is_some_and(|a| b.get(..end) == Some(a))
+            }
+            (Self::Units(a), Self::Units(b)) => {
+                a.get(..end).is_some_and(|a| b.get(..end) == Some(a))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn copy_prefix(&self, end: usize, max_bytes: usize) -> Option<Source<'static>> {
+        match self {
+            Self::Bytes(text) if end <= max_bytes => {
+                Some(Source::Bytes(Cow::Owned(text.get(..end)?.to_owned())))
+            }
+            Self::Units(units) if end <= max_bytes / size_of::<u16>() => {
+                Some(Source::Units(Cow::Owned(units.get(..end)?.to_owned())))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Bytes(text) => text.len(),
+            Self::Units(units) => units.len(),
+            Self::Ranged(input) => input.len(),
+        }
+    }
+
+    pub(super) fn lexical_start(&self, start: usize) -> usize {
+        match self {
+            Self::Ranged(input) => input.clip(start),
+            _ => start,
+        }
+    }
+
+    /// End of the next native scalar or exact code unit. A native
+    /// supplementary scalar needs a second, virtual recovery step.
+    pub(super) fn next_step(&self, start: usize) -> (usize, bool) {
+        match self {
+            Self::Bytes(text) => {
+                let ch = text[start..].chars().next().expect("not at EOF");
+                (start + ch.len_utf8(), ch.len_utf16() == 2)
+            }
+            // Recovery advances the stack by one unit, not to the next range.
+            Self::Units(_) | Self::Ranged(_) => (start + 1, false),
+        }
+    }
+}
+
+/// Index UTF-16 input once per parse. ASCII and exact units need no index.
 pub(super) struct Input<'a> {
-    source: Cow<'a, str>,
+    source: Source<'a>,
     utf16: OnceCell<Option<Utf16Index>>,
 }
 
@@ -283,14 +434,14 @@ struct Utf16Index {
 }
 
 impl<'a> Input<'a> {
-    pub(super) fn new(source: Cow<'a, str>) -> Self {
+    pub(super) fn new(source: Source<'a>) -> Self {
         Self {
             source,
             utf16: OnceCell::new(),
         }
     }
 
-    pub(super) fn source(&self) -> &str {
+    pub(super) fn source(&self) -> &Source<'a> {
         &self.source
     }
 
@@ -301,17 +452,20 @@ impl<'a> Input<'a> {
     fn index(&self) -> Option<&Utf16Index> {
         self.utf16
             .get_or_init(|| {
-                (!self.source.is_ascii()).then(|| {
+                let Source::Bytes(text) = &self.source else {
+                    return None;
+                };
+                (!text.is_ascii()).then(|| {
                     let mut units = Vec::new();
                     let mut offsets = Vec::new();
-                    for (byte, ch) in self.source.char_indices() {
+                    for (byte, ch) in text.char_indices() {
                         for &mut unit in ch.encode_utf16(&mut [0; 2]) {
                             units.push(unit);
                             // Both halves of a surrogate pair have the same byte start.
                             offsets.push(byte);
                         }
                     }
-                    offsets.push(self.source.len());
+                    offsets.push(text.len());
                     Utf16Index { units, offsets }
                 })
             })
@@ -326,7 +480,7 @@ impl<'a> Input<'a> {
     ) -> TokenInput<'b> {
         TokenInput {
             text: self,
-            pos: self.utf16_offset(start),
+            pos: self.utf16_offset(self.source.lexical_start(start)),
             start,
             work,
             reads,
@@ -361,6 +515,13 @@ impl<'a> Input<'a> {
         }
     }
 
+    pub(super) fn token_end(&self, end: usize) -> Option<usize> {
+        match &self.source {
+            Source::Ranged(input) => input.is_end(end).then_some(end),
+            _ => self.byte_end(end),
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.index()
             .map_or(self.source.len(), |index| index.units.len())
@@ -370,7 +531,76 @@ impl<'a> Input<'a> {
         if let Some(Utf16Index { units, .. }) = self.index() {
             units.get(pos).copied()
         } else {
-            self.source.as_bytes().get(pos).copied().map(u16::from)
+            match &self.source {
+                Source::Bytes(text) => text.as_bytes().get(pos).copied().map(u16::from),
+                Source::Units(units) => units.get(pos).copied(),
+                Source::Ranged(input) => input.unit(pos),
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RangedUnits, Source, Specialization::*, Specializer, Work};
+    use std::borrow::Cow;
+
+    #[test]
+    fn ranged_cursor_distinguishes_units_and_token_ends_at_seams() {
+        let units = [0, 0xd800, 0, 0xdc00, 0, 0, 5, 6, 0];
+        let ranges = [1..2, 3..4, 6..8];
+        let ranged = RangedUnits::new(Cow::Borrowed(&units), &ranges).unwrap();
+        let input = super::Input::new(Source::Ranged(ranged));
+        let work = Work::for_test(32);
+        let mut cursor = input.cursor(0, &work, None);
+        assert_eq!(cursor.peek(0).unwrap(), Some(0xd800));
+        assert_eq!(cursor.peek(1).unwrap(), Some(0xdc00));
+        assert_eq!(cursor.peek(2).unwrap(), Some(5));
+        assert_eq!(cursor.peek(isize::MIN).unwrap(), None);
+        assert_eq!(cursor.token_at_offset(1, 1).unwrap().end, 1);
+        assert_eq!(cursor.token_at_offset(1, 2).unwrap().end, 3);
+        assert_eq!(cursor.advance(2).unwrap(), Some(5));
+        assert_eq!(cursor.position(), 5);
+        assert_eq!(cursor.peek(-1).unwrap(), Some(0xdc00));
+        assert_eq!(cursor.peek(-2).unwrap(), Some(0xd800));
+        assert_eq!(cursor.token_at_offset(1, -1).unwrap().end, 2);
+        assert_eq!(cursor.token_at_offset(1, 0).unwrap().end, 5);
+        assert_eq!(cursor.token_at_offset(1, 2).unwrap().end, 7);
+        assert!(cursor.token_at_offset(1, 3).is_err());
+        assert_eq!(cursor.advance(usize::MAX).unwrap(), None);
+        assert_eq!(cursor.position(), 7);
+        assert_eq!(cursor.peek(-1).unwrap(), Some(6));
+        assert_eq!(input.cursor(3, &work, None).position(), 5);
+        assert_eq!(input.token_end(3), Some(3));
+        assert_eq!(input.token_end(4), None);
+    }
+
+    #[test]
+    fn specialization_predicate_matches_exact_utf16_units() {
+        let matcher = Specializer::context_free_match(
+            0,
+            Replace(7),
+            |text| text == "�",
+            |units| units == [0xfffd],
+        );
+        assert!(matcher.is_context_free());
+        assert!(matcher.result_terms_valid(|term| term == 7));
+        assert!(!matcher.result_terms_valid(|term| term != 7));
+        assert_eq!(matcher.get_utf16(&[0xfffd]), Some(Replace(7)));
+        assert_eq!(matcher.get_utf16(&[0xd800]), None);
+        assert_eq!(matcher.get_utf16(&[0xdc00]), None);
+    }
+
+    #[test]
+    fn specialization_matches_exact_utf16_keys() {
+        let table = Specializer::context_free(
+            0,
+            &[("�", Replace(1)), ("é😀", Extend(2)), ("�", Replace(3))],
+        );
+        assert_eq!(table.get_utf16(&[0xfffd]), Some(Replace(3)));
+        assert_eq!(table.get_utf16(&[0xd800]), None);
+        assert_eq!(table.get_utf16(&[0xdc00]), None);
+        assert_eq!(table.get_utf16(&[0xe9, 0xd83d, 0xde00]), Some(Extend(2)));
+        assert_eq!(table.get_utf16(&[0xe9, 0xd83d]), None);
     }
 }

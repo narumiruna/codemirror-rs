@@ -32,6 +32,7 @@ use super::YamlFrontmatter;
 mod selection;
 mod state;
 mod tree;
+pub mod utf16;
 
 pub use selection::select_yaml_frontmatter_parent_syntax;
 
@@ -93,7 +94,7 @@ impl ContentParser {
                 java_language().parse_for_editor_with_lines(body, settings, body_lone_cr_breaks)
             }
             Self::Native(NativeLanguage::LezerGrammar) => {
-                lezer_language().parse_for_editor_with_lines(body, settings, body_lone_cr_breaks)
+                lezer_language().parse_for_editor_with_policy(body, settings, line_policy)
             }
             Self::Native(NativeLanguage::Rust) => {
                 rust_language().parse_for_editor_with_lines(body, settings, body_lone_cr_breaks)
@@ -143,7 +144,7 @@ impl ContentParser {
                 language.parse_for_editor_with_lines(body, settings, body_lone_cr_breaks)
             }
             Self::Lezer(language) => {
-                language.parse_for_editor_with_lines(body, settings, body_lone_cr_breaks)
+                language.parse_for_editor_with_policy(body, settings, line_policy)
             }
             Self::Rust(language) => {
                 language.parse_for_editor_with_lines(body, settings, body_lone_cr_breaks)

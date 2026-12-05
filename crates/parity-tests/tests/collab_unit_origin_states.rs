@@ -42,7 +42,7 @@ fn unit_origins_keep_resolved_snapshots_and_historical_queues() {
         (&count).into(),
         slot.of(Extension::default()),
         summary.from_field(count.reader(), |count| *count),
-        summary.compute(|deps| deps.tab_size(), |s| Ok(s.tab_size().get())),
+        summary.compute(|deps| deps.tab_size(), |s| Ok(s.tab_size()?.get())),
     ]);
     let original = Text::from_json(r#"["x😀\r","\ud800Z"]"#).unwrap();
     let mut state = EditorState::new_with_extensions(
@@ -84,8 +84,11 @@ fn unit_origins_keep_resolved_snapshots_and_historical_queues() {
         let tx = if let Some(peer) = action["peer"].as_str() {
             let units: Vec<_> = peer.encode_utf16().collect();
             let insert = Text::from_lines(&[&units]).unwrap();
-            let changes =
-                ChangeSet::of(replica.synced_text().len(), [Change::new(0..0, insert)]).unwrap();
+            let changes = ChangeSet::of(
+                replica.synced_text().unwrap().len(),
+                [Change::new(0..0, insert)],
+            )
+            .unwrap();
             collab
                 .receive_updates(&state, version, &[Update::new("peer", changes)])
                 .unwrap()
@@ -139,9 +142,9 @@ fn unit_origins_keep_resolved_snapshots_and_historical_queues() {
         }
         let live = snapshot(
             state.context(),
-            replica.synced_text(),
+            replica.synced_text().unwrap(),
             replica.synced_version(),
-            replica.client_id(),
+            replica.client_id().unwrap(),
             replica.sendable_updates(),
         );
         assert_eq!(live, row["live"], "{name:?}");
@@ -160,9 +163,9 @@ fn unit_origins_keep_resolved_snapshots_and_historical_queues() {
         }
         snapshot(
             ctx,
-            revision.synced_text(),
+            revision.synced_text().unwrap(),
             revision.synced_version(),
-            revision.client_id(),
+            revision.client_id().unwrap(),
             &updates,
         )
     };
@@ -194,18 +197,54 @@ fn unit_origins_keep_resolved_snapshots_and_historical_queues() {
 
 #[test]
 fn installing_collaboration_does_not_invent_a_starting_replica() {
-    let collab = Collab::new("new", 42);
+    let attachment: Value = include_str!("fixtures/collab_unit_handoff.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["kind"] == "attachment")
+        .unwrap();
+    let marker = StateEffectType::new();
+    let collab = Collab::with_shared_effects("attached", 18, {
+        let marker = marker.clone();
+        move |update| {
+            Ok(update
+                .transaction()
+                .effects
+                .iter()
+                .filter(|effect| effect.get(&marker).is_some())
+                .cloned()
+                .collect())
+        }
+    });
     let text = Text::from_lines(&[&[0xd800]]).unwrap();
     let start = EditorState::new(text, EditorSelection::single(0, 0)).unwrap();
+    let install = collab.install(StateConfig::default()).append();
+    let effect_only = start
+        .resolve_transaction(&[TransactionSpec {
+            effects: &[install.clone(), marker.of(())],
+            ..TransactionSpec::default()
+        }])
+        .unwrap()
+        .apply(&start)
+        .unwrap()
+        .state;
+    assert!(
+        collab
+            .state(&effect_only)
+            .unwrap()
+            .unwrap()
+            .sendable_updates()
+            .is_empty()
+    );
+
     let changes = ChangeSet::of(
         1,
-        [Change::new(0..1, Text::from_lines(&[&[0xdfff]]).unwrap())],
+        [Change::new(1..1, Text::from_lines(&[&[0xdfff]]).unwrap())],
     )
     .unwrap();
     let next = start
         .resolve_transaction(&[TransactionSpec {
             changes: Some(TransactionChanges::Prepared(&changes)),
-            effects: &[collab.install(StateConfig::default()).append()],
+            effects: &[install, marker.of(())],
             ..TransactionSpec::default()
         }])
         .unwrap()
@@ -213,9 +252,46 @@ fn installing_collaboration_does_not_invent_a_starting_replica() {
         .unwrap()
         .state;
     let replica = collab.state(&next).unwrap().unwrap();
-    let origin = replica.sendable_updates()[0].origin_context().unwrap();
+    let [first] = replica.sendable_updates() else {
+        panic!("expected the attachment edit to enter the queue");
+    };
+    assert_eq!(json!(first.client_id()), attachment["owner"]);
+    assert_eq!(json!(first.effects().len()), attachment["marks"]);
+    assert_eq!(json!(next.text().to_json()), attachment["doc"]);
+    let origin = first.origin_context().unwrap();
     assert!(origin.start_revision().is_none());
     assert_eq!(origin.start_state().unwrap().text(), start.text());
     assert_eq!(origin.state().unwrap().text(), next.text());
-    assert_eq!(origin.revision().unwrap().synced_version(), 42);
+    assert_eq!(
+        json!(origin.revision().unwrap().synced_version()),
+        attachment["synced"]
+    );
+    assert_eq!(origin.revision().unwrap().synced_text(), Some(start.text()));
+
+    // A subsequent edit uses the fixed policy, but the first echo still
+    // matches the ID of the pre-installation transaction.
+    let later = next
+        .resolve_transaction(&[TransactionSpec {
+            effects: &[marker.of(())],
+            ..TransactionSpec::default()
+        }])
+        .unwrap()
+        .apply(&next)
+        .unwrap()
+        .state;
+    let queued = collab.state(&later).unwrap().unwrap();
+    let [echo, tail] = queued.sendable_updates() else {
+        panic!("expected a shared effect after the attachment edit");
+    };
+    assert_eq!(tail.client_id(), replica.client_id());
+    assert_eq!(tail.effects().len(), 1);
+    let echoed = collab
+        .receive_updates(&later, queued.synced_version(), std::slice::from_ref(echo))
+        .unwrap()
+        .apply(&later)
+        .unwrap()
+        .state;
+    let after = collab.state(&echoed).unwrap().unwrap();
+    assert_eq!(after.synced_text(), Some(next.text()));
+    assert_eq!(after.sendable_updates(), std::slice::from_ref(tail));
 }

@@ -22,8 +22,25 @@ struct Indent {
     depth: u16,
 }
 
-pub(super) fn tracker() -> ContextTracker<Context> {
-    ContextTracker::new(Context::default()).with_shift(|cx, term, stack, input| {
+pub(super) fn byte_tracker() -> ContextTracker<Context> {
+    // Keep the byte document's existing recovery behavior.
+    tracker(|_, input| count_indent(input))
+}
+
+pub(super) fn unit_tracker() -> ContextTracker<Context> {
+    // The stack is at the token end; the input cursor is at its start.
+    // Both count exact UTF-16 units. Recovery supplies the same position to
+    // both for an inserted indent. The hook reads no text, like Lezer's.
+    tracker(|stack, input| Ok(stack.byte_offset() - input.position()))
+}
+
+fn tracker(
+    width: impl Fn(&StackView<'_>, &mut TokenInput<'_>) -> Result<usize, ParseError>
+    + Send
+    + Sync
+    + 'static,
+) -> ContextTracker<Context> {
+    ContextTracker::new(Context::default()).with_shift(move |cx, term, stack, input| {
         Ok(match term {
             INDENT => {
                 let depth = cx.0.as_ref().map_or(1, |indent| indent.depth + 1);
@@ -34,7 +51,7 @@ pub(super) fn tracker() -> ContextTracker<Context> {
                 }
                 Some(Context(Some(Arc::new(Indent {
                     parent: cx.clone(),
-                    width: count_indent(input)?,
+                    width: width(stack, input)?,
                     depth,
                 }))))
             }
@@ -86,16 +103,15 @@ pub(super) fn tokenizers(indented: bool) -> [Tokenizer; 13] {
         Tokenizer::External(ExternalTokenizer::new_deterministic(
             ExternalOptions::default(),
             move |input, _| {
-                if indented {
-                    let term = match input.peek(0)? {
-                        Some(43) => INDENTED_INCLUDE, // +
-                        Some(61) => INDENTED_MIXIN,   // =
-                        _ => return Ok(None),
-                    };
-                    input.advance(1)?;
-                    return Ok(Some(input.token(term)));
+                if !indented {
+                    return Ok(None);
                 }
-                Ok(None)
+                let term = match input.peek(0)? {
+                    Some(43) => INDENTED_INCLUDE, // +
+                    Some(61) => INDENTED_MIXIN,   // =
+                    _ => return Ok(None),
+                };
+                input.token_at_offset(term, 1).map(Some)
             },
         )),
         0.into(),
@@ -141,12 +157,14 @@ fn starts_comment(input: &TokenInput<'_>) -> Result<bool, ParseError> {
 }
 
 fn count_indent(input: &mut TokenInput<'_>) -> Result<usize, ParseError> {
-    let start = input.position();
+    // Read selected whitespace units, not the distance across range gaps.
+    let mut width = 0;
     let mut next = input.peek(0)?;
     while next != Some(LF) && space(next) {
+        width += 1;
         next = input.advance(1)?;
     }
-    Ok(input.position() - start)
+    Ok(width)
 }
 
 fn spaces(input: &mut TokenInput<'_>, stack: &StackView<'_>, indented: bool) -> Scan {
@@ -164,8 +182,7 @@ fn spaces(input: &mut TokenInput<'_>, stack: &StackView<'_>, indented: bool) -> 
             return Ok((width > 0).then(|| input.token(WHITESPACE)));
         }
         if next == Some(LF) {
-            input.advance(1)?;
-            return Ok(Some(input.token(NEWLINE)));
+            return input.token_at_offset(NEWLINE, 1).map(Some);
         }
         return Ok((count_indent(input)? > 0).then(|| input.token(WHITESPACE)));
     }
@@ -214,6 +231,9 @@ fn comments(input: &mut TokenInput<'_>, indented: bool) -> Scan {
             }
         }
         if block && next == STAR && input.peek(1)? == Some(SLASH) {
+            if nested.is_some() {
+                return input.token_at_offset(term, 2).map(Some);
+            }
             input.advance(2)?;
             break;
         }
@@ -244,12 +264,10 @@ fn indentation(input: &mut TokenInput<'_>, stack: &StackView<'_>) -> Scan {
 }
 
 fn identifiers(input: &mut TokenInput<'_>, stack: &StackView<'_>) -> Scan {
-    let start = input.position();
     let mut inside = false;
     let mut dashes = 0;
-    loop {
+    for seen in 0.. {
         let next = input.peek(0)?;
-        let seen = input.position() - start;
         if alpha(next) || matches!(next, Some(DASH | UNDERSCORE)) || inside && digit(next) {
             if next == Some(DASH) && dashes == seen {
                 dashes += 1;
@@ -257,8 +275,7 @@ fn identifiers(input: &mut TokenInput<'_>, stack: &StackView<'_>) -> Scan {
             inside |= next != Some(DASH) || seen > 0;
             input.advance(1)?;
         } else if next == Some(HASH) && input.peek(1)? == Some(OPEN_BRACE) {
-            input.advance(2)?;
-            return Ok(Some(input.token(INTERPOLATION_START)));
+            return input.token_at_offset(INTERPOLATION_START, 2).map(Some);
         } else if inside {
             let term = if dashes == 2 && stack.can_shift(VARIABLE_NAME)? {
                 VARIABLE_NAME
@@ -274,6 +291,7 @@ fn identifiers(input: &mut TokenInput<'_>, stack: &StackView<'_>) -> Scan {
             return Ok(None);
         }
     }
+    unreachable!()
 }
 
 fn interpolation_end(input: &mut TokenInput<'_>) -> Scan {
@@ -284,13 +302,11 @@ fn interpolation_end(input: &mut TokenInput<'_>) -> Scan {
     while alpha(next) || digit(next) || matches!(next, Some(DASH | UNDERSCORE)) {
         next = input.advance(1)?;
     }
-    let term = if next == Some(HASH) && input.peek(1)? == Some(OPEN_BRACE) {
-        input.advance(2)?;
-        INTERPOLATION_CONTINUE
+    if next == Some(HASH) && input.peek(1)? == Some(OPEN_BRACE) {
+        input.token_at_offset(INTERPOLATION_CONTINUE, 2).map(Some)
     } else {
-        INTERPOLATION_END
-    };
-    Ok(Some(input.token(term)))
+        Ok(Some(input.token(INTERPOLATION_END)))
+    }
 }
 
 fn descendant(input: &mut TokenInput<'_>) -> Scan {

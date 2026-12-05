@@ -1,0 +1,4 @@
+{"mode":"receive","calls":[["keep",42,true],["replace",43,true],["drop",44,true]],"result":[["keep",42,true],["replace",44,false]]}
+{"mode":"rebaseFull","calls":[["keep",42,true],["replace",43,true],["drop",44,true]],"result":[["keep",42,true],["replace",44,false]]}
+{"mode":"rebaseDescription","calls":[["keep",42,false],["replace",43,false],["drop",44,false]],"result":[["keep",42,true],["replace",44,false]]}
+{"mode":"direct","calls":[["keep",42,false],["replace",43,false],["drop",44,false]],"result":[["keep",42,true],["replace",44,false]]}

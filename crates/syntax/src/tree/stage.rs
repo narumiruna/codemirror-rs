@@ -1,24 +1,50 @@
 use super::{
     Arena, DeferredChildren, Node, ParseError, Parser, Roots, SyntaxTree, TreeBuilder, Work,
+    json_recovery::Projection,
 };
 
 impl TreeBuilder {
     // Existing records stay read-only. Roll back temporary records on both
     // success and limit errors, without moving or copying the live records.
+    // The callback can return an owned projection instead of copying roots.
     pub(crate) fn with_staged_output(
         &mut self,
         parser: &Parser,
         end: usize,
         work: &Work,
-        stage: impl FnOnce(&mut Self) -> Result<Roots, ParseError>,
+        projections: &mut [Option<Projection<'_>>; 2],
+        stage: impl FnOnce(&mut Self) -> Result<(Roots, Option<SyntaxTree>), ParseError>,
     ) -> Result<SyntaxTree, ParseError> {
+        self.with_stage(|tree, live_deferred| {
+            stage(tree).and_then(|(roots, projected)| match projected {
+                Some(tree) => {
+                    // The packed publisher does not project live record IDs.
+                    // Do not transfer claims to it by range or shape.
+                    *projections = [None, None];
+                    Ok(tree)
+                }
+                None => tree.finish_stage(parser, roots, end, work, live_deferred, projections),
+            })
+        })
+    }
+
+    pub(crate) fn with_cutoff_trial<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
+        self.with_stage(|tree, _| trial(tree))
+    }
+
+    pub(crate) fn record_cutoff_repeats(&mut self) {
+        self.records_repeats = true;
+    }
+
+    fn with_stage<T>(&mut self, stage: impl FnOnce(&mut Self, &[DeferredChildren]) -> T) -> T {
         let live_deferred = std::mem::take(&mut self.deferred);
+        let live_records_repeats = self.records_repeats;
         self.nodes.isolate_tail();
         self.links.isolate_tail();
-        let result = stage(self)
-            .and_then(|roots| self.finish_stage(parser, roots, end, work, &live_deferred));
+        let result = stage(self, &live_deferred);
         self.nodes.restore_tail();
         self.links.restore_tail();
+        self.records_repeats = live_records_repeats;
         self.deferred = live_deferred;
         result
     }
@@ -30,6 +56,7 @@ impl TreeBuilder {
         end: usize,
         work: &Work,
         live_deferred: &[DeferredChildren],
+        projections: &mut [Option<Projection<'_>>; 2],
     ) -> Result<SyntaxTree, ParseError> {
         work.spend(end, roots.len)?;
         self.finish_root(parser, roots, end);
@@ -72,6 +99,9 @@ impl TreeBuilder {
                     let node = &self.nodes[id];
                     work.spend(end, 1 + children.len() - base)?;
                     let direct = children.split_off(base);
+                    for projection in projections.iter_mut().flatten() {
+                        projection.copy_record(id, output.len());
+                    }
                     children.push(output.len());
                     output.push(Node {
                         term: node.term,
@@ -85,6 +115,7 @@ impl TreeBuilder {
             names: parser.names.clone(),
             nodes: output,
             incremental: None,
+            json_recovery: None,
         })
     }
 }
@@ -95,6 +126,8 @@ impl SyntaxTree {
     #[doc(hidden)]
     pub fn project_glr_ranges(&mut self, original_byte: impl Fn(usize) -> usize) -> usize {
         assert!(self.incremental.is_none());
+        self.discard_staged_json_closure();
+        self.json_recovery = None;
         let nodes = self.nodes.unshared();
         for node in nodes.iter_mut() {
             node.range = original_byte(node.range.start)..original_byte(node.range.end);

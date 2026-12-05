@@ -116,6 +116,7 @@ dependencies = [
 name = "codemirror-lsp-client"
 version = "0.1.0"
 dependencies = [
+ "codemirror-autocomplete",
  "codemirror-lint",
  "codemirror-state",
  "codemirror-view",
@@ -169,6 +170,7 @@ name = "codemirror-search"
 version = "0.1.0"
 dependencies = [
  "codemirror-state",
+ "codemirror-stream-parser",
  "codemirror-view",
  "regex",
  "regex-syntax",

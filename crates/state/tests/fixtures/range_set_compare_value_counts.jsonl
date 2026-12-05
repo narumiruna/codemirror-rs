@@ -1,0 +1,4 @@
+{"point":false,"extra":true,"min":-1,"spans":[["span",0,2,["replacement","extra"],0],["span",2,3,["extra"],1]],"open":0,"compare":[["range",0,2,["original"],["replacement","extra"]],["bound",2],["range",2,3,[],["extra"]]]}
+{"point":true,"extra":true,"min":-1,"spans":[["span",0,1,["replacement","extra"],0],["point",1,2,"point",["replacement","extra"],2,0],["span",2,3,["extra"],1]],"open":0,"compare":[["range",0,1,["original"],["replacement","extra"]],["point",1,2,"point","point"],["range",2,3,[],["extra"]]]}
+{"point":true,"extra":false,"min":-1,"spans":[["span",0,1,["replacement"],0],["point",1,2,"point",["replacement"],1,0],["span",2,3,[],0]],"open":0,"compare":[["eq","original","replacement"],["eq","original","replacement"]]}
+{"point":true,"extra":true,"min":1,"spans":[["span",0,1,[],0],["point",1,2,"point",[],0,0],["span",2,3,[],0]],"open":0,"compare":[]}

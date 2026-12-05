@@ -1,7 +1,8 @@
 //! Close brackets without converting text or offsets to UTF-8.
 //!
-//! Install [`close_brackets`] to track inserted closes. A host can pass typed
-//! input to [`handle_input`] and bind Backspace to [`delete_bracket_pair`].
+//! Install [`close_brackets`] to handle ordinary view input and track inserted
+//! closes. A state-only host can call [`handle_input`] directly. Bind Backspace
+//! to [`delete_bracket_pair`] to delete pairs.
 //! These functions resolve transaction hooks and return a plan for the host
 //! to apply and reveal. `None` leaves the event to the next handler.
 //!
@@ -25,13 +26,16 @@ use std::{
 };
 
 use codemirror_state::{
-    Assoc, ConfigurationError, EditError,
+    Annotation, Assoc, ConfigurationError, EditError,
     utf16::{
-        ChangeSpec, EditorSelection, EditorState, Extension, Facet, LanguageData, RangeEdit,
-        SelectionRange, StateContext, Text, TextInput, TransactionPlan, TransactionSpec,
-        code_point_at, code_point_size, from_code_point, language_data_provider,
+        ChangeSpec, EditorSelection, EditorState, Extension, Facet, LanguageData,
+        PreparedTransaction, RangeEdit, SelectionRange, StateContext, Text, TextInput,
+        TransactionPlan, TransactionSpec, code_point_at, code_point_size, from_code_point,
+        language_data_provider,
     },
 };
+
+use codemirror_view::view::utf16::{InputHandling, input_handler};
 
 pub use super::CloseBracketSyntax;
 use super::{closing_code_point, space};
@@ -82,9 +86,29 @@ pub fn close_bracket_syntax_provider(
     SYNTAX.of(Arc::new(provider))
 }
 
-/// Install the field that tracks automatically inserted closes.
+/// Handle ordinary view input and track automatically inserted closes.
+/// The host must route composition separately. This adds no Backspace binding.
 pub fn close_brackets() -> Extension {
-    tracking::extension()
+    static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
+        Extension::group([
+            input_handler(|input| {
+                if input.text().len() > 2 {
+                    return Ok(InputHandling::Pass);
+                }
+                let candidate = prepare_input(
+                    input.state(),
+                    input.range(),
+                    &input.text().to_units(),
+                    false,
+                )?;
+                Ok(candidate.map_or(InputHandling::Pass, |edit| {
+                    InputHandling::Propose(Box::new(edit))
+                }))
+            }),
+            tracking::extension(),
+        ])
+    });
+    EXTENSION.clone()
 }
 
 /// Return whether the close-bracket tracker is installed.
@@ -102,6 +126,16 @@ pub fn handle_input(
     input: &[u16],
     composition_active: bool,
 ) -> CommandResult {
+    prepare_input(state, range, input, composition_active)
+        .map(|edit| edit.map(PreparedTransaction::into_plan))
+}
+
+fn prepare_input<'a>(
+    state: &'a EditorState,
+    range: Range<usize>,
+    input: &[u16],
+    composition_active: bool,
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
     let main = state.selection().main();
     if composition_active
         || state.read_only()
@@ -112,7 +146,7 @@ pub fn handle_input(
     {
         return Ok(None);
     }
-    insert_bracket(state, input)
+    prepare_bracket(state, input)
 }
 
 /// Resolve programmatic bracket input for every range or return `None`.
@@ -120,6 +154,13 @@ pub fn handle_input(
 /// can accept a multi-character token. Without the tracker, insertion can
 /// still pair or surround but cannot skip a close.
 pub fn insert_bracket(state: &EditorState, bracket: &[u16]) -> CommandResult {
+    prepare_bracket(state, bracket).map(|edit| edit.map(PreparedTransaction::into_plan))
+}
+
+fn prepare_bracket<'a>(
+    state: &'a EditorState,
+    bracket: &[u16],
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
     let data = configuration(state)?;
     let tracked = tracking::get(state)?;
     let tracked_at = |pos| tracked.as_deref().is_some_and(|set| set.at(pos));
@@ -132,7 +173,7 @@ pub fn insert_bracket(state: &EditorState, bracket: &[u16]) -> CommandResult {
                 let allow_triple = tokens(data).any(|tok| tok == triple);
                 let prefixes = data.map_or(&[][..], |data| &data.string_prefixes);
                 let run = |syntax: Option<&dyn CloseBracketSyntax>| {
-                    edit_all(state, "input.type", |range| {
+                    edit_all(state, "input.type", &[], |range| {
                         if range.is_empty() {
                             quotes::insert(
                                 state,
@@ -161,7 +202,7 @@ pub fn insert_bracket(state: &EditorState, bracket: &[u16]) -> CommandResult {
                 .and_then(|data| data.before.as_deref())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(BEFORE);
-            return edit_all(state, "input.type", |range| {
+            return edit_all(state, "input.type", &[], |range| {
                 if !range.is_empty() {
                     return Ok(Some(surround(state, range, open, &close)?));
                 }
@@ -180,7 +221,7 @@ pub fn insert_bracket(state: &EditorState, bracket: &[u16]) -> CommandResult {
             });
         }
         if bracket == close && tracked_at(state.selection().main().from()) {
-            return edit_all(state, "input.type", |range| {
+            return edit_all(state, "input.type", &[], |range| {
                 let pos = range.head();
                 if range.is_empty() && next_char(state.text(), pos) == close {
                     Ok(Some(skip(state, pos, &close)?))
@@ -196,11 +237,20 @@ pub fn insert_bracket(state: &EditorState, bracket: &[u16]) -> CommandResult {
 /// Delete a pair at every caret, including pairs that were not tracked.
 /// Return `None` if any range fails or if the state is read-only.
 pub fn delete_bracket_pair(state: &EditorState) -> CommandResult {
+    prepare_delete_bracket_pair(state, &[]).map(|edit| edit.map(PreparedTransaction::into_plan))
+}
+
+/// Prepare pair deletion for checked dispatch without resolving hooks again.
+/// Pass host annotations, such as the key event time, before filters run.
+pub fn prepare_delete_bracket_pair<'a>(
+    state: &'a EditorState,
+    annotations: &[Annotation],
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
     if state.read_only() {
         return Ok(None);
     }
     let data = configuration(state)?;
-    edit_all(state, "delete.backward", |range| {
+    edit_all(state, "delete.backward", annotations, |range| {
         if !range.is_empty() {
             return Ok(None);
         }
@@ -335,11 +385,12 @@ fn edit<const N: usize>(
     })
 }
 
-fn edit_all(
-    state: &EditorState,
+fn edit_all<'a>(
+    state: &'a EditorState,
     event: &str,
+    annotations: &[Annotation],
     mut plan: impl FnMut(SelectionRange) -> Result<Option<RangeEdit>, EditError>,
-) -> CommandResult {
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
     let mut edits = Vec::new();
     for &range in state.selection().ranges() {
         let Some(edit) = plan(range)? else {
@@ -353,8 +404,9 @@ fn edit_all(
         .into_plan();
     plan.scroll_into_view = true;
     state
-        .resolve_transaction(&[TransactionSpec {
+        .prepare_transaction(&[TransactionSpec {
             user_event: Some(event),
+            annotations,
             ..plan.as_spec()
         }])
         .map(Some)

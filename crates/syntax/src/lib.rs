@@ -83,7 +83,7 @@ pub use external::{
     ExternalOptions, ExternalToken, ExternalTokenizer, Specialization, Specializer, TokenInput,
     Tokenizer,
 };
-pub use grammar::{GrammarError, GrammarSpec, Parser};
+pub use grammar::{GrammarError, GrammarSpec, Parser, STOCK_JSON_GRAMMAR};
 #[doc(hidden)]
 pub use parse::session;
 pub use parse::{ReuseStats, StackView, TreeFragment};

@@ -41,6 +41,16 @@ pub(super) fn collect(nodes: &[Node]) -> Vec<HighlightSpan<'static>> {
     spans
 }
 
+pub(super) fn stock_row_tags(name: &str) -> Option<&'static [HighlightTag]> {
+    // In the published selector string the comma is part of `SiblingOp,`.
+    // Do not carry the byte document's SiblingOp tag into the grammar rows.
+    if name.is_empty() || name == "SiblingOp" {
+        None
+    } else {
+        tags(CssNodeKind::from_name(name))
+    }
+}
+
 fn tags(kind: CssNodeKind) -> Option<&'static [HighlightTag]> {
     static TAGS: LazyLock<[HighlightTag; 25]> = LazyLock::new(|| {
         let mut tags = [

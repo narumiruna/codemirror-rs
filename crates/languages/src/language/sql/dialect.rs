@@ -50,7 +50,7 @@ impl SqlDialect {
 
     pub fn language(self) -> &'static SqlLanguage {
         static BUILT_INS: [OnceLock<SqlLanguage>; 8] = [const { OnceLock::new() }; 8];
-        BUILT_INS[self as usize].get_or_init(|| SqlLanguage::define(self.spec()))
+        BUILT_INS[self as usize].get_or_init(|| SqlLanguage::new(self.spec(), Some(self)))
     }
 }
 

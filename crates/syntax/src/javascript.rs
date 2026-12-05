@@ -1,8 +1,11 @@
 //! Shared runtime for the pinned `@lezer/javascript` 1.5.7 grammar.
 
-use std::{borrow::Cow, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
-use crate::{GrammarSpec, Parser, SerializedTables, Specialization, Specializer};
+use crate::{
+    GrammarSpec, ParseError, Parser, SerializedTables, Specialization, Specializer, SyntaxTree,
+    session::RecoveringSession,
+};
 
 mod specialize;
 mod tables;
@@ -11,7 +14,7 @@ mod tokens;
 #[doc(hidden)]
 pub use specialize::identifier;
 #[doc(hidden)]
-pub use tables::{STATEMENTS, TS_TERMS};
+pub use tables::{NODE_NAMES, REPEAT_NODE_COUNT, STATEMENTS, TS_TERMS};
 
 static NAMES: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| tables::NODE_NAMES.split(' ').collect());
@@ -24,6 +27,89 @@ pub fn node_name(term: u16) -> Option<&'static str> {
 /// Build the parser with independent TypeScript and JSX switches.
 /// Set `expression` to parse a single expression instead of a script.
 pub fn parser(typescript: bool, jsx: bool, expression: bool) -> Parser {
+    build(typescript, jsx, expression, false)
+}
+
+/// Parse the complete input in UTF-16 code units, without decoding or line
+/// normalization. Set `expression` for `SingleExpression`; otherwise use
+/// `Script`. The TypeScript and JSX switches are independent.
+///
+/// Node ranges and error offsets count units, including lone surrogates.
+/// Strict mode does not recover. Permissive mode uses bounded LR recovery,
+/// which can differ from Lezer. Neither mode uses incremental state or
+/// byte-document repairs. The input limit is 2^20 units, in addition to the
+/// native work and stack limits.
+pub fn parse_raw_utf16(
+    typescript: bool,
+    jsx: bool,
+    expression: bool,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    if source.len() > MAX_RAW_UNITS {
+        return Err(ParseError::LimitExceeded { offset: 0 });
+    }
+    raw_parser(typescript, jsx, expression).parse_lr_utf16(source, strict)
+}
+
+/// As [`parse_raw_utf16`], but read only the selected parts of the original
+/// input buffer. Parts must be ordered, in bounds, and nonoverlapping. A
+/// selection of multiple parts cannot include empty ranges. Node positions
+/// count from the start of the first range and retain gaps. Errors use
+/// absolute source offsets. The limit applies to the original buffer.
+pub fn parse_raw_utf16_ranges(
+    typescript: bool,
+    jsx: bool,
+    expression: bool,
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    if source.len() > MAX_RAW_UNITS {
+        let offset = ranges.first().map_or(0, |range| range.start);
+        return Err(ParseError::LimitExceeded { offset });
+    }
+    raw_parser(typescript, jsx, expression).parse_lr_utf16_ranges(source, ranges, strict)
+}
+
+/// Start one native `Script` frontier over an owned, whole UTF-16 document.
+/// Use the same tokenizers, context tracker, and limits as the direct parser.
+/// This does not take mounted ranges or retain completed-prefix checkpoints.
+#[doc(hidden)]
+pub fn script_unit_session(
+    typescript: bool,
+    jsx: bool,
+    source: Vec<u16>,
+    strict: bool,
+) -> Result<RecoveringSession, ParseError> {
+    if source.len() > MAX_RAW_UNITS {
+        return Err(ParseError::LimitExceeded { offset: 0 });
+    }
+    Ok(RecoveringSession::new_lr_units(
+        raw_parser(typescript, jsx, false),
+        source,
+        strict,
+    ))
+}
+
+const MAX_RAW_UNITS: usize = 1 << 20;
+
+fn raw_parser(typescript: bool, jsx: bool, expression: bool) -> &'static Parser {
+    static PARSERS: [LazyLock<Parser>; 8] = [
+        LazyLock::new(|| build(false, false, false, true)),
+        LazyLock::new(|| build(false, true, false, true)),
+        LazyLock::new(|| build(true, false, false, true)),
+        LazyLock::new(|| build(true, true, false, true)),
+        LazyLock::new(|| build(false, false, true, true)),
+        LazyLock::new(|| build(false, true, true, true)),
+        LazyLock::new(|| build(true, false, true, true)),
+        LazyLock::new(|| build(true, true, true, true)),
+    ];
+    let index = usize::from(expression) * 4 + usize::from(typescript) * 2 + usize::from(jsx);
+    &PARSERS[index]
+}
+
+fn build(typescript: bool, jsx: bool, expression: bool, exact_units: bool) -> Parser {
     let top_rule = if expression {
         tables::SINGLE_EXPRESSION
     } else {
@@ -53,7 +139,7 @@ pub fn parser(typescript: bool, jsx: bool, expression: bool) -> Parser {
             .collect();
         Specializer::context_free(term, &entries)
     };
-    Parser::deserialize_with_hooks(
+    let parser = Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
                 version: 14,
@@ -65,7 +151,7 @@ pub fn parser(typescript: bool, jsx: bool, expression: bool) -> Parser {
             node_names: tables::NODE_NAMES,
             max_term: tables::MAX_TERM,
             repeat_node_count: tables::REPEAT_NODE_COUNT,
-            tokenizers: &tokens::tokenizers(jsx),
+            tokenizers: &tokens::tokenizers(jsx, exact_units),
             top_rule,
             token_prec: tables::TOKEN_PREC,
         },
@@ -77,5 +163,11 @@ pub fn parser(typescript: bool, jsx: bool, expression: bool) -> Parser {
     )
     .and_then(|parser| parser.with_dynamic_precedence(tables::DYNAMIC_PRECEDENCE))
     .expect("valid tables for the pinned JavaScript grammar")
-    .with_deterministic_context_tracker(tokens::track_newline())
+    .with_deterministic_context_tracker(tokens::track_newline());
+    if exact_units {
+        // Prune competing type and expression branches on the raw path only.
+        parser.with_pruned_recovery()
+    } else {
+        parser
+    }
 }

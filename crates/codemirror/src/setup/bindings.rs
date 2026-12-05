@@ -1,5 +1,8 @@
 use crate::{
-    autocomplete::{AutocompleteCommand, close_brackets_keymap, completion_keymap},
+    autocomplete::{
+        AutocompleteCommand, close_brackets_keymap, completion_keymap,
+        snippet::utf16::SnippetCommand,
+    },
     commands::bindings::{CommandId, default_keymap, history_keymap},
     language::{
         fold::{FoldCommand, fold_keymap},
@@ -16,6 +19,7 @@ pub enum SetupCommand {
     Editor(CommandId),
     Search(SearchAction),
     Completion(AutocompleteCommand),
+    Snippet(SnippetCommand),
     Fold,
     Unfold,
     FoldAll,
@@ -41,26 +45,34 @@ pub(super) fn highest_setup_bindings() -> impl Iterator<Item = KeyBinding<SetupC
 
 pub(super) fn basic_setup_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
     use SetupCommand::*;
-    close_brackets_keymap()
-        .into_iter()
-        .map(|key| map(key, Completion))
+    close_bracket_bindings()
         .chain(default_keymap().into_iter().map(|key| map(key, Editor)))
         .chain(search_keymap().into_iter().map(|key| map(key, Search)))
         .chain(history_keymap().into_iter().map(|key| map(key, Editor)))
-        .chain(fold_keymap().into_iter().map(|key| {
-            map(key, |command| match command {
-                FoldCommand::FoldCode => Fold,
-                FoldCommand::UnfoldCode => Unfold,
-                FoldCommand::FoldAll => FoldAll,
-                FoldCommand::UnfoldAll => UnfoldAll,
-            })
-        }))
+        .chain(fold_bindings())
         .chain(
             completion_keymap()
                 .into_iter()
                 .map(|key| map(key, Completion)),
         )
         .chain(lint_keymap().into_iter().map(|key| map(key, Lint)))
+}
+
+pub(crate) fn close_bracket_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
+    close_brackets_keymap()
+        .into_iter()
+        .map(|key| map(key, SetupCommand::Completion))
+}
+
+pub(crate) fn fold_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
+    fold_keymap().into_iter().map(|key| {
+        map(key, |command| match command {
+            FoldCommand::FoldCode => SetupCommand::Fold,
+            FoldCommand::UnfoldCode => SetupCommand::Unfold,
+            FoldCommand::FoldAll => SetupCommand::FoldAll,
+            FoldCommand::UnfoldAll => SetupCommand::UnfoldAll,
+        })
+    })
 }
 
 /// Effective binding order for `minimalSetup`.
@@ -72,7 +84,7 @@ pub fn minimal_setup_keymap() -> Vec<KeyBinding<SetupCommand>> {
         .collect()
 }
 
-pub(super) fn map<C>(
+pub(crate) fn map<C>(
     key: KeyBinding<C>,
     convert: impl Fn(C) -> SetupCommand,
 ) -> KeyBinding<SetupCommand> {

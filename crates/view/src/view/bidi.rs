@@ -1,10 +1,19 @@
 //! Bidirectional runs and visual cursor motion from CodeMirror view 6.44.0.
-//! See `docs/licenses/codemirror-view.txt`. Positions are UTF-8 byte offsets.
+//! See `docs/licenses/codemirror-view.txt`. Positions are UTF-8 byte offsets
+//! except in the `*_utf16` APIs.
 
 mod cluster;
 mod order;
+mod traversal;
+mod unit_isolates;
 
-use std::sync::{Arc, LazyLock};
+pub use traversal::move_by_char_utf16;
+pub use unit_isolates::{UNIT_BIDI_ISOLATED_RANGES, line_bidi_spans_utf16, line_isolates_utf16};
+
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use super::MarkDecoration;
 use crate::{
@@ -96,6 +105,7 @@ pub struct BidiIsolate {
 }
 
 type MarkSet = Arc<RangeSet<MarkDecoration>>;
+const MAX_LINE_UNITS: usize = 4096;
 const MAX_ISOLATE_DEPTH: usize = 64;
 
 /// Decoration sources in precedence order. In this facet, a mark without an
@@ -126,7 +136,7 @@ pub fn line_isolates(
         start: line.range.start,
         result: Vec::new(),
         valid: true,
-        text: line.text,
+        text: Some(line.text),
     };
     RangeSet::spans(&sets, line.range.start, line.range.end, &mut visitor, None);
     if !visitor.valid {
@@ -137,7 +147,7 @@ pub fn line_isolates(
 
 struct Isolates<'a> {
     start: usize,
-    text: &'a str,
+    text: Option<&'a str>,
     result: Vec<BidiIsolate>,
     valid: bool,
 }
@@ -153,7 +163,10 @@ impl SpanIterator<MarkDecoration> for Isolates<'_> {
         }
         let from = from - self.start;
         let to = to - self.start;
-        if !self.text.is_char_boundary(from) || !self.text.is_char_boundary(to) {
+        if self
+            .text
+            .is_some_and(|text| !text.is_char_boundary(from) || !text.is_char_boundary(to))
+        {
             self.valid = false;
             return;
         }
@@ -204,14 +217,32 @@ pub fn bidi_spans(
     direction: Direction,
     isolates: &[BidiIsolate],
 ) -> Result<Vec<BidiSpan>, EditError> {
-    if line.encode_utf16().take(4097).count() > 4096 {
-        return Ok(vec![BidiSpan {
-            from: 0,
-            to: line.len(),
-            level: 0,
-        }]);
+    if line.encode_utf16().take(MAX_LINE_UNITS + 1).count() > MAX_LINE_UNITS {
+        return Ok(order::trivial(line.len(), Direction::Ltr));
     }
-    order::compute(line, direction, isolates)
+    order::compute_bytes(line, direction, isolates)
+}
+
+/// Get the visual order of one supplied line, as in [`bidi_spans`], with
+/// line-relative UTF-16 code unit offsets in the isolates and returned spans.
+/// An endpoint can fall inside a surrogate pair. Unpaired surrogates are
+/// accepted. Each surrogate unit has type L in CodeMirror's classifier.
+/// Each call starts with fresh ordering state.
+///
+/// Each isolate must be nonempty and within its parent. Siblings must be sorted
+/// and must not overlap. Invalid isolates or more than 64 isolate levels return
+/// [`EditError::InvalidRange`]. A line longer than 4096 units returns one LTR
+/// span without reading isolates. Use [`move_visually_utf16`] to step within
+/// this order, or [`bidi_spans`] and [`move_visually`] for byte coordinates.
+pub fn bidi_spans_utf16(
+    line: &[u16],
+    direction: Direction,
+    isolates: &[BidiIsolate],
+) -> Result<Vec<BidiSpan>, EditError> {
+    if line.len() > MAX_LINE_UNITS {
+        return Ok(order::trivial(line.len(), Direction::Ltr));
+    }
+    order::compute_units(line, direction, isolates)
 }
 
 /// A single visual move. The selection is document-relative; `moved_over`
@@ -233,14 +264,90 @@ pub fn move_visually<'a>(
     start: SelectionRange,
     forward: bool,
 ) -> Option<VisualMove<'a>> {
-    if line.text.is_empty() {
-        return None;
-    }
-    let mut index = start.head().checked_sub(line.range.start)?;
+    let index = start.head().checked_sub(line.range.start)?;
     if !line.text.is_char_boundary(index) {
         return None;
     }
-    let mut span_index = match (index, start.assoc()) {
+    let step = visual_step(
+        line.text.len(),
+        order,
+        direction,
+        (index, start.assoc(), start.bidi_level()),
+        forward,
+        |at, forward| cluster::find_break(line.text, at, forward),
+    )?;
+    Some(VisualMove {
+        selection: EditorSelection::cursor(
+            line.range.start.checked_add(step.index)?,
+            Some(step.assoc),
+            step.level,
+            None,
+        ),
+        moved_over: line.text.get(step.crossed)?,
+    })
+}
+
+/// A visual move across exact UTF-16 units. Offsets in `selection` count
+/// document units. `moved_over` can contain only one half of a surrogate pair.
+#[derive(Debug)]
+pub struct UnitVisualMove<'a> {
+    pub selection: codemirror_state::utf16::SelectionRange,
+    pub moved_over: &'a [u16],
+}
+
+/// Move by one visual cluster of one line, using [`bidi_spans_utf16`] for that
+/// line and base direction. The line excludes its stored break. `line_start`
+/// is its document offset. `forward` follows the base direction. Return
+/// `None` at the end of the traversal or if the starting offset is invalid.
+pub fn move_visually_utf16<'a>(
+    line: &'a [u16],
+    line_start: usize,
+    order: &[BidiSpan],
+    direction: Direction,
+    start: codemirror_state::utf16::SelectionRange,
+    forward: bool,
+) -> Option<UnitVisualMove<'a>> {
+    use codemirror_state::utf16::{EditorSelection, find_cluster_break};
+
+    let index = start.head().checked_sub(line_start)?;
+    let step = visual_step(
+        line.len(),
+        order,
+        direction,
+        (index, start.assoc(), start.bidi_level()),
+        forward,
+        |at, forward| find_cluster_break(line, at, approached_side(!forward), true),
+    )?;
+    Some(UnitVisualMove {
+        selection: EditorSelection::cursor(
+            line_start.checked_add(step.index)?,
+            Some(step.assoc),
+            step.level,
+            None,
+        ),
+        moved_over: line.get(step.crossed)?,
+    })
+}
+
+struct VisualStep {
+    index: usize,
+    assoc: Assoc,
+    level: Option<u8>,
+    crossed: Range<usize>,
+}
+
+fn visual_step(
+    len: usize,
+    order: &[BidiSpan],
+    direction: Direction,
+    (mut index, assoc, level): (usize, Option<Assoc>, Option<u8>),
+    forward: bool,
+    find_break: impl FnOnce(usize, bool) -> Option<usize>,
+) -> Option<VisualStep> {
+    if len == 0 || index > len {
+        return None;
+    }
+    let mut span_index = match (index, assoc) {
         (0, Some(Assoc::Before)) => {
             if !forward {
                 return None;
@@ -248,19 +355,14 @@ pub fn move_visually<'a>(
             index = order.first()?.side(false, direction);
             0
         }
-        (i, Some(Assoc::After)) if i == line.text.len() => {
+        (i, Some(Assoc::After)) if i == len => {
             if forward {
                 return None;
             }
             index = order.last()?.side(true, direction);
             order.len() - 1
         }
-        _ => BidiSpan::find(
-            order,
-            index,
-            start.bidi_level().map(usize::from),
-            start.assoc(),
-        )?,
+        _ => BidiSpan::find(order, index, level.map(usize::from), assoc)?,
     };
     let adjacent = |i: usize| {
         if forward {
@@ -278,45 +380,35 @@ pub fn move_visually<'a>(
         span_end = span.side(forward, direction);
     }
     let logical_forward = span.forward(forward, direction);
-    let mut next = cluster::find_break(line.text, index, logical_forward)?;
+    let mut next = find_break(index, logical_forward)?;
     if next < span.from || next > span.to {
         next = span_end;
     }
-    let moved_over = line.text.get(index.min(next)..index.max(next))?;
-    let make_cursor = |index, assoc, level: usize| {
-        EditorSelection::cursor(
-            line.range.start + index,
-            Some(assoc),
-            Some(level.min(6) as u8),
-            None,
-        )
-    };
-    let selection = if next == span_end {
+    let crossed = index.min(next)..index.max(next);
+    let (index, assoc, level) = if next == span_end {
         if let Some(after) = adjacent(span_index).map(|i| order[i]) {
             if after.level + usize::from(!forward) < span.level {
-                make_cursor(
+                (
                     after.side(!forward, direction),
-                    if after.forward(forward, direction) {
-                        Assoc::After
-                    } else {
-                        Assoc::Before
-                    },
-                    after.level,
+                    approached_side(!after.forward(forward, direction)),
+                    Some(after.level),
                 )
             } else {
-                make_cursor(next, approached_side(logical_forward), span.level)
+                (next, approached_side(logical_forward), Some(span.level))
             }
         } else if forward {
-            EditorSelection::cursor(line.range.end, Some(Assoc::After), None, None)
+            (len, Assoc::After, None)
         } else {
-            EditorSelection::cursor(line.range.start, Some(Assoc::Before), None, None)
+            (0, Assoc::Before, None)
         }
     } else {
-        make_cursor(next, approached_side(logical_forward), span.level)
+        (next, approached_side(logical_forward), Some(span.level))
     };
-    Some(VisualMove {
-        selection,
-        moved_over,
+    Some(VisualStep {
+        index,
+        assoc,
+        level: level.map(|level| level.min(6) as u8),
+        crossed,
     })
 }
 

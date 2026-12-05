@@ -1,0 +1,3 @@
+{"filter":false,"labels":["text","shared-with-info","distinct","another-text","empty-text"]}
+{"filter":true,"labels":["text","shared-with-info","distinct","another-text","empty-text"]}
+{"selectionTrace":[[[],null],[["a","b","c"],0],[["a","b","c"],1],[["a","b","c"],1],[["a","b","c"],null],[["a","b","c"],null],[["a","b","c"],2]]}

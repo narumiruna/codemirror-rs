@@ -1,0 +1,5 @@
+{"step":"A opens","a":{"color":"rgb(36, 104, 172)","classes":"ͼ15 ͼp","dark":true}}
+{"step":"B opens","a":{"color":"rgb(198, 120, 221)","classes":"ͼ15 ͼp","dark":true},"b":{"color":"rgb(198, 120, 221)","classes":"ͼp ͼ15","dark":true}}
+{"step":"A repeats same list","a":{"color":"rgb(198, 120, 221)","classes":"ͼ15 ͼp","dark":true},"b":{"color":"rgb(198, 120, 221)","classes":"ͼp ͼ15","dark":true}}
+{"step":"A moves only the view module first","a":{"color":"rgb(36, 104, 172)","classes":"ͼ15 ͼp","dark":true},"b":{"color":"rgb(36, 104, 172)","classes":"ͼp ͼ15","dark":true}}
+{"step":"B closes","a":{"color":"rgb(36, 104, 172)","classes":"ͼ15 ͼp","dark":true}}

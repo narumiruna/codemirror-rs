@@ -8,7 +8,7 @@ use codemirror_rs::{
     language::{
         Color, DEFAULT_HIGHLIGHT_STYLE, HighlightLayer, HighlightProperties, HighlightRule,
         HighlightSelector as Tag, HighlightStyle, HighlightTag, HighlightTheme, TagModifier,
-        TextDecoration, highlighting_for, json::JsonDocument,
+        TextDecoration, highlighting_for, json::JsonDocument, static_highlight_style,
     },
     setup::{basic_setup, minimal_setup},
     theme_one_dark,
@@ -101,6 +101,7 @@ fn properties(value: &Value) -> HighlightProperties {
             "line-through" => TextDecoration::LineThrough,
             _ => panic!("unexpected decoration: {line}"),
         }),
+        ..EMPTY
     }
 }
 
@@ -162,12 +163,7 @@ fn separate_tags_follow_default_css_rule_order() {
     check_cascades(DEFAULT_HIGHLIGHT_STYLE, &fixture()["cascades"]);
 }
 
-const EMPTY: HighlightProperties = HighlightProperties {
-    foreground: None,
-    bold: false,
-    italic: false,
-    text_decoration: None,
-};
+const EMPTY: HighlightProperties = HighlightProperties::EMPTY;
 
 const fn rgb(color: u32) -> HighlightProperties {
     HighlightProperties {
@@ -267,21 +263,21 @@ fn native_layers_match_chromium_fallback_scope_and_appearance_selection() {
     use HighlightLayer::{Active, Fallback, Resolved};
     use HighlightTheme::{Dark, Light};
 
-    const KEYWORD: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+    const KEYWORD: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
         &[Tag::new("keyword")],
         HighlightProperties {
             italic: true,
             ..rgb(0x654321)
         },
     )]);
-    const PUNCTUATION: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+    const PUNCTUATION: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
         &[Tag::new("punctuation")],
         HighlightProperties {
             bold: true,
             ..rgb(0xaabb33)
         },
     )]);
-    const DECORATION: HighlightStyle<'static> = HighlightStyle::define(&[HighlightRule::new(
+    const DECORATION: HighlightStyle<'static> = static_highlight_style!(&[HighlightRule::new(
         &[Tag::new("link")],
         HighlightProperties {
             text_decoration: Some(TextDecoration::LineThrough),
@@ -332,9 +328,15 @@ fn native_layers_match_chromium_fallback_scope_and_appearance_selection() {
                 "oneDarkSecond" => &[dark, basic.highlight_fallback(), one_dark],
                 _ => panic!("unexpected layer case: {name}"),
             };
+            let mut expected = properties(expected);
+            if name.starts_with("oneDark")
+                && let Some(decoration) = expected.text_decoration
+            {
+                expected = expected.with_text_decoration_shorthand(decoration);
+            }
             assert_eq!(
                 highlighting_for(layers, &tags, scope.as_ref(), theme),
-                properties(expected),
+                expected,
                 "{name}: {tag} ({theme:?})"
             );
         }

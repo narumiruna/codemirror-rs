@@ -19,6 +19,7 @@ pub struct ContextTracker<C> {
     reduce: Option<Box<Update<C>>>,
     reduce_reads_start: bool,
     recovery_state_dedup: bool,
+    token_cache_ignores_context: bool,
 }
 
 impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
@@ -29,6 +30,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             reduce: None,
             reduce_reads_start: false,
             recovery_state_dedup: false,
+            token_cache_ignores_context: false,
         }
     }
 
@@ -85,6 +87,17 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
         self
     }
 
+    /// Match Lezer's non-strict context tracker, which uses a constant token
+    /// cache key for the context. Non-contextual tokenizers share tokens across
+    /// branches at the same offset and mask, even when their contexts differ.
+    /// Contextual tokenizers still scan every time. Context hooks and stack
+    /// comparisons keep their actual context values.
+    #[doc(hidden)]
+    pub fn with_non_strict_token_cache(mut self) -> Self {
+        self.token_cache_ignores_context = true;
+        self
+    }
+
     pub(super) fn erase(self, deterministic: bool) -> ErasedTracker {
         ErasedTracker {
             deterministic,
@@ -93,6 +106,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             reduce: self.reduce.map(erase_update),
             reduce_reads_start: self.reduce_reads_start,
             recovery_state_dedup: self.recovery_state_dedup,
+            token_cache_ignores_context: self.token_cache_ignores_context,
         }
     }
 }
@@ -115,6 +129,7 @@ pub(super) struct ErasedTracker {
     pub(super) reduce: Option<Box<ContextUpdate>>,
     pub(super) reduce_reads_start: bool,
     pub(super) recovery_state_dedup: bool,
+    pub(super) token_cache_ignores_context: bool,
 }
 
 impl fmt::Debug for ErasedTracker {

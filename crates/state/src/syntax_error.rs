@@ -1,6 +1,7 @@
 use std::fmt;
 
-/// The parser could not finish a parse.
+/// The parser could not finish a parse. Offsets use the parser's input
+/// coordinates: UTF-8 bytes for native text, or units for a UTF-16 parse.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyntaxError {
     /// The lexer could not read a token, or the state has no action for it.
@@ -19,6 +20,9 @@ pub enum SyntaxError {
     InvalidTokenTerm { offset: usize, term: u16 },
     /// An external token has an invalid absolute UTF-16 end offset.
     InvalidTokenEnd { offset: usize, end: usize },
+    /// A selected input range is reversed, overlaps an earlier range,
+    /// exceeds the input, or splits a scalar in byte input.
+    InvalidInputRange { offset: usize, end: usize },
     /// The action needs a stack frame or goto that does not exist.
     InvalidTransition { offset: usize, state: u16 },
     /// The parser or tokenizer exceeded its work or progress limit.
@@ -32,6 +36,7 @@ impl SyntaxError {
             | Self::Ambiguous { offset, .. }
             | Self::InvalidTokenTerm { offset, .. }
             | Self::InvalidTokenEnd { offset, .. }
+            | Self::InvalidInputRange { offset, .. }
             | Self::InvalidTransition { offset, .. }
             | Self::LimitExceeded { offset } => offset,
         };
@@ -50,7 +55,7 @@ impl fmt::Display for SyntaxError {
             } => {
                 write!(
                     f,
-                    "unexpected Lezer term {term} in state {state} at byte {offset}"
+                    "unexpected Lezer term {term} in state {state} at offset {offset}"
                 )
             }
             Self::UnexpectedToken {
@@ -58,7 +63,7 @@ impl fmt::Display for SyntaxError {
                 state,
                 term: None,
             } => {
-                write!(f, "no Lezer token in state {state} at byte {offset}")
+                write!(f, "no Lezer token in state {state} at offset {offset}")
             }
             Self::Ambiguous {
                 offset,
@@ -67,26 +72,29 @@ impl fmt::Display for SyntaxError {
             } => {
                 write!(
                     f,
-                    "ambiguous Lezer actions for term {term} in state {state} at byte {offset}"
+                    "ambiguous Lezer actions for term {term} in state {state} at offset {offset}"
                 )
             }
             Self::InvalidTokenTerm { offset, term } => {
-                write!(f, "invalid Lezer token term {term} at byte {offset}")
+                write!(f, "invalid Lezer token term {term} at offset {offset}")
             }
             Self::InvalidTokenEnd { offset, end } => {
                 write!(
                     f,
-                    "invalid Lezer token end at UTF-16 offset {end} for byte {offset}"
+                    "invalid Lezer token end at UTF-16 offset {end} for input offset {offset}"
                 )
+            }
+            Self::InvalidInputRange { offset, end } => {
+                write!(f, "invalid parse input range {offset}..{end}")
             }
             Self::InvalidTransition { offset, state } => {
                 write!(
                     f,
-                    "invalid Lezer transition in state {state} at byte {offset}"
+                    "invalid Lezer transition in state {state} at offset {offset}"
                 )
             }
             Self::LimitExceeded { offset } => {
-                write!(f, "Lezer parse limit exceeded at byte {offset}")
+                write!(f, "Lezer parse limit exceeded at offset {offset}")
             }
         }
     }

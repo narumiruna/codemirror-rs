@@ -1,0 +1,10 @@
+{"name":"compact empty block","source":".a {}","position":4,"columns":[3,0,3]}
+{"name":"spaces before the closer","source":".a {  }","position":6,"columns":[3,0,3]}
+{"name":"closer after a skipped comment","source":".a { /* 🦀 */ }","position":16,"columns":[3,0,3]}
+{"name":"query before a skipped comment","source":".a { /* 🦀 */ }","position":5,"columns":[5,3,3]}
+{"name":"skipped comment with a later-line closer","source":".a { /* 🦀 */\n}","position":5,"columns":[3,3,3]}
+{"name":"closer on its own line","source":"  .a {\n  }","position":9,"columns":[2,2,5]}
+{"name":"non-empty inline block","source":".a { x: y; }","position":11,"columns":[3,3,5]}
+{"name":"unfinished empty block","source":".a {","position":4,"columns":[3,3,3]}
+{"name":"empty keyframe step after a tab and CRLF","source":"@keyframes a {\r\n\tfrom {}\r\n}","position":23,"columns":[13,8,11]}
+{"name":"non-empty parenthesized value","source":"  .a {\n    x: (2\n    );\n  }","position":21,"columns":[7,7,8]}

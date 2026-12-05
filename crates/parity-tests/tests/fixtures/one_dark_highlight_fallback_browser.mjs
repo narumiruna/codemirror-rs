@@ -8,6 +8,7 @@ import {tags} from '@lezer/highlight';
 
 const customStyle = HighlightStyle.define([{tag: tags.keyword, color: '#2468ac', fontStyle: 'italic'}]);
 const freshStyle = HighlightStyle.define(oneDarkHighlightStyle.specs);
+const freshCustomStyle = HighlightStyle.define(customStyle.specs);
 const layers = {
     theme: oneDarkTheme,
     combined: oneDark,
@@ -16,6 +17,7 @@ const layers = {
     freshActive: syntaxHighlighting(freshStyle),
     freshFallback: syntaxHighlighting(freshStyle, {fallback: true}),
     otherFallback: syntaxHighlighting(customStyle, {fallback: true}),
+    freshCustomFallback: syntaxHighlighting(freshCustomStyle, {fallback: true}),
     custom: syntaxHighlighting(customStyle),
 };
 const doc = 'if (x) {}\n// note';
@@ -57,6 +59,13 @@ try {
         ['combined-without-fallback', ['custom', 'combined']],
         ['fresh-active', ['fallback', 'custom', 'freshActive']],
         ['fresh-fallback', ['freshFallback', 'custom', 'highlight']],
+        ['stock-before-custom', ['combined', 'custom']],
+        ['fresh-custom-fallback', ['freshCustomFallback', 'combined', 'custom']],
+        ['shared-custom-combined', ['otherFallback', 'combined', 'custom']],
+        ['shared-custom-split', ['otherFallback', 'theme', 'highlight', 'custom']],
+        ['shared-custom-syntax-only', ['otherFallback', 'highlight', 'custom']],
+        ['shared-custom-fallback-inactive', ['otherFallback', 'combined']],
+        ['shared-custom-fallback-later', ['combined', 'otherFallback', 'custom']],
         ['removed', []],
     ]) {
         view.dispatch({effects: slot.reconfigure(applied.map(label => {

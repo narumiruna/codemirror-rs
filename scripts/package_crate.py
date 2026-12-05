@@ -131,11 +131,21 @@ def copy_sources(source, target, module_names, component=None, manifest_dir=None
     if any((source / path).exists() for path in ("build.rs", "src/bin", "src/main.rs")):
         raise ValueError(f"Expected a library-only package: {source}")
     shutil.copytree(source / "src", target / "src")
+    exported_macros = set() if component else None
     for path in (target / "src").rglob("*.rs"):
         contents = path.read_text(encoding="utf-8")
-        rewritten = module_source(contents, module_names, component, manifest_dir)
+        rewritten = module_source(
+            contents, module_names, component, manifest_dir, exported_macros=exported_macros
+        )
         if contents != rewritten:
             path.write_text(rewritten, encoding="utf-8")
+    if exported_macros:
+        # #[macro_export] puts bundled definitions at the package root. Restore
+        # their component paths too, for other bundled modules' rewritten imports.
+        library = target / "src/lib.rs"
+        with library.open("a", encoding="utf-8") as output:
+            for name in sorted(exported_macros):
+                output.write(f"\npub use crate::{name};\n")
     fixtures = source / "tests/fixtures"
     if fixtures.is_dir():
         shutil.copytree(fixtures, target / "tests/fixtures")
@@ -165,6 +175,7 @@ def prepared_crate(root):
     with tempfile.TemporaryDirectory(prefix="codemirror-package-") as directory:
         crate = Path(directory) / "codemirror"
         copy_sources(root / PUBLIC, crate, modules)
+        shutil.copytree(root / PUBLIC / "tests", crate / "tests", dirs_exist_ok=True)
         shutil.copyfile(root / PUBLIC / "README.md", crate / "README.md")
         (crate / "LICENSE").write_text(
             bundle_licenses(root, PUBLIC, paths), encoding="utf-8"

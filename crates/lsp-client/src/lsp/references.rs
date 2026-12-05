@@ -22,10 +22,19 @@ use super::{
 };
 
 mod panel;
+mod utf16;
 
 pub use panel::{
     ReferencePanel, ReferencePanelKeyAction, close_reference_panel, get_reference_panel,
 };
+pub use utf16::{
+    Utf16ReferenceLocation, Utf16ReferencePanel, Utf16ReferencePanelKeyAction,
+    Utf16ReferencePreview, Utf16ReferencesRequest, Utf16ServerReference,
+    close_reference_panel_utf16, get_reference_panel_utf16, references_request_utf16,
+};
+
+const METHOD: &str = "textDocument/references";
+const CAPABILITY: &str = "referencesProvider";
 
 /// Prepare the Find References command for an attached editor. Run this
 /// after synchronization, using the editor state for `uri`. The host checks
@@ -94,8 +103,8 @@ pub fn references_request(
         workspace,
         uri,
         byte_offset,
-        "textDocument/references",
-        "referencesProvider",
+        METHOD,
+        CAPABILITY,
         PositionLines::AttachedText,
         decode_references,
     )?;
