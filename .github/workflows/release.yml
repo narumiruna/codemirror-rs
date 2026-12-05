@@ -24,7 +24,7 @@ jobs:
     outputs:
       release-commit: ${{ steps.changenote.outputs.release-commit }}
     permissions:
-      contents: write # Push the release branch.
+      contents: write # Push the release branch and tags, and create GitHub Releases.
       pull-requests: write # Open and update the managed release pull request.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -34,7 +34,9 @@ jobs:
         id: changenote
         with:
           version: v0.15.0
-          # Expose the verified release commit to the publish job.
+          push-git-tags: 'true'
+          create-github-releases: 'true'
+          # Keep publication tied to a verified version PR merge.
           release-script: echo 'Verified release commit for crates.io publishing.'
 
   publish:
