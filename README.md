@@ -23,7 +23,9 @@ The Rust tests use fixtures stored in this repository. The [crate guide](crates/
 
 Changenote tracks one release for the workspace. Record changes to any library crate under `codemirror-rs`. Changenote updates the version in `crates/codemirror/Cargo.toml`. The private crates are not published separately.
 
-Configure [Trusted Publishing](https://crates.io/docs/trusted-publishing) for `codemirror-rs` on crates.io. Set the repository owner to `narumiruna`, the repository name to `codemirror-rs`, and the workflow filename to `release.yml`. Leave the environment blank. The **Release** workflow publishes `codemirror-rs` automatically after Changenote verifies the merge of a version pull request. To retry publication for a version already on `main`, run **Release** on `main` with `publish` enabled.
+After Changenote verifies the merge of a version pull request, the [Release workflow](.github/workflows/release.yml) pushes a `v<version>` tag and creates a GitHub Release with notes from `CHANGELOG.md`. It then publishes `codemirror-rs` to crates.io from the same commit. If GitHub publication fails, rerun the failed jobs in the original run before merging another version pull request.
+
+Configure [Trusted Publishing](https://crates.io/docs/trusted-publishing) for `codemirror-rs` on crates.io. Set the repository owner to `narumiruna`, the repository name to `codemirror-rs`, and the workflow filename to `release.yml`. Leave the environment blank. To retry only the crates.io upload for a version already on `main`, run **Release** on `main` with `publish` enabled.
 
 Release assembles a standalone `codemirror-rs` package in a temporary directory. The package includes the private crates as modules and does not depend on child crates from crates.io. If two modules use the same registry dependency with the same settings, the package enables the Cargo features requested by either module. To assemble and verify the archive without uploading it, run:
 
