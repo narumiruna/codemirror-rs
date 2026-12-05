@@ -1,3 +1,9 @@
+## 0.3.0
+
+### Minor Changes
+
+- Expand native CodeMirror parity with lossless UTF-16 editor services, incremental parser publication, and pinned upstream replays. Preserve exact text units through completion, lint, merge, and LSP operations, and verify the standalone crate with its exported highlight macro.
+
 ## 0.2.0
 
 ### Minor Changes
