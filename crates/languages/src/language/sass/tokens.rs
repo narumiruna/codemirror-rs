@@ -28,10 +28,10 @@ pub(super) fn byte_tracker() -> ContextTracker<Context> {
 }
 
 pub(super) fn unit_tracker() -> ContextTracker<Context> {
-    // The stack is at the token end; the input cursor is at its start.
-    // Both count exact UTF-16 units. Recovery supplies the same position to
-    // both for an inserted indent. The hook reads no text, like Lezer's.
-    tracker(|stack, input| Ok(stack.byte_offset() - input.position()))
+    // A real indent spans from the input cursor to the stack position.
+    // An inserted indent has no width, even when the stack is still in a
+    // range gap and the input cursor has moved to the next selected range.
+    tracker(|stack, input| Ok(stack.byte_offset().saturating_sub(input.position())))
 }
 
 fn tracker(

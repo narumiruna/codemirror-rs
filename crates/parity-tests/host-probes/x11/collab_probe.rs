@@ -373,6 +373,6 @@ impl Render for CollabProbe {
             self.is_first_frame = false;
             self.report("initial", window);
         }
-        root
+        root.child(super::scene_marker())
     }
 }

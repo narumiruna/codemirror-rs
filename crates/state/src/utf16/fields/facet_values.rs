@@ -216,7 +216,6 @@ fn stock_changed(dep: &StockDependency, before: &StateConfig, after: &StateConfi
         StockDependency::MultipleSelections => {
             before.allow_multiple_selections() != after.allow_multiple_selections()
         }
-        StockDependency::Phrases => before.phrases != after.phrases,
     }
 }
 

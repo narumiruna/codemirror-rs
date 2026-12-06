@@ -53,9 +53,10 @@ pub struct Utf16MergeDeletedLine {
 /// Per-view expansion state for large UTF-16 unified deletion blocks.
 ///
 /// Plan the visible blocks with one instance per view. When a chunk moves,
-/// its relative change list identifies the same widget and preserves its gap
-/// and expansion. A rebuilt chunk with an equal list starts folded again.
-/// This state does not keep old chunks or change lists alive.
+/// its relative change list identifies the same widget and preserves its gap,
+/// translated label, and expansion. A rebuilt chunk with an equal list starts
+/// folded with the current translation. This state does not keep old chunks or
+/// change lists alive.
 #[derive(Debug, Default)]
 pub struct Utf16UnifiedMergeDeletionState {
     gaps: Vec<SavedGap>,
@@ -65,12 +66,12 @@ pub struct Utf16UnifiedMergeDeletionState {
 struct SavedGap {
     key: Weak<Vec<Utf16ChunkChange>>,
     offsets: GapOffsets,
-    expanded: bool,
+    label: Option<Vec<u16>>, // None after expansion.
 }
 
 impl Utf16UnifiedMergeDeletionState {
-    /// Plan the widget and remember the gap offsets on first use. Keep a clone
-    /// of the corresponding chunk for a subsequent call to [`Self::expand`].
+    /// Plan the widget and remember the gap offsets and label on first use.
+    /// Keep a clone of the corresponding chunk for a subsequent call to [`Self::expand`].
     pub fn plan(
         &mut self,
         state: &EditorState,
@@ -84,8 +85,8 @@ impl Utf16UnifiedMergeDeletionState {
             highlight_changes,
             allow_inline_diffs,
             |chunk, gap| {
-                let saved = self.save_gap(chunk, gap);
-                (saved.offsets, saved.expanded)
+                let saved = self.save_gap(state, chunk, gap);
+                (saved.offsets, saved.label.clone())
             },
         )
     }
@@ -117,11 +118,16 @@ impl Utf16UnifiedMergeDeletionState {
         let old_from = chunk.range(Side::A).start;
         gap.left_end = gap.left_end - from + old_from;
         gap.right_start = gap.right_start - from + old_from;
-        let saved = self.save_gap(current, gap);
-        Ok(!std::mem::replace(&mut saved.expanded, true))
+        let saved = self.save_gap(state, current, gap);
+        Ok(saved.label.take().is_some())
     }
 
-    fn save_gap(&mut self, chunk: &Utf16Chunk, offsets: GapOffsets) -> &mut SavedGap {
+    fn save_gap(
+        &mut self,
+        state: &EditorState,
+        chunk: &Utf16Chunk,
+        offsets: GapOffsets,
+    ) -> &mut SavedGap {
         let key = Arc::as_ptr(chunk.change_list());
         let index =
             if let Some(index) = self.gaps.iter().position(|saved| saved.key.as_ptr() == key) {
@@ -131,7 +137,7 @@ impl Utf16UnifiedMergeDeletionState {
                 self.gaps.push(SavedGap {
                     key: Arc::downgrade(chunk.change_list()),
                     offsets,
-                    expanded: false,
+                    label: Some(offsets.label(state)),
                 });
                 self.gaps.len() - 1
             };
@@ -144,6 +150,8 @@ impl Utf16UnifiedMergeDeletionState {
 /// `highlight_changes` enables fine-grained change spans. With
 /// `allow_inline_diffs`, eligible chunks keep their block anchor but show no
 /// rows there. Get the inline rows and spans with [`super::inline_merge_chunk_utf16`].
+/// Return [`ConfigurationError::InvalidFieldData`] if the original effects left
+/// the deleted text range outside the stored original.
 /// This plan does not add syntax highlighting or controls.
 /// A block with more than 2,001 stored lines has a gap. Use
 /// [`Utf16UnifiedMergeDeletionState`] to keep expansion across edits.
@@ -158,7 +166,7 @@ pub fn unified_merge_deleted_block_utf16(
         index,
         highlight_changes,
         allow_inline_diffs,
-        |_, gap| (gap, false),
+        |_, gap| (gap, Some(gap.label(state))),
     )
 }
 
@@ -175,7 +183,7 @@ pub fn unified_merge_expanded_deleted_block_utf16(
         index,
         highlight_changes,
         allow_inline_diffs,
-        |_, gap| (gap, true),
+        |_, gap| (gap, None),
     )
 }
 
@@ -189,6 +197,12 @@ struct GapOffsets {
 impl GapOffsets {
     fn inner(self) -> Range<usize> {
         self.left_end + 1..self.right_start - 1
+    }
+
+    fn label(self, state: &EditorState) -> Vec<u16> {
+        let count: Vec<u16> = self.count.to_string().encode_utf16().collect();
+        let phrase: Vec<u16> = "$ more lines".encode_utf16().collect();
+        state.phrase(&phrase, &[&count])
     }
 }
 
@@ -211,7 +225,7 @@ fn plan(
     index: usize,
     highlight_changes: bool,
     allow_inline_diffs: bool,
-    gap_plan: impl FnOnce(&Utf16Chunk, GapOffsets) -> (GapOffsets, bool),
+    gap_plan: impl FnOnce(&Utf16Chunk, GapOffsets) -> (GapOffsets, Option<Vec<u16>>),
 ) -> Result<Option<Utf16MergeDeletedBlock>, ConfigurationError> {
     let Some(merge) = unified_merge_state_utf16(state)? else {
         return Ok(None);
@@ -231,10 +245,14 @@ fn plan(
     {
         return Ok(Some(block));
     }
+    let end = chunk.end(Side::A);
+    if end > original.len() {
+        return Err(ConfigurationError::InvalidFieldData);
+    }
     let mut rows = DeletedRows {
         original,
         from: range.start,
-        len: chunk.end(Side::A) - range.start,
+        len: end - range.start,
         changes: if highlight_changes {
             chunk.changes()
         } else {
@@ -243,24 +261,22 @@ fn plan(
         inside: false,
     };
     if let Some(gap) = gap_offsets(original, chunk) {
-        let (gap, expanded) = gap_plan(chunk, gap);
+        let (gap, label) = gap_plan(chunk, gap);
         rows.add(0..gap.left_end, &mut block.lines);
         let index = block.lines.len();
         rows.add(gap.right_start..rows.len, &mut block.lines);
-        if expanded {
+        if let Some(label) = label {
+            block.gap = Some(Utf16MergeDeletedGap {
+                index,
+                range: rows.clip(gap.inner()),
+                label,
+            });
+        } else {
             // The click inserts the middle rows only after the right edge has
             // advanced the change cursor. It does not paint the text afresh.
             let mut middle = Vec::new();
             rows.add(gap.inner(), &mut middle);
             block.lines.splice(index..index, middle);
-        } else {
-            let count: Vec<u16> = gap.count.to_string().encode_utf16().collect();
-            let phrase: Vec<u16> = "$ more lines".encode_utf16().collect();
-            block.gap = Some(Utf16MergeDeletedGap {
-                index,
-                range: rows.clip(gap.inner()),
-                label: state.phrase(&phrase, &[&count]),
-            });
         }
     } else {
         rows.add(0..rows.len, &mut block.lines);

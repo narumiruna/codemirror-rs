@@ -41,7 +41,7 @@ fn live_state(job: &RecoveringSession) -> (usize, usize, usize, bool, usize) {
     let read = parse.tokens.reads.as_ref().unwrap().get();
     (
         parse.tree.node_count(),
-        parse.cold_json.as_ref().unwrap().records.len(),
+        parse.json_tape().unwrap().records.len(),
         read.end,
         read.eof,
         parse.json_capture.as_ref().unwrap().closures.len(),
@@ -292,7 +292,7 @@ fn staged_object_transition(shrink: usize) {
         assert!(parse.try_staged_json(31, &fragment).is_none());
         parse.split = false;
         let last = parse
-            .cold_json
+            .cold_tape
             .as_mut()
             .unwrap()
             .records
@@ -302,7 +302,7 @@ fn staged_object_transition(shrink: usize) {
         last.start = 28; // Invalid: this comma now overlaps the preceding Number.
         assert!(parse.try_staged_json(31, &fragment).is_none());
         *parse
-            .cold_json
+            .cold_tape
             .as_mut()
             .unwrap()
             .records
@@ -502,7 +502,7 @@ fn packed_object_read_proof(shrink: usize) {
 
 #[test]
 fn packed_stage_does_not_inherit_the_native_record_claim() {
-    use super::super::cold_json::STAGED_ROWS;
+    use super::super::cold_tape::STAGED_ROWS;
 
     let mut units = input();
     units[1058] = u16::from(b']');
@@ -514,7 +514,7 @@ fn packed_stage_does_not_inherit_the_native_record_claim() {
         assert_eq!(object(&tree).range(), 30..1055);
         assert_eq!(live_state(&job).4, 1);
         assert!(
-            crate::tree::json_cold::build(&PARSER, [&tape, &[]], 1059, &Work::for_test(100_000))
+            crate::tree::cold::build(&PARSER, [&tape, &[]], 1059, &Work::for_test(100_000))
                 .unwrap()
                 .is_some()
         );

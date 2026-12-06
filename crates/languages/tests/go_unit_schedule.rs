@@ -11,7 +11,7 @@ use codemirror_languages::{
     language::{
         LanguageData,
         go::{GoUnitScheduler, GoUnitSyntax, GoUnitViewport, GoUnitViewportError, go_syntax_utf16},
-        lezer::{LANGUAGE_DATA, LanguageFacet, NodeProp},
+        lezer::{LANGUAGE_DATA, LanguageFacet, NodeProp, ParseError},
     },
     language_data::go_language,
 };
@@ -504,9 +504,9 @@ fn normal_idle_effects_retry_without_rounds_and_use_the_viewport_interval() {
 }
 
 #[test]
-fn strict_stock_errors_do_not_reject_install_or_edits() {
+fn strict_stock_edit_accepts_a_failed_stage_and_reports_an_unread_error_in_idle() {
     let strict = go_language().configure(Some(true), None);
-    let stock = strict.stock_viewport_extension_utf16(NonZeroUsize::new(64).unwrap());
+    let stock = strict.stock_viewport_extension_utf16(NonZeroUsize::MIN);
     let doc = Text::from_lines(&[&units("package p"), &units("var x = 1"), &[]]).unwrap();
     let pos = doc.len();
     let bad = ChangeSet::of(
@@ -516,7 +516,14 @@ fn strict_stock_errors_do_not_reject_install_or_edits() {
     .unwrap();
     let bad_doc = bad.apply(&doc).unwrap();
     let error = strict.parse_utf16(&bad_doc.to_units()).unwrap_err();
-    assert!(syntax(editor(&bad_doc, stock.clone()).state()).is_none());
+    let mut job = strict.parse_job_utf16(bad_doc.to_units());
+    // The edit's one round reads `package`, but not its required name.
+    // Forcing this reached prefix closed fails without ending the job.
+    assert!(matches!(
+        job.advance(6, 1),
+        Err(ParseError::UnexpectedToken { offset: 7, .. })
+    ));
+    assert_eq!(job.advance(pos + 1, 64).unwrap_err(), error);
     let sync = editor(&doc, strict.utf16_extension());
     assert!(matches!(sync.state().update(&bad, None),
         Err(EditError::Configuration(ConfigurationError::StrictSyntax(e))) if e == error));
@@ -539,6 +546,7 @@ fn strict_stock_errors_do_not_reject_install_or_edits() {
         scheduler.run_idle(&mut view, &work, 64),
         Err(GoUnitViewportError::Parse(error))
     );
+    assert!(view.state().same_snapshot(update.state()));
     assert!(scheduler.idle_work().is_none());
     let repair = ChangeSet::of(pos + 1, [Change::new(pos..pos + 1, Text::default())]).unwrap();
     let update = view
@@ -549,6 +557,15 @@ fn strict_stock_errors_do_not_reject_install_or_edits() {
         .unwrap();
     scheduler.update(&update).unwrap();
     assert_eq!(view.state().text(), &doc);
+    assert!(syntax(view.state()).is_none());
+    let work = scheduler.idle_work().unwrap();
+    assert!(
+        scheduler
+            .run_idle(&mut view, &work, 64)
+            .unwrap()
+            .unwrap()
+            .published
+    );
     assert!(syntax(view.state()).unwrap().complete());
     assert!(scheduler.idle_work().is_none());
 }

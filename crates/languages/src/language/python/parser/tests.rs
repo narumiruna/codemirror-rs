@@ -94,7 +94,7 @@ fn strict_markdown_error_is_at_the_selected_eof() {
 }
 
 #[test]
-fn range_and_context_caps_use_absolute_coordinates() {
+fn range_checks_and_stack_errors_use_absolute_coordinates() {
     let source = vec![0; MAX_PARSE_UNITS + 12];
     assert!(matches!(
         parse_raw_utf16_ranges(&source, &[10..11, MAX_PARSE_UNITS + 10..source.len()], true),
@@ -109,18 +109,28 @@ fn range_and_context_caps_use_absolute_coordinates() {
             Err(ParseError::InvalidInputRange { offset: from, end: to }) if (from, to) == (offset, end)));
     }
 
-    let prefix = "😀\nx = (\n";
-    let tail = format!("{}0{})", "[".repeat(256), "]".repeat(256));
-    let units: Vec<_> = format!("{prefix}> {tail}").encode_utf16().collect();
-    let end = prefix.encode_utf16().count();
-    let start = end + 2;
+    let nested = |depth| {
+        let prefix = "😀\nx = (\n";
+        let tail = format!("{}0{})", "[".repeat(depth), "]".repeat(depth));
+        let units: Vec<_> = format!("{prefix}> {tail}").encode_utf16().collect();
+        let end = prefix.encode_utf16().count();
+        let last = units.len();
+        (units, [3..end, end + 2..last])
+    };
+    let (units, ranges) = nested(256);
     for strict in [true, false] {
-        let result = python_language()
+        let tree = python_language()
             .configure(Some(strict), None)
-            .parse_markdown_utf16(&units, &[3..end, start..units.len()]);
-        assert!(
-            matches!(result, Err(ParseError::LimitExceeded { offset }) if offset == start + 256),
-            "{result:?}"
-        );
+            .parse_markdown_utf16(&units, &ranges)
+            .unwrap();
+        assert_eq!(tree.root().range(), 0..units.len() - 3);
     }
+
+    let (units, ranges) = nested(3200);
+    assert!(matches!(
+        python_language()
+            .configure(Some(true), None)
+            .parse_markdown_utf16(&units, &ranges),
+        Err(ParseError::UnexpectedToken { offset: 2808, .. })
+    ));
 }

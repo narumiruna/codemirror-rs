@@ -2,7 +2,9 @@ use std::ptr;
 
 use codemirror_languages::{
     language::{
-        java::{JavaTop, JavaUnitViewport, java_syntax_utf16, parse_raw_utf16},
+        java::{
+            JavaTop, JavaUnitViewport, java_syntax_utf16, parse_raw_utf16, parse_raw_utf16_ranges,
+        },
         lezer::{LANGUAGE_DATA, LanguageFacet, NodeProp, ParseError, SyntaxNode, SyntaxTree},
     },
     language_data::java_language,
@@ -287,6 +289,101 @@ fn deep_adjacent_generics_keep_named_skips_in_fork_counts() {
         let output = job.advance(end, 10_000).unwrap().output.unwrap();
         assert!(output.complete);
         check(&output.tree);
+    }
+}
+
+#[test]
+fn strict_nested_expressions_match_pinned_cold_layouts() {
+    for line in include_str!("fixtures/java_cold_packing.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let n = |name| row[name].as_u64().unwrap() as usize;
+        let body = format!(
+            "Object f(){{ return {}\"{}{}\"{}; }}",
+            "(".repeat(n("depth")),
+            "x".repeat(n("fill")),
+            row["tail"].as_str().unwrap(),
+            ")".repeat(n("depth")),
+        );
+        let top = top(&row);
+        let source = if top == JavaTop::Program {
+            format!("class C {{{body}}}")
+        } else {
+            body
+        };
+        let units: Vec<_> = source.encode_utf16().collect();
+        let check = |tree: &SyntaxTree, path: &str, expected: &Value| {
+            let rows = node_rows(tree);
+            let depth = rows
+                .iter()
+                .map(|node| node[0].as_u64().unwrap() as usize)
+                .max()
+                .unwrap();
+            assert_eq!(
+                (depth, rows.len()),
+                (
+                    expected["maxDepth"].as_u64().unwrap() as usize,
+                    expected["nodes"].as_u64().unwrap() as usize
+                ),
+                "{path}: {row}"
+            );
+            let hash = serde_json::to_vec(&rows)
+                .unwrap()
+                .into_iter()
+                .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            assert_eq!(
+                format!("{hash:016x}"),
+                expected["hash"].as_str().unwrap(),
+                "{path}: {row}"
+            );
+        };
+        check(
+            &parse_raw_utf16(top, &units, true).unwrap(),
+            "raw units",
+            &row,
+        );
+        let language = java_language().configure(Some(top), Some(true), None);
+        check(&language.parse(&source).unwrap(), "raw bytes", &row["byte"]);
+        let mut whole: Vec<_> = "x😀 ".encode_utf16().collect();
+        let from = whole.len();
+        let split = 1001;
+        whole.extend_from_slice(&units[..split]);
+        let first_end = whole.len();
+        whole.extend("} 😀 !".encode_utf16());
+        let second_start = whole.len();
+        whole.extend_from_slice(&units[split..]);
+        let end = whole.len();
+        whole.extend(" trailing".encode_utf16());
+        let ranged =
+            parse_raw_utf16_ranges(top, &whole, &[from..first_end, second_start..end], true)
+                .unwrap();
+        assert_eq!(ranged.root().range(), 0..end - from);
+        check(&ranged, "ranged units", &row["ranged"]);
+        let state = EditorState::new_with_extensions(
+            TextInput::Units(&units),
+            EditorSelection::single(0, 0),
+            language.utf16_extension(),
+        )
+        .unwrap();
+        check(
+            java_syntax_utf16(&state).unwrap().unwrap().tree(),
+            "attached",
+            &row,
+        );
+        let len = units.len();
+        let mut job = language.parse_job_utf16(units);
+        let output = loop {
+            let step = job.advance(len, 131).unwrap();
+            assert!(step.rounds <= 131);
+            if let Some(output) = step.output {
+                break output;
+            }
+            assert!(step.rounds > 0);
+        };
+        assert!(output.complete);
+        assert_eq!(output.parsed_to, len);
+        check(&output.tree, "owned job", &row);
     }
 }
 

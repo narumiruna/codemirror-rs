@@ -221,7 +221,7 @@ impl Text {
         self.replace(self.clip(range), insert)
     }
 
-    fn clip(&self, range: Range<isize>) -> Range<usize> {
+    pub(super) fn clip(&self, range: Range<isize>) -> Range<usize> {
         let clipped = |at| usize::try_from(at).unwrap_or(0).min(self.len());
         let start = clipped(range.start);
         start..clipped(range.end).max(start)

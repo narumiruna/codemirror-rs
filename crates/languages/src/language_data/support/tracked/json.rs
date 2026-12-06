@@ -9,10 +9,9 @@ use crate::{
     language::{
         LanguageData, StreamSettings,
         json::{
-            JsonParseJob, JsonUnitMode, JsonUnitParseJob, install_json_utf16, parse_byte_ranges,
-            parse_unit_fragments,
+            JsonParseJob, JsonUnitMode, JsonUnitParseJob, install_json_utf16, parse_unit_fragments,
         },
-        lezer::{NodePropSource, NodeType, ParseError, SyntaxTree},
+        lezer::{NodePropSource, NodeType, ParseError, SyntaxTree, parse_byte_ranges},
         unit_language,
     },
     language_data::{
@@ -101,8 +100,10 @@ impl JsonLanguage {
     /// and in the result of each document edit, without a publication effect.
     /// Initialization targets the first 3,000 UTF-16 units using at most
     /// 3,001 live rounds. Edits run at most `edit_rounds` from the start of the
-    /// new document, and publish what they reach. A parser error leaves the
-    /// new state without a tree; it does not reject the text.
+    /// new document, and publish what they reach. In strict mode, a syntax
+    /// error reached during these live rounds rejects creation or the edit.
+    /// A failed cutoff close or exhausted work limit supplies no prefix.
+    /// Errors found later by the idle worker do not undo accepted edits.
     ///
     /// These are round quotas, not the stock JavaScript 20 ms slices. A
     /// round can scan a whole token; input setup and tree staging are not

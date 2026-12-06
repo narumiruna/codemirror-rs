@@ -148,12 +148,12 @@ fn basic_keys_queue_cancel_move_and_pick_a_registered_source() {
     assert!(picked.key.handled);
     let update = picked.update.unwrap();
     assert_eq!(view.state().text().to_units(), [0xd800, 0xdc00, 120]);
-    assert_eq!(session.status(), CompletionStatus::Inactive);
     assert!(!session.is_current(view.state()));
     for step in update.transactions() {
         session.update(step, ms(186)).unwrap();
     }
     assert!(session.is_current(view.state()));
+    assert_eq!(session.status(), CompletionStatus::Inactive);
 }
 
 #[test]
@@ -206,6 +206,9 @@ fn basic_setup_accepts_a_stock_snippet_and_routes_its_dynamic_keys() {
             .transaction()
             .is_user_event("input.complete")
     );
+    for step in accepted.transactions() {
+        session.update(step, ms(125)).unwrap();
+    }
     assert_eq!(session.status(), CompletionStatus::Inactive);
     let tab = keys
         .dispatch_with_context(

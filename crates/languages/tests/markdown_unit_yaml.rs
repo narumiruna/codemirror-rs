@@ -106,15 +106,15 @@ fn yaml_range_parsing_keeps_its_strict_limits() {
         assert!(matches!(strict.parse_utf16_ranges(&units, &ranges),
             Err(ParseError::InvalidInputRange { offset, end }) if (offset, end) == (last.start, last.end)));
     }
-    // The ordinary context depth check still sees the same tokens across a gap.
+    // A deep, valid collection can cross a gap without counting excluded units as tokens.
     let depth = 300;
     let mut units = vec![u16::from(b'['); 1 + depth];
     units.extend([0xd800, 0xdfff, u16::from(b'x')]);
     units.extend(std::iter::repeat_n(u16::from(b']'), depth));
-    assert!(matches!(
-        strict.parse_utf16_ranges(&units, &[1..depth + 1, depth + 3..units.len()]),
-        Err(ParseError::LimitExceeded { offset }) if (1..depth + 1).contains(&offset),
-    ));
+    let tree = strict
+        .parse_utf16_ranges(&units, &[1..depth + 1, depth + 3..units.len()])
+        .unwrap();
+    assert_eq!(tree.root().range(), 0..units.len() - 1);
 }
 
 #[test]

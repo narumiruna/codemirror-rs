@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         lezer::ParseError,
         unit_language::viewport::{Publication, Revision},
@@ -19,21 +19,27 @@ pub use scheduler::{XmlUnitIdleStep, XmlUnitIdleWork, XmlUnitScheduler};
 
 const INIT_TARGET: usize = 3_000;
 
-pub(super) fn initial_prefix(active: &ActiveXml, text: &Text) -> Option<Arc<XmlUnitSyntax>> {
+pub(super) fn initial_prefix(
+    active: &ActiveXml,
+    text: &Text,
+) -> Result<Option<Arc<XmlUnitSyntax>>, ConfigurationError> {
     match active.mode {
         XmlUnitMode::StockViewport { .. } => {
             parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
-pub(super) fn edit_prefix(active: &ActiveXml, text: &Text) -> Option<Arc<XmlUnitSyntax>> {
+pub(super) fn edit_prefix(
+    active: &ActiveXml,
+    text: &Text,
+) -> Result<Option<Arc<XmlUnitSyntax>>, ConfigurationError> {
     match active.mode {
         XmlUnitMode::StockViewport { edit_rounds } => {
             parse_prefix(active, text, text.len(), edit_rounds.get())
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -42,20 +48,21 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<XmlUnitSyntax>> {
-    // A strict parse or staging error must not reject the state change.
+) -> Result<Option<Arc<XmlUnitSyntax>>, ConfigurationError> {
     let output = active
         .language
         .parse_job_utf16(text.to_units())
         .advance_prefix(target, rounds)
-        .ok()??;
-    Some(Arc::new(XmlUnitSyntax::from_tree(
-        active.language.clone(),
-        text,
-        output.tree,
-        output.parsed_to,
-        output.complete,
-    )))
+        .map_err(ConfigurationError::StrictSyntax)?;
+    Ok(output.map(|output| {
+        Arc::new(XmlUnitSyntax::from_tree(
+            active.language.clone(),
+            text,
+            output.tree,
+            output.parsed_to,
+            output.complete,
+        ))
+    }))
 }
 
 /// Failure to parse or stage syntax, or to publish a ready snapshot.

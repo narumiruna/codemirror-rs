@@ -89,6 +89,19 @@ fn valid_ambiguities_match_the_pinned_raw_trees() {
                 "{} strict={strict}",
                 row["name"]
             );
+            // ASCII fixtures have the same byte and UTF-16 ranges.
+            if source.is_ascii() {
+                let units: Vec<_> = source.encode_utf16().collect();
+                let tree = language.parse_utf16(&units).unwrap_or_else(|error| {
+                    panic!("{} UTF-16 strict={strict}: {error:?}", row["name"])
+                });
+                assert_eq!(
+                    tree_rows(&tree, source),
+                    *expected,
+                    "{} UTF-16 strict={strict}",
+                    row["name"]
+                );
+            }
         }
     }
 }

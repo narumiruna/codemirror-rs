@@ -43,7 +43,7 @@ pub(super) use unit_rows::jsx_data as jsx_data_utf16;
 pub use unit_syntax::{
     JavascriptLanguage, JavascriptUnitSyntax, javascript_language, javascript_syntax_utf16,
 };
-pub(super) use unit_syntax::{data_at as data_at_utf16, unit_syntax_field};
+pub(super) use unit_syntax::{cold_jsx_at, data_at as data_at_utf16, unit_syntax_field};
 
 mod specialize {
     pub(super) use codemirror_syntax::javascript::identifier;

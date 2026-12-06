@@ -790,6 +790,23 @@ fn rewrite_unicode_pattern(
                             }
                         }
                         let strings = escape == Some(b'p') && is_string_property(name);
+                        if strings
+                            && property_sets
+                            && backwards
+                            && classes.is_empty()
+                            && ascii(pattern, i - 1) == Some(b'}')
+                            && let Some(replacement) =
+                                character_property_sets::rewrite_backward_property(
+                                    name,
+                                    saved_flags.len(),
+                                    folded_budget,
+                                )
+                        {
+                            folded_budget -= replacement.len();
+                            property_units += replacement.len();
+                            result.replace(start, i, replacement);
+                            continue;
+                        }
                         if let Some(class) = classes.last_mut() {
                             class.add(strings);
                         }
@@ -878,11 +895,12 @@ fn rewrite_unicode_pattern(
             }
             Some(b'[') if sets || classes.is_empty() => {
                 if property_sets
-                    && icase
+                    && (icase || composite_sets || backwards)
                     && classes.is_empty()
                     && let Some((end, replacement)) = character_property_sets::rewrite(
                         pattern,
                         i,
+                        icase,
                         backwards,
                         saved_flags.len(),
                         folded_budget,

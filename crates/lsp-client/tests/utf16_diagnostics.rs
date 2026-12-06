@@ -142,7 +142,7 @@ fn replay_diagnostics(
 fn stdio_diagnostics_replay_pinned_push_in_node() {
     use std::{path::Path, time::Duration};
 
-    use LosslessTransportEvent::{PublishDiagnostics, Transport};
+    use LosslessTransportEvent::{PublishDiagnostics, RawNotification, Transport};
     use TransportEvent::{Initialized, Message, ProtocolError};
     use codemirror_lsp_client::{
         rpc::{RpcError, RpcId, RpcMessage},
@@ -221,10 +221,6 @@ fn stdio_diagnostics_replay_pinned_push_in_node() {
             ),
             RpcError::InvalidJson,
         ),
-        (
-            r#"{"jsonrpc":"2.0","method":"test/other","params":{"text":"\ud800"}}"#.into(),
-            RpcError::InvalidJson,
-        ),
     ];
     for (body, _) in &bad {
         program = program.arg(body);
@@ -233,6 +229,7 @@ fn stdio_diagnostics_replay_pinned_push_in_node() {
         .find_map(|row| row["paramsJSON"].as_str().map(notification))
         .unwrap();
     program = program
+        .arg(r#"{"jsonrpc":"2.0","method":"test/other","params":{"text":"\ud800"}}"#)
         .arg(format!(
             r#"{{"jsonrpc":"2.0","method":"{METHOD}","id":"server","params":{{}}}}"#
         ))
@@ -289,6 +286,11 @@ fn stdio_diagnostics_replay_pinned_push_in_node() {
             "{event:?}"
         );
     }
+    assert!(matches!(
+        poll(),
+        RawNotification { method, params_json }
+            if method == "test/other" && &*params_json == r#"{"text":"\ud800"}"#
+    ));
     assert!(
         matches!(poll(), Transport(Message(RpcMessage::Request { id: RpcId::String(id), method, .. })) if id == "server" && method == METHOD)
     );

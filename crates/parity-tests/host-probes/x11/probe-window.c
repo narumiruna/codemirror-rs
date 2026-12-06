@@ -46,16 +46,24 @@ static unsigned long pixel_at(Display *d, Window w, int x, int y) {
 static void sample(Display *d, Window w, int x, int y, const char *label) {
     printf("paint=%s value=#%06lx\n", label, pixel_at(d, w, x, y));
 }
-static void wait_for_highlight_frame(Display *d, Window w, size_t phase) {
-    // This patch witnesses presentation of the frame, independent of the
-    // glyph and underline pixels sampled for the actual assertion.
-    const unsigned long marker = 0xc83400 | phase;
+static int wait_for_frame(Display *d, Window w, unsigned long marker, int refresh) {
     const struct timespec delay = { .tv_nsec = 25 * 1000 * 1000 };
-    for (int attempt = 0; attempt < 120; attempt++) {
-        if (pixel_at(d, w, 8, 8) == marker) return;
+    for (int attempt = 0; attempt < 400; attempt++) {
+        if (pixel_at(d, w, 8, 8) == marker) return 1;
+        if (refresh && attempt % 10 == 0) {
+            // A private X11 window can map before its first frame. Request a redraw.
+            XEvent event = {.xexpose = {.type = Expose, .window = w, .width = 16, .height = 16}};
+            XSendEvent(d, w, False, ExposureMask, &event);
+            XFlush(d);
+        }
         nanosleep(&delay, NULL);
     }
-    fprintf(stderr, "highlight frame f%zu not presented\n", phase);
+    return 0;
+}
+static void wait_for_editor_frame(Display *d, Window w, size_t phase) {
+    // The marker establishes frame presentation without requiring the colors under test.
+    if (wait_for_frame(d, w, 0xc83400 | phase, phase == 0)) return;
+    fprintf(stderr, "editor frame %zu not presented\n", phase);
     exit(4);
 }
 static int color_distance(unsigned long a, unsigned long b) {
@@ -137,6 +145,15 @@ int main(int argc, char **argv) {
     Display *d = XOpenDisplay(NULL);
     if (!d) return 3;
     Window w = strtoul(argv[1], NULL, 16);
+    if (argc == 3 && strcmp(argv[2], "scene-ready") == 0) {
+        if (!wait_for_frame(d, w, 0xc83400, 1)) {
+            fprintf(stderr, "scene frame not presented\n");
+            XCloseDisplay(d);
+            return 4;
+        }
+        XCloseDisplay(d);
+        return 0;
+    }
     XSetInputFocus(d, w, RevertToParent, CurrentTime);
     XSync(d, False);
     if (argc == 5) {
@@ -237,7 +254,7 @@ int main(int argc, char **argv) {
             const char *labels[] = {"f7", "f8", "f9", "f10", "f11"};
             for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
                 tap(d, modes[i]);
-                wait_for_highlight_frame(d, w, i + 7);
+                wait_for_editor_frame(d, w, i + 7);
                 sample_highlighting(d, w, labels[i]);
             }
             tap(d, XK_F1);
@@ -388,7 +405,9 @@ int main(int argc, char **argv) {
             pause_render();
         } else if (strcmp(argv[2], "quit") == 0) {
             tap(d, XK_F12);
-        } else if (strcmp(argv[2], "focus") != 0) { return 2; }
+        } else if (strcmp(argv[2], "focus") == 0) {
+            wait_for_editor_frame(d, w, 0);
+        } else { return 2; }
         XCloseDisplay(d);
         return 0;
     }
@@ -410,7 +429,7 @@ int main(int argc, char **argv) {
         XCloseDisplay(d);
         return 0;
     }
-    pause_render();
+    wait_for_editor_frame(d, w, 0);
     sample(d, w, 60, 100, "dark-root");
     sample(d, w, 60, 48, "dark-tooltip");
     tap(d, XK_F2);

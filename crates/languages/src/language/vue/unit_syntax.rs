@@ -3,6 +3,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use codemirror_syntax::{ColdMountBoundary, ColdMountLookup};
+
 use crate::{
     Assoc, ConfigurationError, LanguageData,
     autocomplete::brackets::utf16::CloseBracketData,
@@ -23,15 +25,16 @@ use crate::{
     utf16::{EditorState, Extension, StateContext, StateField, Text},
 };
 
-use super::{CLOSE_BRACKETS, VueExpressionKind, VueTop, parse_raw_utf16, tables};
+use super::{CLOSE_BRACKETS, VueExpressionKind, VueTop, tables, template_parser};
 
 const KIND: NativeLanguage = NativeLanguage::Vue;
 
 /// Attach synchronous stock Vue syntax. Only the winning unit language parses.
 /// Edits reparse from scratch. Stored line breaks contribute one LF each.
 /// The mounted tree supplies positional language data, highlights, indentation,
-/// folding, bracket matching and syntax selection.
-/// It does not install completion sources or input handlers.
+/// folding, bracket matching and syntax selection. Neutral language-data queries
+/// enter Vue replacements and their expressions only in the interior of their ranges.
+/// This extension does not install completion sources or input handlers.
 pub fn vue_utf16_extension() -> Extension {
     static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
         Extension::group([
@@ -101,6 +104,7 @@ pub(in crate::language) fn syntax_in_context(
 pub struct VueUnitSyntax {
     host: Arc<HtmlUnitSyntax>,
     templates: Vec<VueUnitTemplate>,
+    cold_lookup: Option<ColdMountLookup>,
 }
 
 impl VueUnitSyntax {
@@ -115,10 +119,16 @@ impl VueUnitSyntax {
             )
         });
         let units = text.to_units();
-        let host = HtmlUnitSyntax::parse_units(HTML.clone(), text, &units)?;
+        let mut host =
+            HtmlUnitSyntax::parse_units_retaining_layout(HTML.clone(), text, &units, |_| false)?;
         let mut templates = Vec::new();
+        let mut html_anchors = Vec::new();
+        let mut template_anchors = Vec::new();
         let mut pending = vec![host.tree().root()];
         while let Some(node) = pending.pop() {
+            if host.mount_on(node).is_some() {
+                html_anchors.push(node);
+            }
             let range = node.range();
             let source = &units[range.clone()];
             let top = match node.name() {
@@ -129,12 +139,28 @@ impl VueUnitSyntax {
                     continue;
                 }
             };
+            template_anchors.push(node);
             templates.push(
                 VueUnitTemplate::parse(top, source, range)
                     .map_err(ConfigurationError::StrictSyntax)?,
             );
         }
-        Ok(Self { host, templates })
+        let cold_lookup = if html_anchors.len() == host.mounts().len()
+            && !host.mounts().iter().any(HtmlUnitMount::is_jsx)
+        {
+            let second_phase = html_anchors.len();
+            html_anchors.extend(template_anchors);
+            host.tree()
+                .cold_mount_lookup_in_phases(&html_anchors, second_phase)
+        } else {
+            None
+        };
+        host.discard_cold_layout();
+        Ok(Self {
+            host: Arc::new(host),
+            templates,
+            cold_lookup,
+        })
     }
 
     /// The typed HTML tree and stock CSS and JavaScript-family mounts.
@@ -168,39 +194,33 @@ impl VueUnitSyntax {
         at: usize,
         side: Assoc,
     ) -> Option<&VueUnitTemplate> {
-        let index = self.templates.partition_point(|t| match side {
-            Assoc::Before => t.range.end < at,
-            Assoc::After => t.range.end <= at,
+        self.template_at_side(at, Some(side))
+    }
+
+    fn template_at_side(&self, at: usize, side: Option<Assoc>) -> Option<&VueUnitTemplate> {
+        let index = self.templates.partition_point(|t| {
+            t.range.end < at || t.range.end == at && side != Some(Assoc::Before)
         });
         let template = self.templates.get(index)?;
         UnitNode::vue_template(template)
-            .contains(at, Some(side))
+            .contains(at, side)
             .then_some(template)
     }
 
-    fn template_top_at(&self, at: usize, side: Assoc) -> Option<SyntaxNode<'_>> {
-        let mut node = UnitNode::vue_template(self.template_at(at, side)?);
-        let mut top = node.syntax();
-        while let Some(child) = node.enter_child(at, Some(side)) {
-            node = child;
-            if node.syntax().node_type().is_some_and(|ty| ty.is_top()) {
-                top = node.syntax();
-            }
-        }
-        Some(top)
+    fn template_top_at(&self, at: usize, side: Option<Assoc>) -> Option<SyntaxNode<'_>> {
+        Some(self.template_at_side(at, side)?.top_at(at, side))
     }
 
-    fn html_mount_at(&self, at: usize, side: Assoc) -> Option<&HtmlUnitMount> {
-        let mount = self.host.mount_at(at, side)?;
+    fn html_mount_at(&self, at: usize, side: Option<Assoc>) -> Option<&HtmlUnitMount> {
+        let mount = self.host.mount_at_side(at, side)?;
         // A Vue mount forces a full opener tree, which intercepts the
         // left lookup at the start of a bracketed body mount.
-        if side == Assoc::Before
+        if side == Some(Assoc::Before)
             && !mount.is_overlay()
             && at == mount.range().start
-            && let Some(open) = std::iter::successors(Some(UnitNode::vue(self)), |node| {
-                node.enter_child(at, Some(side))
-            })
-            .find(|node| node.syntax().name() == "OpenTag" && node.range().end == at)
+            && let Some(open) =
+                std::iter::successors(Some(UnitNode::vue(self)), |node| node.enter_child(at, side))
+                    .find(|node| node.syntax().name() == "OpenTag" && node.range().end == at)
         {
             let range = open.range();
             let first = self
@@ -222,9 +242,9 @@ impl VueUnitSyntax {
         at: usize,
         side: Assoc,
     ) -> Option<&LanguageFacet> {
-        if let Some(top) = self.template_top_at(at, side) {
+        if let Some(top) = self.template_top_at(at, Some(side)) {
             top.node_type()?.data_facet()
-        } else if let Some(mount) = self.html_mount_at(at, side) {
+        } else if let Some(mount) = self.html_mount_at(at, Some(side)) {
             mount.data_facet()
         } else {
             Some(self.host.language().data_facet())
@@ -235,17 +255,38 @@ impl VueUnitSyntax {
         &self,
         state: &StateContext<'_>,
         at: usize,
-        side: Assoc,
+        side: Option<Assoc>,
+        numeric_side: f64,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
-        if let Some(top) = self.template_top_at(at, side) {
-            // A top without its own facet masks HTML data; it does not fall back.
-            return match top.node_type().and_then(|ty| ty.data_facet()) {
-                Some(facet) => facet.read_utf16(state),
-                None => Ok(Vec::new()),
-            };
-        }
-        if let Some(mount) = self.html_mount_at(at, side) {
-            return mount.data_at(UnitNode::vue(self), state, at, side);
+        // For an unsupported selector the HTML Document cannot enter a
+        // child: no stock mount attaches directly to one of its children.
+        if matches!(numeric_side, -2.0 | -1.0 | 0.0 | 1.0 | 2.0 | 4.0) {
+            if let Some(lookup) = &self.cold_lookup {
+                let mounts = self.host.mounts();
+                if let Some(index) = lookup.find(at, numeric_side, 0, |index| {
+                    mounts.get(index).map_or(
+                        ColdMountBoundary::Replace { bracketed: false },
+                        HtmlUnitMount::cold_mount_boundary,
+                    )
+                }) {
+                    return match mounts.get(index) {
+                        Some(mount) => mount.data_at(UnitNode::vue(self), state, at, side),
+                        None => self.templates[index - mounts.len()].data_at(
+                            state,
+                            at,
+                            side,
+                            numeric_side,
+                        ),
+                    };
+                }
+            } else {
+                if let Some(top) = self.template_top_at(at, side) {
+                    return template_data(top, state);
+                }
+                if let Some(mount) = self.html_mount_at(at, side) {
+                    return mount.data_at(UnitNode::vue(self), state, at, side);
+                }
+            }
         }
         static BRACKETS: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
             Arc::new(
@@ -290,6 +331,17 @@ impl IndentSyntax for VueUnitSyntax {
     }
 }
 
+fn template_data(
+    top: SyntaxNode<'_>,
+    state: &StateContext<'_>,
+) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+    // A top without its own facet masks HTML data; it does not fall back.
+    match top.node_type().and_then(|ty| ty.data_facet()) {
+        Some(facet) => facet.read_utf16(state),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn is_directive(source: &[u16]) -> bool {
     matches!(source, [58 | 64, ..] | [118, 45, ..]) // `:`, `@`, or `v-`
 }
@@ -300,14 +352,19 @@ pub struct VueUnitTemplate {
     range: Range<usize>,
     tree: SyntaxTree,
     expressions: Vec<VueUnitExpression>,
+    cold_lookup: Option<ColdMountLookup>,
 }
 
 impl VueUnitTemplate {
     fn parse(top: VueTop, source: &[u16], range: Range<usize>) -> Result<Self, ParseError> {
-        let tree = parse_raw_utf16(top, source, false)
+        let mut tree = template_parser(top)
+            .raw()
+            .parse_lr_utf16_retaining_cold_layout(source, false)
+            .map(SyntaxTree::from_raw)
             .map_err(|error| error.map_offset(|at| range.start + at))?
             .with_node_types(KIND.highlight_id(), rows().clone());
         let mut expressions = Vec::new();
+        let mut anchors = Vec::new();
         let mut pending = vec![tree.root()];
         while let Some(node) = pending.pop() {
             let kind = match node.name() {
@@ -323,6 +380,7 @@ impl VueUnitTemplate {
             let tree = javascript_language(Default::default())
                 .parse_top_utf16(JavascriptTop::SingleExpression, &source[local])
                 .map_err(|error| error.map_offset(|at| range.start + at))?;
+            anchors.push(node);
             expressions.push(VueUnitExpression {
                 kind,
                 range,
@@ -330,11 +388,47 @@ impl VueUnitTemplate {
                 local_scopes: LocalScopes::default(),
             });
         }
+        let cold_lookup = tree.cold_mount_lookup(&anchors);
+        tree.discard_cold_layout();
         Ok(Self {
             range,
             tree,
             expressions,
+            cold_lookup,
         })
+    }
+
+    fn top_at(&self, at: usize, side: Option<Assoc>) -> SyntaxNode<'_> {
+        let mut node = UnitNode::vue_template(self);
+        let mut top = node.syntax();
+        while let Some(child) = node.enter_child(at, side) {
+            node = child;
+            if node.syntax().node_type().is_some_and(|ty| ty.is_top()) {
+                top = node.syntax();
+            }
+        }
+        top
+    }
+
+    fn data_at(
+        &self,
+        state: &StateContext<'_>,
+        at: usize,
+        side: Option<Assoc>,
+        numeric_side: f64,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        if let Some(lookup) = &self.cold_lookup {
+            let Some(index) = lookup.find(at, numeric_side, self.range.start, |_| {
+                ColdMountBoundary::Replace { bracketed: false }
+            }) else {
+                return Ok(Vec::new());
+            };
+            return template_data(self.expressions[index].tree.root(), state);
+        }
+        if self.expressions.is_empty() || !UnitNode::vue_template(self).contains(at, side) {
+            return Ok(Vec::new());
+        }
+        template_data(self.top_at(at, side), state)
     }
 
     /// The document range of the replaced HTML node.

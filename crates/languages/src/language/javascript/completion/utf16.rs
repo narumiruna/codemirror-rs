@@ -101,7 +101,11 @@ fn fixed_source(typescript: bool) -> CompletionSource {
         let blocked = if let Some(angular) = angular_syntax_utf16(state)? {
             suppresses_fixed(UnitNode::angular(&angular), pos)
         } else if let Some(syntax) = unit_language::syntax(state)? {
-            suppresses_fixed(syntax.unit_root(), pos)
+            let root = match &syntax {
+                unit_language::UnitSyntax::Template(template) => UnitNode::template(template),
+                _ => syntax.unit_root(),
+            };
+            suppresses_fixed(root, pos)
         } else if let Some(wrapper) = yaml_frontmatter_syntax_utf16(state)? {
             suppresses_fixed(UnitNode::frontmatter(&wrapper), pos)
         } else if let Some(markdown) = markdown_syntax_utf16(state)? {

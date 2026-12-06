@@ -88,7 +88,7 @@ pub use grammar::{GrammarError, GrammarSpec, Parser, STOCK_JSON_GRAMMAR};
 pub use parse::session;
 pub use parse::{ReuseStats, StackView, TreeFragment};
 pub use tokenize::LocalTokenGroup;
-pub use tree::{SyntaxNode, SyntaxTree};
+pub use tree::{ColdMountBoundary, ColdMountLookup, SyntaxNode, SyntaxTree};
 
 pub const SERIALIZED_VERSION: u32 = 14;
 const STATE_SIZE: usize = 6;

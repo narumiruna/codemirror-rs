@@ -7,6 +7,8 @@ use std::{
     sync::{Arc, LazyLock, OnceLock},
 };
 
+use codemirror_syntax::ColdMountBoundary;
+
 use crate::{
     Assoc, ConfigurationError, LanguageData,
     language::{
@@ -68,10 +70,15 @@ enum Parser<'a> {
 }
 
 impl Parser<'_> {
-    fn parse(self, units: &[u16]) -> Result<SyntaxTree, ParseError> {
+    fn parse(self, units: &[u16], retain_jsx_layout: bool) -> Result<SyntaxTree, ParseError> {
         match self {
             Self::Css(CssTop::Sheet) => css_language().parse_utf16(units),
             Self::Css(CssTop::Styles) => styles_language().parse_utf16(units),
+            Self::Javascript(options, JavascriptTop::Script)
+                if options.jsx && retain_jsx_layout =>
+            {
+                javascript_language(options).parse_jsx_utf16_with_layout(units)
+            }
             Self::Javascript(options, top) => {
                 javascript_language(options).parse_top_utf16(top, units)
             }
@@ -103,7 +110,10 @@ fn styles_language() -> &'static CssLanguage {
 
 #[derive(Clone, Copy, Debug)]
 enum Kind {
-    Body { blocks_left_edge: bool },
+    Body {
+        blocks_left_edge: bool,
+        blocks_neutral_edge: bool,
+    },
     Quoted,
     Unquoted,
 }
@@ -177,62 +187,148 @@ impl HtmlUnitMount {
 
     pub(in crate::language) fn data_at(
         &self,
+        root: UnitNode<'_>,
+        state: &StateContext<'_>,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        self.data_at_numeric(root, state, position, side, None, |_, _| None)
+    }
+
+    pub(super) fn data_at_numeric(
+        &self,
         mut root: UnitNode<'_>,
         state: &StateContext<'_>,
         position: usize,
-        side: Assoc,
+        side: Option<Assoc>,
+        numeric_side: Option<f64>,
+        resolve_host: impl FnOnce(usize, f64) -> Option<bool>,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
         let Some(facet) = self.data_facet() else {
             return Ok(Vec::new());
         };
         let mut rows = facet.read_utf16(state)?;
-        if matches!(self.services, ChildServices::Javascript { jsx: true, .. }) {
-            // The pin passes a root-relative position to SyntaxNode.resolve,
-            // which expects document coordinates and can climb into the host.
-            let probe = position - self.range.start;
-            while let Some(child) = root.enter_child(probe, Some(side)) {
-                root = child;
-            }
-            if root.syntax().name().starts_with("JSX") {
+        if matches!(self.services, ChildServices::Javascript { jsx: true, .. })
+            && let Some(probe) = position.checked_sub(self.range.start)
+        {
+            // The pin passes a root-relative position to SyntaxNode.resolve.
+            // A negative position leaves it at the outer document root.
+            let cold = numeric_side.and_then(|side| {
+                let inner = UnitNode::unmounted(self.tree.root());
+                let local = probe
+                    .checked_sub(self.range.start)
+                    .filter(|&local| inner.holds_for_numeric_resolve(local, side));
+                if let Some(local) = local {
+                    self.jsx_enter(local, side)
+                } else {
+                    resolve_host(probe, side)
+                }
+            });
+            let jsx = cold.unwrap_or_else(|| {
+                while let Some(child) = root.enter_child(probe, side) {
+                    root = child;
+                }
+                root.syntax().name().starts_with("JSX")
+            });
+            if jsx {
                 rows.insert(0, jsx_data_utf16());
             }
         }
         Ok(rows)
     }
 
+    pub(super) fn jsx_enter_after(&self, probe: usize) -> Option<bool> {
+        if !self.is_jsx() {
+            return Some(false);
+        }
+        match probe.checked_sub(self.range.start) {
+            Some(local) => self.jsx_enter(local, 2.0),
+            // After at a negative offset admits each child, like DontCare.
+            None => self.jsx_enter(0, 4.0),
+        }
+    }
+
+    fn jsx_enter(&self, local: usize, side: f64) -> Option<bool> {
+        let inner = UnitNode::unmounted(self.tree.root());
+        self.tree
+            .raw()
+            .cold_name_at(local, side)
+            .or_else(|| {
+                // DontCare uses the same forward order in explicit and packed nodes.
+                (side == 4.0).then(|| inner.resolve_numeric_root(local, side).syntax().name())
+            })
+            .map(|name| name.starts_with("JSX"))
+    }
+
     pub(super) fn quoted_value(&self) -> Option<Range<usize>> {
         matches!(self.kind, Kind::Quoted).then(|| self.range.start - 1..self.range.end + 1)
+    }
+
+    pub(in crate::language) fn is_jsx(&self) -> bool {
+        matches!(self.services, ChildServices::Javascript { jsx: true, .. })
+    }
+
+    pub(in crate::language) fn cold_mount_boundary(&self) -> ColdMountBoundary {
+        if self.is_overlay() {
+            ColdMountBoundary::Overlay {
+                range: self.range.clone(),
+                bracketed: matches!(self.kind, Kind::Quoted),
+            }
+        } else {
+            ColdMountBoundary::Replace { bracketed: true }
+        }
     }
 
     pub(super) fn anchor(&self) -> &Range<usize> {
         &self.anchor
     }
 
-    pub(in crate::language) fn visible_at(&self, at: usize, side: Assoc, text_len: usize) -> bool {
+    pub(in crate::language) fn visible_at(
+        &self,
+        at: usize,
+        side: Option<Assoc>,
+        text_len: usize,
+    ) -> bool {
         let range = &self.range;
         match self.kind {
-            Kind::Body { blocks_left_edge } => {
-                // EnterBracketed can enter a replacement at either edge.
+            Kind::Body {
+                blocks_left_edge,
+                blocks_neutral_edge,
+            } => {
+                // EnterBracketed accepts either edge, but the outer tree
+                // must first admit the active side at the opening tag or EOF.
+                let blocks_start = match side {
+                    Some(Assoc::Before) => blocks_left_edge,
+                    None => blocks_neutral_edge,
+                    Some(Assoc::After) => false,
+                };
                 (range.start..=range.end).contains(&at)
-                    && !(at == range.start && side == Assoc::Before && blocks_left_edge)
-                    && !(at == text_len && side == Assoc::After)
+                    && !(at == range.start && blocks_start)
+                    && !(at == text_len && side != Some(Assoc::Before))
             }
             Kind::Quoted => (range.start..=range.end).contains(&at),
             Kind::Unquoted => match side {
-                Assoc::Before => range.start < at && at <= range.end,
-                Assoc::After => range.contains(&at),
+                Some(Assoc::Before) => range.start < at && at <= range.end,
+                Some(Assoc::After) => range.contains(&at),
+                None => range.start < at && at < range.end,
             },
         }
     }
 }
 
-pub(super) fn collect(
-    tree: &SyntaxTree,
+pub(super) struct MountRouting<F> {
+    pub(super) replaces_attribute: fn(&[u16]) -> bool,
+    pub(super) on_mount: F,
+    pub(super) retain_jsx_layout: bool,
+}
+
+pub(super) fn collect<'a>(
+    tree: &'a SyntaxTree,
     text: &Text,
     source: &[u16],
     config: Mounts,
     json_scripts: &[JsonScriptMount],
-    replaces_attribute: fn(&[u16]) -> bool,
+    routing: MountRouting<impl FnMut(SyntaxNode<'a>)>,
 ) -> Result<Vec<HtmlUnitMount>, ParseError> {
     collect_inner(
         tree.root(),
@@ -240,7 +336,7 @@ pub(super) fn collect(
         source,
         config,
         json_scripts,
-        replaces_attribute,
+        routing,
         None,
     )
 }
@@ -269,7 +365,18 @@ impl SparseHtml {
         position: usize,
         side: Assoc,
     ) -> Option<&HtmlUnitMount> {
-        sparse_mount_at(&self.mounts, position, side, self.ranges.last()?.end)
+        self.mount_at_side(position, Some(side))
+    }
+
+    fn mount_at_side(&self, position: usize, side: Option<Assoc>) -> Option<&HtmlUnitMount> {
+        let end = self.ranges.last()?.end;
+        let first = self
+            .mounts
+            .partition_point(|mount| mount.range.end < position);
+        self.mounts[first..]
+            .iter()
+            .take_while(|mount| mount.range.start <= position)
+            .find(|mount| mount.visible_at(position, side, end))
     }
 
     pub(in crate::language) fn data_facet_at(
@@ -287,43 +394,51 @@ impl SparseHtml {
         &self,
         state: &StateContext<'_>,
         position: usize,
-        side: Assoc,
-    ) -> Result<Vec<Arc<crate::LanguageData>>, crate::ConfigurationError> {
-        if let Some(mount) = self.mount_at(position, side) {
+        side: Option<Assoc>,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        if let Some(mount) = self.mount_at_side(position, side) {
             return mount.data_at(UnitNode::sparse_html(self), state, position, side);
         }
-        match self
-            .tree
-            .root()
-            .node_type()
-            .and_then(|row| row.data_facet())
-        {
-            Some(facet) => facet.read_utf16(state),
-            None => Ok(Vec::new()),
+        root_data(self.tree.root(), state)
+    }
+
+    pub(in crate::language) fn template_data_at(
+        overlay: Option<&Self>,
+        outer: SyntaxNode<'_>,
+        state: &StateContext<'_>,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        // The unbracketed template overlay admits side zero only inside a
+        // selected range. Test this before entering any bracketed HTML mount.
+        match overlay.filter(|html| html.contains(position, side)) {
+            Some(html) => html.data_at(state, position, side),
+            None => root_data(outer, state),
         }
     }
 }
 
-fn sparse_mount_at(
-    mounts: &[HtmlUnitMount],
-    position: usize,
-    side: Assoc,
-    end: usize,
-) -> Option<&HtmlUnitMount> {
-    let first = mounts.partition_point(|mount| mount.range.end < position);
-    mounts[first..]
-        .iter()
-        .take_while(|mount| mount.range.start <= position)
-        .find(|mount| mount.visible_at(position, side, end))
+fn root_data(
+    node: SyntaxNode<'_>,
+    state: &StateContext<'_>,
+) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+    match node.node_type().and_then(|row| row.data_facet()) {
+        Some(facet) => facet.read_utf16(state),
+        None => Ok(Vec::new()),
+    }
 }
 
-pub(super) fn collect_inner(
-    root: SyntaxNode<'_>,
+pub(super) fn collect_inner<'a>(
+    root: SyntaxNode<'a>,
     text: &Text,
     source: &[u16],
     config: Mounts,
     json_scripts: &[JsonScriptMount],
-    replaces_attribute: fn(&[u16]) -> bool,
+    MountRouting {
+        replaces_attribute,
+        mut on_mount,
+        retain_jsx_layout,
+    }: MountRouting<impl FnMut(SyntaxNode<'a>)>,
     included: Option<&[Range<usize>]>,
 ) -> Result<Vec<HtmlUnitMount>, ParseError> {
     let mut mounts: Vec<HtmlUnitMount> = Vec::new();
@@ -353,16 +468,26 @@ pub(super) fn collect_inner(
                     }),
                     _ => None,
                 }?;
-                let replaced_attribute = open.children().any(|child| {
+                let mut replaced_attribute = false;
+                let mut masked_overlay = false;
+                for child in open.children().filter(|child| {
                     child.term() == ATTRIBUTE && replaces_attribute(&source[child.range()])
-                });
-                let kind = body_kind(element, open, &anchor, mounts.last(), replaced_attribute);
+                }) {
+                    replaced_attribute = true;
+                    masked_overlay |= attribute_overlay(child, source, scripts).is_some();
+                }
+                let kind = body_kind(
+                    element,
+                    open,
+                    &anchor,
+                    mounts.last(),
+                    replaced_attribute,
+                    masked_overlay,
+                );
                 Some((parser, kind, anchor.clone()))
             }),
             ATTRIBUTE if css && !replaces_attribute(&source[anchor.clone()]) => {
-                attribute_parser(node, source, scripts).and_then(|parser| {
-                    attribute_value(node).map(|(kind, range)| (parser, kind, range))
-                })
+                attribute_overlay(node, source, scripts)
             }
             _ => None,
         };
@@ -389,7 +514,7 @@ pub(super) fn collect_inner(
             };
             let parsed = if segments.is_empty() {
                 parser
-                    .parse(&source[range.clone()])
+                    .parse(&source[range.clone()], retain_jsx_layout)
                     .map_err(|error| error.map_offset(|at| range.start + at))
             } else {
                 parser.parse_ranges(source, &segments)
@@ -400,6 +525,7 @@ pub(super) fn collect_inner(
                 Err(error) => return Err(error),
             };
             let text = text.slice(range.clone()).expect("HTML mount in source");
+            on_mount(node);
             mounts.push(HtmlUnitMount {
                 range,
                 segments,
@@ -474,20 +600,32 @@ fn body_kind(
     body: &Range<usize>,
     previous: Option<&HtmlUnitMount>,
     replaced_attribute: bool,
+    masked_overlay: bool,
 ) -> Kind {
-    // The left lookup excludes TreeBuffers. A full opener (over the buffer
-    // limit or containing a mount) intercepts it. When only the body and
-    // close fit together, their split buffer starts at body.start and also
-    // cannot be entered from the left at that position.
     let open = open.range();
     let span = element.range();
-    let blocks_left_edge = open.len() > BUFFER_LENGTH
-        || replaced_attribute
-        || previous.is_some_and(|m| open.start <= m.anchor.start && m.anchor.end <= open.end)
-        || (span.len() > BUFFER_LENGTH
-            && span.end > body.end
-            && span.end - body.start <= BUFFER_LENGTH);
-    Kind::Body { blocks_left_edge }
+    // Angular replaces attributes after stock nesting. A masked stock
+    // overlay still affects that first pass.
+    let opener_has_overlay = masked_overlay
+        || previous.is_some_and(|m| open.start <= m.anchor.start && m.anchor.end <= open.end);
+    // A neutral lookup skips the opener at its end. It still cannot enter
+    // an anonymous tree that starts at the body edge. This wrapper comes
+    // from splitting the shared buffer at an attribute overlay, or from
+    // materializing the body in a separate buffer that also holds the close.
+    let blocks_neutral_edge = if span.len() <= BUFFER_LENGTH {
+        opener_has_overlay
+    } else {
+        span.end > body.end && span.end - body.start <= BUFFER_LENGTH
+    };
+    Kind::Body {
+        // Unlike a neutral lookup, a left lookup enters a standalone opener
+        // (including one materialized by an Angular-only replacement).
+        blocks_left_edge: blocks_neutral_edge
+            || open.len() > BUFFER_LENGTH
+            || opener_has_overlay
+            || replaced_attribute,
+        blocks_neutral_edge,
+    }
 }
 
 fn eq_ascii(units: &[u16], ascii: &[u8]) -> bool {
@@ -625,6 +763,20 @@ fn is_json_type(subtype: &[u16]) -> bool {
                     .iter()
                     .all(|unit| !matches!(unit, 10 | 13 | 0x2028 | 0x2029))
         })
+}
+
+pub(super) fn has_stock_attribute_overlay(node: SyntaxNode<'_>, source: &[u16]) -> bool {
+    attribute_overlay(node, source, true).is_some()
+}
+
+fn attribute_overlay(
+    node: SyntaxNode<'_>,
+    source: &[u16],
+    scripts: bool,
+) -> Option<(Parser<'static>, Kind, Range<usize>)> {
+    let parser = attribute_parser(node, source, scripts)?;
+    let (kind, range) = attribute_value(node)?;
+    Some((parser, kind, range))
 }
 
 fn attribute_parser(

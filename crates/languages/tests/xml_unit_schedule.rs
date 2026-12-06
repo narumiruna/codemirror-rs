@@ -446,18 +446,17 @@ fn split_surrogate_coverage_survives_a_filtered_idle_publication() {
 }
 
 #[test]
-fn stock_strict_accepts_bad_text_and_recovers_after_a_repair() {
+fn stock_strict_worker_reports_an_error_beyond_the_edit_quota_and_recovers() {
     let strict = xml_language().configure(Some(true), None);
-    let ext = || strict.stock_viewport_extension_utf16(NonZeroUsize::new(64).unwrap());
+    let extension = strict.stock_viewport_extension_utf16(NonZeroUsize::MIN);
     let invalid = Text::from_units(&units("<r/>😀&")).unwrap();
     let valid = Text::from_units(&units("<r/>😀")).unwrap();
     let error = strict.parse_utf16(&invalid.to_units()).unwrap_err();
-    assert!(syntax(editor(&invalid, ext()).state()).is_none());
     assert!(matches!(
         EditorState::new_with_extensions(TextInput::Text(&invalid), EditorSelection::single(0, 0), strict.utf16_extension()),
         Err(EditError::Configuration(ConfigurationError::StrictSyntax(e))) if e == error,
     ));
-    let mut view = editor(&valid, ext());
+    let mut view = editor(&valid, extension);
     let previous = view.state().clone();
     assert_eq!(
         coverage(&syntax(&previous).unwrap()),
@@ -470,11 +469,12 @@ fn stock_strict_accepts_bad_text_and_recovers_after_a_repair() {
         .unwrap();
     assert!(update.doc_changed());
     assert_eq!(view.state().text(), &invalid);
-    assert!(syntax(view.state()).is_none());
+    assert!(!syntax(view.state()).is_some_and(|tree| tree.complete()));
     let mut worker = XmlUnitViewport::default();
     assert!(
         matches!(worker.ensure(view.state(), invalid.len(), 64), Err(XmlUnitViewportError::Parse(e)) if e == error)
     );
+    assert!(view.state().same_snapshot(update.state()));
     assert!(worker.publication_plan(view.state()).unwrap().is_none());
     let changes = ChangeSet::of(
         invalid.len(),
@@ -487,8 +487,13 @@ fn stock_strict_accepts_bad_text_and_recovers_after_a_repair() {
     view.dispatch(&[TransactionPlan::new(changes).as_spec()])
         .unwrap();
     assert_eq!(view.state().text(), &valid);
+    let repaired = worker
+        .force(view.state(), valid.len(), 64)
+        .unwrap()
+        .unwrap()
+        .state;
     assert_eq!(
-        coverage(&syntax(view.state()).unwrap()),
+        coverage(&syntax(&repaired).unwrap()),
         (valid.len(), valid.len(), true)
     );
     assert_eq!(syntax(&previous).unwrap().text(), &valid);

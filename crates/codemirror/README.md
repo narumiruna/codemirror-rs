@@ -64,7 +64,7 @@ Use `utf16::command_keys::CommandKeyDispatcher` with `utf16::view::EditorView` t
 
 For Search keys, use `dispatch_with_context` to report which panel field has focus. The host handles the returned focus, input selection, and Go to Line requests. Basic does not draw Find controls or install rectangular selection or a crosshair cursor. The byte presets are separate.
 
-For completion keys, pass a `CompletionKeyContext` with a session, its opening time, and optional page measurements. Ctrl+Space requests an explicit start. The host starts sources, publishes ready rows, and draws the list. Movement and Enter wait 75 ms; Escape does not wait. A pick uses the current snapshot and closes the list after successful dispatch. Publish a new list to use the new snapshot.
+For completion keys, pass a `CompletionKeyContext` with a session, its opening time, and optional page measurements. Ctrl+Space requests an explicit start. The host starts sources, publishes ready rows, and draws the list. Movement and Enter wait 75 ms; Escape does not wait. A pick uses the current snapshot. A caller-published list closes after a successful pick. For a source session, forward all accepted view steps to the session. It keeps or invalidates each result from those steps.
 
 In the `editor` scope, F8 selects and reveals the next published lint diagnostic. It does not activate a hover. Ctrl+Shift+M (Cmd+Shift+M on macOS) opens the Diagnostics panel, even when there are no diagnostics. Use `lint::utf16::batch::panel::get_lint_panel` to read its rows. On `CommandHostAction::FocusLintPanel`, focus the list after processing the update. The request can arrive without an update when the panel is open. The host draws the panel and runs lint sources.
 

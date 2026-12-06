@@ -1,6 +1,6 @@
 // node crates/parity-tests/tests/fixtures/go_utf16_completion.mjs <local-archive-root>
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from './pinned_modules.mjs';
@@ -12,11 +12,7 @@ const units = text => Array.from({length: text.length}, (_, i) => text.charCodeA
 const emit = row => console.log(JSON.stringify(row));
 
 try {
-    const {pins, load} = pinnedModules(archives, scratch);
-    for (const {name, version} of pins.values()) {
-        const file = join(archives, name.replace('/', '__'), `${name.split('/').at(-1)}-${version}.tgz`);
-        assert(existsSync(file), `missing offline archive: ${file}`);
-    }
+    const {load} = pinnedModules(archives, scratch, {offline: true});
     const {go, goLanguage, localCompletionSource, snippets} = await load('@codemirror/lang-go');
     const {jsonLanguage} = await load('@codemirror/lang-json');
     const {CompletionContext, nextSnippetField} = await load('@codemirror/autocomplete');
@@ -51,7 +47,12 @@ try {
         ['active Go', [jsonLanguage, Prec.high(full)]],
         ['configured Go', [goLanguage.configure({}), full]],
     ]) {
-        const actual = sources(view(['package p', ''], 10, extensions).state, 10);
+        const {state} = view(['package p', ''], 10, extensions);
+        const actual = sources(state, 10);
+        if (name === 'inactive Go') {
+            const {from, options} = localCompletionSource(new CompletionContext(state, 10, true));
+            assert.deepEqual([from, options], [10, []]);
+        }
         emit({kind: 'routing', name, sources: actual.map(fn => {
             if (fn === fixed) return 'fixed';
             if (fn === freshFixed) return 'fresh fixed';

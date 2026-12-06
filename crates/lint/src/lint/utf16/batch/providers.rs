@@ -3,13 +3,13 @@
 use std::{
     future::{Future, ready},
     pin::Pin,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use codemirror_state::{
     EditError,
-    utf16::{ChangeDesc, EditorState, Extension, Facet, PhraseMap},
+    utf16::{ChangeDesc, EditorState, Extension, PhraseMap},
 };
 
 use codemirror_view::view::utf16::ViewUpdate;
@@ -17,7 +17,9 @@ use codemirror_view::view::utf16::ViewUpdate;
 use crate::lint::{debounce::Debounce, providers::combine_callbacks};
 
 use super::{
-    Diagnostic, extension,
+    Diagnostic,
+    config::{CONFIG, Input},
+    extension,
     workers::{LintBatch, LintRun, REVISION},
 };
 
@@ -62,8 +64,9 @@ impl LintUpdate<'_> {
 
 pub type NeedsRefresh = Arc<dyn Fn(&LintUpdate<'_>) -> bool + Send + Sync>;
 
-/// Scheduling settings shared by all registered providers. Configure marker
-/// filters, hover, panel, and gutter behavior with the separate batch extensions.
+/// Scheduling settings shared by all registered providers. The batch marker,
+/// tooltip, and auto-panel extensions also contribute to the resolved body lint
+/// configuration. Gutter settings are independent.
 #[derive(Clone, Default)]
 pub struct LintConfig {
     /// Use the longest explicit delay, or 750 ms if none is specified.
@@ -74,27 +77,16 @@ pub struct LintConfig {
     pub needs_refresh: Option<NeedsRefresh>,
 }
 
-struct LintInput {
-    source: Option<LintSource>,
-    config: LintConfig,
-}
-
-type Inputs = Vec<Arc<LintInput>>;
-static LINTERS: LazyLock<Facet<Arc<LintInput>, Inputs>> = LazyLock::new(Facet::collect);
-
 /// Register a provider and install batch lint state. `None` only adds settings.
 /// Clone the extension to keep its registration identity. Registering the same
 /// source in separate extensions creates separate registrations.
 pub fn linter(source: Option<LintSource>, config: LintConfig) -> Extension {
-    Extension::group([
-        extension(),
-        LINTERS.of(Arc::new(LintInput { source, config })),
-    ])
+    Extension::group([extension(), CONFIG.of(Input::Linter(source, config))])
 }
 
 struct Observed {
     revision: Arc<()>,
-    inputs: Arc<Inputs>,
+    inputs: Arc<Vec<Input>>,
     phrases: Vec<Arc<PhraseMap>>,
 }
 
@@ -114,12 +106,14 @@ impl LintSession {
         Ok(session)
     }
 
-    /// Track document revisions, resolved lint configuration, and ordered phrase
-    /// map identities. Removed registrations cancel scheduling. A different
-    /// list of phrase maps replaces the pending wake rather than only moving
-    /// the deadline. This does not recreate a view or run a view lifecycle.
-    /// Only the observed map lists are compared; an unobserved change that
-    /// restores the same list does not replace the wake.
+    /// Track document revisions, resolved body lint configuration, and ordered
+    /// phrase map identities. A body settings change schedules a scan. In-flight
+    /// results for the current document can still publish. Removing all
+    /// [`linter`] registrations cancels scheduling.
+    ///
+    /// A different list of phrase maps replaces the pending wake instead of
+    /// moving its deadline. This does not recreate the view. A change that
+    /// restores the same map list before observation does not replace the wake.
     pub fn observe(&mut self, state: &EditorState, now: Instant) -> Result<(), EditError> {
         self.observe_inner(state, now, None)
     }
@@ -141,8 +135,12 @@ impl LintSession {
         now: Instant,
         update: Option<&LintUpdate<'_>>,
     ) -> Result<(), EditError> {
-        let inputs = state.facet(&LINTERS)?;
-        let Some(revision) = state.field(&REVISION)?.filter(|_| !inputs.is_empty()) else {
+        let inputs = state.facet(&CONFIG)?;
+        let configured = || inputs.iter().filter_map(Input::linter);
+        let Some(revision) = state
+            .field(&REVISION)?
+            .filter(|_| configured().next().is_some())
+        else {
             *self = Self::default();
             return Ok(());
         };
@@ -164,16 +162,14 @@ impl LintSession {
         if changed
             || update.is_some_and(|update| {
                 combine_callbacks(
-                    inputs
-                        .iter()
-                        .filter_map(|input| input.config.needs_refresh.as_ref()),
+                    configured().filter_map(|(_, config)| config.needs_refresh.as_ref()),
                 )
                 .any(|refresh| refresh(update))
             })
         {
             self.debounce.schedule(
                 now,
-                inputs.iter().filter_map(|input| input.config.delay),
+                configured().filter_map(|(_, config)| config.delay),
                 phrases_changed,
             );
         }
@@ -248,7 +244,8 @@ impl LintSession {
         let futures: Vec<_> = observed
             .inputs
             .iter()
-            .filter_map(|input| Some((input.source.as_ref()?.0)(state)))
+            .filter_map(Input::linter)
+            .filter_map(|(source, _)| Some((source.as_ref()?.0)(state)))
             .collect();
         Ok((!futures.is_empty()).then(|| (LintBatch::new(run, futures.len()), futures)))
     }

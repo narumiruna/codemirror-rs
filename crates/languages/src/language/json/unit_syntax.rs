@@ -131,7 +131,7 @@ impl Attachment {
                 (Some(Arc::new(syntax)), None)
             }
             _ => (
-                viewport::initial_prefix(&active, text),
+                viewport::initial_prefix(&active, text)?,
                 Some(Arc::new(Revision::default())),
             ),
         };
@@ -163,7 +163,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 return Attachment::new(active, state.text(), None).map(Some);
             };
             if let Some(revision) = &previous.revision {
-                return Ok(Some(viewport::update(previous, revision, update)));
+                return viewport::update(previous, revision, update).map(Some);
             }
             if update.changes().is_empty() {
                 return Ok(Some(previous.clone()));

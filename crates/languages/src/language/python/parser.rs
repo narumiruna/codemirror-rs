@@ -15,7 +15,19 @@ use super::{
 };
 
 static PARSER: LazyLock<Parser> = LazyLock::new(|| stock_parser(false));
-static RAW_UTF16_PARSER: LazyLock<Parser> = LazyLock::new(|| stock_parser(true));
+static STRICT_UTF16_PARSER: LazyLock<Parser> = LazyLock::new(|| stock_parser(true));
+// Use score pruning and cached reduction gotos within the existing work budget.
+// Nested delimiter repairs can otherwise exhaust it before publishing a tree.
+static RECOVERING_UTF16_PARSER: LazyLock<Parser> =
+    LazyLock::new(|| stock_parser(true).with_pruned_recovery());
+
+fn unit_parser(strict: bool) -> &'static Parser {
+    if strict {
+        &STRICT_UTF16_PARSER
+    } else {
+        &RECOVERING_UTF16_PARSER
+    }
+}
 
 fn stock_parser(exact_units: bool) -> Parser {
     Parser::deserialize_with_hooks(
@@ -54,7 +66,7 @@ pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, Parse
     if source.len() > MAX_PARSE_UNITS {
         return Err(ParseError::LimitExceeded { offset: 0 });
     }
-    RAW_UTF16_PARSER
+    unit_parser(strict)
         .raw()
         .parse_lr_utf16(source, strict)
         .map(SyntaxTree::from_raw)
@@ -74,7 +86,7 @@ pub(super) fn parse_raw_utf16_ranges(
             offset: first.start,
         });
     }
-    RAW_UTF16_PARSER
+    unit_parser(strict)
         .raw()
         .parse_lr_utf16_ranges(source, ranges, strict)
         .map(SyntaxTree::from_raw)
@@ -375,7 +387,10 @@ fn is_missing_suite_colon(tree: &SyntaxTree, offset: usize) -> bool {
         let conditional = parent.term() == tables::IF_STATEMENT;
         let supported_parent = matches!(
             parent.term(),
-            tables::FUNCTION_DEFINITION | tables::CLASS_DEFINITION | tables::FOR_STATEMENT
+            tables::FUNCTION_DEFINITION
+                | tables::CLASS_DEFINITION
+                | tables::FOR_STATEMENT
+                | tables::TRY_STATEMENT
         );
         let mut after_else = false;
         for (index, node) in parent.children().enumerate() {

@@ -6,7 +6,10 @@ use codemirror_stream_parser::unicode_case_fold::{fold, mappings};
 
 use crate::search::regexp::{CaptureNames, ScopedModifiers, capture_name, scoped_modifiers};
 
-use super::{MAX_INSTRUCTIONS, MAX_SOURCE_UNITS, pair, property_tables};
+use super::{
+    MAX_INSTRUCTIONS, MAX_SOURCE_UNITS, pair,
+    property_tables::{self, CodePointSet},
+};
 
 const MAX_DEPTH: usize = 12;
 
@@ -91,7 +94,8 @@ enum Term {
     FoldedLiteral(u32),
     FoldedRange(u32, u32, Box<[u32]>),
     Property {
-        ranges: Box<[(u32, u32)]>,
+        set: CodePointSet,
+        inverted: bool,
         folded: Box<[u32]>,
     },
     Word {
@@ -111,18 +115,20 @@ enum WordFold {
     ComplementExpanded,
 }
 
-fn contains_point(ranges: &[(u32, u32)], point: u32) -> bool {
-    let index = ranges.partition_point(|&(_, end)| end < point);
-    ranges.get(index).is_some_and(|&(start, _)| start <= point)
-}
-
 impl Term {
     fn prepare_fold(&mut self) {
-        if let Self::Property { ranges, folded } = self {
+        if let Self::Property {
+            set,
+            inverted,
+            folded,
+        } = self
+        {
+            // Unicode (`u`) mode complements \P before case expansion. A
+            // negated bracket still inverts the expanded terms afterward.
+            let contains = |point| *inverted != set.contains(point);
             let mut targets: Vec<_> = mappings()
                 .filter_map(|(source, target)| {
-                    (contains_point(ranges, source) || contains_point(ranges, target))
-                        .then_some(target)
+                    (contains(source) || contains(target)).then_some(target)
                 })
                 .collect();
             targets.sort_unstable();
@@ -160,9 +166,10 @@ impl Term {
                 (from..=to).contains(&point) || extra.binary_search(&folded).is_ok()
             }
             Self::Property {
-                ref ranges,
+                ref set,
+                inverted,
                 folded: ref targets,
-            } => contains_point(ranges, point) || targets.binary_search(&folded).is_ok(),
+            } => (inverted != set.contains(point)) || targets.binary_search(&folded).is_ok(),
             Self::Word { fold, negated } => {
                 let included = match fold {
                     WordFold::Exact => word(point),
@@ -543,59 +550,9 @@ impl Parser<'_> {
         let end = self.rest.iter().position(|&unit| unit == u16::from(b'}'))?;
         let name = String::from_utf16(&self.rest[..end]).ok()?;
         self.rest = &self.rest[end + 1..];
-        let category = name
-            .strip_prefix("gc=")
-            .or_else(|| name.strip_prefix("General_Category="))
-            .unwrap_or(&name);
-        let ranges: &[(u32, u32)] = match name.as_str() {
-            "ASCII" => &[(0, 0x7f)],
-            "ASCII_Hex_Digit" | "AHex" => &[(0x30, 0x39), (0x41, 0x46), (0x61, 0x66)],
-            "Any" => &[(0, 0x10ffff)],
-            "Emoji" => property_tables::EMOJI,
-            "Script=Greek" | "sc=Greek" | "Script=Grek" | "sc=Grek" => {
-                property_tables::GREEK_SCRIPT
-            }
-            "Script_Extensions=Greek" | "scx=Greek" | "Script_Extensions=Grek" | "scx=Grek" => {
-                property_tables::GREEK_SCRIPT_EXTENSIONS
-            }
-            _ if matches!(category, "Surrogate" | "Cs") => &[(0xd800, 0xdfff)],
-            _ if matches!(category, "Decimal_Number" | "Nd" | "digit") => {
-                property_tables::DECIMAL_NUMBER
-            }
-            "White_Space" | "WSpace" | "space" => &[
-                (0x09, 0x0d),
-                (0x20, 0x20),
-                (0x85, 0x85),
-                (0xa0, 0xa0),
-                (0x1680, 0x1680),
-                (0x2000, 0x200a),
-                (0x2028, 0x2029),
-                (0x202f, 0x202f),
-                (0x205f, 0x205f),
-                (0x3000, 0x3000),
-            ],
-            _ => return None,
-        };
-        // In Unicode mode a negated property is complemented before case
-        // expansion. An enclosing negated bracket applies after expansion.
-        let ranges = if inverted {
-            let mut complement = Vec::with_capacity(ranges.len() + 1);
-            let mut start = 0;
-            for &(lo, hi) in ranges {
-                if start < lo {
-                    complement.push((start, lo - 1));
-                }
-                start = hi + 1;
-            }
-            if start <= 0x10ffff {
-                complement.push((start, 0x10ffff));
-            }
-            complement.into_boxed_slice()
-        } else {
-            ranges.into()
-        };
         Some(Term::Property {
-            ranges,
+            set: property_tables::lookup(&name)?,
+            inverted,
             folded: Box::default(),
         })
     }

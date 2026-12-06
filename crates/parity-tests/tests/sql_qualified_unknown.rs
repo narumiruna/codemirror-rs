@@ -54,7 +54,7 @@ fn snapshot(doc: &SqlDocument, schema: &SqlSchemaCompletionSource, cursors: &[us
 }
 
 #[test]
-fn skipping_one_unrecognized_character_on_either_side_of_a_dot_keeps_alias_completion() {
+fn skipping_one_unrecognized_character_in_or_after_a_qualified_name_keeps_alias_completion() {
     let namespace = SqlNamespace::Namespaces(vec![
         (
             "app.users".into(),
@@ -182,10 +182,6 @@ fn unknown_before_a_dot_respects_the_existing_recovery_limits() {
             SqlNodeKind::Statement,
         ),
         ("SELECT u.i\nFROM app _ .;".into(), SqlNodeKind::Statement),
-        (
-            "SELECT u.i\nFROM app.users _ u;".into(),
-            SqlNodeKind::Statement,
-        ),
     ] {
         let at = source.find('_').unwrap();
         let doc = SqlDocument::parse(Text::new(source));
@@ -195,5 +191,44 @@ fn unknown_before_a_dot_respects_the_existing_recovery_limits() {
             .find(|node| node.kind() == SqlNodeKind::Error && node.range() == (at..at + 1))
             .unwrap();
         assert_eq!(error.parent().unwrap().kind(), parent);
+    }
+}
+
+#[test]
+fn unknown_after_a_path_respects_the_existing_recovery_limits() {
+    let source = "SELECT u.i\nFROM app.users _ u;";
+    let padded = format!("{source:width$}", width = 16 * 1024);
+    for (source, width, parent) in [
+        (padded.clone(), 1, SqlNodeKind::CompositeIdentifier),
+        (padded + " ", 1, SqlNodeKind::Statement),
+        (
+            "SELECT u.i\nFROM users _ u;".into(),
+            1,
+            SqlNodeKind::Statement,
+        ),
+        (
+            "SELECT u.i\nFROM app.users _ _ u;".into(),
+            1,
+            SqlNodeKind::Statement,
+        ),
+        (
+            "SELECT u.i\nFROM app.users __ u;".into(),
+            2,
+            SqlNodeKind::Statement,
+        ),
+    ] {
+        let at = source.find('_').unwrap();
+        let doc = SqlDocument::parse(Text::new(&source));
+        assert!(doc.is_recovered());
+        let error = doc
+            .nodes()
+            .find(|node| node.kind() == SqlNodeKind::Error && node.range() == (at..at + width))
+            .unwrap();
+        assert_eq!(
+            error.parent().unwrap().kind(),
+            parent,
+            "{}",
+            source.trim_end()
+        );
     }
 }

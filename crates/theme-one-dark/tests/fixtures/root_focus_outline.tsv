@@ -1,0 +1,8 @@
+initial	dotted:3:ffd36bff
+peer reverses declarations	solid:2:9bc7ffff	solid:2:9bc7ffff	-
+separate root	dotted:3:ffd36bff
+declarations do not leak	dotted:1:212121ff
+after peer closes	solid:2:9bc7ffff
+explicit hidden	-
+removed	dotted:1:212121ff
+remounted	solid:2:9bc7ffff

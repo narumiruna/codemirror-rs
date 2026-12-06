@@ -10,7 +10,7 @@ use codemirror_state::{
 
 use codemirror_language::utf16::is_indent_whitespace;
 
-use super::plan_with_selection;
+use super::{motion_atoms::MotionAtoms, plan_with_selection, vertical::VerticalGeometry};
 
 /// Select each block of touched stored lines, including the following break
 /// if present. Adjacent blocks merge. A nonempty selection ending at a line
@@ -79,6 +79,33 @@ fn copy_line(state: &EditorState, down: bool) -> Result<Option<TransactionPlan>,
     )))
 }
 
+/// Delete the touched stored-line blocks. Before editing, move the carets
+/// down in the starting layout. With wrap measurements, move half a default
+/// line height past the block bottom instead of moving just one row. Skip
+/// atomic ranges in the movement direction, then map the resulting selection
+/// through the deletion. Return `None` for read-only or unavailable movement.
+/// Return an error for invalid measurements or carets. The plan requests
+/// reveal and carries the `delete.line` user event.
+pub fn delete_line(
+    state: &EditorState,
+    geometry: &mut dyn VerticalGeometry,
+) -> Result<Option<TransactionPlan>, EditError> {
+    if state.read_only() {
+        return Ok(None);
+    }
+    let atoms = MotionAtoms::new(state)?;
+    delete_line_by(state, |range| {
+        let distance = geometry
+            .delete_line_wrap(range.head(), range.assoc().unwrap_or(Assoc::After))
+            .map(|measure| measure.distance())
+            .transpose()?;
+        geometry
+            .move_vertically(range, Assoc::After, distance)
+            .map(|target| atoms.skip(range, Some(target)))
+            .transpose()
+    })
+}
+
 /// Delete touched stored-line blocks, removing the preceding stored break,
 /// or the following break for a block starting at the document start.
 /// `move_down` supplies each range's downward movement in the starting host
@@ -92,6 +119,13 @@ pub fn delete_line_with(
     if state.read_only() {
         return Ok(None);
     }
+    delete_line_by(state, |range| Ok(move_down(range)))
+}
+
+fn delete_line_by(
+    state: &EditorState,
+    mut move_down: impl FnMut(SelectionRange) -> Result<Option<SelectionRange>, EditError>,
+) -> Result<Option<TransactionPlan>, EditError> {
     let length = state.text().len();
     let changes = selected_blocks(state)?.into_iter().map(|block| {
         let mut range = block.lines;
@@ -104,15 +138,13 @@ pub fn delete_line_with(
     });
     let changes = ChangeSet::of(length, changes)?;
     let previous = state.selection();
-    let Some(ranges) = previous
-        .ranges()
-        .iter()
-        .copied()
-        .map(&mut move_down)
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(None);
-    };
+    let mut ranges = Vec::with_capacity(previous.ranges().len());
+    for &range in previous.ranges() {
+        let Some(target) = move_down(range)? else {
+            return Ok(None);
+        };
+        ranges.push(target);
+    }
     if ranges.iter().any(|range| range.to() > length) {
         return Err(EditError::InvalidSelection);
     }

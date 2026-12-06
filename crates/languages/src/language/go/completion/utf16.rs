@@ -1,19 +1,29 @@
 //! Synchronous Go completion source queries from `@codemirror/lang-go` 6.0.1.
 //! Positions and labels use exact UTF-16 units. These sources do not install
 //! a completion session, ranking, input handlers, or a popup. They query the
-//! active Go tree only at covered positions. Different parser recovery can
-//! give different results on incomplete code. See `docs/licenses/codemirror-lang-go.txt`.
+//! active Go tree at covered positions, including mounted Go code. Different
+//! parser recovery can give different results on incomplete code.
+//! See `docs/licenses/codemirror-lang-go.txt`.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    iter,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{
-    EditError, LanguageData,
+    Assoc, EditError, LanguageData,
     autocomplete::utf16::{
         Completion, CompletionSource as SharedSource, CompletionSourceResult, CompletionValidity,
         ListSource, PickedCompletion,
     },
-    language::{go::go_syntax_utf16, lezer::SyntaxNode},
-    language_data::go_language,
+    language::{
+        go::go_syntax_utf16,
+        lezer::{SyntaxNode, UnitNode},
+        markdown::markdown_syntax_utf16,
+        unit_language,
+        yaml::frontmatter_language::utf16::yaml_frontmatter_syntax_utf16,
+    },
+    language_data::{NativeLanguage, go_language},
     utf16::{EditorState, Extension, Text},
 };
 
@@ -59,6 +69,12 @@ impl CompletionResult {
 /// and reuses the local sources and fixed catalogs. To use these sources with
 /// caller-driven parsing, give a Go viewport attachment higher precedence.
 pub fn go_extension() -> Extension {
+    Extension::group([go_language().utf16_extension(), completion_support()])
+}
+
+/// Register both completion sources without attaching a parser. Use this
+/// with a Go parser mounted in Markdown or in a YAML front matter body.
+pub fn completion_support() -> Extension {
     static LOCAL: LazyLock<CompletionSource> = LazyLock::new(|| {
         Arc::new(|state, pos, explicit| {
             let (from, options) = local_options(state, pos, explicit).ok()??;
@@ -69,7 +85,6 @@ pub fn go_extension() -> Extension {
             })
         })
     });
-    static SHARED_LOCAL: LazyLock<SharedSource> = LazyLock::new(|| Arc::new(shared_local));
     let fixed: CompletionSource = Arc::new(|state, pos, explicit| {
         Some(CompletionResult {
             from: shared_fixed(state, pos, explicit).ok()??.from,
@@ -81,12 +96,20 @@ pub fn go_extension() -> Extension {
     let language = go_language();
     let register = |data| language.utf16_data(data);
     Extension::group([
-        language.utf16_extension(),
         register(LanguageData::default().with("autocomplete", fixed)),
         register(LanguageData::default().with("autocomplete", LOCAL.clone())),
         register(LanguageData::default().with("autocomplete", shared)),
-        register(LanguageData::default().with("autocomplete", SHARED_LOCAL.clone())),
+        register(LanguageData::default().with("autocomplete", local_completion_source().clone())),
     ])
+}
+
+/// Get the same local-name source that [`go_extension`] registers. It can
+/// also query a bare Go parser. When called directly in another language,
+/// supported syntax trees can still determine the prefix and suppress results.
+/// The source does not parse unpublished Go viewport positions.
+pub fn local_completion_source() -> &'static SharedSource {
+    static SOURCE: LazyLock<SharedSource> = LazyLock::new(|| Arc::new(shared_local));
+    &SOURCE
 }
 
 static FIXED_OPTIONS: LazyLock<Arc<[CompletionOption]>> = LazyLock::new(|| {
@@ -130,16 +153,19 @@ fn shared_fixed(
 ) -> Result<Option<CompletionSourceResult>, EditError> {
     static LIST: LazyLock<SharedSource> =
         LazyLock::new(|| ListSource::new(FIXED_OPTIONS.iter().map(picked).collect()).into_source());
-    let Some(syntax) = go_syntax_utf16(state)?.filter(|syntax| syntax.covers(position)) else {
-        return Ok(None);
-    };
-    if resolve_path(syntax.tree().root(), position)
-        .iter()
-        .any(|node| suppressed(node.name()))
-    {
-        return Ok(None);
-    }
-    LIST(state, position, explicit)
+    with_go_root(state, position, |root| {
+        if let Some(root) = root {
+            if resolve_path(root, position)
+                .iter()
+                .any(|node| suppressed(node.name()))
+            {
+                return Ok(None);
+            }
+        } else if !go_language().is_active_at_utf16(state, position, Assoc::Before)? {
+            return Ok(None);
+        }
+        LIST(state, position, explicit)
+    })
 }
 
 fn shared_local(
@@ -166,10 +192,30 @@ fn local_options(
     position: usize,
     explicit: bool,
 ) -> Result<Option<(usize, Vec<CompletionOption>)>, EditError> {
-    let Some(syntax) = go_syntax_utf16(state)?.filter(|syntax| syntax.covers(position)) else {
-        return Ok(None);
-    };
-    let path = resolve_path(syntax.tree().root(), position);
+    with_go_root(state, position, |root| {
+        if let Some(root) = root {
+            return local_options_in_path(state, position, explicit, &resolve_path(root, position));
+        }
+        if let Some(syntax) = unit_language::syntax(state)? {
+            // Go's exported source tests the current syntax by name, even
+            // when called directly in a state that has a different parser.
+            let path: Vec<_> = iter::successors(Some(syntax.unit_root()), |node| {
+                node.enter(position, Some(Assoc::Before))
+            })
+            .map(UnitNode::absolute)
+            .collect();
+            return local_options_in_path(state, position, explicit, &path);
+        }
+        Ok(explicit.then(|| (position, Vec::new())))
+    })
+}
+
+fn local_options_in_path(
+    state: &EditorState,
+    position: usize,
+    explicit: bool,
+    path: &[SyntaxNode<'_>],
+) -> Result<Option<(usize, Vec<CompletionOption>)>, EditError> {
     let inner = *path.last().expect("path includes root");
     if suppressed(inner.name()) {
         return Ok(None);
@@ -185,10 +231,51 @@ fn local_options(
         return Ok(None);
     };
     let mut options = Vec::new();
-    for scope in path.into_iter().rev().filter(|node| is_scope(node.name())) {
-        collect_scope(syntax.text(), scope, &mut options);
+    for scope in path
+        .iter()
+        .copied()
+        .rev()
+        .filter(|node| is_scope(node.name()))
+    {
+        collect_scope(state.text(), scope, &mut options);
     }
     Ok(Some((from, options)))
+}
+
+fn with_go_root<T>(
+    state: &EditorState,
+    position: usize,
+    query: impl FnOnce(Option<SyntaxNode<'_>>) -> Result<Option<T>, EditError>,
+) -> Result<Option<T>, EditError> {
+    if position > state.text().len() {
+        return Ok(None);
+    }
+    if let Some(syntax) = go_syntax_utf16(state)? {
+        if syntax.covers(position) {
+            return query(Some(syntax.tree().root()));
+        }
+        return Ok(None);
+    }
+    if unit_language::is_active(&state.context(), NativeLanguage::Go)? {
+        // The active viewport has not published a tree yet.
+        return Ok(None);
+    }
+    if let Some(markdown) = markdown_syntax_utf16(state)? {
+        // Language data enters both sides of a fenced segment's start, but
+        // completion syntax resolves only from the left.
+        let root = markdown
+            .code_content_at(position, Some(Assoc::Before))
+            .map(|code| code.root_in_source())
+            .filter(|root| root.language_id() == Some(NativeLanguage::Go.into()));
+        return query(root);
+    }
+    if let Some(wrapper) = yaml_frontmatter_syntax_utf16(state)? {
+        let root = wrapper.body_root_before(position, |mount| {
+            mount.tree.root().language_id() == Some(NativeLanguage::Go.into())
+        });
+        return query(root);
+    }
+    query(None)
 }
 
 fn resolve_path(mut node: SyntaxNode<'_>, position: usize) -> Vec<SyntaxNode<'_>> {

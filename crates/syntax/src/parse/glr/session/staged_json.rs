@@ -1,6 +1,6 @@
 //! Verify and publish ordinary Object transitions on a private cutoff branch.
 
-use super::super::{Branch, GlrMode, MAX_STACK_DEPTH, TreeBuilder, cold_json::Tape};
+use super::super::{Branch, GlrMode, MAX_STACK_DEPTH, TreeBuilder, cold_tape::Tape};
 use super::{Glr, Parser, Recovery, Source, SyntaxTree, TokenCache};
 use crate::{
     TreeFragment,
@@ -95,7 +95,7 @@ impl Glr<'_, '_> {
             return None;
         }
         self.staged_entry(cutoff)?;
-        let tape = self.cold_json.as_ref()?.audit_cutoff()?;
+        let tape = self.cold_tape.as_ref()?.audit_cutoff()?;
         let source = self.tokens.input_source();
         let live = &self.pending[0];
         let before = self.work.remaining();
@@ -161,7 +161,7 @@ impl Glr<'_, '_> {
                 trial.parser,
                 &mut trial.tree,
                 &mut trial.pending[0],
-                trial.cold_json.as_mut()?,
+                trial.cold_tape.as_mut()?,
                 first,
                 0,
                 &trial.work,
@@ -176,7 +176,7 @@ impl Glr<'_, '_> {
                 source,
                 &mut trial.tree,
                 &trial.pending[0],
-                trial.cold_json.as_ref()?.audit_cutoff()?,
+                trial.cold_tape.as_ref()?.audit_cutoff()?,
                 old,
                 last,
                 Some((marker, &first.selection)),
@@ -190,7 +190,7 @@ impl Glr<'_, '_> {
 
     fn replay_to(&mut self, cutoff: usize) -> Option<()> {
         while self.cursor.byte < cutoff {
-            self.cold_json.as_ref()?.audit_cutoff()?;
+            self.cold_tape.as_ref()?.audit_cutoff()?;
             if self.round().ok()?.is_some() {
                 return None;
             }
@@ -304,7 +304,7 @@ fn publish(
                         record.id as isize,
                         record.start as isize,
                         record.end as isize,
-                        if record.size == crate::tree::json_cold::Record::REUSE {
+                        if record.size == crate::tree::cold::Record::REUSE {
                             -1
                         } else {
                             (record.size * 4) as isize

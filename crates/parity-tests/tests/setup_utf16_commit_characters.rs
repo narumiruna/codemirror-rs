@@ -168,12 +168,14 @@ fn replay_byte_browser_commit_fixture_with_lossless_sources() {
                     .annotation(Transaction::time_annotation()),
                 Some(&50)
             );
-            assert_eq!(session.status(), CompletionStatus::Inactive);
         }
         let mut observe = |update: ViewUpdate, now| {
             for step in update.transactions() {
                 traces.extend(trace(step));
                 session.update(step, now).unwrap();
+                if step.transaction().is_user_event("input.complete") {
+                    assert_eq!(session.status(), CompletionStatus::Inactive);
+                }
             }
         };
         if let Some(update) = pick {

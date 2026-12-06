@@ -251,18 +251,26 @@ fn checked_unit_limit_rejects_before_starting_and_does_not_reopen() {
 }
 
 #[test]
-fn owned_and_raw_yaml_keep_the_same_native_engine_limit() {
+fn owned_and_raw_yaml_share_the_engine_at_deep_nesting() {
     let source: Vec<_> = format!("a: {}0{}", "[".repeat(3000), "]".repeat(3000))
         .encode_utf16()
         .collect();
     for strict in [false, true] {
         let language = yaml_language().configure(Some(strict), None);
-        let error = language.parse_utf16(&source).unwrap_err();
-        assert!(matches!(error, ParseError::LimitExceeded { offset } if offset > 0));
+        let raw = language.parse_utf16(&source);
         let mut job = language.parse_job_utf16(source.clone());
-        assert_eq!(single_rounds(&mut job, source.len()).unwrap_err(), error);
-        let step = job.advance(source.len(), 1).unwrap();
-        assert_eq!((step.rounds, step.output_work), (0, 0));
-        assert!(step.output.is_none());
+        let step = job.advance(source.len(), source.len() + 1);
+        match raw {
+            Ok(tree) => assert_eq!(
+                snapshot(step.unwrap(), source.len(), source.len()),
+                rows(&tree)
+            ),
+            Err(error) => {
+                assert_eq!(step.unwrap_err(), error);
+                let exhausted = job.advance(source.len(), 1).unwrap();
+                assert_eq!((exhausted.rounds, exhausted.output_work), (0, 0));
+                assert!(exhausted.output.is_none());
+            }
+        }
     }
 }

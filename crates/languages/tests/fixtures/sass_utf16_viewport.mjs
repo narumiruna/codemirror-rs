@@ -178,6 +178,9 @@ try {
             offset = Number(match[1]);
             return error instanceof SyntaxError;
         });
+        const invalid = smallDoc.replace(bad.from, bad.from, Text.of([bad.insert]));
+        assert.throws(() => EditorState.create({doc: invalid, extensions: [linePolicy, configured]}),
+            {name: 'SyntaxError', message: `No parse at ${offset}`});
         const permissive = parser.configure({top: 'Styles'});
         const recovered = permissive.parse(smallSource.slice(0, bad.from) + bad.insert + smallSource.slice(bad.from));
         const probe = smallSource.indexOf('😀') + 1, variable = smallSource.lastIndexOf('$v') + 2;

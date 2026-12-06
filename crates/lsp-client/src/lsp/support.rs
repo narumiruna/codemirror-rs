@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     Text,
@@ -18,6 +18,72 @@ use super::{
     server_diagnostics,
     signature::{SIGNATURE_KEYMAP, SignatureCommand},
 };
+
+/// Build parameters for [`super::rpc::LspSession::initialize`] or a native
+/// transport. Supply capabilities for the features that the host supports.
+/// Use [`LanguageServerExtensions::client_capabilities`] for the native bundle.
+/// Extension capabilities apply in the supplied order, without JavaScript
+/// object inheritance. A null extension value does not replace an existing
+/// field. When both values are objects or arrays, merge their properties;
+/// arrays participating in that merge supply numeric property names.
+///
+/// `None` omits `initializationOptions`; `Some(Value::Null)` sends it
+/// explicitly. An absent or empty root URI is sent as `null`, as in the pin.
+pub fn initialize_params(
+    base_capabilities: Value,
+    root_uri: Option<&str>,
+    initialization_options: Option<Value>,
+    extension_capabilities: impl IntoIterator<Item = Value>,
+) -> Map<String, Value> {
+    let capabilities = extension_capabilities
+        .into_iter()
+        .fold(base_capabilities, merge_capabilities);
+    let mut params = Map::from_iter([
+        ("processId".into(), Value::Null),
+        (
+            "clientInfo".into(),
+            json!({"name": "@codemirror/lsp-client"}),
+        ),
+        (
+            "rootUri".into(),
+            json!(root_uri.filter(|uri| !uri.is_empty())),
+        ),
+        ("capabilities".into(), capabilities),
+    ]);
+    if let Some(options) = initialization_options {
+        params.insert("initializationOptions".into(), options);
+    }
+    params
+}
+
+fn merge_capabilities(base: Value, add: Value) -> Value {
+    if add.is_null() {
+        return base;
+    }
+    if !(base.is_object() || base.is_array()) || !(add.is_object() || add.is_array()) {
+        return add;
+    }
+    fn properties(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(fields) => fields,
+            Value::Array(items) => items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| (index.to_string(), item))
+                .collect(),
+            _ => unreachable!("capability properties require an object or array"),
+        }
+    }
+    let mut merged = properties(base);
+    for (name, value) in properties(add) {
+        let value = match merged.remove(&name) {
+            Some(base) => merge_capabilities(base, value),
+            None => value,
+        };
+        merged.insert(name, value);
+    }
+    Value::Object(merged)
+}
 
 /// Commands supplied by the default bundle. The host runs them using the
 /// native request adapters and its own interface. The [`super::references`]

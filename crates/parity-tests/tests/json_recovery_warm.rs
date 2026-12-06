@@ -190,25 +190,95 @@ fn complete_warm_tree_in_both_synchronous_json_attachments() {
     }
 }
 
+fn shares_object(
+    before: &codemirror_rs::language::lezer::SyntaxTree,
+    after: &codemirror_rs::language::lezer::SyntaxTree,
+) -> bool {
+    let [old, new] = [before, after].map(|tree| {
+        let mut pending = vec![tree.raw().root()];
+        loop {
+            let node = pending.pop().expect("recovered Object");
+            if node.name() == "Object" {
+                break node;
+            }
+            pending.extend(node.children().rev());
+        }
+    });
+    old.shares_record(new)
+}
+
+#[test]
+fn recovered_standalone_object_after_one_prefix_edit() {
+    for line in include_str!("fixtures/json_recovery_one_edge.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let source = format!(
+            "[0,20,21,{}{{\"m\":\"{}\",}}{},22,23,{}{}",
+            " ".repeat(number(&row["left"])),
+            row["payload"].as_str().unwrap().repeat(number(&row["n"])),
+            " ".repeat(number(&row["right"])),
+            " ".repeat(number(&row["after"])),
+            row["tail"].as_str().unwrap(),
+        );
+        let from = number(&row["from"]);
+        let to = number(&row["to"]);
+        let insert = row["insert"].as_str().unwrap();
+        let changes = ChangeSet::new(vec![Change::new(
+            byte_at(&source, from)..byte_at(&source, to),
+            insert,
+        )])
+        .unwrap();
+        let mut byte = EditorState::with_extensions(&source, json_extension()).unwrap();
+        byte.update(Transaction::new(changes)).unwrap();
+        let byte_snapshot = attached_language_snapshot(&byte).unwrap();
+        let NativeSyntax::Json(doc) = byte_snapshot.syntax() else {
+            panic!("missing byte JSON attachment");
+        };
+
+        let text = units(&source);
+        let unit = u::EditorState::new_with_extensions(
+            u::TextInput::Text(&text),
+            u::EditorSelection::single(0, 0),
+            json_language().utf16_extension(),
+        )
+        .unwrap();
+        let old = json_syntax_utf16(&unit).unwrap().unwrap();
+        let original = unit_rows(old.tree());
+        let edit = u::ChangeSet::of(text.len(), [u::Change::new(from..to, units(insert))]).unwrap();
+        let unit = unit.update(&edit, None).unwrap().state;
+        let edited = json_syntax_utf16(&unit).unwrap().unwrap();
+        assert!(edited.complete());
+        assert_eq!(
+            unit.text().to_units(),
+            units(byte.text().as_str()).to_units()
+        );
+        let cold = parse_raw_utf16(&unit.text().to_units(), false).unwrap();
+        assert_eq!(unit_rows(&cold), row["cold"], "cold: {name}");
+        assert!(!cold.raw().reused_json_recovery());
+        assert_eq!(byte_rows(doc), row["hot"], "accepted byte syntax: {name}");
+        assert_eq!(
+            unit_rows(edited.tree()),
+            row["hot"],
+            "accepted unit syntax: {name}"
+        );
+        let shared = row["shared"].as_bool().unwrap();
+        assert_eq!(row["hot"] != row["cold"], shared, "oracle: {name}");
+        assert_eq!(doc.reused_json_recovery(), shared, "byte sharing: {name}");
+        assert_eq!(
+            shares_object(old.tree(), edited.tree()),
+            shared,
+            "unit sharing: {name}"
+        );
+        if shared {
+            // A short graft is not packing evidence for the next revision.
+            assert!(!edited.tree().raw().has_json_recovery_candidate());
+        }
+        assert_eq!(unit_rows(old.tree()), original, "retained syntax: {name}");
+    }
+}
+
 #[test]
 fn repeated_grafts_keep_recovered_objects_and_exact_shifts() {
-    fn shares_object(
-        before: &codemirror_rs::language::lezer::SyntaxTree,
-        after: &codemirror_rs::language::lezer::SyntaxTree,
-    ) -> bool {
-        let [old, new] = [before, after].map(|tree| {
-            let mut pending = vec![tree.raw().root()];
-            loop {
-                let node = pending.pop().expect("recovered Object");
-                if node.name() == "Object" {
-                    break node;
-                }
-                pending.extend(node.children().rev());
-            }
-        });
-        old.shares_record(new)
-    }
-
     for row in fixture().filter(|row| !row["revisions"].is_null()) {
         let name = row["name"].as_str().unwrap();
         let source = source(&row);

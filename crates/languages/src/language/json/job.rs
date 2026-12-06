@@ -182,7 +182,9 @@ impl JsonUnitParseJob {
     /// Stage or finish the parse with at most `rounds` live position rounds.
     /// Cutoffs and tree ranges count units from [`Self::origin`], so a cutoff
     /// can split a surrogate pair or land in a gap. A token may go past it.
-    /// Clamp beyond EOF. Errors use absolute source positions.
+    /// Clamp beyond EOF. Errors use absolute source positions. Ordinary
+    /// whole-input jobs use the direct UTF-16 parser's packed named tree at
+    /// EOF if it preserves the original positions.
     ///
     /// # Panics
     /// Panics if the clamped cutoff is below an earlier request.
@@ -261,9 +263,17 @@ impl JsonUnitParseJob {
         cutoff: usize,
         rounds: usize,
     ) -> Result<Option<JsonParseOutput>, ParseError> {
-        let (cutoff, step) = advance_unit_prefix(&mut self.session, cutoff, rounds)
-            .map_err(|error| error.map_offset(|position| position + self.origin))?;
-        Ok(self.unit_step(cutoff, step).output)
+        match advance_unit_prefix(&mut self.session, cutoff, rounds) {
+            Ok((cutoff, step)) => Ok(self.unit_step(cutoff, step).output),
+            Err(error @ ParseError::UnexpectedToken { .. })
+                if self.session.position().is_none() =>
+            {
+                Err(error.map_offset(|position| position + self.origin))
+            }
+            // A failed cutoff close leaves the live LR frontier intact. It
+            // does not prove that the accepted input is invalid at EOF.
+            Err(_) => Ok(None),
+        }
     }
 
     /// The saved cutoff of a completed job, if it can seed a tail edit.

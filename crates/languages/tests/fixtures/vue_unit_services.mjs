@@ -1,6 +1,6 @@
 // node vue_unit_services.mjs <local npm archives> > vue_unit_services.jsonl
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
@@ -13,12 +13,7 @@ const span = value => value ? [value.from, value.to] : null;
 const emit = row => console.log(JSON.stringify(row));
 
 try {
-    const {load, pins, installed} = pinnedModules(archives, scratch);
-    // The shared loader can download missing archives. Require local files first.
-    for (const {name, version} of pins.values()) {
-        const archive = join(archives, name.replace('/', '__'), `${name.split('/').at(-1)}-${version}.tgz`);
-        assert(existsSync(archive), `missing offline archive: ${archive}`);
-    }
+    const {load, pins, installed} = pinnedModules(archives, scratch, {offline:true});
     const {vue, vueLanguage} = await load('@codemirror/lang-vue');
     const {htmlLanguage} = await load('@codemirror/lang-html');
     const {cssLanguage} = await load('@codemirror/lang-css');
@@ -57,6 +52,8 @@ try {
             '<script :x="1"></script>']],
         ['stock TSX and expression routes', ['<script type=text/typescript-jsx>const el: T = <div>{value}</div>;</script>',
             '<script type=importmap>{"imports": {}}</script>']],
+        ['JSX comments and unclosed stock body', ['<script type=text/typescript-jsx>const el: T = <div>{value}abcdefghijklmnopqrstuvwxyz</div>;</script>',
+            '<script :x="f()">let value = 1;']],
         ['text edges and empty interpolation', ['plain{{x}}{{}}<T/>😀 tail']],
         ['stored LF and literal CRLF', ['\ud800😀{{ "\udc00😀"\r\n', ' + "😀" }}']],
         ['empty document', ['']],
@@ -75,21 +72,30 @@ try {
         }
         const languages = [htmlLanguage, cssLanguage, javascriptLanguage];
         const regions = languages.map(language => language.findRegions(state).map(span));
-        const data = Array.from({length: doc.length + 1}, (_, at) => [-1, 1].map(side => query(() => {
-            const probes = state.languageDataAt('probe', at, side);
-            assert(probes.length <= 1);
-            const probe = probes[0] ?? '-';
-            assert.deepEqual(languages.map(language => language.isActiveAt(state, at, side)),
-                ['H', 'C', 'J'].map(id => probe === id));
-            const [close] = state.languageDataAt('closeBrackets', at, side);
-            assert.deepEqual(close?.brackets, {H: ['{', '"'],
-                J: ['(', '[', '{', "'", '"', '`']}[probe]);
-            const [comments] = state.languageDataAt('commentTokens', at, side);
-            const open = comments?.block.open;
-            if (probe === 'J' && open === '{/*') return 'X';
-            assert.equal(open, {H: '<!--', C: '/*', J: '/*'}[probe]);
-            return probe;
-        })).join('')).join('');
+        function dataAt(at, side) {
+            return query(() => {
+                const probes = state.languageDataAt('probe', at, side);
+                assert(probes.length <= 1);
+                const probe = probes[0] ?? '-';
+                assert.deepEqual(languages.map(language => language.isActiveAt(state, at, side)),
+                    ['H', 'C', 'J'].map(id => probe === id));
+                assert.deepEqual(state.languageDataAt('closeBrackets', at, side).map(row => row.brackets), {
+                    H: [['{', '"']], J: [['(', '[', '{', "'", '"', '`']],
+                }[probe] ?? []);
+                const comments = state.languageDataAt('commentTokens', at, side);
+                const block = (open, close) => ({open, close});
+                const js = {line:'//', block:block('/*', '*/')};
+                if (probe === 'J' && comments[0]?.block.open === '{/*') {
+                    assert.deepEqual(comments, [{block:block('{/*', '*/}')}, js]);
+                    return 'X';
+                }
+                assert.deepEqual(comments, {H:[{block:block('<!--', '-->')}], C:[{block:block('/*', '*/')}], J:[js]}[probe] ?? []);
+                return probe;
+            });
+        }
+        const positions = Array.from({length: doc.length + 1}, (_, at) => at);
+        const data = positions.flatMap(at => [-1, 1].map(side => dataAt(at, side))).join('');
+        const neutral = positions.map(at => dataAt(at, 0)).join('');
         const highlights = [];
         highlightTree(tree, {style: set => set.map(tag => {
             assert(tagNames.has(tag), `unknown tag ${tag} in ${label}`);
@@ -121,7 +127,7 @@ try {
             }}));
             return [at, result];
         });
-        emit({label, lines: source.map(units), regions, data, highlights, folds, indent, brackets, selection});
+        emit({label, lines: source.map(units), regions, data, neutral, highlights, folds, indent, brackets, selection});
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

@@ -45,7 +45,6 @@ enum Kind {
     Literal,
 }
 
-#[derive(Eq, PartialEq)]
 pub(super) struct Context {
     parent: Option<Arc<Self>>,
     column: isize,
@@ -53,22 +52,47 @@ pub(super) struct Context {
     depth: usize,
 }
 
-impl Context {
-    fn push(
-        self: &Arc<Self>,
-        column: isize,
-        kind: Kind,
-        offset: usize,
-    ) -> Result<Arc<Self>, ParseError> {
-        if self.depth == 256 {
-            return Err(ParseError::LimitExceeded { offset });
+impl PartialEq for Context {
+    fn eq(&self, other: &Self) -> bool {
+        if self.depth != other.depth {
+            return false;
         }
-        Ok(Arc::new(Self {
+        let (mut a, mut b) = (self, other);
+        loop {
+            if std::ptr::eq(a, b) {
+                return true;
+            }
+            if a.column != b.column || a.kind != b.kind {
+                return false;
+            }
+            match (a.parent.as_deref(), b.parent.as_deref()) {
+                (Some(left), Some(right)) => (a, b) = (left, right),
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+}
+
+impl Eq for Context {}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // An aborted branch can own the whole remaining indentation chain.
+        while let Some(mut parent) = self.parent.take().and_then(Arc::into_inner) {
+            self.parent = parent.parent.take();
+        }
+    }
+}
+
+impl Context {
+    fn push(self: &Arc<Self>, column: isize, kind: Kind) -> Arc<Self> {
+        Arc::new(Self {
             parent: Some(Arc::clone(self)),
             column,
             kind,
             depth: self.depth + 1,
-        }))
+        })
     }
 }
 
@@ -79,8 +103,7 @@ pub(super) fn tracker() -> ContextTracker<Arc<Context>> {
         kind: Kind::Top,
         depth: 0,
     }))
-    .with_shift(|cx, term, stack, input| {
-        let offset = stack.byte_offset();
+    .with_shift(|cx, term, _, input| {
         let (column, kind) = match term {
             SEQUENCE_START => (column_at(input, input.position())?, Kind::Sequence),
             MAP_START | EXPLICIT_MAP_START => (column_at(input, input.position())?, Kind::Mapping),
@@ -99,7 +122,7 @@ pub(super) fn tracker() -> ContextTracker<Arc<Context>> {
             }
             _ => return Ok(None),
         };
-        Ok(Some(cx.push(column, kind, offset)?))
+        Ok(Some(cx.push(column, kind)))
     })
     .with_reduce(|cx, term, _, _| {
         Ok(

@@ -97,8 +97,9 @@ impl LezerLanguage {
     /// and after accepted document edits, without a publication effect.
     /// Initialization targets the first 3,000 UTF-16 units in at most 3,001
     /// live rounds. Edits parse from the start in at most `edit_rounds` and
-    /// publish the reached prefix. If parsing or staging fails, the new state
-    /// has no tree, but the text is accepted even with a strict parser.
+    /// publish the reached prefix. A strict syntax error reached during this
+    /// live pass rejects the state change. Errors found later by the worker,
+    /// staging failures, and work limits do not.
     ///
     /// Round quotas are not the stock browser's 20 ms slices. A round can
     /// scan a whole token. Input setup and staging use separate work. Use

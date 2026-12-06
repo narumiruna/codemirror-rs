@@ -186,7 +186,30 @@ fn check(state: &EditorState, row: &Value) {
         }
     }
     let mut data = row["data"].as_str().unwrap().chars();
+    let mut neutral = row["neutral"].as_str().unwrap().chars();
     for pos in row["boundary"].as_array().unwrap().iter().map(at) {
+        let expected = neutral.next().unwrap();
+        let probe = if expected == 'X' { 'J' } else { expected };
+        assert_eq!(
+            state
+                .language_data_at_with_side::<char>("probe", pos, 0.0)
+                .unwrap(),
+            [probe],
+            "{label} neutral {pos}"
+        );
+        let comments = state
+            .language_data_at_with_side::<CommentTokens>("commentTokens", pos, 0.0)
+            .unwrap();
+        let open = match expected {
+            'X' => "{/*",
+            'H' => "<!--",
+            _ => "/*",
+        };
+        assert_eq!(
+            comments[0].block.as_ref().unwrap().0,
+            open.encode_utf16().collect::<Vec<_>>(),
+            "{label} neutral comment {pos}"
+        );
         for side in [Assoc::Before, Assoc::After] {
             let expected = data.next().unwrap();
             let probe = if expected == 'X' { 'J' } else { expected };
@@ -233,6 +256,7 @@ fn check(state: &EditorState, row: &Value) {
         }
     }
     assert!(data.next().is_none());
+    assert!(neutral.next().is_none());
     if row["highlights"].is_null() {
         return;
     }

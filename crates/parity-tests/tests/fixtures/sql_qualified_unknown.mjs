@@ -1,4 +1,4 @@
-// Replay the SQL tree and completion after an unknown character on either side of a qualifier dot.
+// Replay the SQL tree and completion after an unknown character in or after a qualified name.
 // node crates/parity-tests/tests/fixtures/sql_qualified_unknown.mjs <local archives>
 import assert from 'node:assert/strict';
 import {existsSync, mkdtempSync, rmSync} from 'node:fs';
@@ -64,6 +64,10 @@ try {
         ['before-dot-mssql-comment', 'MSSQL', `SELECT [u].[i¦]\nFROM [app] § /* separator */ .[users] AS [u];\n${tail}`, '_', '[id]'],
         ['before-dot-postgres-second-separator', 'PostgreSQL', `SELECT $$😀$$, u.c¦\r\nFROM catalog.app §.users u;\r\n${tail}`, '🦀', 'catalog_id'],
         ['before-dot-custom-disabled-operator', 'custom', `SELECT u.i¦\nFROM app §.users u;\n${tail}`, '^', 'id'],
+        ['after-path-bare-alias', 'StandardSQL', `SELECT u.i¦\nFROM app.users §u;\n${tail}`, '_', 'id'],
+        ['after-path-mysql-quoted-alias', 'MySQL', `/* 資料😀 */\r\nSELECT \`u\`.\`i¦\`\r\nFROM \`app\`.\`users\` § AS \`u\`;\r\n${tail}`, '_', '`id`'],
+        ['after-path-mssql-comment', 'MSSQL', `SELECT [u].[i¦]\nFROM [app] /* table */ .[users] § AS [u];\n${tail}`, '_', '[id]'],
+        ['after-path-postgres-supplementary-scalar', 'PostgreSQL', `SELECT $$😀$$, u.c¦\r\nFROM catalog.app.users § u;\r\n${tail}`, '🦀', 'catalog_id'],
     ]) {
         const [head, rest] = marked.split('§');
         const beforeSource = (head + rest).replaceAll('¦', '');

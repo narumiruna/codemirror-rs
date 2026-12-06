@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::BTreeSet, fmt::Write, mem};
 
 use super::{after_braces, ascii, case_fold, class_code_point, class_set_character_end};
 
-const STRING_OPERAND: [u16; 3] = [b'\\' as u16, b'q' as u16, b'{' as u16];
+pub(super) const STRING_OPERAND: [u16; 3] = [b'\\' as u16, b'q' as u16, b'{' as u16];
 const INTERSECTION: &[u16] = &[b'&' as u16; 2];
 const DIFFERENCE: &[u16] = &[b'-' as u16; 2];
 // A successful rewrite recompiles the whole pattern, not just this atom.
@@ -19,7 +19,7 @@ pub(super) const MAX_FOLDED_OUTPUT_UNITS: usize = 16 * 1024;
 // 256. Leave room for the generated flag group even in a flat class.
 pub(super) const MAX_FOLDED_SCOPE_DEPTH: usize = 254;
 
-type Members = BTreeSet<Vec<u32>>;
+pub(super) type Members = BTreeSet<Vec<u32>>;
 
 /// Skip the pass unless the source fits the recompile budget and may need a rewrite.
 pub(super) fn may_rewrite_pattern(pattern: &[u16]) -> bool {
@@ -65,43 +65,54 @@ pub(super) fn rewrite(
     if members.is_empty() {
         return Some((end, "[]".encode_utf16().collect()));
     }
+    let limit = folded_budget.unwrap_or(usize::MAX) - 1; // Reserve the closing group.
+    let mut replacement = String::from(if icase { "(?-i:" } else { "(?:" });
+    for (index, member) in longest_first(members).into_iter().enumerate() {
+        if index > 0 {
+            replacement.push('|');
+        }
+        write_string(&mut replacement, &member, icase, limit)?;
+    }
+    replacement.push(')');
+    Some((end, replacement.encode_utf16().collect()))
+}
+
+pub(super) fn longest_first(members: Members) -> Vec<Vec<u32>> {
     let mut members: Vec<_> = members.into_iter().collect();
     // Keep lexicographic order for equal-length strings. Separately spelled
     // surrogates can make two such strings match prefixes of different lengths.
     members.sort_by_key(|member| Reverse(member.len()));
-    let mut replacement = String::from(if icase { "(?-i:" } else { "(?:" });
-    for (index, member) in members.into_iter().enumerate() {
-        if index > 0 {
-            replacement.push('|');
+    members
+}
+
+pub(super) fn write_string(
+    output: &mut String,
+    member: &[u32],
+    icase: bool,
+    limit: usize,
+) -> Option<()> {
+    // Singletons are already exact. Long members use a Cartesian product
+    // of fold classes, represented by one character atom per position.
+    let fold_member = icase && member.len() > 1;
+    let mut codes = member.iter().copied().peekable();
+    while let Some(mut code) = codes.next() {
+        // Set operations compare the source code points. Node then matches
+        // each surviving string as UTF-16, pairing adjacent halves here only.
+        if (0xd800..=0xdbff).contains(&code)
+            && let Some(trail) = codes.next_if(|trail| (0xdc00..=0xdfff).contains(trail))
+        {
+            code = 0x10000 + ((code - 0xd800) << 10) + (trail - 0xdc00);
         }
-        // Singletons are already exact. Long members use a Cartesian product
-        // of fold classes, represented by one character atom per position.
-        let fold_member = icase && member.len() > 1;
-        let mut codes = member.into_iter().peekable();
-        while let Some(mut code) = codes.next() {
-            // Set operations compare the source code points. Node then matches
-            // each surviving string as UTF-16, pairing adjacent halves here only.
-            if (0xd800..=0xdbff).contains(&code)
-                && let Some(trail) = codes.next_if(|trail| (0xdc00..=0xdfff).contains(trail))
-            {
-                code = 0x10000 + ((code - 0xd800) << 10) + (trail - 0xdc00);
-            }
-            if fold_member {
-                write_equivalents(&mut replacement, code);
-            } else {
-                write_code(&mut replacement, code);
-            }
-            // The source is ASCII. Reserve one unit for the closing group.
-            if folded_budget.is_some_and(|units| replacement.len() >= units) {
-                return None;
-            }
+        if fold_member {
+            write_equivalents(output, code);
+        } else {
+            write_code(output, code);
+        }
+        if output.len() > limit {
+            return None;
         }
     }
-    replacement.push(')');
-    if folded_budget.is_some_and(|units| replacement.len() > units) {
-        return None;
-    }
-    Some((end, replacement.encode_utf16().collect()))
+    (output.len() <= limit).then_some(())
 }
 
 fn write_equivalents(output: &mut String, code: u32) {
@@ -121,7 +132,7 @@ fn write_equivalents(output: &mut String, code: u32) {
     }
 }
 
-fn write_code(output: &mut String, code: u32) {
+pub(super) fn write_code(output: &mut String, code: u32) {
     if let Ok(byte) = u8::try_from(code)
         && byte.is_ascii_alphanumeric()
     {
@@ -161,15 +172,15 @@ fn might_need_rewrite(source: &[u16], icase: bool) -> bool {
     false
 }
 
-#[derive(PartialEq, Eq)]
-enum Operation {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation {
     Union,
     Intersection,
     Difference,
 }
 
 impl Operation {
-    fn apply(&self, mut left: Members, mut right: Members) -> Members {
+    pub(super) fn apply(self, mut left: Members, mut right: Members) -> Members {
         match self {
             Self::Union => {
                 if left.len() < right.len() {
@@ -251,37 +262,17 @@ impl Parser<'_> {
             return self.class(depth + 1);
         }
         if self.source[self.pos..].starts_with(&STRING_OPERAND) {
-            self.pos += STRING_OPERAND.len();
-            let mut members = Members::new();
-            let mut member = Vec::new();
-            loop {
-                match self.peek() {
-                    Some(end @ (b'|' | b'}')) => {
-                        self.has_empty_or_long |= member.len() != 1;
-                        members.insert(mem::take(&mut member));
-                        self.pos += 1;
-                        if end == b'}' {
-                            return Some(members);
-                        }
-                    }
-                    _ => {
-                        let code = self.character()?;
-                        member.push(if self.icase {
-                            case_fold::fold(code)
-                        } else {
-                            code
-                        });
-                    }
-                }
-            }
+            let members = string_disjunction(self.source, &mut self.pos, self.icase)?;
+            self.has_empty_or_long |= members.iter().any(|member| member.len() != 1);
+            return Some(members);
         }
-        let first = self.character()?;
+        let first = character(self.source, &mut self.pos)?;
         let last = if self.peek() == Some(b'-') && self.operator().0 != Operation::Difference {
             if !self.icase || !allow_range {
                 return None;
             }
             self.pos += 1;
-            let last = self.character()?;
+            let last = character(self.source, &mut self.pos)?;
             // A range must be nested to be an operand of `&&` or `--`.
             if self.operator().0 != Operation::Union {
                 return None;
@@ -304,43 +295,60 @@ impl Parser<'_> {
         })
     }
 
-    fn character(&mut self) -> Option<u32> {
-        // The backend accepts some invalid class-set characters. Do not turn
-        // them into valid literal escapes in the rewritten atom.
-        match self.peek() {
-            Some(b'\\') => match ascii(self.source, self.pos + 1)? {
-                b'u' | b'x' | b'b' | b'f' | b'n' | b'r' | b't' | b'v' => {}
-                b'0' if !ascii(self.source, self.pos + 2).is_some_and(|b| b.is_ascii_digit()) => {}
-                b'c' if ascii(self.source, self.pos + 2)
-                    .is_some_and(|b| b.is_ascii_alphabetic()) => {}
-                punctuation if b"^$\\.*+?()[]{}|/&-!#%,:;<=>@`~".contains(&punctuation) => {}
-                _ => return None,
-            },
-            Some(b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'/' | b'-' | b'|') => return None,
-            Some(b)
-                if b"!#$%&*+,.:;<=>?@^`~".contains(&b)
-                    && ascii(self.source, self.pos + 1) == Some(b) =>
-            {
-                return None;
-            }
-            _ => {}
-        }
-        self.source.get(self.pos)?;
-        let end = class_set_character_end(self.source, self.pos);
-        let atom = self.source.get(self.pos..end)?;
-        if atom.starts_with(&[b'\\' as u16, b'u' as u16, b'{' as u16])
-            && (atom.len() < 5 || atom.last() != Some(&u16::from(b'}')))
-        {
-            return None;
-        }
-        let code = class_code_point(atom).filter(|&code| code <= 0x10ffff)?;
-        self.pos = end;
-        Some(code)
-    }
-
     fn peek(&self) -> Option<u8> {
         ascii(self.source, self.pos)
     }
+}
+
+pub(super) fn string_disjunction(source: &[u16], pos: &mut usize, icase: bool) -> Option<Members> {
+    *pos += STRING_OPERAND.len();
+    let mut members = Members::new();
+    let mut member = Vec::new();
+    loop {
+        match ascii(source, *pos) {
+            Some(end @ (b'|' | b'}')) => {
+                members.insert(mem::take(&mut member));
+                *pos += 1;
+                if end == b'}' {
+                    return Some(members);
+                }
+            }
+            _ => {
+                let code = character(source, pos)?;
+                member.push(if icase { case_fold::fold(code) } else { code });
+            }
+        }
+    }
+}
+
+pub(super) fn character(source: &[u16], pos: &mut usize) -> Option<u32> {
+    // The backend accepts some invalid class-set characters. Do not turn
+    // them into valid literal escapes in the rewritten atom.
+    match ascii(source, *pos) {
+        Some(b'\\') => match ascii(source, *pos + 1)? {
+            b'u' | b'x' | b'b' | b'f' | b'n' | b'r' | b't' | b'v' => {}
+            b'0' if !ascii(source, *pos + 2).is_some_and(|b| b.is_ascii_digit()) => {}
+            b'c' if ascii(source, *pos + 2).is_some_and(|b| b.is_ascii_alphabetic()) => {}
+            punctuation if b"^$\\.*+?()[]{}|/&-!#%,:;<=>@`~".contains(&punctuation) => {}
+            _ => return None,
+        },
+        Some(b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'/' | b'-' | b'|') => return None,
+        Some(b) if b"!#$%&*+,.:;<=>?@^`~".contains(&b) && ascii(source, *pos + 1) == Some(b) => {
+            return None;
+        }
+        _ => {}
+    }
+    source.get(*pos)?;
+    let end = class_set_character_end(source, *pos);
+    let atom = source.get(*pos..end)?;
+    if atom.starts_with(&[b'\\' as u16, b'u' as u16, b'{' as u16])
+        && (atom.len() < 5 || atom.last() != Some(&u16::from(b'}')))
+    {
+        return None;
+    }
+    let code = class_code_point(atom).filter(|&code| code <= 0x10ffff)?;
+    *pos = end;
+    Some(code)
 }
 
 #[cfg(test)]

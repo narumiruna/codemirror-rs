@@ -173,9 +173,9 @@ fn frontmatter_wrapper_and_direct_mounts_use_exact_units() {
             .unwrap();
             let context = IndentContext::new(&state, IndentOptions::default()).unwrap();
             for at in 0..=doc.len() {
-                let data = [Assoc::Before, Assoc::After].map(|side| {
+                let data = [-1.0, 1.0, 0.0].map(|side| {
                     state
-                        .language_data_at::<&str>("mountProbe", at, side)
+                        .language_data_at_with_side::<&str>("mountProbe", at, side)
                         .unwrap()
                 });
                 assert_eq!(

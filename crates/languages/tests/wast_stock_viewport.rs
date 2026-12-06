@@ -688,7 +688,37 @@ fn idle_rounds_keep_the_native_recovery_work_cap() {
 }
 
 #[test]
-fn strict_live_errors_do_not_reject_edits_or_publish() {
+fn stock_passes_accept_staging_and_live_work_limits_without_a_tree() {
+    let units: Vec<_> = "(@".repeat(1721).encode_utf16().collect();
+    let doc = text(std::slice::from_ref(&units));
+    let language = wast_language();
+    let mut job = language.parse_job_utf16(units.clone());
+    assert_eq!(
+        job.advance(3000, 3001).unwrap_err(),
+        ParseError::LimitExceeded { offset: 3001 }
+    );
+    // This failure came from staging at bootstrap. The live job can still
+    // run until it reaches its own limit.
+    assert_eq!(job.advance(doc.len(), 1).unwrap().rounds, 1);
+    assert!(matches!(
+        job.advance(doc.len(), ALL_ROUNDS),
+        Err(ParseError::LimitExceeded { .. })
+    ));
+
+    let extension = language.stock_viewport_extension_utf16(NonZeroUsize::new(ALL_ROUNDS).unwrap());
+    let installed = editor(&doc, 0, extension.clone());
+    assert!(wast_syntax_utf16(&installed).unwrap().is_none());
+    let start = editor(&text(&[vec![40, 41]]), 0, extension);
+    let edited = plan(&start, [change(0..start.text().len(), &units)])
+        .apply(&start)
+        .unwrap()
+        .state;
+    assert_eq!(edited.text(), &doc);
+    assert!(wast_syntax_utf16(&edited).unwrap().is_none());
+}
+
+#[test]
+fn strict_stock_edit_rejection_is_limited_to_the_state_pass() {
     let input = fixture("input");
     let pin = fixture("strict");
     let doc = text(&prologue(&input));
@@ -704,14 +734,13 @@ fn strict_live_errors_do_not_reject_edits_or_publish() {
     assert!(
         matches!(edit.clone().apply(&direct), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: n, .. }))) if n == offset)
     );
-    let bad = edit.clone().apply(&start).unwrap().state;
-    assert_eq!(unit_at(&bad, at), 41);
-    assert!(wast_syntax_utf16(&bad).unwrap().is_none());
+    let before = syntax(&start);
+    let mut view = EditorView::new(start.clone());
     assert!(
-        wast_syntax_utf16(&editor(bad.text(), head, extension))
-            .unwrap()
-            .is_none()
+        matches!(view.dispatch(&[edit.as_spec()]), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: n, .. }))) if n == offset)
     );
+    assert!(view.state().same_snapshot(&start));
+    assert!(Arc::ptr_eq(&before, &syntax(view.state())));
 
     let small = editor(
         &doc,
@@ -719,6 +748,7 @@ fn strict_live_errors_do_not_reject_edits_or_publish() {
         language.stock_viewport_extension_utf16(NonZeroUsize::MIN),
     );
     let bad = edit.apply(&small).unwrap().state;
+    assert_eq!(unit_at(&bad, at), 41);
     let before = syntax(&bad);
     let mut worker = WastUnitViewport::default();
     let eof = bad.text().len();

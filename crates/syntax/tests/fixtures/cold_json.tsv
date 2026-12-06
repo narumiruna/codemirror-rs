@@ -6,6 +6,8 @@ nested-mixed	6062	7530	d8aa8819	7507	352d4d19	7536	e2727ee6
 long-gap-before	6107	7510	c16ed183	7507	26f55d89	7510	f32594a1
 long-gap-after	6107	7511	bef0a9cf	7507	eab5f1f5	7512	c6cefe33
 long-gap-outside	7143	7510	53998c06	7508	6e64c733	7510	50730dca
+rebound-live-eof	6030	7510	12dabc9d	7507	23ceb11a	7510	54a90b4a
+rebound-checkpoint-eof	6034	7514	64eee6a4	7507	be1c675b	7515	592aa534
 invalid-layout	7209	invalid-layout	811c9dc5	7508	dbe14845	7516	84780dea
 missing	4	error	3
 astral-error	9	error	3

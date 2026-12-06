@@ -26,7 +26,7 @@ trait Values {
     fn get(&self, key: Key) -> Result<Option<Value>, ConfigurationError>;
 }
 
-/// A read-only view of a lossless state during field evaluation.
+/// A read-only view of a lossless state during field or facet evaluation.
 #[derive(Clone, Copy)]
 pub struct StateContext<'a> {
     text: &'a Text,
@@ -127,11 +127,6 @@ impl StateContext<'_> {
     /// the starting policy.
     pub fn allow_multiple_selections(&self) -> bool {
         self.config.allow_multiple_selections()
-    }
-
-    /// Translate a unit phrase. See [`EditorState::phrase`].
-    pub fn phrase(&self, phrase: &[u16], insert: &[&[u16]]) -> Vec<u16> {
-        super::phrases::expand(&self.config.phrases, phrase, insert)
     }
 
     /// Read a field by definition identity. An unregistered field returns

@@ -370,6 +370,16 @@ impl PaintProbe {
     }
 }
 
+// Separate from the scene colors and text being tested.
+fn scene_marker() -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(6.))
+        .top(px(6.))
+        .size(px(4.))
+        .bg(rgb(0xc83400))
+}
+
 impl Render for PaintProbe {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.setup.view().state();
@@ -553,15 +563,18 @@ impl Render for PaintProbe {
                 }),
             )
             .child(editor)
-            .children(self.highlighting.as_ref().map(|highlighting| {
+            .child(
                 div()
                     .absolute()
                     .left(px(4.))
                     .top(px(4.))
                     .w(px(8.))
                     .h(px(8.))
-                    .bg(rgb(highlighting.frame_marker()))
-            }))
+                    .bg(rgb(self
+                        .highlighting
+                        .as_ref()
+                        .map_or(0xc83400, HighlightProbe::frame_marker))),
+            )
             .children(
                 (!self.wrapped
                     && self.find.is_none()

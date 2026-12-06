@@ -60,12 +60,13 @@ impl std::error::Error for RegExpError {
 /// minimum count is met, each additional iteration must consume input.
 /// Skipping an optional iteration keeps the captures from the last successful
 /// iteration. Captures inside the body are cleared on entry to each iteration.
-/// Repeated Unicode property atoms support `Any`, `ASCII`, `ASCII_Hex_Digit`,
-/// `Surrogate`, `White_Space`, `Decimal_Number`, `Emoji`, and the Greek script
-/// and script extensions, including their aliases and complements. These
-/// sets use Unicode 17.0. Other properties, lookaround, and backreferences
-/// are not supported in this tier. Each execution visits an instruction at
-/// most once per input position. Repeated executions can revisit the input.
+/// Repeated Unicode property atoms support all ECMAScript `General_Category`,
+/// `Script`, and `Script_Extensions` values and binary code-point properties.
+/// These sets use Unicode 17.0 and accept exact ECMAScript aliases and `\P`
+/// complements. Search does not use `v` mode, so string-valued properties such
+/// as `RGI_Emoji` are invalid. Lookaround and backreferences are not supported
+/// in the ordered matcher. Each execution visits an instruction at most once
+/// per input position. Repeated executions can revisit the input.
 ///
 /// Patterns with `\B` can return empty matches inside a surrogate pair. In
 /// the bounded tier, negative lookaround can do this too. The generated

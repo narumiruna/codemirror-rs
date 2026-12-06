@@ -5,12 +5,13 @@ use std::{
 
 use crate::{
     Assoc, ConfigurationError, LanguageData,
+    autocomplete::utf16::CompletionSource,
     language_data::NativeLanguage,
     utf16::{EditorState, Extension, Facet, StateContext, StateField, Text},
 };
 
 use super::{
-    html::{HtmlLanguage, html_language},
+    html::{HtmlLanguage, SparseHtml, html_language},
     jinja,
     lezer::{
         LanguageFacet, LrUnitIndent, LrUnitIndentContext, NodePropSource, NodeType, NodeTypes,
@@ -162,6 +163,16 @@ impl TemplateLanguage {
     /// This does not install completion sources or input handlers.
     pub fn utf16_extension(&self) -> Extension {
         self.extension.clone()
+    }
+
+    /// Attach this parser and register a source on its stock outer data facet.
+    /// For Jinja, use its stock or configured UTF-16 completion source.
+    /// This does not add HTML support, input handlers, or a completion session.
+    pub fn utf16_extension_with_completion(&self, source: CompletionSource) -> Extension {
+        Extension::group([
+            self.utf16_extension(),
+            self.utf16_data(LanguageData::default().with("autocomplete", source)),
+        ])
     }
 
     /// The stock outer grammar facet shared by all configurations of this language.
@@ -341,18 +352,15 @@ impl TemplateUnitSyntax {
         &self,
         state: &StateContext<'_>,
         position: usize,
-        side: Assoc,
+        side: Option<Assoc>,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
-        if let Some(html) = self
-            .html_overlay()
-            .filter(|html| html.contains(position, side))
-        {
-            return html.0.data_at(state, position, side);
-        }
-        match self.tree.root().node_type().and_then(NodeType::data_facet) {
-            Some(facet) => facet.read_utf16(state),
-            None => Ok(Vec::new()),
-        }
+        SparseHtml::template_data_at(
+            self.html_overlay().map(|html| &html.0),
+            self.tree.root(),
+            state,
+            position,
+            side,
+        )
     }
 }
 

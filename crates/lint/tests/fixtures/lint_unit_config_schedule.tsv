@@ -1,0 +1,15 @@
+initial	1	0	0	-
+install marker filter	2	0	0	-
+old run uses new marker filter	2	1	0	a1:1..2
+reuse marker registration	2	2	0	a1:1..2
+install tooltip filter	3	2	0	a1:1..2
+install hide callback	4	2	0	a1:1..2
+enable auto panel	5	2	0	a1:1..2
+old run opens panel	5	3	1	a2:1..2
+gutter settings are independent	5	4	1	a2:1..2
+unrelated settings are independent	5	5	1	a2:1..2
+tooltip configuration cycle	6	5	1	a2:1..2
+remove marker filter	7	5	1	a2:1..2
+new run includes both markers	7	6	1	a7:1..2,b7:1..2
+accepted surrogate-interior edit	8	6	1	a7:1..2,b7:1..2
+publish edited run	8	7	1	a8:1..2,b8:1..2

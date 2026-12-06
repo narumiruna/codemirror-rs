@@ -29,6 +29,39 @@ impl SyntaxTree {
         &self.raw
     }
 
+    #[doc(hidden)]
+    pub fn cold_mount_lookup(
+        &self,
+        anchors: &[SyntaxNode<'_>],
+    ) -> Option<runtime::ColdMountLookup> {
+        let anchors = anchors.iter().map(|anchor| anchor.raw).collect::<Vec<_>>();
+        self.raw.cold_mount_lookup(&anchors)
+    }
+
+    #[doc(hidden)]
+    pub fn cold_mount_lookup_with_after(
+        &self,
+        anchors: &[SyntaxNode<'_>],
+    ) -> Option<runtime::ColdMountLookup> {
+        let anchors = anchors.iter().map(|anchor| anchor.raw).collect::<Vec<_>>();
+        self.raw.cold_mount_lookup_with_after(&anchors)
+    }
+
+    #[doc(hidden)]
+    pub fn cold_mount_lookup_in_phases(
+        &self,
+        anchors: &[SyntaxNode<'_>],
+        second_phase: usize,
+    ) -> Option<runtime::ColdMountLookup> {
+        let anchors = anchors.iter().map(|anchor| anchor.raw).collect::<Vec<_>>();
+        self.raw.cold_mount_lookup_in_phases(&anchors, second_phase)
+    }
+
+    #[doc(hidden)]
+    pub fn discard_cold_layout(&mut self) {
+        self.raw.discard_cold_layout();
+    }
+
     pub fn with_node_types(mut self, language: impl Into<LanguageId>, rows: NodeTypes) -> Self {
         self.config = Some(Config {
             language: Some(language.into()),
@@ -151,6 +184,12 @@ impl<'a> SyntaxNode<'a> {
     /// Whether this node has the reserved Lezer error term (0).
     pub fn is_error(self) -> bool {
         self.raw.is_error()
+    }
+
+    /// Whether this node was published from a pinned cold tree buffer.
+    #[doc(hidden)]
+    pub fn is_packed(self) -> bool {
+        self.raw.is_packed()
     }
 
     /// A range in the parser's input coordinates, shifted by the origin if set.

@@ -121,8 +121,8 @@ impl YamlUnitParseJob {
         upto: usize,
         rounds: usize,
     ) -> Result<Option<LrParseOutput>, ParseError> {
-        if let Some(error) = self.startup_error.take() {
-            return Err(error);
+        if self.startup_error.take().is_some() {
+            return Ok(None);
         }
         self.job.advance_prefix(upto, rounds)
     }

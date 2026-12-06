@@ -7,8 +7,8 @@ use super::{
         editor_line_policy::EditorLinePolicy,
         lezer::{
             CLOSED_BY, FOLD, GROUP, LANGUAGE_DATA, LanguageFacet, NodeTypes, NormalizedEdges,
-            OPENED_BY, ParseError, Parser, ReuseStats, SyntaxTree, UNIT_FOLD, stock_fold,
-            stock_unit_fold,
+            OPENED_BY, ParseError, Parser, ReuseStats, SyntaxTree, UNIT_FOLD, parse_byte_input,
+            stock_fold, stock_unit_fold,
         },
     },
     LezerNodeKind, Node, highlight, parser, tables,
@@ -82,14 +82,14 @@ pub(super) struct Cache {
 /// Strict parsing skips recovery after a stall. Either mode can reach a
 /// native parser limit. Unlike [`super::LezerDocument`], this API does not
 /// fall back to a local parser. It has the same grammar properties as
-/// [`parse_raw_utf16`].
+/// [`parse_raw_utf16`]. Strict parses project the unit layout to byte ranges.
 pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    let tree = if strict {
-        PARSER.parse_editor_strict(source)
-    } else {
-        PARSER.parse_incremental_recovering(source, &[])
-    }?;
-    Ok(tree.with_grammar_rows(grammar_node_types().clone()))
+    if strict {
+        return parse_byte_input(source, |units| parse_raw_utf16(units, true));
+    }
+    PARSER
+        .parse_incremental_recovering(source, &[])
+        .map(|tree| tree.with_grammar_rows(grammar_node_types().clone()))
 }
 
 /// Parse the full source as exact UTF-16 code units, including lone surrogates.
@@ -114,7 +114,7 @@ pub(crate) fn parse_unit_ranges(
 ) -> Result<SyntaxTree, ParseError> {
     PARSER
         .raw()
-        .parse_lr_utf16_ranges(source, ranges, strict)
+        .parse_dfa_utf16_ranges(source, ranges, strict)
         .map(SyntaxTree::from_raw)
 }
 

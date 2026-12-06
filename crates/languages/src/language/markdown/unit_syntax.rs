@@ -6,15 +6,20 @@ use std::{
 
 use codemirror_state::{Assoc, ConfigurationError, utf16};
 
-use crate::language::lezer::{
-    ConfiguredHighlights, ParseError, SyntaxNode, SyntaxTree, UnitNode, disjoint_contains,
+use crate::{
+    LanguageData,
+    language::lezer::{
+        ConfiguredHighlights, ParseError, SyntaxNode, SyntaxTree, UnitNode, disjoint_contains,
+        numeric_child_matches,
+    },
+    utf16::StateContext,
 };
 
 use super::{
     HighlightSpan, HighlightTag, MarkdownDialect, MarkdownNode, MarkdownNodeKind, MarkdownUnitCode,
     MarkdownUnitCodeSelection, MarkdownUnitJson, MarkdownUnitPendingCode, Text,
     commands::{MarkupSource, MarkupSyntax},
-    highlight, parse_root_with,
+    highlight, markdown_data_facet_utf16, parse_root_with,
     unit_code::CodeOverlays,
     unit_html::{MarkdownHtml, MarkdownUnitHtml},
 };
@@ -156,19 +161,52 @@ impl MarkdownUnitSyntax {
         position: usize,
         side: Assoc,
     ) -> Result<Option<&MarkdownUnitHtml>, &ParseError> {
+        self.html_overlay_at_side(position, Some(side))
+    }
+
+    pub(in crate::language) fn html_overlay_at_side(
+        &self,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> Result<Option<&MarkdownUnitHtml>, &ParseError> {
         let overlays = self.html_overlays()?;
         let index = overlays.partition_point(|html| {
             let end = html.host_range().end;
-            end < position || (end == position && side == Assoc::After)
+            end < position || (end == position && side != Some(Assoc::Before))
         });
         Ok(overlays
             .get(index)
             .filter(|html| html.contains(position, side)))
     }
 
-    pub(super) fn with_code_languages(mut self, selection: &MarkdownUnitCodeSelection) -> Self {
-        self.code = Arc::new(CodeOverlays::collect(&self, selection));
+    pub(super) fn with_code_languages(
+        mut self,
+        selection: &MarkdownUnitCodeSelection,
+        reuse: Option<(&Self, &utf16::ChangeDesc)>,
+    ) -> Self {
+        self.code = Arc::new(CodeOverlays::collect(&self, selection, reuse));
         self
+    }
+
+    pub(super) fn top_level_block_at(
+        &self,
+        position: usize,
+    ) -> Option<(MarkdownNodeKind, Range<usize>)> {
+        let byte = self.shadow_byte_at(position)?;
+        let index = self
+            .root
+            .children
+            .partition_point(|child| child.range.end <= byte);
+        let child = self
+            .root
+            .children
+            .get(index)
+            .filter(|child| child.range.start <= byte)?;
+        Some((
+            child.kind,
+            self.unit_at_shadow_byte(child.range.start)?
+                ..self.unit_at_shadow_byte(child.range.end)?,
+        ))
     }
 
     pub(super) fn refresh_code(&self) -> Option<Self> {
@@ -202,8 +240,73 @@ impl MarkdownUnitSyntax {
     /// fenced block. Indented code uses the requested side of each edge.
     /// Gap interiors do not enter either type of overlay.
     pub fn code_overlay_at(&self, position: usize, side: Assoc) -> Option<&MarkdownUnitCode> {
-        self.code_host_at(position, Some(side))
+        self.code_overlay_at_side(position, Some(side))
+    }
+
+    pub(in crate::language) fn code_overlay_at_side(
+        &self,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> Option<&MarkdownUnitCode> {
+        self.code_host_at(position, side)
             .filter(|overlay| overlay.contains(position, side))
+    }
+
+    pub(in crate::language) fn metadata_at(
+        &self,
+        state: &StateContext<'_>,
+        position: usize,
+        side: Option<Assoc>,
+        numeric_side: f64,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        let code = if matches!(numeric_side, -1.0 | 0.0 | 1.0) {
+            self.code_overlay_at_side(position, side)
+        } else {
+            self.code_overlay_at_numeric_side(position, side, numeric_side)
+        };
+        if let Some(code) = code {
+            return code.data_at(state, position, side, numeric_side);
+        }
+        // Markdown's HTML overlays still use signed association.
+        if let Ok(Some(overlay)) = self.html_overlay_at_side(position, side) {
+            return overlay.html.data_at(state, position, side);
+        }
+        markdown_data_facet_utf16().read_utf16(state)
+    }
+
+    fn code_overlay_at_numeric_side(
+        &self,
+        position: usize,
+        side: Option<Assoc>,
+        numeric_side: f64,
+    ) -> Option<&MarkdownUnitCode> {
+        let code = self.code_overlays();
+        if code.is_empty() {
+            return None;
+        }
+        // Select the host branch before testing any overlay ranges. For
+        // example, -2 can enter a quote mark that ends before the position.
+        // Shadow boundaries preserve the order of source UTF-16 positions.
+        let byte = self.shadow_byte_at(position)?;
+        let mut node = self.root.as_ref();
+        while let Some(child) = node
+            .children()
+            .find(|child| numeric_child_matches(child.range(), byte, numeric_side))
+        {
+            if matches!(
+                child.kind(),
+                MarkdownNodeKind::CodeBlock | MarkdownNodeKind::FencedCode
+            ) {
+                let start = self.unit_at_shadow_byte(child.range().start)?;
+                let index = code
+                    .binary_search_by_key(&start, |overlay| overlay.host_range().start)
+                    .ok()?;
+                let overlay = &code[index];
+                return overlay.contains_ranges(position, side).then_some(overlay);
+            }
+            node = child;
+        }
+        None
     }
 
     fn code_host_at(&self, position: usize, side: Option<Assoc>) -> Option<&MarkdownUnitCode> {

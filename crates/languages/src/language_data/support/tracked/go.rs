@@ -105,8 +105,10 @@ impl GoLanguage {
     /// Installation targets at most 3,000 UTF-16 units in 3,001 live rounds.
     /// Each edited candidate starts a cold pass with `edit_rounds` live rounds.
     /// The accepted state exposes its prefix, if any, without a syntax effect.
-    /// Strict parse errors do not reject the text. A round can scan a whole
-    /// token; the quota does not limit input setup, staging, or elapsed time.
+    /// A strict syntax error reached during this live pass rejects the state
+    /// change. Errors found later by the worker, staging failures, and work
+    /// limits do not. One round can scan a whole token; the quota does not
+    /// limit input setup, staging, or elapsed time.
     /// Use [`GoUnitScheduler`](crate::language::go::GoUnitScheduler) with host
     /// geometry to extend coverage. This mode does not use browser timing or
     /// mapped tree fragments. It adds no completion or input handlers.

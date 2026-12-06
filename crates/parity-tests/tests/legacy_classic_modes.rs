@@ -286,7 +286,7 @@ fn resolves_and_merges_apl_function_highlights() {
 }
 
 #[test]
-fn cobol_fixed_columns_count_unicode_scalars() {
+fn cobol_fixed_columns_count_utf16_units_without_splitting_byte_ranges() {
     let source = format!("       🙂{}MOVE", " ".repeat(63));
     let settings = StreamSettings::default();
     let tokens = Tokenizer::new(
@@ -298,10 +298,10 @@ fn cobol_fixed_columns_count_unicode_scalars() {
     .map(Result::unwrap)
     .collect::<Vec<_>>();
     assert_eq!(tokens[1].text, "🙂");
-    assert_eq!(tokens[3].text, "M");
-    assert_eq!(tokens[3].style, None);
-    assert_eq!(tokens[4].text, "OVE");
-    assert_eq!(tokens[4].style.as_deref(), Some("header"));
+    assert_eq!(&source[tokens[1].range.clone()], "🙂");
+    assert_eq!(tokens[3].text, "MOVE");
+    assert_eq!(tokens[3].style.as_deref(), Some("header"));
+    assert_eq!(source[..tokens[3].range.start].encode_utf16().count(), 72);
 }
 
 #[test]

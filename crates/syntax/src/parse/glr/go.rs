@@ -62,29 +62,34 @@ impl Parser {
     #[doc(hidden)]
     pub fn with_stock_go_context(self) -> Self {
         self.with_deterministic_context_tracker(
-            ContextTracker::new(SemicolonContext(false)).with_shift(
-                |&SemicolonContext(after_term), term, _, _| {
+            ContextTracker::new(SemicolonContext(false))
+                .with_shift(|&SemicolonContext(after_term), term, _, _| {
                     let next = if term == SPACE {
                         after_term
                     } else {
                         TRACKED.contains(&term)
                     };
                     Ok((next != after_term).then_some(SemicolonContext(next)))
-                },
-            ),
+                })
+                // Lezer's pushStackDedup compares positions and LR states, not
+                // semicolon contexts. Equal scores keep the earlier repair.
+                .with_recovery_state_dedup(),
         )
     }
 
     /// Parse raw UTF-16 with the stock Go hooks and GLR profile.
+    /// Strict ordinary parses can use the pinned packed output. The stock
+    /// context hash is zero; its EOF marker does not change named geometry.
     /// Panics if this parser does not use those hooks and immutable specializers.
     #[doc(hidden)]
     pub fn parse_go_units(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
-        Glr::with_source(
+        let mut parse = Glr::with_source(
             self,
             Source::Units(Cow::Borrowed(source)),
             self.go_unit_mode(strict),
-        )
-        .drive()
+        );
+        parse.enable_cold_strict_units();
+        parse.drive()
     }
 
     /// Apply the stock Go hooks and GLR profile to selected exact units.
@@ -96,7 +101,9 @@ impl Parser {
         ranges: &[Range<usize>],
         strict: bool,
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_unit_ranges(source, ranges, self.go_unit_mode(strict))
+        self.parse_unit_ranges(source, ranges, self.go_unit_mode(strict), |parse| {
+            parse.enable_cold_strict_units();
+        })
     }
 
     pub(super) fn go_unit_mode(&self, strict: bool) -> GlrMode {

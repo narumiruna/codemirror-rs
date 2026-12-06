@@ -87,7 +87,7 @@ try {
             0, 4, doc.line(2).from - 1, doc.line(2).from, module, module + 6, func + 1,
             quote, quote + 3, quote + 4, closeQuote + 1, doc.length,
         ] : [4, module, func + 1, quote + 3];
-        const probes = positions.flatMap(pos => [-1, 1].map(side => {
+        const probes = positions.flatMap(pos => [-1, 1, 0].map(side => {
             assert.equal(nodes.length, 0);
             const data = state.languageDataAt('scope', pos, side);
             const trace = nodes;

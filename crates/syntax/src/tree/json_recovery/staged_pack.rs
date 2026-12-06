@@ -8,14 +8,14 @@ use super::{
 use crate::{
     Parser,
     parse::Work,
-    tree::{Arena, Node, json_cold},
+    tree::{Arena, Node, cold},
 };
 use std::sync::Arc;
 
 pub(crate) const STAGED_RECORD_LIMIT: usize = MAX_RECORDS;
 
 pub(crate) fn layout(
-    tape: [&[json_cold::Record]; 2],
+    tape: [&[cold::Record]; 2],
     end: usize,
     target: usize,
     reused: &[usize],
@@ -29,7 +29,7 @@ pub(crate) fn layout(
     let mut next = 0;
     for (i, entry) in tape.into_iter().flatten().enumerate() {
         let marker = reused.get(next) == Some(&i);
-        if (entry.size == json_cold::Record::REUSE) != marker
+        if (entry.size == cold::Record::REUSE) != marker
             || entry.start > entry.end
             || entry.end > end
             || (!marker
@@ -79,6 +79,7 @@ impl Packing {
             names: Arc::clone(&parser.names),
             nodes,
             incremental: None,
+            cold_layout: None,
             json_recovery: None,
         })
     }
@@ -121,6 +122,7 @@ fn publish(
             .push_metered(
                 Node {
                     term,
+                    packed: false,
                     range: part.span.clone(),
                     children,
                 },

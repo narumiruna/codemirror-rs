@@ -1,11 +1,17 @@
-use std::{ops::Range, sync::LazyLock};
+use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, RefDefs, Tag};
-use regex::Regex;
 
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, inline, table};
 
+mod html;
 mod ordered;
+
+#[derive(Clone, Copy)]
+struct BlockContent<'a> {
+    original: &'a str,
+    tables: bool,
+}
 
 pub(super) fn parse(
     source: &str,
@@ -13,12 +19,10 @@ pub(super) fn parse(
     dialect: MarkdownDialect,
     utf16: bool,
 ) -> Node {
-    // Unit tables keep CR and LF that are content, not stored breaks.
-    let tables = (dialect == MarkdownDialect::Extended).then_some(if utf16 {
-        inline_source
-    } else {
-        source
-    });
+    let content = BlockContent {
+        original: inline_source,
+        tables: dialect == MarkdownDialect::Extended,
+    };
     let mut parser = Parser::new(source).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &[]);
     let tabs = if source.contains(">\t") {
@@ -27,25 +31,37 @@ pub(super) fn parse(
         Vec::new()
     };
     let (mut root, mut recovery) = if tabs.is_empty() {
-        recover_tree(source, root, tables, parser.reference_definitions(), &[])
+        recover_tree(source, root, content, parser.reference_definitions(), &[])
     } else {
-        parse_projected(source, tables, &tabs, &[], &[], &[])
+        parse_projected(source, content, &tabs, &[], &[], &[])
     };
+    let mut block_edits = std::mem::take(&mut recovery.item_gaps);
+    if !block_edits.is_empty() {
+        (root, recovery) = parse_projected(source, content, &tabs, &[], &[], &block_edits);
+    }
     // Collect all visible reference breaks in one pass and apply them in a
     // second pass. Do not reparse repeatedly: each pass scans the whole input.
     let breaks = std::mem::take(&mut recovery.reference_breaks);
     if !breaks.is_empty() {
-        (root, recovery) = parse_projected(source, tables, &tabs, &breaks, &[], &[]);
+        (root, recovery) = parse_projected(source, content, &tabs, &breaks, &[], &block_edits);
+    }
+    let html = html::edits(source, inline_source, &root);
+    if !html.is_empty() {
+        block_edits.extend(html);
+        (root, recovery) = parse_projected(source, content, &tabs, &breaks, &[], &block_edits);
     }
     if utf16 {
-        let html = html_block_edits(source, &root);
-        if !html.is_empty() {
-            (root, recovery) = parse_projected(source, tables, &tabs, &breaks, &[], &html);
-        }
         let interruptions = ordered::interruptions(source, &root);
         if !interruptions.is_empty() {
-            let (candidate, projected) =
-                parse_projected(source, tables, &tabs, &breaks, &interruptions, &html);
+            let parse_ordered = |edits: &[_]| {
+                parse_projected(source, content, &tabs, &breaks, &interruptions, edits)
+            };
+            let (mut candidate, mut projected) = parse_ordered(&block_edits);
+            // An inserted paragraph break can expose a new empty item.
+            if !projected.item_gaps.is_empty() {
+                block_edits.append(&mut projected.item_gaps);
+                (candidate, projected) = parse_ordered(&block_edits);
+            }
             if ordered::recognized(&candidate, &interruptions) {
                 (root, recovery) = (candidate, projected);
             }
@@ -55,12 +71,46 @@ pub(super) fn parse(
     recovery.marks.dedup();
     inline::scan_tree(source, inline_source, &mut root, dialect, &recovery.marks);
     if !recovery.marks.is_empty() {
+        trim_indented_code_list_tails(source, &mut root, &recovery.marks);
         for mark in recovery.marks {
             inject(&mut root, Node::leaf(QuoteMark, mark..mark + 1));
         }
         trim_quoted_list_ends(source, &mut root);
     }
     root
+}
+
+// Lezer buffers quote marks on blank lines after indented code until it
+// knows which containers continue. A list that closes before the marks
+// are added does not own them. Shorten only its blank tail so the surviving
+// container takes the marks. Leave the code and its ranges intact.
+fn trim_indented_code_list_tails(source: &str, node: &mut Node, marks: &[usize]) -> bool {
+    let list = matches!(node.kind, ListItem | OrderedList | BulletList);
+    if !list && !matches!(node.kind, Document | Blockquote) {
+        return node.kind == CodeBlock;
+    }
+    let Some((last, earlier)) = node.children.split_last_mut() else {
+        return false;
+    };
+    for child in earlier {
+        trim_indented_code_list_tails(source, child, marks);
+    }
+    let ends_in_code = trim_indented_code_list_tails(source, last, marks);
+    if list && ends_in_code && last.range.end < node.range.end {
+        let start = last.range.end;
+        let end = node.range.end;
+        let next_mark = marks.partition_point(|&mark| mark < start);
+        let tail = &source[start..end];
+        if marks.get(next_mark).is_some_and(|&mark| mark < end)
+            && tail.starts_with('\n')
+            && tail
+                .bytes()
+                .all(|b| matches!(b, b'\n' | b' ' | b'\t' | b'>'))
+        {
+            node.range.end = start;
+        }
+    }
+    list && ends_in_code
 }
 
 // A blank continuation line contributes its quote mark to the list, but
@@ -93,19 +143,19 @@ fn trim_quoted_list_ends(source: &str, node: &mut Node) -> bool {
 
 fn parse_projected(
     source: &str,
-    tables: Option<&str>,
+    content: BlockContent<'_>,
     tabs: &[(usize, usize)],
     breaks: &[ReferenceBreak],
     interruptions: &[ordered::Interruption],
-    html: &[(usize, u8)],
+    block_edits: &[(usize, BlockEdit)],
 ) -> (Node, BlockRecovery) {
-    let (projected, offsets) = project_blocks(source, tabs, breaks, interruptions, html);
+    let (projected, offsets) = project_blocks(source, tabs, breaks, interruptions, block_edits);
     let mut parser = Parser::new(&projected).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &offsets);
     recover_tree(
         source,
         root,
-        tables,
+        content,
         parser.reference_definitions(),
         &offsets,
     )
@@ -212,13 +262,14 @@ fn parse_blocks(
 #[derive(Default)]
 struct BlockRecovery {
     marks: Vec<usize>,
+    item_gaps: Vec<(usize, BlockEdit)>,
     reference_breaks: Vec<ReferenceBreak>,
 }
 
 fn recover_tree(
     source: &str,
     mut root: Node,
-    tables: Option<&str>,
+    content: BlockContent<'_>,
     definitions: &RefDefs<'_>,
     offsets: &[BlockOffset],
 ) -> (Node, BlockRecovery) {
@@ -249,7 +300,7 @@ fn recover_tree(
         &mut root,
         &mut Vec::new(),
         &mut recovery,
-        tables,
+        content,
         definitions,
         offsets,
     );
@@ -318,11 +369,14 @@ struct ReferenceBreak {
     prefix_end: usize,
 }
 
+#[derive(Clone, Copy)]
 enum BlockEdit {
     BlankLine(usize),
+    RemoveBlankItemGap(usize),
     ExpandTab(usize),
     OrderedStart(usize),
-    HtmlByte(u8),
+    Html { len: usize, byte: u8 },
+    HtmlContinuation(usize),
 }
 
 fn project_blocks(
@@ -330,16 +384,13 @@ fn project_blocks(
     tabs: &[(usize, usize)],
     breaks: &[ReferenceBreak],
     interruptions: &[ordered::Interruption],
-    html: &[(usize, u8)],
+    block_edits: &[(usize, BlockEdit)],
 ) -> (String, Vec<BlockOffset>) {
     let mut edits: Vec<_> = breaks
         .iter()
         .map(|b| (b.line, BlockEdit::BlankLine(b.prefix_end)))
         .chain(interruptions.iter().map(ordered::Interruption::edit))
-        .chain(
-            html.iter()
-                .map(|&(at, byte)| (at, BlockEdit::HtmlByte(byte))),
-        )
+        .chain(block_edits.iter().copied())
         .chain(
             tabs.iter()
                 .map(|&(at, spaces)| (at, BlockEdit::ExpandTab(spaces))),
@@ -350,7 +401,12 @@ fn project_blocks(
     let mut text = String::with_capacity(source.len());
     let mut offsets = Vec::new();
     let mut start = 0;
+    let mut removed_until = 0;
     for (at, edit) in edits {
+        if at < removed_until || (at < start && matches!(edit, BlockEdit::ExpandTab(_))) {
+            // Skip tabs in removed lines and expand a shared tab only once.
+            continue;
+        }
         text.push_str(&source[start..at]);
         let from = text.len();
         start = match edit {
@@ -358,6 +414,10 @@ fn project_blocks(
                 text.push_str(&source[at..prefix_end]);
                 text.push('\n');
                 at
+            }
+            BlockEdit::RemoveBlankItemGap(end) => {
+                removed_until = end;
+                end
             }
             BlockEdit::ExpandTab(spaces) => {
                 text.extend(std::iter::repeat_n(' ', spaces));
@@ -371,10 +431,18 @@ fn project_blocks(
                 start = at + digits;
                 continue;
             }
-            BlockEdit::HtmlByte(byte) => {
+            BlockEdit::Html { len, byte } => {
                 text.push(char::from(byte));
-                start = at + 1;
-                continue;
+                if len == 1 {
+                    start = at + 1;
+                    continue;
+                }
+                at + len
+            }
+            BlockEdit::HtmlContinuation(padding) => {
+                text.extend(std::iter::repeat_n(' ', padding));
+                text.push('x');
+                at
             }
         };
         offsets.push(BlockOffset {
@@ -574,13 +642,8 @@ fn unterminated_html(source: &str) -> bool {
     {
         !source.contains('>')
     } else {
-        let tags = ["script", "pre", "style", "textarea"];
-        let name = source[1..]
-            .split(|ch: char| ch.is_ascii_whitespace() || ch == '>')
-            .next()
-            .unwrap_or_default();
-        tags.iter().any(|tag| name.eq_ignore_ascii_case(tag))
-            && !tags.iter().any(|tag| {
+        html::raw_text_opener(&source[..line_end(source, 0)]).is_some()
+            && !["script", "pre", "style", "textarea"].iter().any(|tag| {
                 let close = format!("</{tag}>");
                 source
                     .as_bytes()
@@ -712,6 +775,15 @@ pub(super) fn column(source: &str, line: usize, to: usize) -> usize {
 }
 
 fn prefix(source: &str, line: usize, contexts: &[Context]) -> Prefix {
+    scan_prefix(source, line, contexts, None)
+}
+
+fn scan_prefix(
+    source: &str,
+    line: usize,
+    contexts: &[Context],
+    blank_end: Option<usize>,
+) -> Prefix {
     let mut pos = line;
     let mut indent = 0;
     let mut quote = None;
@@ -764,10 +836,17 @@ fn prefix(source: &str, line: usize, contexts: &[Context]) -> Prefix {
                     at = advance_column(at, b);
                     pos += 1;
                 }
-                indent = at.min(target);
-                complete &= at == target;
-                if at < target {
-                    unmatched.get_or_insert(base_pos);
+                if at < target && blank_end == Some(pos) {
+                    // The pin accepts a whitespace-only list continuation
+                    // without the full item indent. Remember the target so
+                    // the block-only projection can supply missing columns.
+                    indent = target;
+                } else {
+                    indent = at.min(target);
+                    complete &= at == target;
+                    if at < target {
+                        unmatched.get_or_insert(base_pos);
+                    }
                 }
                 quote = None;
             }
@@ -1021,101 +1100,6 @@ fn recover_unclosed_reference(
     }
 }
 
-// Supply same-width substitutions for a bounded extra block pass. The
-// resulting tree and inline scan still use the original source.
-fn html_block_edits(source: &str, root: &Node) -> Vec<(usize, u8)> {
-    if !source.contains('_') && !source.contains("/>") {
-        return Vec::new();
-    }
-    let mut openers = Vec::new();
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if matches!(
-            node.kind,
-            Document | Blockquote | BulletList | OrderedList | ListItem
-        ) {
-            pending.extend(node.children.iter().rev());
-        } else if matches!(node.kind, Paragraph | SetextHeading1 | SetextHeading2) {
-            let start = node.range.start;
-            if source.as_bytes().get(start) == Some(&b'<') {
-                let end = line_end(source, start);
-                let name = start + 1 + usize::from(source.as_bytes().get(start + 1) == Some(&b'/'));
-                let underscores = source.as_bytes()[name..end]
-                    .iter()
-                    .copied()
-                    .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                    .enumerate()
-                    .filter_map(|(i, b)| (b == b'_').then_some(name + i));
-                if underscores.clone().next().is_some() && type_7_html_opener(&source[start..end]) {
-                    // Pulldown accepts hyphens but not underscores in these names.
-                    openers.extend(underscores.map(|at| (at, b'-')));
-                }
-            }
-        } else if node.kind == HTMLBlock {
-            let start = node.range.start;
-            let line = &source[start..line_end(source, start)];
-            if line.as_bytes().first() == Some(&b'<')
-                && line.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
-                && line.trim_end_matches([' ', '\t']).ends_with("/>")
-                && !type_6_html_opener(line)
-                && !raw_html_opener(line)
-            {
-                // A custom self-closing tag is inline. Hide its initial
-                // angle bracket from Pulldown's block tokenizer only.
-                openers.push((start, b'!'));
-            }
-        }
-    }
-    openers
-}
-
-fn blank_terminated_html_opener(line: &str) -> bool {
-    // A raw-text opener takes precedence over the tag-only rule. Closing
-    // tags such as `</script>` can still start a tag-only block.
-    type_6_html_opener(line) || (!raw_html_opener(line) && type_7_html_opener(line))
-}
-
-fn type_6_html_opener(line: &str) -> bool {
-    static TYPE_6: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"^</?(?i-u:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|",
-            r"fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|",
-            r"noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s\u{feff}--\u{85}]|/?>|$)"
-        ))
-        .expect("valid HTML block opener pattern")
-    });
-    TYPE_6.is_match(line)
-}
-
-fn raw_html_opener(line: &str) -> bool {
-    static RAW_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^<(?i-u:script|pre|style|textarea)(?:[\s\u{feff}--\u{85}]|>|$)")
-            .expect("valid raw HTML opener pattern")
-    });
-    RAW_TEXT.is_match(line)
-}
-
-fn type_7_html_opener(line: &str) -> bool {
-    static TYPE_7: LazyLock<Regex> = LazyLock::new(|| {
-        // Unlike the inline rule, Lezer's tag-only opener must fill the line
-        // and does not allow a self-closing slash. Match its ASCII names and
-        // ECMAScript whitespace, not pulldown's broader tag syntax.
-        Regex::new(
-            r#"(?x)^<
-                (?: /[a-zA-Z][a-zA-Z0-9_-]* [\s\u{feff}--\u{85}]*
-                  | [a-zA-Z][a-zA-Z0-9_-]*
-                    (?: [\s\u{feff}--\u{85}]+ [a-zA-Z:_][a-zA-Z0-9_.-]*
-                        (?: [\s\u{feff}--\u{85}]* = [\s\u{feff}--\u{85}]*
-                            (?: [^\s"'=<>`\u{feff}--\u{85}]+ | '[^']*' | "[^"]*" )
-                        )?
-                    )* [\s\u{feff}--\u{85}]*
-                ) > [\s\u{feff}--\u{85}]* $"#,
-        )
-        .expect("valid tag-only HTML opener pattern")
-    });
-    TYPE_7.is_match(line)
-}
-
 // Lezer ends type 6 and 7 HTML blocks at a blank source line, not at a
 // line that is blank only after its quote prefix. Join the blocks that
 // pulldown split there, without splitting a lazy continuation outside the
@@ -1135,7 +1119,7 @@ fn extend_quoted_html(source: &str, container: &mut Node, contexts: &[Context]) 
     while let Some(mut child) = children.next() {
         if child.kind == HTMLBlock
             && child.range.end >= rejected_until
-            && blank_terminated_html_opener(
+            && html::blank_terminated_opener(
                 &source[child.range.start..line_end(source, child.range.start)],
             )
             && let Some(end) =
@@ -1187,7 +1171,7 @@ fn blocks(
     node: &mut Node,
     contexts: &mut Vec<Context>,
     recovery: &mut BlockRecovery,
-    tables: Option<&str>,
+    content: BlockContent<'_>,
     definitions: &RefDefs,
     offsets: &[BlockOffset],
 ) {
@@ -1209,6 +1193,9 @@ fn blocks(
     }
     if matches!(node.kind, Blockquote | ListItem) {
         extend_quoted_html(source, node, contexts);
+        if context.is_some() {
+            recover_blank_code_opener(source, content.original, node, contexts);
+        }
     }
     if matches!(node.kind, Document | Blockquote | ListItem) {
         recover_references(source, node, contexts, definitions, offsets);
@@ -1258,7 +1245,7 @@ fn blocks(
     {
         node.range = strip_lf(source, node.range.clone());
     }
-    if let Some(table_source) = tables
+    if content.tables
         && node.children.iter().any(|child| {
             matches!(child.kind, Paragraph | SetextHeading1 | SetextHeading2)
                 && source[child.range.clone()].contains('|')
@@ -1267,7 +1254,8 @@ fn blocks(
         node.children = std::mem::take(&mut node.children)
             .into_iter()
             .flat_map(|child| {
-                let (before, after) = table::convert(source, table_source, child, |line| {
+                // Find rows in the projection. Only literal spaces and tabs pad cells.
+                let (before, after) = table::convert(source, content.original, child, |line| {
                     let base = prefix(source, line, contexts).pos;
                     (base, skip_indent(source, base))
                 });
@@ -1281,10 +1269,13 @@ fn blocks(
             child,
             contexts,
             recovery,
-            tables,
+            content,
             definitions,
             offsets,
         );
+    }
+    if node.kind == ListItem && context.is_some() {
+        blank_item_gap(source, node, contexts, &mut recovery.item_gaps);
     }
     if let Some(last) = node.children.last() {
         node.range.end = node.range.end.max(last.range.end);
@@ -1353,6 +1344,158 @@ fn item_context(source: &str, mark: &Range<usize>, line: usize, indent: usize) -
         marker_end: mark.end,
         width: content_col.saturating_sub(indent),
     }
+}
+
+// Lezer skips blank lines before parsing blocks, but does not repeat that
+// check just after opening a quote or list item. It can start indented code
+// on the opening line even if only whitespace remains after the marker.
+fn recover_blank_code_opener(source: &str, original: &str, node: &mut Node, contexts: &[Context]) {
+    let line = line_start(source, node.range.start);
+    let end = line_end(source, line);
+    let index = usize::from(node.kind == ListItem); // Keep the ListMark first.
+    if end > node.range.end
+        || node
+            .children
+            .get(index)
+            .is_some_and(|child| child.range.start <= end)
+    {
+        return;
+    }
+    let base = prefix(source, line, contexts);
+    if base.unmatched.is_some() || skip_indent(source, base.pos) != end {
+        return;
+    }
+    // A new quote consumes only a literal space, not a stored CR or LF
+    // that the block projection replaced with a space.
+    let stored_break = base
+        .quote
+        .is_some_and(|mark| matches!(original.as_bytes().get(mark + 1), Some(b'\r' | b'\n')));
+    let indent = base.indent + 4 - usize::from(stored_break);
+    let mut col = 0;
+    let Some(start) = source[line..end]
+        .bytes()
+        .position(|byte| {
+            col = advance_column(col, byte);
+            col >= indent
+        })
+        .map(|at| line + at + 1)
+    else {
+        return;
+    };
+
+    // Even exactly four columns of indent produce a zero-length CodeText.
+    let mut code = Node::new(
+        CodeBlock,
+        start..end,
+        vec![Node::leaf(CodeText, start..end)],
+    );
+    if let Some(next) = node
+        .children
+        .get(index)
+        .filter(|next| next.kind == CodeBlock)
+    {
+        let next_line = line_start(source, next.range.start);
+        let next_base = prefix(source, next_line, contexts);
+        if next_base.unmatched.is_none()
+            && column(source, next_line, skip_indent(source, next_base.pos)) >= indent
+            && blank_code_lines(source, end + 1, next_line, contexts)
+        {
+            // The blank opener belongs to the following code block. Only
+            // include the intervening line breaks, not padding or quote marks.
+            for (at, _) in source[end..next_line].match_indices('\n') {
+                push_code(&mut code.children, end + at..end + at + 1);
+            }
+            let next = &mut node.children[index];
+            code.range.end = next.range.end;
+            code.children.append(&mut next.children);
+            *next = code;
+            return;
+        }
+    }
+    node.children.insert(index, code);
+}
+
+// Pulldown closes a marker-only item on the next blank line. Lezer can
+// keep the item open. If the next nonblank line reaches the item indent,
+// hide the gap and let block parsing classify that line inside the item.
+// The original gap still supplies any code line breaks or quote marks.
+fn blank_item_gap(
+    source: &str,
+    item: &Node,
+    contexts: &[Context],
+    edits: &mut Vec<(usize, BlockEdit)>,
+) {
+    let Some((mark, children)) = item.children.split_first() else {
+        return;
+    };
+    let line = line_start(source, mark.range.start);
+    let end = line_end(source, line);
+    if mark.kind != ListMark || skip_indent(source, mark.range.end) != end {
+        return;
+    }
+    let has_code_opener = match children {
+        [] => false,
+        [opener] if opener.kind == CodeBlock && opener.range.end == end => true,
+        _ => return, // Pulldown already gave the item a continuation.
+    };
+    let opener = scan_prefix(source, line, contexts, Some(end));
+    // Lezer counts columns for the opening indent but compares them with
+    // the line length. Bullets use >=; ordered items use ==.
+    let blank_first_line = if source.as_bytes()[mark.range.start].is_ascii_digit() {
+        opener.indent == end - line
+    } else {
+        opener.indent >= end - line
+    };
+    if opener.unmatched.is_some() || (blank_first_line && !has_code_opener) {
+        return;
+    }
+    let gap = end + 1;
+    let mut next = gap;
+    while next < source.len() {
+        let end = line_end(source, next);
+        let base = scan_prefix(source, next, contexts, Some(end));
+        if base.unmatched.is_some() {
+            return;
+        }
+        let start = skip_indent(source, base.pos);
+        if start < end {
+            let indent = column(source, next, start);
+            if indent < base.indent + 4
+                && (blank_first_line || (has_code_opener && indent >= opener.indent + 4))
+            {
+                // A blank item can close before the code opener is added.
+                // Also, Lezer uses the opening absolute indent to continue
+                // code. A shifted quote prefix can make that line look like
+                // prose to Pulldown even after the gap is removed.
+                return;
+            }
+            if next > gap {
+                edits.push((gap, BlockEdit::RemoveBlankItemGap(next)));
+                // A tab split by the item indent can make Pulldown report
+                // a nested list marker on the preceding line. Expand it
+                // for the block parse; preserve the original tab in ranges.
+                if column(source, next, base.pos) > base.indent {
+                    let tab = base.pos - 1;
+                    let col = column(source, next, tab);
+                    edits.push((tab, BlockEdit::ExpandTab(4 - col % 4)));
+                }
+            }
+            return;
+        }
+        next = end + 1;
+    }
+}
+
+fn blank_code_lines(source: &str, mut line: usize, limit: usize, contexts: &[Context]) -> bool {
+    while line < limit {
+        let end = line_end(source, line);
+        let base = scan_prefix(source, line, contexts, Some(end));
+        if base.unmatched.is_some() || skip_indent(source, base.pos) != end {
+            return false;
+        }
+        line = end + 1;
+    }
+    true
 }
 
 fn fenced(source: &str, node: &mut Node, contexts: &[Context]) {

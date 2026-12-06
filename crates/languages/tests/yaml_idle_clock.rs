@@ -590,15 +590,21 @@ fn strict_live_error_keeps_the_stage_until_the_revision_is_repaired() {
 }
 
 #[test]
-fn clock_path_keeps_the_unit_size_limit() {
+fn clock_path_keeps_the_unit_size_limit_without_rejecting_state_creation() {
     let source = vec![32; (1 << 20) + 1];
-    let mut view = editor(&source, yaml_language().viewport_extension_utf16());
-    let mut scheduler = YamlUnitClockScheduler::new(&view).unwrap();
-    assert_eq!(
-        run_at(&mut scheduler, &mut view, 0, 1),
-        Err(YamlUnitViewportError::Parse(ParseError::LimitExceeded {
-            offset: 0
-        }))
-    );
-    assert!(yaml_syntax_utf16(view.state()).unwrap().is_none());
+    let strict = yaml_language().configure(Some(true), None);
+    for extension in [
+        strict.viewport_extension_utf16(),
+        strict.stock_viewport_extension_utf16(std::num::NonZeroUsize::MIN),
+    ] {
+        let mut view = editor(&source, extension);
+        let mut scheduler = YamlUnitClockScheduler::new(&view).unwrap();
+        assert_eq!(
+            run_at(&mut scheduler, &mut view, 0, 1),
+            Err(YamlUnitViewportError::Parse(ParseError::LimitExceeded {
+                offset: 0
+            }))
+        );
+        assert!(yaml_syntax_utf16(view.state()).unwrap().is_none());
+    }
 }

@@ -15,35 +15,64 @@ const DOUBLE_QUOTE: u8 = 4;
 const LONG: u8 = 8;
 const RAW: u8 = 16;
 const FORMAT: u8 = 32;
-const MAX_CONTEXT_DEPTH: u16 = 256;
 
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 pub(super) struct Context(Option<Arc<Frame>>);
 
-#[derive(Eq, PartialEq)]
 struct Frame {
     parent: Context,
     indent: usize,
     flags: u8,
-    depth: u16,
+    depth: usize,
+    hash: i64,
+}
+
+impl PartialEq for Context {
+    fn eq(&self, other: &Self) -> bool {
+        let (mut left, mut right) = (&self.0, &other.0);
+        while let (Some(a), Some(b)) = (left, right) {
+            if Arc::ptr_eq(a, b) {
+                return true;
+            }
+            if a.depth != b.depth || a.indent != b.indent || a.flags != b.flags {
+                return false;
+            }
+            (left, right) = (&a.parent.0, &b.parent.0);
+        }
+        left.is_none() && right.is_none()
+    }
+}
+
+impl Eq for Context {}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // A rejected parse can uniquely own a deep stack of contexts.
+        while let Some(mut frame) = self.0.take().and_then(Arc::into_inner) {
+            self.0 = frame.parent.0.take();
+        }
+    }
 }
 
 impl Context {
-    fn push(&self, indent: usize, flags: u8, offset: usize) -> Result<Option<Self>, ParseError> {
-        let depth = self.0.as_ref().map_or(1, |frame| frame.depth + 1);
-        if depth > MAX_CONTEXT_DEPTH {
-            return Err(ParseError::LimitExceeded { offset });
-        }
-        Ok(Some(Self(Some(Arc::new(Frame {
+    fn push(&self, indent: usize, flags: u8) -> Self {
+        Self(Some(Arc::new(Frame {
             parent: self.clone(),
             indent,
             flags,
-            depth,
-        })))))
+            depth: self.0.as_ref().map_or(1, |parent| parent.depth + 1),
+            hash: i64::from((self.hash() as i32).wrapping_shl(9))
+                + indent as i64 * 17
+                + i64::from(flags) * 65,
+        })))
     }
 
     fn pop(&self) -> Option<Self> {
         self.0.as_ref().map(|frame| frame.parent.clone())
+    }
+
+    fn hash(&self) -> i64 {
+        self.0.as_ref().map_or(0, |frame| frame.hash)
     }
 
     fn indent(&self) -> usize {
@@ -59,6 +88,7 @@ impl Context {
 // indentation read during a shift is part of the recorded input extent.
 pub(super) fn tracker(exact_units: bool) -> ContextTracker<Context> {
     ContextTracker::new(Context::default())
+        .with_cold_hash(Context::hash)
         .with_shift(move |cx, term, stack, input| match term {
             INDENT => {
                 let end = stack.byte_offset();
@@ -69,20 +99,16 @@ pub(super) fn tracker(exact_units: bool) -> ContextTracker<Context> {
                 } else {
                     count_indent(input)?
                 };
-                cx.push(indent, 0, end)
+                Ok(Some(cx.push(indent, 0)))
             }
             DEDENT => Ok(cx.pop()),
-            PAREN_L | BRACKET_L | BRACE_L | REPLACEMENT_START => {
-                cx.push(0, BRACKETED, stack.byte_offset())
-            }
+            PAREN_L | BRACKET_L | BRACE_L | REPLACEMENT_START => Ok(Some(cx.push(0, BRACKETED))),
             STRING_START..=STRING_START_FRLD => {
                 // The serialized terms vary quote, length, raw, then format.
                 let flags = ((term - STRING_START) as u8) << 2;
-                cx.push(
-                    0,
-                    flags | STRING_FLAG | (cx.flags() & BRACKETED),
-                    stack.byte_offset(),
-                )
+                Ok(Some(
+                    cx.push(0, flags | STRING_FLAG | (cx.flags() & BRACKETED)),
+                ))
             }
             _ => Ok(None),
         })

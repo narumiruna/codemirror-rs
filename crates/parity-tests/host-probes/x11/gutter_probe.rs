@@ -340,6 +340,6 @@ impl Render for GutterProbe {
                 self.focus.is_focused(window)
             );
         }
-        root
+        root.child(super::scene_marker())
     }
 }

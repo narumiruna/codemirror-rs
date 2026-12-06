@@ -423,7 +423,7 @@ fn private_trees_and_effects_belong_to_one_revision() {
 }
 
 #[test]
-fn configured_facet_and_strict_error_keep_the_document() {
+fn configured_facet_and_strict_errors_at_the_live_frontier() {
     let rows = fixture();
     let pin = step(&rows, "strict");
     let lines: Vec<Vec<u16>> = decode!(pin["lines"]);
@@ -468,8 +468,28 @@ fn configured_facet_and_strict_error_keep_the_document() {
     assert!(
         matches!(bad.clone().apply(&sync), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
     );
-    let invalid = bad.clone().apply(&start).unwrap().state;
-    assert!(less_syntax_utf16(&invalid).unwrap().is_none());
+    assert!(
+        matches!(bad.clone().apply(&start), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
+    );
+    let limited = state(
+        &doc,
+        3,
+        slot.of(strict.stock_viewport_extension_utf16(NonZeroUsize::MIN)),
+    );
+    let invalid = bad.clone().apply(&limited).unwrap().state;
+    assert!(
+        !less_syntax_utf16(&invalid)
+            .unwrap()
+            .is_some_and(|tree| tree.complete())
+    );
+    let bootstrap = EditorState::new_with_extensions(
+        TextInput::Text(invalid.text()),
+        EditorSelection::single(3, 3),
+        strict.stock_viewport_extension_utf16(EDIT_ROUNDS),
+    );
+    assert!(
+        matches!(bootstrap, Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: at, .. }))) if at == offset)
+    );
     assert_eq!(invalid.text().len(), doc.len() + 1);
     assert_eq!(
         invalid.text().iter_units(at..at + 1).unwrap().next(),
@@ -478,12 +498,6 @@ fn configured_facet_and_strict_error_keep_the_document() {
     assert_eq!(
         strict.find_regions_utf16(&invalid).unwrap(),
         vec![0..doc.len() + 1]
-    );
-    assert!(
-        invalid
-            .language_data_at::<&str>("probe", 3, Assoc::Before)
-            .unwrap()
-            .is_empty()
     );
     let mut worker = LessUnitViewport::default();
     assert!(!worker.available(&sync, doc.len()).unwrap());
@@ -504,6 +518,11 @@ fn configured_facet_and_strict_error_keep_the_document() {
     assert!(worker.publication_plan(&invalid).unwrap().is_none());
     let repaired = change(&invalid, at..at + 1, "")
         .apply(&invalid)
+        .unwrap()
+        .state;
+    let repaired = worker
+        .force(&repaired, doc.len(), ALL_ROUNDS)
+        .unwrap()
         .unwrap()
         .state;
     assert!(syntax(&repaired).complete());

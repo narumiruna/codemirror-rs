@@ -401,6 +401,7 @@ pub(super) const TYPE_PARAM_LIST: u16 = 112;
 pub(super) const IF_STATEMENT: u16 = 116;
 pub(super) const BODY: u16 = 117;
 pub(super) const FOR_STATEMENT: u16 = 121;
+pub(super) const TRY_STATEMENT: u16 = 122;
 pub(super) const FUNCTION_DEFINITION: u16 = 128;
 pub(super) const PARAM_LIST: u16 = 130;
 pub(super) const CLASS_DEFINITION: u16 = 133;

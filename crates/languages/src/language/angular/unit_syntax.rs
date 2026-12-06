@@ -3,12 +3,14 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use codemirror_syntax::{ColdMountBoundary, ColdMountLookup};
+
 use crate::{
     Assoc, ConfigurationError, LanguageData,
     autocomplete::brackets::utf16::CloseBracketData,
     language::{
         HighlightTag, TagModifier,
-        html::{HtmlLanguage, HtmlOptions, HtmlUnitSyntax, html_language},
+        html::{HtmlLanguage, HtmlOptions, HtmlUnitMount, HtmlUnitSyntax, html_language},
         javascript::{JavascriptTop, LocalScopes, javascript_language},
         lezer::{
             CLOSED_BY, ISOLATE, Isolation, LanguageFacet, NodeTypes, OPENED_BY, ParseError,
@@ -25,7 +27,7 @@ use crate::{
     utf16::{EditorState, Extension, StateContext, StateField, Text},
 };
 
-use super::{AngularRegionKind, CLOSE_BRACKETS, parse_raw_utf16, tables};
+use super::{AngularRegionKind, CLOSE_BRACKETS, parser::parse_units_retaining_layout, tables};
 
 const KIND: NativeLanguage = NativeLanguage::Angular;
 
@@ -34,8 +36,9 @@ const KIND: NativeLanguage = NativeLanguage::Angular;
 /// Content units are unchanged. The native parsers use bounded recovery and
 /// can reject a state update on parser failure.
 /// The mounted tree supplies positional data, highlights, folds, indentation,
-/// and bracket queries. This extension does not install completion sources
-/// or input handlers.
+/// and bracket queries. Neutral language-data queries enter Angular replacements
+/// and their scripts only in the interior of their ranges.
+/// This extension does not install completion sources or input handlers.
 pub fn angular_utf16_extension() -> Extension {
     static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
         Extension::group([
@@ -129,6 +132,18 @@ impl IndentSyntax for AngularUnitSyntax {
 pub struct AngularUnitSyntax {
     host: Arc<HtmlUnitSyntax>,
     regions: Vec<AngularUnitRegion>,
+    cold_lookup: Option<AngularHostLookup>,
+}
+
+#[derive(Clone, Copy)]
+enum Mount {
+    Html(usize),
+    Angular(usize),
+}
+
+struct AngularHostLookup {
+    topology: ColdMountLookup,
+    mounts: Vec<Mount>,
 }
 
 impl AngularUnitSyntax {
@@ -143,15 +158,23 @@ impl AngularUnitSyntax {
             )
         });
         let units = text.to_units();
-        let host = HtmlUnitSyntax::parse_units_with_attribute_replacements(
+        let mut host = HtmlUnitSyntax::parse_units_retaining_layout(
             HTML.clone(),
             text,
             &units,
             is_angular_attribute,
         )?;
         let mut regions = Vec::new();
+        let mut first_phase = Vec::new();
+        let mut second_phase = Vec::new();
+        // The host mount collector and this walk visit anchors in source order.
+        let mut html_index = 0;
         let mut pending = vec![host.tree().root()];
         while let Some(node) = pending.pop() {
+            if host.mount_on(node).is_some() {
+                first_phase.push((node, Mount::Html(html_index)));
+                html_index += 1;
+            }
             let range = node.range();
             let source = &units[range.clone()];
             let kind = match node.name() {
@@ -162,12 +185,41 @@ impl AngularUnitSyntax {
                     continue;
                 }
             };
+            let entry = (node, Mount::Angular(regions.len()));
+            if kind == AngularRegionKind::Attribute
+                && HtmlUnitSyntax::has_stock_attribute_overlay(node, &units)
+            {
+                // HTML promoted this anchor before Angular replaced its mount.
+                // Keep that phase, but use only the Angular boundary and data.
+                first_phase.push(entry);
+            } else {
+                second_phase.push(entry);
+            }
             regions.push(
                 AngularUnitRegion::parse(kind, source, range)
                     .map_err(ConfigurationError::StrictSyntax)?,
             );
         }
-        Ok(Self { host, regions })
+        // JSX metadata can resolve back through the host. Keep that case on
+        // the existing path until it can use the full mounted topology.
+        let cold_lookup = if html_index == host.mounts().len()
+            && !host.mounts().iter().any(HtmlUnitMount::is_jsx)
+        {
+            let split = first_phase.len();
+            let (anchors, mounts): (Vec<_>, Vec<_>) =
+                first_phase.into_iter().chain(second_phase).unzip();
+            host.tree()
+                .cold_mount_lookup_in_phases(&anchors, split)
+                .map(|topology| AngularHostLookup { topology, mounts })
+        } else {
+            None
+        };
+        host.discard_cold_layout();
+        Ok(Self {
+            host: Arc::new(host),
+            regions,
+            cold_lookup,
+        })
     }
 
     /// The typed HTML tree and remaining stock CSS and JavaScript-family mounts.
@@ -202,26 +254,21 @@ impl AngularUnitSyntax {
         at: usize,
         side: Assoc,
     ) -> Option<&AngularUnitRegion> {
-        let index = self.regions.partition_point(|region| match side {
-            Assoc::Before => region.range.end < at,
-            Assoc::After => region.range.end <= at,
+        self.region_at_side(at, Some(side))
+    }
+
+    fn region_at_side(&self, at: usize, side: Option<Assoc>) -> Option<&AngularUnitRegion> {
+        let index = self.regions.partition_point(|region| {
+            region.range.end < at || region.range.end == at && side != Some(Assoc::Before)
         });
         let region = self.regions.get(index)?;
         UnitNode::angular_region(region)
-            .contains(at, Some(side))
+            .contains(at, side)
             .then_some(region)
     }
 
-    fn region_top_at(&self, at: usize, side: Assoc) -> Option<SyntaxNode<'_>> {
-        let mut node = UnitNode::angular_region(self.region_at(at, side)?);
-        let mut top = node.syntax();
-        while let Some(child) = node.enter_child(at, Some(side)) {
-            node = child;
-            if node.syntax().node_type().is_some_and(|ty| ty.is_top()) {
-                top = node.syntax();
-            }
-        }
-        Some(top)
+    fn region_top_at(&self, at: usize, side: Option<Assoc>) -> Option<SyntaxNode<'_>> {
+        Some(self.region_at_side(at, side)?.top_at(at, side))
     }
 
     pub(in crate::language) fn data_facet_at(
@@ -229,7 +276,7 @@ impl AngularUnitSyntax {
         at: usize,
         side: Assoc,
     ) -> Option<&LanguageFacet> {
-        match self.region_top_at(at, side) {
+        match self.region_top_at(at, Some(side)) {
             // Angular tops without a facet mask HTML. They are not HTML fallbacks.
             Some(top) => top.node_type()?.data_facet(),
             None => self.host.data_facet_at(at, side),
@@ -240,16 +287,39 @@ impl AngularUnitSyntax {
         &self,
         state: &StateContext<'_>,
         at: usize,
-        side: Assoc,
+        side: Option<Assoc>,
+        numeric_side: f64,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
-        if let Some(top) = self.region_top_at(at, side) {
-            return match top.node_type().and_then(|ty| ty.data_facet()) {
-                Some(facet) => facet.read_utf16(state),
-                None => Ok(Vec::new()),
-            };
-        }
-        if let Some(mount) = self.host.mount_at(at, side) {
-            return mount.data_at(UnitNode::angular(self), state, at, side);
+        // An unsupported selector cannot enter a Document child. Only
+        // bracketed replacement mounts could bypass the selector, and stock
+        // Angular does not mount a bracketed replacement on a direct child.
+        if matches!(numeric_side, -2.0 | -1.0 | 0.0 | 1.0 | 2.0 | 4.0) {
+            if let Some(lookup) = &self.cold_lookup {
+                let mounts = self.host.mounts();
+                if let Some(index) = lookup
+                    .topology
+                    .find(at, numeric_side, 0, |index| match lookup.mounts[index] {
+                        Mount::Html(index) => mounts[index].cold_mount_boundary(),
+                        Mount::Angular(_) => ColdMountBoundary::Replace { bracketed: false },
+                    })
+                {
+                    return match lookup.mounts[index] {
+                        Mount::Html(index) => {
+                            mounts[index].data_at(UnitNode::angular(self), state, at, side)
+                        }
+                        Mount::Angular(index) => {
+                            self.regions[index].data_at(state, at, side, numeric_side)
+                        }
+                    };
+                }
+            } else {
+                if let Some(top) = self.region_top_at(at, side) {
+                    return top_data(top, state);
+                }
+                if let Some(mount) = self.host.mount_at_side(at, side) {
+                    return mount.data_at(UnitNode::angular(self), state, at, side);
+                }
+            }
         }
         static DATA: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
             Arc::new(
@@ -269,6 +339,17 @@ impl AngularUnitSyntax {
         // goes before that default, and is visible only while Angular wins.
         rows.insert(rows.len() - 1, DATA.clone());
         Ok(rows)
+    }
+}
+
+fn top_data(
+    top: SyntaxNode<'_>,
+    state: &StateContext<'_>,
+) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+    // An Angular top without a facet masks HTML data.
+    match top.node_type().and_then(|ty| ty.data_facet()) {
+        Some(facet) => facet.read_utf16(state),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -294,6 +375,7 @@ pub struct AngularUnitRegion {
     range: Range<usize>,
     tree: SyntaxTree,
     scripts: Vec<AngularUnitScript>,
+    cold_lookup: Option<ColdMountLookup>,
 }
 
 impl AngularUnitRegion {
@@ -302,10 +384,11 @@ impl AngularUnitRegion {
         source: &[u16],
         range: Range<usize>,
     ) -> Result<Self, ParseError> {
-        let tree = parse_raw_utf16(kind, source, false)
+        let mut tree = parse_units_retaining_layout(kind, source)
             .map_err(|error| error.map_offset(|at| range.start + at))?
             .with_node_types(KIND.highlight_id(), rows().clone());
         let mut scripts = Vec::new();
+        let mut anchors = Vec::new();
         let mut pending = vec![(tree.root(), JavascriptTop::SingleExpression)];
         while let Some((node, parent_top)) = pending.pop() {
             let top = match node.name() {
@@ -326,18 +409,55 @@ impl AngularUnitRegion {
             let tree = javascript_language(Default::default())
                 .parse_top_utf16(top, &source[local])
                 .map_err(|error| error.map_offset(|at| range.start + at))?;
+            anchors.push(node);
             scripts.push(AngularUnitScript {
                 range,
                 tree,
                 local_scopes: LocalScopes::default(),
             });
         }
+        let cold_lookup = tree.cold_mount_lookup(&anchors);
+        tree.discard_cold_layout();
         Ok(Self {
             kind,
             range,
             tree,
             scripts,
+            cold_lookup,
         })
+    }
+
+    fn top_at(&self, at: usize, side: Option<Assoc>) -> SyntaxNode<'_> {
+        let mut node = UnitNode::angular_region(self);
+        let mut top = node.syntax();
+        while let Some(child) = node.enter_child(at, side) {
+            node = child;
+            if node.syntax().node_type().is_some_and(|ty| ty.is_top()) {
+                top = node.syntax();
+            }
+        }
+        top
+    }
+
+    fn data_at(
+        &self,
+        state: &StateContext<'_>,
+        at: usize,
+        side: Option<Assoc>,
+        numeric_side: f64,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        if let Some(lookup) = &self.cold_lookup {
+            let Some(index) = lookup.find(at, numeric_side, self.range.start, |_| {
+                ColdMountBoundary::Replace { bracketed: false }
+            }) else {
+                return Ok(Vec::new());
+            };
+            return top_data(self.scripts[index].tree.root(), state);
+        }
+        if self.scripts.is_empty() || !UnitNode::angular_region(self).contains(at, side) {
+            return Ok(Vec::new());
+        }
+        top_data(self.top_at(at, side), state)
     }
 
     pub fn kind(&self) -> AngularRegionKind {

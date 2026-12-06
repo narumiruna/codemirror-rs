@@ -33,16 +33,7 @@ impl<'a> InputChange<'a> {
         text: &'a Text,
         selection: Option<SelectionRange>,
     ) -> Result<Self, EditError> {
-        let length = state.text().len();
-        if range.start > range.end || range.end > length {
-            return Err(EditError::InvalidRange);
-        }
-        let after = (length - range.len())
-            .checked_add(text.len())
-            .ok_or(EditError::LengthOverflow)?;
-        if selection.is_some_and(|range| range.from().max(range.to()) > after) {
-            return Err(EditError::InvalidSelection);
-        }
+        validate_replacement(state, &range, text, selection)?;
         Ok(Self {
             state,
             range,
@@ -80,10 +71,7 @@ impl<'a> InputChange<'a> {
         let main = state.selection().main();
         let range = &self.range;
         let end = range.start + self.text.len();
-        let before = range.start < main.from();
-        let atomic = ((range.is_empty() && before) || range.start > main.to())
-            && skip_atoms(state, if before { main.from() } else { main.to() }, before)?
-                == range.start;
+        let atomic = at_atomic_edge(state, range)?;
         let plan = if !atomic
             && range.start >= main.from()
             && range.end <= main.to()
@@ -217,6 +205,32 @@ impl EditorView {
         }
         self.dispatch_prepared(input.into_default()?).map(Some)
     }
+}
+
+pub(super) fn validate_replacement(
+    state: &EditorState,
+    range: &Range<usize>,
+    text: &Text,
+    selection: Option<SelectionRange>,
+) -> Result<(), EditError> {
+    let length = state.text().len();
+    if range.start > range.end || range.end > length {
+        return Err(EditError::InvalidRange);
+    }
+    let after = (length - range.len())
+        .checked_add(text.len())
+        .ok_or(EditError::LengthOverflow)?;
+    if selection.is_some_and(|range| range.from().max(range.to()) > after) {
+        return Err(EditError::InvalidSelection);
+    }
+    Ok(())
+}
+
+pub(super) fn at_atomic_edge(state: &EditorState, range: &Range<usize>) -> Result<bool, EditError> {
+    let main = state.selection().main();
+    let before = range.start < main.from();
+    Ok(((range.is_empty() && before) || range.start > main.to())
+        && skip_atoms(state, if before { main.from() } else { main.to() }, before)? == range.start)
 }
 
 fn skip_atoms(state: &EditorState, mut pos: usize, backward: bool) -> Result<usize, EditError> {

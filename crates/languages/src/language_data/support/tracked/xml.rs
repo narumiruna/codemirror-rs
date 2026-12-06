@@ -99,8 +99,9 @@ impl XmlLanguage {
     /// installation and after accepted text edits. Initialization targets up
     /// to 3,000 UTF-16 units in at most 3,001 live rounds. Edits start a new
     /// parse with at most `edit_rounds` and publish the reached prefix, if
-    /// any. A parse or staging error leaves no tree but does not reject text,
-    /// even in strict mode.
+    /// any. A strict syntax error reached during this live pass rejects the
+    /// state change. Errors found later by the worker, staging failures, and
+    /// work limits do not.
     ///
     /// A round can scan a whole token. Input setup and tree staging use
     /// separate work. Round quotas are not browser time slices. Use

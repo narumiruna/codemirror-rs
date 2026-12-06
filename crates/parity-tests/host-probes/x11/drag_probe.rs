@@ -313,8 +313,10 @@ impl Render for DragProbe {
                 })
         });
         div()
+            .relative()
             .size_full()
             .bg(rgba(colors.background.rgba32()))
             .child(zone.children(source))
+            .child(super::scene_marker())
     }
 }

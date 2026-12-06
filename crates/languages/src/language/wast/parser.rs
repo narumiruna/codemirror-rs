@@ -10,7 +10,10 @@ use super::{
 use crate::{
     ChangeSet, Text,
     language::{
-        lezer::{NormalizedEdges, ParseError, Parser, ReuseStats, SyntaxTree, TreeFragment},
+        lezer::{
+            NormalizedEdges, ParseError, Parser, ReuseStats, SyntaxTree, TreeFragment,
+            parse_byte_input,
+        },
         line_projection::NormalizedInput,
     },
 };
@@ -21,8 +24,10 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
 /// byte ranges in `source`. A line comment ends at LF or EOF and includes any CR
 /// before that point.
 ///
-/// Both modes apply the LR stack cut. Strict mode does not try recovery when
-/// parsing stalls. Either mode can return a native parser limit error.
+/// Both modes apply the LR stack cut. Strict mode projects the exact-unit
+/// layout without promoting a scalar interior to a separate byte position.
+/// It does not try recovery when parsing stalls. Either mode can return a
+/// native parser limit error.
 /// Editor services use [`super::WastDocument`].
 pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     parse_raw_with_node_types(source, strict, WastNodeTypes::stock())
@@ -94,7 +99,12 @@ fn parse_tree(
     strict: bool,
 ) -> Result<SyntaxTree, ParseError> {
     if strict {
-        PARSER.parse_editor_strict(source)
+        parse_byte_input(source, |units| {
+            PARSER
+                .raw()
+                .parse_wast_units(units, true)
+                .map(SyntaxTree::from_raw)
+        })
     } else {
         PARSER.parse_incremental_wast_recovering(source, fragments)
     }

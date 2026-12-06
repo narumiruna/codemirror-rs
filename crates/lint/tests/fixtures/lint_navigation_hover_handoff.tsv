@@ -1,0 +1,15 @@
+replace	body at EOF	-	0	0	end	0:end
+replace	next into surrogate	1	1	2	range	2:range
+replace	at lock end	-	2	2	range	-
+replace	past lock end	-	3	3	-	-
+replace	next to EOF	1	5	5	end	5:end
+empty	body at EOF	-	0	0	end	0:end
+empty	next into surrogate	1	1	2	empty	2:range
+empty	at lock end	-	2	2	empty	-
+empty	past lock end	-	3	3	-	-
+empty	next to EOF	1	5	5	end	5:end
+blocked	body at EOF	-	0	0	end	0:end
+blocked	next into surrogate	1	1	2	end	2:range
+blocked	at lock end	-	2	2	end	-
+blocked	past lock end	-	3	3	end	-
+blocked	next to EOF	1	5	5	end	5:end

@@ -106,7 +106,7 @@ try {
             const hit = matchBrackets(current, pos, side);
             return hit ? [[pos, side, [span(hit.start), span(hit.end), hit.matched]]] : [];
         }));
-        const comments = [-1, 1].map(side => {
+        const comments = [-1, 1, 0].map(side => {
             const changes = [];
             for (const pos of positions) {
                 const data = current.languageDataAt('commentTokens', pos, side).map(row => [row.line ? units(row.line) : null,

@@ -1,6 +1,6 @@
 // node javascript_scope_utf16.mjs <offline npm archives> > javascript_scope_utf16.jsonl
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
@@ -11,15 +11,16 @@ const scratch = mkdtempSync(join(tmpdir(), 'javascript-scope-utf16.'));
 const units = text => text.split('').map(ch => ch.charCodeAt(0));
 const emit = row => console.log(JSON.stringify(row));
 try {
-    const {load, pins, installed} = pinnedModules(archives, scratch);
-    for (const {name, version} of pins.values()) {
-        const path = join(archives, name.replace('/', '__'), `${name.split('/').at(-1)}-${version}.tgz`);
-        assert(existsSync(path), `missing offline archive: ${path}`);
-    }
+    const {load, pins, installed} = pinnedModules(archives, scratch, {offline: true});
+    assert.equal(pins.get('@codemirror/lang-javascript').version, '6.2.5');
     const {EditorState, Text} = await load('@codemirror/state');
     const {CompletionContext} = await load('@codemirror/autocomplete');
-    const {completionPath, javascriptLanguage, scopeCompletionSource} = await load('@codemirror/lang-javascript');
+    const {completionPath, javascriptLanguage, scopeCompletionSource, tsxLanguage} = await load('@codemirror/lang-javascript');
     const {html} = await load('@codemirror/lang-html');
+    const {markdown} = await load('@codemirror/lang-markdown');
+    const codeParsers = new Map([['js', javascriptLanguage], ['tsx', tsxLanguage]]);
+    const parsers = {js: javascriptLanguage, html: html({autoCloseTags: false}),
+        markdown: markdown({codeLanguages: name => codeParsers.get(name) ?? null})};
     emit({archives: [...installed.keys()].sort().map(name => {
         const {version, integrity} = pins.get(name);
         return [name, version, integrity];
@@ -59,6 +60,9 @@ try {
         ['html', 'mount boundary and mid-token start before the mounted body', ['<script>¦w¦ord</script>']],
         ['html', 'typescript and JSX script mounts', ['<script type="text/typescript">(Helper as any).¦read; Helper.re¦ad</script><script type="text/jsx"><X>te¦xt{env.pr¦ice}</X></script>']],
         ['html', 'quoted and unquoted event mounts', ['<p onclick="env.sub.re¦ad" onload=env.pr¦ice>😀</p>']],
+        ['markdown', 'fence start and a caret between surrogate units', ['prose 😀\udc00', '', '```js', '¦env.\ud801¦\udc00tag¦;', '```'], '\ud800'],
+        ['markdown', 'member path across a quote prefix gap', ['> ```js', '> /* 😀\ud800 */ env?.sub.', '> ¦re¦ad¦;', '> ```']],
+        ['markdown', 'TSX fence: text is blocked, but embedded expression is not', ['```tsx', 'type Local = string; <X>te¦xt{env.pr¦ice¦}</X>', '```']],
     ]) {
         let offset = 0;
         const positions = [];
@@ -72,7 +76,7 @@ try {
             return pieces.join('');
         });
         const state = EditorState.create({doc: Text.of(lines), extensions: [
-            mode === 'html' ? html({autoCloseTags: false}) : javascriptLanguage,
+            parsers[mode],
             EditorState.lineSeparator.of(separator), data,
         ]});
         const checks = positions.map(pos => {

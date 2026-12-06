@@ -2,7 +2,9 @@ use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use regex::Regex;
 
-use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*};
+use super::{
+    ECMASCRIPT_WHITESPACE, MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, js_space,
+};
 
 mod links;
 pub(super) use links::{definition, definition_with_unclosed_destination};
@@ -328,10 +330,6 @@ fn delimiter(source: &str, byte: u8, range: Range<usize>) -> Delimiter {
     }
 }
 
-fn js_space(ch: char) -> bool {
-    matches!(ch, '\u{0009}'..='\u{000d}' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
-}
-
 fn code(source: &str, start: usize) -> Option<Node> {
     let bytes = source.as_bytes();
     let open_end = run(bytes, start, b'`');
@@ -377,7 +375,7 @@ fn html(source: &str, start: usize) -> Option<Node> {
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
         // Lezer uses ECMAScript whitespace for tag separators and excludes
         // that same set from unquoted values. Quoted values are unaffected.
-        let space = r"[\s\u{feff}--\u{85}]";
+        let space = ECMASCRIPT_WHITESPACE;
         Regex::new(&format!(
             r#"^(?:![A-Z](?s:.*?)>|!\[CDATA\[(?s:.*?)\]\]>|/[a-zA-Z][a-zA-Z0-9_-]*{space}*>|[a-zA-Z][a-zA-Z0-9_-]*(?:{space}+[a-zA-Z:_][a-zA-Z0-9_.:-]*(?:{space}*={space}*(?:[^{space}"'=<>`]+|'[^']*'|"[^"]*"))?)*{space}*/?>)"#,
         ))

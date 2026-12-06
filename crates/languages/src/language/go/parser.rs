@@ -112,7 +112,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     if strict {
-        return PARSER.parse_editor_strict(source);
+        return super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, true));
     }
     match parse_tree(source) {
         Err(ParseError::UnexpectedToken { .. }) => PARSER.parse_recovering(source),

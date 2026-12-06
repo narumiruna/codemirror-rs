@@ -1,7 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         lezer::ParseError,
         lezer_grammar::LezerParseStep,
@@ -23,12 +23,15 @@ static PUBLISH: LazyLock<StateEffectType<Publication<LezerUnitSyntax>>> =
 
 const INIT_TARGET: usize = 3_000;
 
-pub(super) fn initial_prefix(active: &ActiveLezer, text: &Text) -> Option<Arc<LezerUnitSyntax>> {
+pub(super) fn initial_prefix(
+    active: &ActiveLezer,
+    text: &Text,
+) -> Result<Option<Arc<LezerUnitSyntax>>, ConfigurationError> {
     match active.mode {
         LezerUnitMode::StockViewport { .. } => {
             parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -37,40 +40,41 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<LezerUnitSyntax>> {
-    // Live errors and failures to close a staged prefix do not reject text.
+) -> Result<Option<Arc<LezerUnitSyntax>>, ConfigurationError> {
     let output = active
         .language
         .parse_job_utf16(text.to_units())
         .advance_prefix(target, rounds)
-        .ok()??;
-    Some(Arc::new(LezerUnitSyntax::from_tree(
-        active.language.clone(),
-        text,
-        output.tree,
-        output.parsed_to,
-        output.complete,
-    )))
+        .map_err(ConfigurationError::StrictSyntax)?;
+    Ok(output.map(|output| {
+        Arc::new(LezerUnitSyntax::from_tree(
+            active.language.clone(),
+            text,
+            output.tree,
+            output.parsed_to,
+            output.complete,
+        ))
+    }))
 }
 
 pub(super) fn update(
     previous: &Arc<Attachment>,
     revision: &Arc<Revision>,
     update: &StateUpdate<'_>,
-) -> Arc<Attachment> {
+) -> Result<Arc<Attachment>, ConfigurationError> {
     if !update.changes().is_empty() {
         let text = update.state().text();
         let syntax = match previous.active.mode {
             LezerUnitMode::StockViewport { edit_rounds } => {
-                parse_prefix(&previous.active, text, text.len(), edit_rounds.get())
+                parse_prefix(&previous.active, text, text.len(), edit_rounds.get())?
             }
             _ => None,
         };
-        return Arc::new(Attachment {
+        return Ok(Arc::new(Attachment {
             active: previous.active.clone(),
             syntax,
             revision: Some(revision.changed(update.changes())),
-        });
+        }));
     }
     if let Some(syntax) = Publication::newest(
         &PUBLISH,
@@ -79,13 +83,13 @@ pub(super) fn update(
         update,
         LezerUnitSyntax::coverage,
     ) {
-        Arc::new(Attachment {
+        Ok(Arc::new(Attachment {
             active: previous.active.clone(),
             syntax: Some(syntax.clone()),
             revision: Some(revision.clone()),
-        })
+        }))
     } else {
-        previous.clone()
+        Ok(previous.clone())
     }
 }
 

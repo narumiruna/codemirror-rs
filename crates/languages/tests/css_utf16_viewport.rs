@@ -503,7 +503,7 @@ fn live_job_reuses_only_a_verified_unread_tail() {
 }
 
 #[test]
-fn configured_styles_and_strict_errors_preserve_text_and_manual_mode() {
+fn configured_styles_and_strict_errors_at_the_live_frontier() {
     let rows = fixture();
     let expected = row(&rows, "configured styles");
     let doc = text(&value!(expected["lines"], Vec<Vec<u16>>));
@@ -570,7 +570,14 @@ fn configured_styles_and_strict_errors_preserve_text_and_manual_mode() {
     let offset: usize = value!(expected["strictError"]);
     assert!(matches!(manual.update_specs(append, None).unwrap_err(),
         EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: at, .. })) if at == offset));
-    let invalid = configured
+    assert!(matches!(configured.update_specs(append, None).unwrap_err(),
+        EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: at, .. })) if at == offset));
+    let limited = state(
+        &doc,
+        0,
+        slot.of(styles.stock_viewport_extension_utf16(NonZeroUsize::MIN)),
+    );
+    let invalid = limited
         .prepare_transaction(&[TransactionSpec {
             changes: Some(TransactionChanges::Specs(append)),
             ..Default::default()
@@ -579,8 +586,20 @@ fn configured_styles_and_strict_errors_preserve_text_and_manual_mode() {
         .apply()
         .unwrap()
         .state;
+    let bootstrap = EditorState::new_with_extensions(
+        TextInput::Text(invalid.text()),
+        EditorSelection::single(0, 0),
+        viewport.clone(),
+    );
+    assert!(
+        matches!(bootstrap, Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: at, .. }))) if at == offset)
+    );
     assert_eq!(invalid.text().len(), doc.len() + 1);
-    assert!(css_syntax_utf16(&invalid).unwrap().is_none());
+    assert!(
+        !css_syntax_utf16(&invalid)
+            .unwrap()
+            .is_some_and(|tree| tree.complete())
+    );
     assert_eq!(
         css_language().find_regions_utf16(&invalid).unwrap(),
         vec![0..invalid.text().len()]
@@ -601,6 +620,11 @@ fn configured_styles_and_strict_errors_preserve_text_and_manual_mode() {
         .unwrap()
         .state;
     assert_eq!(repaired.text(), &doc);
+    let repaired = worker
+        .force(&repaired, doc.len(), 1_000)
+        .unwrap()
+        .unwrap()
+        .state;
     assert_eq!(
         json!(tree_rows(syntax(&repaired).tree(), &marker)),
         expected["nodes"]

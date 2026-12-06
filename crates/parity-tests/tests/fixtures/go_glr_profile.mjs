@@ -54,6 +54,9 @@ try {
     for (const [name, source] of [
         ['minimal work', `var v=${nest('f[T](', 3, '0')}\n`],
         ...[5, 6, 7, 8, 12].map(depth => [`${depth} nested generic calls`, `var v=${nest('f[T](', depth, '0')}\n`]),
+        ...[12, 13].map(depth => [`${depth} nested calls at EOF`, `var v=${nest('f[T](', depth, '')}`]),
+        ['16 nested generic calls', `var v=${nest('f[T](', 16, '0')}\n`],
+        ['26 nested calls in a complete Go file', `package p;type T=int;func f[T any](x T)T{return x};var v=${nest('f[T](', 26, '0')}`],
         ['12 nested calls after a CRLF comment', `/*é😀*/\r\nvar result=${nest('f[T](', 12, '0')}\n`],
         ['12 nested calls with two type arguments', `var result=${nest('f[T,U](', 12, 'x')}\n`],
         ['114-byte live frontier', id(4)],

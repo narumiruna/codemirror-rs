@@ -16,7 +16,8 @@ fn parser(kind: AngularRegionKind) -> &'static Parser {
 }
 
 fn build_parser(top_rule: [u16; 2]) -> Parser {
-    let text = Tokenizer::External(ExternalTokenizer::new(
+    // The scanners read only metered source units and ignore stack state.
+    let text = Tokenizer::External(ExternalTokenizer::new_deterministic(
         ExternalOptions::default(),
         |input, _| {
             let start = input.position();
@@ -48,7 +49,7 @@ fn build_parser(top_rule: [u16; 2]) -> Parser {
 }
 
 fn attribute(quote: u8, term: u16, script: bool) -> Tokenizer {
-    Tokenizer::External(ExternalTokenizer::new(
+    Tokenizer::External(ExternalTokenizer::new_deterministic(
         ExternalOptions::default(),
         move |input, _| {
             let start = input.position();
@@ -89,6 +90,16 @@ pub fn parse_raw_utf16(
     parser(kind)
         .raw()
         .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+pub(super) fn parse_units_retaining_layout(
+    kind: AngularRegionKind,
+    source: &[u16],
+) -> Result<SyntaxTree, ParseError> {
+    parser(kind)
+        .raw()
+        .parse_lr_utf16_retaining_cold_layout(source, false)
         .map(SyntaxTree::from_raw)
 }
 

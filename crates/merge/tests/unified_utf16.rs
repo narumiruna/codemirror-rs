@@ -1,7 +1,7 @@
 use codemirror_merge::{
     DiffConfig, Side, Utf16Chunk, Utf16MergeSession, accept_chunk_utf16, go_to_next_chunk_utf16,
     go_to_previous_chunk_utf16, original_doc_change_effect_utf16, reject_chunk_utf16,
-    unified_merge_state_utf16, unified_merge_view_utf16,
+    unified_merge_deleted_block_utf16, unified_merge_state_utf16, unified_merge_view_utf16,
 };
 use codemirror_state::{
     ConfigurationError, EditError, Transaction,
@@ -179,6 +179,77 @@ fn accepts_and_rejects_lossless_unified_chunks_like_the_pin() {
         assert_eq!(init_merge.original(), &original);
         assert_eq!(initial.text(), &draft);
         assert_eq!(rows(init_merge.chunks()), row["initial"]);
+    }
+}
+
+#[test]
+fn mixed_original_effects_use_first_for_chunks_and_last_for_text() {
+    for line in include_str!("fixtures/merge_original_effect_order_utf16.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let original = text(&json!([row["start"]]));
+        let state = EditorState::new_with_extensions(
+            TextInput::Text(&original),
+            EditorSelection::single(0, 0),
+            unified_merge_view_utf16(original.clone(), DiffConfig::default()),
+        )
+        .unwrap();
+        let parse = |units: &[u16]| Text::from_units(units).unwrap();
+        let effects: Vec<_> = row["originalEdits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|batch| {
+                original_doc_change_effect_utf16(&state, edits(batch, parse, original.len()))
+                    .unwrap()
+            })
+            .collect();
+        let changes = edits(&row["draftEdits"], parse, state.text().len());
+        let current = state
+            .prepare_transaction(&[TransactionSpec {
+                effects: &effects,
+                changes: Some(TransactionChanges::Prepared(&changes)),
+                ..Default::default()
+            }])
+            .unwrap()
+            .apply()
+            .unwrap()
+            .state;
+        let merge = unified_merge_state_utf16(&current).unwrap().unwrap();
+        assert_eq!(json!(merge.original().to_units()), row["original"], "{row}");
+        assert_eq!(json!(current.text().to_units()), row["draft"], "{row}");
+        assert_eq!(rows(merge.chunks()), row["chunks"], "{row}");
+        for (index, chunk) in merge.chunks().iter().enumerate() {
+            if chunk.end(Side::A) > merge.original().len() {
+                assert_eq!(
+                    unified_merge_deleted_block_utf16(&current, index, true, false),
+                    Err(ConfigurationError::InvalidFieldData),
+                    "the widget must not slice beyond the stored original: {row}"
+                );
+            }
+        }
+
+        let follow = &row["follow"];
+        let original_edit = edits(&follow["originalEdits"], parse, merge.original().len());
+        let draft_edit = edits(&follow["draftEdits"], parse, current.text().len());
+        let effect = original_doc_change_effect_utf16(&current, original_edit).unwrap();
+        let next = current
+            .prepare_transaction(&[TransactionSpec {
+                effects: &[effect],
+                changes: Some(TransactionChanges::Prepared(&draft_edit)),
+                ..Default::default()
+            }])
+            .unwrap()
+            .apply()
+            .unwrap()
+            .state;
+        let updated = unified_merge_state_utf16(&next).unwrap().unwrap();
+        assert_eq!(
+            json!(updated.original().to_units()),
+            follow["original"],
+            "{row}"
+        );
+        assert_eq!(json!(next.text().to_units()), follow["draft"], "{row}");
+        assert_eq!(rows(updated.chunks()), follow["chunks"], "{row}");
     }
 }
 

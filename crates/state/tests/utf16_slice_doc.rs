@@ -44,6 +44,15 @@ fn unit_slice_output_matches_pinned_state_and_explicit_text_separators() {
                 "{name} override at {from}..{to}"
             );
         }
+        for probe in row["clipped"].as_array().unwrap() {
+            let from = serde_json::from_value::<isize>(probe[0].clone()).unwrap();
+            let to = serde_json::from_value::<isize>(probe[1].clone()).unwrap();
+            assert_eq!(
+                state.slice_doc_clipped(from..to).unwrap(),
+                units(&probe[2]),
+                "{name} at clipped {from}..{to}"
+            );
+        }
         assert_eq!(
             state.slice_doc(0..text.len() + 1),
             Err(EditError::InvalidRange)

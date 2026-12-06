@@ -526,18 +526,17 @@ fn split_surrogate_coverage_survives_a_filtered_idle_publication() {
 }
 
 #[test]
-fn strict_stock_accepts_bad_text_and_recovers_after_a_repair() {
+fn strict_stock_reports_an_error_beyond_the_edit_quota_in_idle() {
     let strict = yaml_language().configure(Some(true), None);
-    let extension = || strict.stock_viewport_extension_utf16(NonZeroUsize::new(64).unwrap());
+    let extension = strict.stock_viewport_extension_utf16(NonZeroUsize::MIN);
     let valid = Text::from_units(&units("key: [ok]")).unwrap();
     let invalid = Text::from_units(&units("key: [@]")).unwrap();
     let error = strict.parse_utf16(&invalid.to_units()).unwrap_err();
-    assert!(syntax(editor(&invalid, extension()).state()).is_none());
     assert!(matches!(
         EditorState::new_with_extensions(TextInput::Text(&invalid), EditorSelection::single(0, 0), strict.utf16_extension()),
         Err(EditError::Configuration(ConfigurationError::StrictSyntax(e))) if e == error,
     ));
-    let mut view = editor(&valid, extension());
+    let mut view = editor(&valid, extension);
     let previous = view.state().clone();
     assert_eq!(
         coverage(&syntax(&previous).unwrap()),
@@ -552,17 +551,27 @@ fn strict_stock_accepts_bad_text_and_recovers_after_a_repair() {
         .unwrap();
     assert!(update.doc_changed());
     assert_eq!(view.state().text(), &invalid);
-    assert!(syntax(view.state()).is_none());
+    assert!(!syntax(view.state()).is_some_and(|tree| tree.complete()));
     scheduler.update(&update).unwrap();
     assert_eq!(
         scheduler.run_idle(&mut view, &scheduler.idle_work().unwrap(), 64),
         Err(YamlUnitViewportError::Parse(error))
     );
-    assert_eq!(view.state().text(), &invalid);
+    assert!(view.state().same_snapshot(update.state()));
     let repair = Change::new(6..7, Text::from_units(&units("ok")).unwrap());
     let changes = ChangeSet::of(invalid.len(), [repair]).unwrap();
-    view.dispatch(&[TransactionPlan::new(changes).as_spec()])
+    let update = view
+        .dispatch(&[TransactionPlan::new(changes).as_spec()])
         .unwrap();
+    scheduler.update(&update).unwrap();
+    let work = scheduler.idle_work().unwrap();
+    assert!(
+        scheduler
+            .run_idle(&mut view, &work, 64)
+            .unwrap()
+            .unwrap()
+            .published
+    );
     assert_eq!(view.state().text(), &valid);
     assert_eq!(
         coverage(&syntax(view.state()).unwrap()),

@@ -44,6 +44,13 @@ pub fn input(name: &str) -> Vec<u16> {
         "long-gap-before" => wrap(2503, &format!("{}0", " ".repeat(1100))),
         "long-gap-after" => wrap(2503, &format!("0{}", " ".repeat(1100))),
         "long-gap-outside" => [wrap(2503, &token(1037)), vec![32; 1100]].concat(),
+        "rebound-live-eof" => [wrap(2503, &token(1021)), vec![32; 3]].concat(),
+        "rebound-checkpoint-eof" => [
+            "[0,".encode_utf16().collect(),
+            wrap(2503, &token(1021)),
+            "]   ".encode_utf16().collect(),
+        ]
+        .concat(),
         "invalid-layout" | "shifted-gap" => {
             let gap = " ".repeat(1100);
             let input = wrap(2502, &format!("[[0{gap}]{gap}]"));

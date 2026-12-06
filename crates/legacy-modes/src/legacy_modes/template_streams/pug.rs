@@ -323,6 +323,7 @@ fn valid_binding(value: &str) -> bool {
     let check_jump = value.contains("break") || value.contains("continue");
     let check_label = value.contains(':');
     let check_regexp = value.contains('/');
+    let check_numeric_separators = value.contains('_');
     let check_optional_chain = value.contains("?.");
     let check_declaration =
         value.contains("const") || value.contains("let") || value.contains("var");
@@ -332,6 +333,7 @@ fn valid_binding(value: &str) -> bool {
         || check_jump
         || check_label
         || check_regexp
+        || check_numeric_separators
         || check_optional_chain
         || check_declaration
         || !remaining_escapes.is_empty()
@@ -371,6 +373,12 @@ fn valid_binding(value: &str) -> bool {
             }
             // The grammar tokenizes regexps without checking flag combinations.
             if check_regexp && node.name() == "RegExp" && !valid_regexp_flags(&source[node.range()])
+            {
+                return false;
+            }
+            if check_numeric_separators
+                && node.name() == "Number"
+                && !valid_numeric_separators(&source[node.range()])
             {
                 return false;
             }
@@ -428,6 +436,35 @@ fn valid_regexp_flags(literal: &str) -> bool {
         && flags
             .char_indices()
             .all(|(index, flag)| "dgimsuvy".contains(flag) && !flags[..index].contains(flag))
+}
+
+// The grammar allows underscores in digit runs without enforcing their placement.
+fn valid_numeric_separators(literal: &str) -> bool {
+    if !literal.contains('_') {
+        return true;
+    }
+    let bytes = literal.as_bytes();
+    let radix = match bytes {
+        [b'0', b'x' | b'X', ..] => 16,
+        [b'0', b'b' | b'B', ..] => 2,
+        [b'0', b'o' | b'O', ..] => 8,
+        [b'0', b'0'..=b'9' | b'_', ..] => {
+            let integer = literal.split(['.', 'e', 'E']).next().unwrap();
+            // No separators in a leading-zero integer. A fraction or exponent
+            // can follow only in the non-octal form (with an 8 or 9).
+            if integer.contains('_') || !integer.contains(['8', '9']) {
+                return false;
+            }
+            10
+        }
+        _ => 10,
+    };
+    let digit = |byte| char::from(byte).is_digit(radix);
+    !literal.starts_with('_')
+        && !literal.ends_with('_')
+        && bytes
+            .windows(3)
+            .all(|w| w[1] != b'_' || digit(w[0]) && digit(w[2]))
 }
 
 fn has_invalid_optional_chain(node: SyntaxNode<'_>, source: &str) -> bool {

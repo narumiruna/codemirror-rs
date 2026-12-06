@@ -1,6 +1,6 @@
 // node sass_raw_utf16.mjs <local-archive-root> > sass_raw_utf16.jsonl
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
@@ -42,11 +42,11 @@ const cases = {
     ],
 };
 
-function snapshot(parser, source) {
+function snapshot(parser, source, ranges) {
     try {
         const nodes = [];
         let depth = 0;
-        parser.parse(source).iterate({
+        parser.parse(source, [], ranges).iterate({
             enter(node) {
                 nodes.push([depth++, node.type.id, node.name, node.from, node.to, node.type.isError]);
             },
@@ -64,12 +64,7 @@ assert.equal(process.argv.length, 3, 'provide local npm archives');
 const archives = resolve(process.argv[2]);
 const scratch = mkdtempSync(join(tmpdir(), 'sass-raw-utf16-'));
 try {
-    const {pins, load} = pinnedModules(archives, scratch);
-    // The loader verifies SHA512. Require local files to disable its download fallback.
-    for (const {name, version} of pins.values()) {
-        const file = join(archives, name.replace('/', '__'), `${name.split('/').at(-1)}-${version}.tgz`);
-        assert(existsSync(file), `missing offline archive: ${file}`);
-    }
+    const {pins, load} = pinnedModules(archives, scratch, {offline: true});
     assert.equal(pins.get('@lezer/sass').version, '1.1.0');
     assert.equal(pins.get('@codemirror/lang-sass').version, '6.0.2');
     const {parser} = await load('@lezer/sass');
@@ -93,6 +88,32 @@ try {
             const units = source.split('').map(ch => ch.charCodeAt(0));
             console.log(JSON.stringify({dialect, top, name, units, ...outcomes}));
         }
+    }
+
+    const ranged = [
+        ['StyleSheet', 'partial dedent after a range seam', ['a\n  b\n', ' x: 2\nc\n  z: 3'], false],
+        ['StyleSheet', 'brace recovery with a seam after whitespace', ['a{ b\n  c\n ', 'x: 2\n}'], false],
+        ['Styles', 'recovery before a CRLF-separated rule with exact units', ['a\r\n  \0\r\n', 'b😀\r\n  y: "\\\uD800"\r\n'], false],
+        ['StyleSheet', 'real indent spans multiple seams', ['a😀\r\n ', ' ', 'x: "\\\uD800"\r\n  y: 3\r\nc\r\n  z: 4'], true],
+    ];
+    const stock = sass({indented: true}).language.parser;
+    for (const [top, name, pieces, valid] of ranged) {
+        let source = '😀\n> ';
+        const ranges = pieces.map(piece => {
+            const from = source.length;
+            source += piece;
+            const to = source.length;
+            source += '> \uDC00';
+            return {from, to};
+        });
+        const strict = snapshot(stock.configure({top, strict: true}), source, ranges);
+        const recovering = snapshot(stock.configure({top}), source, ranges);
+        assert.equal('nodes' in strict, valid, name);
+        assert.equal(recovering.nodes.some(row => row[5]), !valid, name);
+        if (valid) assert.deepEqual(strict, recovering, name);
+        console.log(JSON.stringify({dialect: 'indented', top, name,
+            units: source.split('').map(ch => ch.charCodeAt(0)), ranges: ranges.map(({from, to}) => [from, to]),
+            strict, recovering}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

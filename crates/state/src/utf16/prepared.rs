@@ -54,14 +54,16 @@ impl<'a> PreparedTransaction<'a> {
         &self.plan
     }
 
-    /// The edited document, without resolving fields or facets.
+    /// The edited document, without resolving fields or facets. If there
+    /// are no replacement sections, return the starting document itself.
+    /// The result state uses this same document.
     pub fn new_doc(&self) -> Result<&Text, EditError> {
         self.document().map(Arc::as_ref)
     }
 
     fn document(&self) -> Result<&Arc<Text>, EditError> {
         self.document
-            .get_or_init(|| self.plan.new_doc(self.start).map(Arc::new))
+            .get_or_init(|| self.start.updated_document(&self.plan.changes))
             .as_ref()
             .map_err(|error| *error)
     }

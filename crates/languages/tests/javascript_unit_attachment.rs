@@ -328,12 +328,21 @@ fn attached_services_match_the_stock_unit_oracle() {
             }
         }
         assert_eq!(json!(brackets), row["brackets"], "{name} brackets");
-        for (i, side) in [Assoc::Before, Assoc::After].into_iter().enumerate() {
+        for (i, (numeric, assoc)) in [
+            (-1.0, Some(Assoc::Before)),
+            (1.0, Some(Assoc::After)),
+            (0.0, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut comments = Vec::<Value>::new();
             for pos in 0..=text.len() {
-                assert_eq!(lang.is_active_at_utf16(&state, pos, side).unwrap(), !custom);
+                if let Some(side) = assoc {
+                    assert_eq!(lang.is_active_at_utf16(&state, pos, side).unwrap(), !custom);
+                }
                 let data = state
-                    .language_data_at::<CommentTokens>("commentTokens", pos, side)
+                    .language_data_at_with_side::<CommentTokens>("commentTokens", pos, numeric)
                     .unwrap();
                 let data = json!(
                     data.iter()
@@ -347,7 +356,7 @@ fn attached_services_match_the_stock_unit_oracle() {
             assert_eq!(
                 json!(comments),
                 row["comments"][i],
-                "{name} comments {side:?}"
+                "{name} comments {numeric}"
             );
         }
     }

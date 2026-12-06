@@ -1,6 +1,6 @@
 use std::{cmp::Reverse, collections::HashSet, ops::Range};
 
-use super::cold_json::Tape;
+use super::cold_tape::Tape;
 use super::{
     super::{TrialFrames, reduction_base},
     ActionKind, ActionLimit, Branch, CUT_DEPTH, Candidate, FrameComparison, GlrMode, MAX_BRANCHES,
@@ -610,7 +610,7 @@ impl Recovery<'_, '_> {
             && let Some(writer) = tape
         {
             if ordinary || (fresh_error && writer.cutoff_error(position, self.work)?) {
-                writer.action(&branch.stack, state, candidate, self)?;
+                writer.action(&branch.stack, state, candidate, self, self.work)?;
             } else {
                 *tape = None;
             }

@@ -1,12 +1,14 @@
 //! Fixed-scroller anchoring from CodeMirror view 6.44.0.
 //! See `docs/licenses/codemirror-view.txt` for the upstream MIT notice.
 
-use crate::{Assoc, ChangeDesc, MapMode, Text};
+use crate::{Assoc, MapMode};
 
 use super::{ScrollBlock, scroll_anchor_block};
 
 /// Geometry before an edit or a change to the editor's layout.
 /// Use the editor's own vertical scroller, not a window or ancestor.
+/// Give positions in UTF-8 bytes for the byte view and in UTF-16 units for
+/// the lossless view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAnchorGeometry {
     /// The vertical scroll offset in unscaled units, from the same layout
@@ -23,7 +25,7 @@ pub struct ScrollAnchorGeometry {
     pub height_map_height: f64,
     /// Top padding in scaled units.
     pub padding_top: f64,
-    /// Start of the measured viewport in original UTF-8 bytes.
+    /// Start of the measured viewport.
     pub viewport_from: usize,
     /// The viewport's first line block, with a scaled top excluding padding.
     pub first_viewport_block: ScrollBlock,
@@ -38,7 +40,75 @@ pub enum ScrollAnchorAdjustment {
     ToBottom,
 }
 
-pub(in crate::view) struct ScrollAnchor {
+#[derive(Debug, Default)]
+pub(in crate::view) struct ScrollAnchor(Option<AnchorSample>);
+
+impl ScrollAnchor {
+    pub(in crate::view) fn capture(
+        &mut self,
+        pending_scroll: bool,
+        geometry: ScrollAnchorGeometry,
+        valid_position: impl Fn(usize) -> bool,
+        line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+    ) -> bool {
+        self.0 = if pending_scroll {
+            None
+        } else {
+            AnchorSample::capture(geometry, valid_position, line_at_height)
+        };
+        self.0.is_some()
+    }
+
+    pub(in crate::view) fn prepare(
+        &mut self,
+        pending_scroll: bool,
+        geometry: ScrollAnchorGeometry,
+        valid_position: impl Fn(usize) -> bool,
+        line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+    ) -> bool {
+        if pending_scroll {
+            self.0 = None;
+        } else if !self
+            .0
+            .as_ref()
+            .is_some_and(|sample| sample.matches_offset(geometry))
+        {
+            self.0 = AnchorSample::capture(geometry, valid_position, line_at_height)
+                .map(AnchorSample::for_measurement);
+        }
+        self.0.is_some()
+    }
+
+    pub(in crate::view) fn map(
+        &mut self,
+        map_pos: impl FnOnce(usize, Assoc, MapMode) -> Option<usize>,
+    ) {
+        if let Some(sample) = &mut self.0
+            && let Some(position) = sample.position
+        {
+            if let Some(mapped) = map_pos(position, Assoc::Before, MapMode::Simple) {
+                sample.position = Some(mapped);
+            } else {
+                self.0 = None;
+            }
+        }
+    }
+
+    pub(in crate::view) fn take_adjustment(
+        &mut self,
+        scale_y: f64,
+        height_map_height: f64,
+        valid_position: impl Fn(usize) -> bool,
+        line_top_at: impl FnOnce(usize) -> Option<f64>,
+    ) -> Option<ScrollAnchorAdjustment> {
+        self.0
+            .take()?
+            .plan(scale_y, height_map_height, valid_position, line_top_at)
+    }
+}
+
+#[derive(Debug)]
+struct AnchorSample {
     // None anchors to the bottom of the document rather than to a block.
     position: Option<usize>,
     height: f64,
@@ -46,10 +116,10 @@ pub(in crate::view) struct ScrollAnchor {
     scale_y: f64,
 }
 
-impl ScrollAnchor {
-    pub(in crate::view) fn capture(
-        text: &Text,
+impl AnchorSample {
+    fn capture(
         geometry: ScrollAnchorGeometry,
+        valid_position: impl Fn(usize) -> bool,
         line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
     ) -> Option<Self> {
         let offset = geometry.scroll_top * geometry.scale_y;
@@ -74,7 +144,7 @@ impl ScrollAnchor {
                 geometry.padding_top,
                 geometry.viewport_from,
                 geometry.first_viewport_block,
-                |pos| text.is_valid_range(pos..pos),
+                valid_position,
                 line_at_height,
             )?;
             if !valid_height(block.top) {
@@ -90,12 +160,12 @@ impl ScrollAnchor {
         })
     }
 
-    pub(in crate::view) fn matches_offset(&self, geometry: ScrollAnchorGeometry) -> bool {
+    fn matches_offset(&self, geometry: ScrollAnchorGeometry) -> bool {
         valid_scale(geometry.scale_y)
             && (geometry.scroll_top * geometry.scale_y - self.offset).abs() <= 1.0
     }
 
-    pub(in crate::view) fn for_measurement(mut self) -> Self {
+    fn for_measurement(mut self) -> Self {
         // The pin divides the bottom height by scale when initializing it in
         // the measure loop, unlike the anchor taken during a transaction.
         if self.position.is_none() {
@@ -104,25 +174,18 @@ impl ScrollAnchor {
         self
     }
 
-    pub(in crate::view) fn map(mut self, changes: &ChangeDesc) -> Option<Self> {
-        if let Some(position) = self.position {
-            self.position = Some(changes.map_pos(position, Assoc::Before, MapMode::Simple)?);
-        }
-        Some(self)
-    }
-
-    pub(in crate::view) fn plan(
+    fn plan(
         self,
-        text: &Text,
         scale_y: f64,
         height_map_height: f64,
+        valid_position: impl Fn(usize) -> bool,
         line_top_at: impl FnOnce(usize) -> Option<f64>,
     ) -> Option<ScrollAnchorAdjustment> {
         if !valid_scale(scale_y) {
             return None;
         }
         let height = match self.position {
-            Some(pos) if text.is_valid_range(pos..pos) => line_top_at(pos)?,
+            Some(pos) if valid_position(pos) => line_top_at(pos)?,
             None => height_map_height,
             _ => return None,
         };

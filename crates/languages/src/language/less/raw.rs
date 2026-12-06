@@ -87,8 +87,10 @@ impl LessLanguage {
     /// Opt in to viewport parsing for a whole lossless document. Use the
     /// configured strict policy and node rows. Publish an initial prefix and
     /// spend at most `edit_rounds` live parser rounds per accepted edit.
-    /// Parse errors do not reject text in this mode. Continue parsing and
-    /// publish with [`super::LessUnitViewport`] or [`super::LessUnitClockScheduler`].
+    /// A strict syntax error reached by these live rounds rejects creation
+    /// or the edit. Failed cutoff staging does not reject text. Continue
+    /// parsing and publish with [`super::LessUnitViewport`] or
+    /// [`super::LessUnitClockScheduler`]; errors found later stop that job.
     /// This does not install completion sources or change mounted Less.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> Extension {
         super::unit_syntax::install(self.clone(), None, self.metadata.clone(), Some(edit_rounds))

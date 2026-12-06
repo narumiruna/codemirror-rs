@@ -7,7 +7,8 @@
 //! in a closed group, or one stray closing delimiter in a qualified name.
 //! In a qualified name, it can skip one opening delimiter between a dot
 //! and the next identifier, or one unrecognized character between a dot
-//! and an adjacent identifier on either side. It can also keep a path such as
+//! and an adjacent identifier on either side or after the last identifier in
+//! the path. It can also keep a path such as
 //! `..users` together if the tree has just one missing name between the two
 //! leading dots. The same retry accepts a verified deletion after one earlier
 //! missing name at a dot before `FROM` or `*`. For example,

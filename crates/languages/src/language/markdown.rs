@@ -6,10 +6,12 @@
 //! byte offsets, including in documents with CRLF or lone CR line breaks.
 //! A quote marker can continue an already-open blockquote at any indentation.
 //! Four or more columns of indentation still do not open a new blockquote.
-//! Inline HTML tags use ECMAScript whitespace between and around attributes.
-//! This does not change recognition of HTML blocks.
-//! In recognized block-tag or tag-only HTML (CommonMark types 6 and 7),
-//! a line with only a complete quote prefix does not end the HTML block.
+//! HTML openers use ECMAScript whitespace where the pinned grammar accepts
+//! whitespace in tags. This does not change the mounted HTML lexer.
+//! A blank-terminated HTML block (CommonMark types 6 and 7) ends at a
+//! stored line that contains only spaces or tabs, or when its container ends.
+//! A content CR or complete quote prefix does not make the line blank.
+//! The pin treats a stored line consisting of one LF as an empty line.
 //! Recovery does not split lazy prose that crosses the quote boundary.
 //! Repeated link reference definitions are retained when each uncovered line
 //! in a block gap is a complete single-line definition with a valid container
@@ -93,6 +95,13 @@ pub use unit_syntax::{MarkdownSyntaxSource, MarkdownUnitNode, MarkdownUnitSyntax
 
 pub const NAME: &str = "markdown";
 pub const BLOCK_COMMENT: (&str, &str) = ("<!--", "-->");
+
+// ECMAScript \s is Unicode White_Space with BOM instead of NEL.
+const ECMASCRIPT_WHITESPACE: &str = r"[\s\u{feff}--\u{85}]";
+
+fn js_space(ch: char) -> bool {
+    matches!(ch, '\u{0009}'..='\u{000d}' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
 
 pub fn language_data() -> LanguageData {
     LanguageData::default().with("commentTokens", BLOCK_COMMENT)

@@ -34,6 +34,7 @@ mod word;
 pub use crate::{
     LanguageData, Precedence, StateFieldReader,
     change::utf16_changes::{Change, ChangeDesc, ChangeSet},
+    config_merge::combine_config_units as combine_config,
 };
 pub use cluster::find_cluster_break;
 pub use columns::{count_column, find_column};
@@ -47,10 +48,15 @@ pub use fields::{
     CandidateIdentity, FieldRegistration, ResolvedState, StateContext, StateField,
     StateFieldOptions, StateUpdate,
 };
-pub use hooks::{CandidateFilterResult, TransactionExtension, TransactionFilterResult};
+pub use hooks::{
+    CHANGE_FILTER, CandidateFilterResult, ChangeFilter, TRANSACTION_EXTENDER, TRANSACTION_FILTER,
+    TransactionExtender, TransactionExtension, TransactionFilter, TransactionFilterResult,
+};
 pub use input::{ChangeSpec, StateConfig, TextInput};
-pub use language_data::language_data_provider;
-pub use phrases::PhraseMap;
+pub use language_data::{
+    LANGUAGE_DATA, LanguageDataProvider, language_data_provider, language_data_provider_with_side,
+};
+pub use phrases::{PHRASES, PhraseMap};
 pub use prepared::PreparedTransaction;
 pub use range_edit::{RangeEdit, SelectionEdit};
 pub use ranges::{RangeSet, RangeSetBuilder, UnitRange};
@@ -61,8 +67,9 @@ pub use wire::{JsonField, read_json_string, write_json_string};
 pub use word::CharCategorizer;
 
 /// A lossless document with a selection, measured in UTF-16 units.
-/// Cloning shares the snapshot. Equality compares field values by allocation
-/// identity; use [`Self::same_snapshot`] to compare the snapshots themselves.
+/// Cloning shares the snapshot. Equality compares cached field and facet
+/// values by allocation identity. Use [`Self::same_snapshot`] to compare
+/// the snapshots themselves.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorState(Arc<Snapshot>);
 
@@ -175,6 +182,8 @@ impl EditorState {
         &self.0.configuration.settings
     }
 
+    /// The document. Updates with no replacement sections share this document
+    /// even when split unchanged sections make the transaction report a change.
     pub fn text(&self) -> &Text {
         &self.0.text
     }
@@ -224,12 +233,25 @@ impl EditorState {
         .apply(self)
     }
 
+    fn updated_document(&self, changes: &ChangeSet) -> Result<Arc<Text>, EditError> {
+        if changes.length() != self.text().len() {
+            return Err(EditError::MismatchedLength);
+        }
+        // The pin applies only replacement sections. The flag for split
+        // unchanged sections does not imply a new document.
+        if changes.desc().changed_ranges().next().is_none() {
+            Ok(self.0.text.clone())
+        } else {
+            changes.apply(self.text()).map(Arc::new)
+        }
+    }
+
     fn apply_document(
         &self,
         changes: &ChangeSet,
         selection: Option<EditorSelection>,
     ) -> Result<Transaction, EditError> {
-        let text = Arc::new(changes.apply(self.text())?);
+        let text = self.updated_document(changes)?;
         let selection = match selection {
             Some(selection) => selection,
             None => self.selection().map(changes, Assoc::Before)?,

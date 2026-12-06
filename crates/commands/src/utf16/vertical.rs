@@ -1,9 +1,10 @@
 use std::{collections::HashSet, sync::LazyLock};
 
 use codemirror_state::{
-    Assoc, EditError,
+    Assoc, EditError, Transaction,
     utf16::{
-        ChangeSet, EditorSelection, EditorState, SelectionRange, StateEffectType, TransactionPlan,
+        ChangeSet, EditorSelection, EditorState, EffectMapping, SelectionRange, StateEffectType,
+        TransactionPlan,
     },
 };
 
@@ -74,6 +75,29 @@ impl PageScrollGeometry {
     }
 }
 
+/// Measurements for Delete Line when line wrapping is on. Report the block
+/// and caret bottoms in the same coordinate system. The block includes all
+/// displayed rows and widgets on that line, not just the caret's row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeleteLineWrap {
+    pub block_bottom: f64,
+    pub caret_bottom: f64,
+    pub default_line_height: f64,
+}
+
+impl DeleteLineWrap {
+    pub(super) fn distance(self) -> Result<f64, EditError> {
+        let distance = (self.block_bottom - self.caret_bottom) + self.default_line_height / 2.0;
+        if !distance.is_finite()
+            || !self.default_line_height.is_finite()
+            || self.default_line_height < 0.0
+        {
+            return Err(EditError::InvalidRange);
+        }
+        Ok(distance)
+    }
+}
+
 /// Override ordinary selection reveal after a page cursor move. Align `head`
 /// at the top of the editor's own scroller plus `y_margin`. Reveal it
 /// horizontally by the nearest edge with the default five-unit margin.
@@ -131,6 +155,13 @@ pub trait VerticalGeometry {
     fn page_scroll_geometry(&mut self, _old_main_head: usize) -> Option<PageScrollGeometry> {
         None
     }
+
+    /// Measure the full block and the caret at `head` for Delete Line. Use
+    /// `assoc` to disambiguate a caret at a wrap. Return `None` if wrapping
+    /// is off or the caret cannot be measured; the move uses its usual step.
+    fn delete_line_wrap(&mut self, _head: usize, _assoc: Assoc) -> Option<DeleteLineWrap> {
+        None
+    }
 }
 
 macro_rules! vertical_commands {
@@ -140,7 +171,7 @@ macro_rules! vertical_commands {
             state: &EditorState,
             geometry: &mut dyn VerticalGeometry,
         ) -> Result<Option<TransactionPlan>, EditError> {
-            vertical(state, geometry, Assoc::$direction, $page, $extend)
+            vertical(state, geometry, Assoc::$direction, $page, $extend, None)
         })*
     };
 }
@@ -155,13 +186,28 @@ vertical_commands! {
     /// Extend each range down a displayed row without the cursor-line boundary fallback.
     select_line_down, After, false, true;
     /// Move a caret up by a page, or collapse a nonempty range to its start.
+    /// Resolve hooks for the selection before combining it with page alignment.
+    /// Dispatch the returned plan as a spec so hooks also see the combined plan.
     cursor_page_up, Before, true, false;
     /// Move a caret down by a page, or collapse a nonempty range to its end.
+    /// Resolve and dispatch the plan as in [`cursor_page_up`].
     cursor_page_down, After, true, false;
     /// Extend each range up by a page. Request ordinary reveal, not top alignment.
     select_page_up, Before, true, true;
     /// Extend each range down by a page. Request ordinary reveal, not top alignment.
     select_page_down, After, true, true;
+}
+
+/// Move the cursor by a page using the host's input time in milliseconds.
+/// Both hook passes see that clock when hooks do not replace the annotation.
+/// Dispatch the returned plan as a spec, as with [`cursor_page_up`].
+pub fn cursor_page_at_time(
+    state: &EditorState,
+    geometry: &mut dyn VerticalGeometry,
+    direction: Assoc,
+    time: u64,
+) -> Result<Option<TransactionPlan>, EditError> {
+    vertical(state, geometry, direction, true, false, Some(time))
 }
 
 fn vertical(
@@ -170,6 +216,7 @@ fn vertical(
     direction: Assoc,
     page: bool,
     extend: bool,
+    time: Option<u64>,
 ) -> Result<Option<TransactionPlan>, EditError> {
     let atoms = MotionAtoms::new(state)?;
     let viewport = |geometry: &mut dyn VerticalGeometry| {
@@ -195,24 +242,47 @@ fn vertical(
             Ok(moved)
         }
     };
-    let mut plan = if page {
+    let plan = if page {
         move_selection_with_assoc(state, direction, extend, false, target)?
     } else {
         move_selection(state, direction, extend, target)?
     };
-    if let Some(plan) = &mut plan
-        && let Some((viewport, _, true)) = cursor_page
+    let Some((viewport, _, self_scroll)) = cursor_page else {
+        return Ok(plan);
+    };
+    let Some(mut plan) = plan else {
+        return Ok(None);
+    };
+    let alignment = if self_scroll
         && let Some(bounds) = geometry.page_scroll_geometry(state.selection().main().head())
         && let Some(y_margin) = bounds.margin(viewport)?
         && let Some(selection) = &plan.selection
     {
-        plan.effects
-            .push(PAGE_SCROLL_INTO_VIEW.of(PageScrollTarget {
-                head: selection.main().head(),
-                y_margin,
-            }));
+        Some(PAGE_SCROLL_INTO_VIEW.of(PageScrollTarget {
+            head: selection.main().head(),
+            y_margin,
+        }))
+    } else {
+        None
+    };
+
+    // The pin dispatches state.update(selection), then a second spec with
+    // no edits, even when it has no scroll effect. Merge those specs before
+    // the caller performs the final hook resolution.
+    if let Some(time) = time {
+        plan.annotations
+            .push(Transaction::time_annotation().of(time));
     }
-    Ok(plan)
+    let mut resolved = state.resolve_transaction(&[plan.as_spec()])?;
+    let identity = ChangeSet::of(resolved.changes.new_length(), [])?;
+    resolved.effects = EffectMapping::Full(&identity).map_effects(&resolved.effects);
+    if let Some(alignment) = alignment {
+        let over = resolved.changes.map_sections(plan.changes.desc(), true)?;
+        resolved
+            .effects
+            .extend(alignment.map_with(EffectMapping::Full(&over)));
+    }
+    Ok(Some(resolved))
 }
 
 /// Add carets above the current heads. Skip wraps within the starting hard

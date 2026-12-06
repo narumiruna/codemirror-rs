@@ -1,0 +1,3 @@
+{"name":"contiguous deep fence","depth":2503,"quoted":false,"breaks":false,"len":6033,"ranges":[[16,6049]],"max_depth":2503,"nodes":7510,"hash":"99efd630337363c7"}
+{"name":"disjoint deep quote fence","depth":2503,"quoted":true,"breaks":true,"len":6039,"ranges":[[20,1021],[1023,4554],[4556,6059]],"max_depth":2503,"nodes":7510,"hash":"cd8c80b78934018b"}
+{"name":"below depth limit in a quote","depth":2499,"quoted":true,"breaks":true,"len":6031,"ranges":[[20,1021],[1023,4550],[4552,6051]],"max_depth":2500,"nodes":7499,"hash":"0d23a6b91ab66c36"}

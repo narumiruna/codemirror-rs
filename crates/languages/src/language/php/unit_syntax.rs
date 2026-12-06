@@ -9,6 +9,7 @@ use codemirror_commands::utf16::CommentTokens;
 use crate::{
     Assoc, ConfigurationError, LanguageData,
     language::{
+        html::SparseHtml,
         lezer::{
             LanguageFacet, NodeType, SyntaxTree, UnitNode, fold_unit_node, unit_bracket_provider,
             unit_indent, unit_quote_provider,
@@ -204,18 +205,15 @@ impl PhpUnitSyntax {
         &self,
         state: &StateContext<'_>,
         position: usize,
-        side: Assoc,
-    ) -> Result<Vec<Arc<crate::LanguageData>>, ConfigurationError> {
-        if let Some(html) = self
-            .html()
-            .filter(|html| html.contains(position, Some(side)))
-        {
-            return html.0.data_at(state, position, side);
-        }
-        match self.tree.root().node_type().and_then(NodeType::data_facet) {
-            Some(facet) => facet.read_utf16(state),
-            None => Ok(Vec::new()),
-        }
+        side: Option<Assoc>,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        SparseHtml::template_data_at(
+            self.html().map(|html| &html.0),
+            self.tree.root(),
+            state,
+            position,
+            side,
+        )
     }
 }
 

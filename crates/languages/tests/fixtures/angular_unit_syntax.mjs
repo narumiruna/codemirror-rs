@@ -1,6 +1,6 @@
 // node angular_unit_syntax.mjs <local npm archives> > angular_unit_syntax.jsonl
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
@@ -13,20 +13,16 @@ const lines = doc => Array.from({length: doc.lines}, (_, i) => units(doc.line(i 
 const emit = row => console.log(JSON.stringify(row));
 
 try {
-    const {load, pins, installed} = pinnedModules(archives, scratch);
-    // Require local files before using the shared loader, which can download missing pins.
-    for (const {name, version} of pins.values()) {
-        const archive = join(archives, name.replace('/', '__'), `${name.split('/').at(-1)}-${version}.tgz`);
-        assert(existsSync(archive), `missing offline archive: ${archive}`);
-    }
+    const {load, pins, installed} = pinnedModules(archives, scratch, {offline:true});
     const {angular, angularLanguage} = await load('@codemirror/lang-angular');
-    const {html} = await load('@codemirror/lang-html');
+    const {html, htmlLanguage} = await load('@codemirror/lang-html');
+    const {cssLanguage} = await load('@codemirror/lang-css');
     const {Compartment, EditorState, Text} = await load('@codemirror/state');
     const {foldable, forceParsing, getIndentation, language, languageDataProp, matchBrackets, syntaxTree} = await load('@codemirror/language');
     const {cursorSyntaxLeft, cursorSyntaxRight, selectParentSyntax} = await load('@codemirror/commands');
     const {Direction} = await load('@codemirror/view');
     const {IterMode, NodeProp} = await load('@lezer/common');
-    const {javascriptLanguage, typescriptLanguage} = await load('@codemirror/lang-javascript');
+    const {javascriptLanguage, typescriptLanguage, jsxLanguage} = await load('@codemirror/lang-javascript');
     assert.equal(pins.get('@codemirror/lang-angular').version, '0.1.4');
     emit({pins: [...installed.keys()].sort().map(name => {
         const {version, integrity} = pins.get(name);
@@ -45,7 +41,27 @@ try {
     function create(source, primary = angularSupport, fallback = []) {
         return complete(EditorState.create({doc: Text.of(source), extensions: [
             slot.of(primary), fallback, EditorState.lineSeparator.of('|'),
+            htmlLanguage.data.of({probe:'H'}), cssLanguage.data.of({probe:'C'}),
+            javascriptLanguage.data.of({probe:'J'}),
         ]}));
+    }
+    function dataAt(state, tree, providers, at, side) {
+        tree.resolve(0, 1);
+        tree.resolveInner(0, 1);
+        const repeat = rows => Array.from({length: providers}, () => rows).flat();
+        const probes = state.languageDataAt('probe', at, side);
+        const probe = probes[0] ?? '-';
+        assert.deepEqual(probes, repeat(probe === '-' ? [] : [probe]));
+        assert.deepEqual(state.languageDataAt('closeBrackets', at, side).map(row => row.brackets), repeat({
+            H: [['[', '{', '"']], J: [['(', '[', '{', "'", '"', '`']],
+        }[probe] ?? []));
+        const comments = state.languageDataAt('commentTokens', at, side);
+        const block = (open, close) => ({open, close});
+        const js = {line:'//', block:block('/*', '*/')};
+        const entry = probe === 'J' && comments[0]?.block.open === '{/*' ? 'X' : probe;
+        assert.deepEqual(comments, repeat({H:[{block:block('<!--', '-->')}], C:[{block:block('/*', '*/')}],
+            J:[js], X:[{block:block('{/*', '*/}')}, js]}[entry] ?? []));
+        return entry;
     }
     function rows(tree) {
         const nodes = [];
@@ -68,9 +84,9 @@ try {
             assert.equal(tree.length, to - from);
             let dialect;
             if (tree.type.prop(languageDataProp) === javascriptLanguage.data) {
-                const ts = parser.dialect.source === typescriptLanguage.parser.dialect.source;
-                assert(ts || parser.dialect.source === javascriptLanguage.parser.dialect.source);
-                dialect = ts ? 'ts' : 'js';
+                dialect = [['ts', typescriptLanguage], ['js', javascriptLanguage], ['jsx', jsxLanguage]]
+                    .find(([, language]) => language.parser.dialect.source === parser.dialect.source)?.[0];
+                assert(dialect);
             }
             return {range: [from, to], lines: lines(doc.slice(from, to)),
                 ...(dialect && {dialect}), nodes: rows(tree)};
@@ -96,8 +112,13 @@ try {
             return false;
         }});
         const active = state.facet(language) === angularLanguage;
-        let services;
+        let services, data, neutral, dataProviders;
         if (active) {
+            dataProviders = state.facet(EditorState.languageData).length;
+            const offsets = Array.from({length: doc.length + 1}, (_, at) => at);
+            const dataAtSide = (at, side) => dataAt(state, tree, dataProviders, at, side);
+            data = offsets.flatMap(at => [-1, 1].map(side => dataAtSide(at, side))).join('');
+            neutral = offsets.map(at => dataAtSide(at, 0)).join('');
             const fresh = () => create(doc.toJSON());
             const pair = span => span ? [span.from, span.to] : null;
             const folds = [], indents = [];
@@ -128,7 +149,7 @@ try {
             })]);
             services = {folds, indents, parents, brackets, motions};
         }
-        emit({label, transition, active, lines: lines(doc), host: rows(tree), htmlMounts, templates, services});
+        emit({label, transition, active, lines: lines(doc), host: rows(tree), htmlMounts, templates, services, dataProviders, data, neutral});
     }
 
     const source = [
@@ -152,6 +173,14 @@ try {
     inspect('recovery and empty bodies', create([
         '<p [value="model" (click)=\'\' #el="" [empty]="" (blur)= title=x>{{',
         '  item',
+    ]));
+
+    inspect('stock mount edges and JSX comments', create([
+        '<script type=text/jsx><Widget>abcdefghijklmnopqrstuvwxyz</Widget></script>',
+        '<p style="color:red" onclick="go()" onfocus=run()>plain</p><i style=color:red></i>',
+        '<script></script><style [x]="a">p{}</style>',
+        '<script onclick="go({{x}})">f()</script><script [x]="x" onclick="go()">f()</script>',
+        '<script data-note="{{x}}">f()</script><script [x]="a">f()',
     ]));
 
     const initial = create(['<Panel/>{{ "🦀\ud800', 'a\udc00" }}'], angularSupport, htmlSupport);

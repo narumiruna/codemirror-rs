@@ -2,8 +2,8 @@
 //! See `docs/licenses/codemirror-commands.txt` for the upstream MIT notice.
 
 use crate::{
-    ChangeSet, EditError, EditorSelection, EditorState, HISTORY_INFER_SELECTION, HistoryIsolation,
-    StateEffect, Text, Transaction,
+    AnnotationType, ChangeSet, EditError, EditorSelection, EditorState, HISTORY_INFER_SELECTION,
+    HistoryIsolation, StateEffect, Text, Transaction, TransactionCoordinates,
 };
 
 mod branch;
@@ -592,10 +592,43 @@ impl<M: Clone> History<M> {
             (&mut self.undo, &mut self.redo, "undo")
         };
         if let Some(metadata) = metadata
-            && !source.selections().is_empty()
+            && let Some(selection) = source.selections().last()
         {
-            let accepted =
-                Self::replay_selection(&mut self.state, source, target, event, &metadata, report)?;
+            let marker = AnnotationType::new();
+            let transaction = self
+                .state
+                .resolve_transaction_specs([(
+                    TransactionCoordinates::Original,
+                    Transaction::default()
+                        .with_selection(selection.clone())
+                        .with_annotation(marker.of(()))
+                        .with_user_event(format!("select.{event}"))
+                        .with_scroll_into_view(),
+                )])
+                .ok()?;
+            if transaction.annotation(&marker).is_none() {
+                // Fresh specs can discard the replay marker. Apply them as an
+                // ordinary update, without the replay pop or clock reset.
+                let replayed = report.then(|| transaction.clone());
+                let (metadata, mut accepted) = self
+                    .update_resolved_reporting(
+                        transaction,
+                        metadata.clone(),
+                        |_| (None, metadata),
+                        report,
+                    )
+                    .ok()?;
+                accepted.replayed_transaction = replayed;
+                return Some((metadata, accepted));
+            }
+            let accepted = Self::replay_selection(
+                &mut self.state,
+                source,
+                target,
+                transaction,
+                &metadata,
+                report,
+            )?;
             self.close_group(Clock::Reset);
             return Some((metadata, accepted));
         }
@@ -681,21 +714,11 @@ impl<M: Clone> History<M> {
         state: &mut EditorState,
         source: &mut Branch<M>,
         target: &mut Branch<M>,
-        event: &str,
+        transaction: Transaction,
         metadata: &M,
         report: bool,
     ) -> Option<UpdateReport> {
         let selections = source.selections();
-        let (changes, _) = ChangeSet::default().into_scoped(state.text().len()).ok()?;
-        let transaction = state
-            .filter_transaction(
-                Transaction::new(changes)
-                    .with_selection(selections.last()?.clone())
-                    .with_user_event(format!("select.{event}"))
-                    .with_scroll_into_view()
-                    .with_default_time(),
-            )
-            .ok()?;
         let before = state.selection().clone();
         let scroll_into_view = report && transaction.scroll_into_view();
         let accepted_effects = UpdateReport::effects(&transaction, report);

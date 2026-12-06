@@ -1,5 +1,5 @@
 use codemirror_rs::{
-    Change, ChangeSet, EditError, EditorState, Transaction, transaction_filter,
+    Change, ChangeSet, EditError, EditorState, Transaction, transaction_filter, utf16 as units,
     view::{
         EditorView, SCROLL_INTO_VIEW, SCROLL_SNAPSHOT, ScrollAnchorAdjustment,
         ScrollAnchorGeometry, ScrollBlock, ScrollOffset, ScrollRequest, ScrollSnapshot,
@@ -40,14 +40,36 @@ fn edit(from: usize, to: usize, insert: &str) -> Transaction {
     Transaction::new(ChangeSet::single(Change::new(from..to, insert)).unwrap())
 }
 
+fn expected_adjustment(row: &Value, explicit: bool) -> Option<ScrollAnchorAdjustment> {
+    let name = row["name"].as_str().unwrap();
+    match row["writes"].as_array().unwrap().as_slice() {
+        [] => None,
+        [write] if write["explicit"] == true => {
+            assert!(explicit);
+            None
+        }
+        [write] if row["layout"]["anchor"].is_null() => {
+            assert_eq!(write["value"], write["scrollHeight"], "{name}");
+            Some(ScrollAnchorAdjustment::ToBottom)
+        }
+        [write] => Some(ScrollAnchorAdjustment::By(
+            px(&write["value"]) - px(&write["before"]),
+        )),
+        _ => panic!("unexpected additional scroll write: {name}"),
+    }
+}
+
 #[test]
 fn fixed_scroller_anchor_lifecycle_matches_pinned_layout_writes() {
     let mut lines = include_str!("fixtures/view_scroll_anchor.jsonl").lines();
     let first: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     let mut count = 0;
     for line in lines {
-        count += 1;
         let row: Value = serde_json::from_str(line).unwrap();
+        if !row["unitEdits"].is_null() {
+            continue;
+        }
+        count += 1;
         let name = row["name"].as_str().unwrap();
         let before = geometry(&row["before"]);
         let mut view = EditorView::<()>::new(EditorState::new(first["doc"].as_str().unwrap()));
@@ -148,29 +170,104 @@ fn fixed_scroller_anchor_lifecycle_matches_pinned_layout_writes() {
             },
         );
         assert_eq!(checked, !explicit && !layout["anchor"].is_null(), "{name}");
-        let writes = row["writes"].as_array().unwrap();
-        let write = match writes.as_slice() {
-            [] => None,
-            [write] if write["explicit"] == true => {
-                assert!(explicit);
-                None
-            }
-            [write] if layout["anchor"].is_null() => {
-                assert_eq!(write["value"], write["scrollHeight"], "{name}");
-                Some(ScrollAnchorAdjustment::ToBottom)
-            }
-            [write] => Some(ScrollAnchorAdjustment::By(
-                px(&write["value"]) - px(&write["before"]),
-            )),
-            _ => panic!("unexpected additional scroll write: {name}"),
-        };
-        assert_eq!(adjustment, write, "{name}: requested scroll movement");
+        assert_eq!(
+            adjustment,
+            expected_adjustment(&row, explicit),
+            "{name}: requested scroll movement"
+        );
         assert_eq!(
             view.take_scroll_anchor_adjustment(1.0, 0.0, |_| unreachable!()),
             None
         );
     }
     assert_eq!(count, 16);
+}
+
+fn unit_text(lines: &[Vec<u16>]) -> units::Text {
+    units::Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn lossless_anchor_matches_pinned_writes_with_stored_breaks_and_surrogates() {
+    let mut rows = include_str!("fixtures/view_scroll_anchor.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let lines: Vec<Vec<u16>> =
+        serde_json::from_value(rows.next().unwrap()["unitLines"].clone()).unwrap();
+    let text = unit_text(&lines);
+    let source = units::EditorState::new(text, units::EditorSelection::single(0, 0)).unwrap();
+    let mut interiors = 0;
+    let mut count = 0;
+    for row in rows {
+        let Some(edits) = row["unitEdits"].as_array() else {
+            continue;
+        };
+        count += 1;
+        let name = row["name"].as_str().unwrap();
+        let mut view = units::view::EditorView::new(source.clone());
+        let probe = &row["probe"];
+        assert!(
+            view.capture_scroll_anchor(geometry(&row["before"]), |height| {
+                assert_eq!(height, px(&probe["height"]), "{name}");
+                Some(block(&probe["block"]))
+            })
+        );
+        let mut state = source.clone();
+        let mut batch = Vec::new();
+        for edit in edits {
+            let (from, to, lines): (usize, usize, Vec<Vec<u16>>) =
+                serde_json::from_value(edit.clone()).unwrap();
+            let changes = units::ChangeSet::of(
+                state.text().len(),
+                [units::Change::new(from..to, unit_text(&lines))],
+            )
+            .unwrap();
+            let step = units::view::TransactionStep::apply(
+                state
+                    .prepare_transaction(&[units::TransactionSpec {
+                        changes: Some(units::TransactionChanges::Prepared(&changes)),
+                        ..Default::default()
+                    }])
+                    .unwrap(),
+            )
+            .unwrap();
+            state = step.transaction().state.clone();
+            batch.push(step);
+        }
+        assert_eq!(
+            view.update(batch).unwrap().unwrap().transactions().len(),
+            edits.len()
+        );
+        assert!(
+            view.prepare_scroll_anchor(geometry(&row["preMeasure"]), |_| {
+                panic!("{name}: anchor must survive measurement preparation")
+            })
+        );
+        let result = view.state().text().clone();
+        let layout = &row["layout"];
+        let adjustment = view.take_scroll_anchor_adjustment(
+            px(&layout["scaleY"]),
+            px(&layout["heightMapHeight"]),
+            |pos| {
+                assert_eq!(pos, position(&row["anchor"]), "{name}: mapped anchor");
+                assert_eq!(pos, position(&layout["anchor"]), "{name}: measured anchor");
+                if row["surrogateInterior"] == true {
+                    interiors += 1;
+                    assert_eq!(
+                        result.slice(pos - 1..pos + 1).unwrap().to_units(),
+                        [0xd83d, 0xde00]
+                    );
+                }
+                Some(px(&layout["anchorTop"]))
+            },
+        );
+        assert_eq!(adjustment, expected_adjustment(&row, false), "{name}");
+        assert_eq!(
+            view.take_scroll_anchor_adjustment(1.0, 0.0, |_| unreachable!()),
+            None
+        );
+    }
+    assert_eq!((count, interiors), (2, 1));
 }
 
 fn sample() -> ScrollAnchorGeometry {

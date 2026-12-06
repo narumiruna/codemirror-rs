@@ -1,6 +1,7 @@
-// node --stack-size=4096 crates/syntax/tests/fixtures/cold_json.mjs <local-archive-root> [--rows|--staged]
+// node --stack-size=4096 crates/syntax/tests/fixtures/cold_json.mjs <local-archive-root> [--rows|--staged|--ranged]
 // The default emits cold fixture digests. --rows emits exact comparable rows.
 // --staged emits the exact prefix, tape, layout, and compatible named rows at cutoffs.
+// --ranged emits named row digests for parses with excluded input gaps.
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -41,6 +42,8 @@ try {
     ['long-gap-before', wrap(2503, ' '.repeat(1100) + '0')],
     ['long-gap-after', wrap(2503, '0' + ' '.repeat(1100))],
     ['long-gap-outside', wrap(2503, token(1037)) + ' '.repeat(1100)],
+    ['rebound-live-eof', wrap(2503, token(1021)) + '   '],
+    ['rebound-checkpoint-eof', '[0,' + wrap(2503, token(1021)) + ']   '],
     ['invalid-layout', wrap(2502, '[[0' + ' '.repeat(1100) + ']' + ' '.repeat(1100) + ']')],
     ['missing', '[0,]'],
     ['astral-error', '[0,😀1,2]'],
@@ -101,10 +104,29 @@ try {
     }
   }
 
+  if (process.argv.includes('--ranged')) {
+    const text = wrap(2503, token(1021));
+    for (const [seam, gap] of [[2, 3], [2503, 3], [2506, 5], [text.length - 3, 17]]) {
+      const input = '!!!' + text.slice(0, seam) + '#'.repeat(gap) + text.slice(seam) + '???';
+      const ranges = [{from: 3, to: 3 + seam}, {from: 3 + seam + gap, to: input.length - 3}];
+      for (const strict of [true, false]) {
+        const configured = parser.configure({strict});
+        const tree = configured.parse(input, undefined, ranges);
+        const rows = named(tree);
+        const job = configured.startParse(input, undefined, ranges);
+        job.stopAt(ranges[0].from + tree.length - 1);
+        let staged;
+        while (!(staged = job.advance())) {}
+        assert.equal(staged.length, tree.length);
+        assert.deepEqual(named(staged), rows);
+        console.log([seam, gap, +strict, tree.length, rows.length, hash(rows)].join('\t'));
+      }
+    }
+  }
   const staged = process.argv.includes('--staged');
   const selected = staged
     ? ['array-2503-1021', 'wrap-word-65536', 'long-gap-after'].map(name => cases.find(([key]) => key === name))
-    : cases;
+    : process.argv.includes('--ranged') ? [] : cases;
   for (const [name, text] of selected) {
     if (staged) {
       stagedRows(name, text);

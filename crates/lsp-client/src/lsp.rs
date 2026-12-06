@@ -11,6 +11,7 @@ use std::fmt;
 
 mod anchors;
 mod client;
+mod connection;
 mod diagnostics;
 mod edits;
 pub mod features;
@@ -22,6 +23,7 @@ pub mod signature;
 mod support;
 mod sync;
 pub mod transport;
+mod utf16_client;
 mod utf16_workspace;
 mod window;
 mod wire;
@@ -42,14 +44,17 @@ pub use edits::{
 };
 pub use notification::{
     NotificationAction, NotificationConfig, NotificationExtension, NotificationHandler,
-    NotificationHandlers, UnhandledNotificationHandler,
+    NotificationHandlers, UnhandledNotificationHandler, Utf16NotificationAction,
+    Utf16NotificationConfig, Utf16NotificationExtension, Utf16NotificationHandler,
+    Utf16NotificationHandlers, Utf16UnhandledNotificationHandler,
 };
 pub use position::{Position, PositionIndex, Range};
 pub use support::{
-    LanguageServerCommand, LanguageServerExtensions, language_server_extensions,
+    LanguageServerCommand, LanguageServerExtensions, initialize_params, language_server_extensions,
     language_server_support,
 };
 pub use sync::{SyncKind, Utf16ContentChange, content_changes_utf16, did_change};
+pub use utf16_client::Utf16LspClient;
 pub use utf16_workspace::{
     Utf16DiagnosticsSyncTimer, Utf16DocumentEvent, Utf16DocumentId, Utf16DocumentWorkspace,
     Utf16WorkspaceFile,

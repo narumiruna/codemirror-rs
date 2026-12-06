@@ -8,9 +8,7 @@ use std::{
 
 use codemirror_state::{
     EditError,
-    utf16::{
-        EditorState, Extension, Facet, RangeSet, StateEffectType, StateFieldReader, TransactionPlan,
-    },
+    utf16::{EditorState, Extension, RangeSet, StateEffectType, StateFieldReader, TransactionPlan},
 };
 use codemirror_view::view::utf16::{
     EditorView, ViewUpdate,
@@ -19,7 +17,11 @@ use codemirror_view::view::utf16::{
 
 use crate::lint::markers;
 
-use super::{BATCH, BatchState, Diagnostic, DiagnosticMarker, plan, select};
+use super::{
+    BATCH, BatchState, Diagnostic, DiagnosticMarker,
+    config::{CONFIG, Input},
+    plan, select,
+};
 
 static LINT_PANEL: LazyLock<PanelFactory> = LazyLock::new(|| {
     PanelFactory::new(PanelPlacement::Bottom, |state| StockLintPanel {
@@ -87,8 +89,6 @@ fn rows(markers: &RangeSet<DiagnosticMarker>) -> Vec<Arc<Diagnostic>> {
     rows
 }
 
-pub(super) static AUTO_PANEL: LazyLock<Facet<bool, bool>> =
-    LazyLock::new(|| Facet::new(|inputs: &[&bool]| inputs.iter().any(|&&value| value)));
 pub(super) static TOGGLE_PANEL: LazyLock<StateEffectType<bool>> =
     LazyLock::new(StateEffectType::new);
 pub(super) static SELECT_ROW: LazyLock<StateEffectType<PanelSelection>> =
@@ -108,7 +108,7 @@ pub struct PanelSelection {
 /// The input count is checked before marker filtering. Multiple auto-panel
 /// inputs combine so that any `true` enables the behavior.
 pub fn auto_panel(enabled: bool) -> Extension {
-    Extension::group([super::extension(), AUTO_PANEL.of(enabled)])
+    Extension::group([super::extension(), CONFIG.of(Input::AutoPanel(enabled))])
 }
 
 /// Return whether the stock bottom panel is requested. Focus and rendering
@@ -158,10 +158,22 @@ pub fn select_panel_diagnostic(
     state: &EditorState,
     diagnostic: &Arc<Diagnostic>,
 ) -> Result<Option<TransactionPlan>, EditError> {
-    let Some(batch) = state
-        .field(&BATCH)?
-        .filter(|batch| batch.panel_open && batch.selected.is_some())
-    else {
+    let Some(batch) = state.field(&BATCH)?.filter(|batch| {
+        let mut live = false;
+        if batch.panel_open
+            && let Some(selected) = &batch.selected
+        {
+            batch.markers.between(0, batch.markers.end(), |marker| {
+                live = marker
+                    .value
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| Arc::ptr_eq(diagnostic, &selected.diagnostic));
+                !live
+            });
+        }
+        live
+    }) else {
         return Ok(None);
     };
     let Some(next) = find(&batch.markers, Some(diagnostic), 0) else {

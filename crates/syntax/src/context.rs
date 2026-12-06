@@ -6,6 +6,9 @@ type Update<C> = dyn Fn(&C, u16, &StackView<'_>, &mut TokenInput<'_>) -> Result<
     + Send
     + Sync;
 
+type TypedHash<C> = dyn Fn(&C) -> i64 + Send + Sync;
+type ContextHash = dyn Fn(&Context) -> i64 + Send + Sync;
+
 /// An immutable context value and its updates for an `@context` declaration.
 ///
 /// Each parse starts with `start`. GLR branches share values until a hook
@@ -20,6 +23,7 @@ pub struct ContextTracker<C> {
     reduce_reads_start: bool,
     recovery_state_dedup: bool,
     token_cache_ignores_context: bool,
+    cold_hash: Option<Box<TypedHash<C>>>,
 }
 
 impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
@@ -31,6 +35,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             reduce_reads_start: false,
             recovery_state_dedup: false,
             token_cache_ignores_context: false,
+            cold_hash: None,
         }
     }
 
@@ -91,10 +96,18 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
     /// cache key for the context. Non-contextual tokenizers share tokens across
     /// branches at the same offset and mask, even when their contexts differ.
     /// Contextual tokenizers still scan every time. Context hooks and stack
-    /// comparisons keep their actual context values.
+    /// comparisons keep their actual context values. A strict parse can use
+    /// the cold tree tape because this tracker does not emit context records.
     #[doc(hidden)]
     pub fn with_non_strict_token_cache(mut self) -> Self {
         self.token_cache_ignores_context = true;
+        self
+    }
+
+    /// Supply the pinned hash for strict cold tree construction.
+    #[doc(hidden)]
+    pub fn with_cold_hash(mut self, hash: impl Fn(&C) -> i64 + Send + Sync + 'static) -> Self {
+        self.cold_hash = Some(Box::new(hash));
         self
     }
 
@@ -107,6 +120,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             reduce_reads_start: self.reduce_reads_start,
             recovery_state_dedup: self.recovery_state_dedup,
             token_cache_ignores_context: self.token_cache_ignores_context,
+            cold_hash: self.cold_hash.map(erase_hash),
         }
     }
 }
@@ -122,6 +136,10 @@ fn erase_update<C: Eq + Send + Sync + 'static>(update: Box<Update<C>>) -> Box<Co
     })
 }
 
+fn erase_hash<C: Eq + Send + Sync + 'static>(hash: Box<TypedHash<C>>) -> Box<ContextHash> {
+    Box::new(move |cx| hash(cx.get::<C>().expect("context from this tracker")))
+}
+
 pub(super) struct ErasedTracker {
     pub(super) deterministic: bool,
     pub(super) start: Context,
@@ -130,6 +148,7 @@ pub(super) struct ErasedTracker {
     pub(super) reduce_reads_start: bool,
     pub(super) recovery_state_dedup: bool,
     pub(super) token_cache_ignores_context: bool,
+    pub(super) cold_hash: Option<Box<ContextHash>>,
 }
 
 impl fmt::Debug for ErasedTracker {

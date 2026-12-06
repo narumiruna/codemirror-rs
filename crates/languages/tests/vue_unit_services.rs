@@ -190,64 +190,84 @@ fn positional_data_and_regions_match_the_offline_vue_pin() {
             row["regions"],
             "{label}"
         );
-        let mut data = row["data"].as_str().unwrap().chars();
+        let mut directed = row["data"].as_str().unwrap().chars();
+        let mut neutral = row["neutral"].as_str().unwrap().chars();
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let comment = |line: Option<&str>, open, close| CommentTokens {
+            line: line.map(units),
+            block: Some((units(open), units(close))),
+        };
         for at in 0..=state.text().len() {
-            for side in [Assoc::Before, Assoc::After] {
-                let entry = data.next().unwrap();
+            for (numeric, side, entry) in [
+                (-1.0, Some(Assoc::Before), directed.next().unwrap()),
+                (0.0, None, neutral.next().unwrap()),
+                (1.0, Some(Assoc::After), directed.next().unwrap()),
+            ] {
                 let probe = if entry == 'X' { 'J' } else { entry };
-                let point = format!("{label} at {at} {side:?}");
+                let point = format!("{label} at {at} side {numeric}");
                 assert_eq!(
-                    state.language_data_at::<char>("probe", at, side).unwrap(),
+                    state
+                        .language_data_at_with_side::<char>("probe", at, numeric)
+                        .unwrap(),
                     (probe != '-')
                         .then_some(probe)
                         .into_iter()
                         .collect::<Vec<_>>(),
                     "{point}"
                 );
+                if let Some(side) = side {
+                    assert_eq!(
+                        [
+                            html.is_active_at_utf16(&state, at, side).unwrap(),
+                            css.is_active_at_utf16(&state, at, side).unwrap(),
+                            js.is_active_at_utf16(&state, at, side).unwrap(),
+                        ],
+                        ['H', 'C', 'J'].map(|kind| kind == probe),
+                        "{point}"
+                    );
+                }
                 assert_eq!(
-                    [
-                        html.is_active_at_utf16(&state, at, side).unwrap(),
-                        css.is_active_at_utf16(&state, at, side).unwrap(),
-                        js.is_active_at_utf16(&state, at, side).unwrap(),
-                    ],
-                    ['H', 'C', 'J'].map(|kind| kind == probe),
-                    "{point}"
-                );
-                let comments = state
-                    .language_data_at::<CommentTokens>("commentTokens", at, side)
-                    .unwrap();
-                let close = state
-                    .language_data_at::<CloseBracketData>("closeBrackets", at, side)
-                    .unwrap();
-                let to_units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
-                let open = comments
-                    .first()
-                    .and_then(|c| c.block.as_ref())
-                    .map(|pair| pair.0.clone());
-                assert_eq!(
-                    open,
+                    state
+                        .language_data_at_with_side::<CommentTokens>("commentTokens", at, numeric)
+                        .unwrap(),
                     match entry {
-                        'H' => Some(to_units("<!--")),
-                        'C' | 'J' => Some(to_units("/*")),
-                        'X' => Some(to_units("{/*")),
-                        _ => None,
+                        'H' => vec![comment(None, "<!--", "-->")],
+                        'C' => vec![comment(None, "/*", "*/")],
+                        'J' => vec![comment(Some("//"), "/*", "*/")],
+                        'X' => vec![comment(None, "{/*", "*/}"), comment(Some("//"), "/*", "*/")],
+                        '-' => Vec::new(),
+                        _ => panic!("unknown data code {entry}"),
                     },
-                    "{point}"
+                    "{point}: comments"
                 );
-                let close = close.first().and_then(|data| data.brackets.clone());
                 let brackets: Option<&[&str]> = match probe {
                     'H' => Some(&["{", "\""]),
                     'J' => Some(&["(", "[", "{", "'", "\"", "`"]),
                     _ => None,
                 };
                 assert_eq!(
-                    close,
-                    brackets.map(|parts| parts.iter().map(|token| to_units(token)).collect()),
-                    "{point}"
+                    state
+                        .language_data_at_with_side::<CloseBracketData>(
+                            "closeBrackets",
+                            at,
+                            numeric
+                        )
+                        .unwrap()
+                        .into_iter()
+                        .map(|data| data.brackets)
+                        .collect::<Vec<_>>(),
+                    brackets
+                        .map(|parts| Some(parts.iter().map(|part| units(part)).collect()))
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                    "{point}: brackets"
                 );
             }
         }
-        assert!(data.next().is_none());
+        assert!(
+            directed.next().is_none() && neutral.next().is_none(),
+            "{label}"
+        );
     }
 }
 

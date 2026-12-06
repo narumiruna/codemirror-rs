@@ -1,46 +1,102 @@
 //! Hook order and metadata application for lossless transactions.
 
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{Annotation, EditError, TransactionCoordinates};
 
 use super::{
-    ChangePermission, ChangeSet, EditorState, EffectMapping, PreparedTransaction, StateEffect,
-    TransactionPlan,
+    ChangePermission, ChangeSet, EditorState, EffectMapping, Facet, PreparedTransaction,
+    StateEffect, TransactionPlan,
 };
 
 pub(super) type AdjustAnnotations<'a> = dyn Fn(&ChangeSet, &mut [Annotation]) + 'a;
-pub(super) type ChangeFilterFn =
-    dyn Fn(&EditorState, &TransactionPlan) -> ChangePermission + Send + Sync;
-pub(super) type CandidateChangeFilterFn =
+type ChangeFilterFn =
     dyn Fn(&PreparedTransaction<'_>) -> Result<ChangePermission, EditError> + Send + Sync;
 pub(super) type FilterFn = dyn Fn(&EditorState, TransactionPlan) -> Result<TransactionFilterResult, EditError>
     + Send
     + Sync;
-pub(super) type ExtenderFn =
-    dyn Fn(&EditorState, &TransactionPlan) -> TransactionExtension + Send + Sync;
 pub(super) type CandidateFilterFn =
     dyn Fn(&PreparedTransaction<'_>) -> Result<CandidateFilterResult, EditError> + Send + Sync;
-pub(super) type CandidateExtenderFn = dyn Fn(&PreparedTransaction<'_>) -> Result<Option<TransactionExtension>, EditError>
+type ExtenderFn = dyn Fn(&PreparedTransaction<'_>) -> Result<Option<TransactionExtension>, EditError>
     + Send
     + Sync;
 
+/// Change filters for the next transaction, in extension precedence order.
+/// Add fixed inputs with [`Facet::of`], or compute inputs from state.
+/// A transaction uses the starting state's inputs, even if it changes them.
+pub static CHANGE_FILTER: LazyLock<Facet<ChangeFilter, Vec<ChangeFilter>>> =
+    LazyLock::new(hook_facet);
+
+/// Transaction filters for the next transaction, in reverse extension order.
+/// Like [`CHANGE_FILTER`], this uses the starting state's inputs.
+pub static TRANSACTION_FILTER: LazyLock<Facet<TransactionFilter, Vec<TransactionFilter>>> =
+    LazyLock::new(hook_facet);
+
+/// Metadata hooks from the starting state. They run in reverse extension
+/// order, even when a spec disables filtering.
+pub static TRANSACTION_EXTENDER: LazyLock<Facet<TransactionExtender, Vec<TransactionExtender>>> =
+    LazyLock::new(hook_facet);
+
+fn hook_facet<T: Clone + Eq + Send + Sync + 'static>() -> Facet<T, Vec<T>> {
+    Facet::collect_by(PartialEq::eq)
+}
+
+/// Decide which changes to accept before transaction filters run.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum ChangeFilter {
-    Draft(Callback<ChangeFilterFn>),
-    Candidate(Callback<CandidateChangeFilterFn>),
+pub struct ChangeFilter(Callback<ChangeFilterFn>);
+
+impl ChangeFilter {
+    /// Inspect the candidate without changing it. Its result is evaluated only on request.
+    pub fn new(
+        filter: impl Fn(&PreparedTransaction<'_>) -> Result<ChangePermission, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Callback(Arc::new(filter)))
+    }
+}
+
+/// Keep or replace the filtered transaction candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransactionFilter(pub(super) TransactionFilterKind);
+
+impl TransactionFilter {
+    /// Use a callback that reads the candidate and returns a filter decision.
+    pub fn new(
+        filter: impl Fn(&PreparedTransaction<'_>) -> Result<CandidateFilterResult, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(TransactionFilterKind::Candidate(Callback(Arc::new(filter))))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Filter {
+pub(super) enum TransactionFilterKind {
     Draft(Callback<FilterFn>),
     Candidate(Callback<CandidateFilterFn>),
 }
 
+/// Optionally add metadata to the final candidate.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Extender {
-    Draft(Callback<ExtenderFn>),
-    Candidate(Callback<CandidateExtenderFn>),
+pub struct TransactionExtender(Callback<ExtenderFn>);
+
+impl TransactionExtender {
+    /// Return `None` to keep the candidate, or `Some` to create a new one with
+    /// the supplied metadata. An explicit empty addition still creates a new candidate.
+    pub fn new(
+        extend: impl Fn(&PreparedTransaction<'_>) -> Result<Option<TransactionExtension>, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Callback(Arc::new(extend)))
+    }
 }
 
 pub(super) struct Callback<T: ?Sized>(pub Arc<T>);
@@ -123,17 +179,19 @@ impl EditorState {
         let mut candidate = self.checked_candidate(plan, adjust)?;
         if filter {
             candidate = Self::filter_changes(candidate, adjust)?;
-            for hook in self.config().filters.iter().rev() {
-                candidate = match hook {
-                    Filter::Draft(callback) => match (callback.0)(self, candidate.into_plan())? {
-                        TransactionFilterResult::Transaction(plan) => {
-                            self.checked_candidate(plan, adjust)?
+            for hook in self.facet(&TRANSACTION_FILTER)?.iter().rev() {
+                candidate = match &hook.0 {
+                    TransactionFilterKind::Draft(callback) => {
+                        match (callback.0)(self, candidate.into_plan())? {
+                            TransactionFilterResult::Transaction(plan) => {
+                                self.checked_candidate(plan, adjust)?
+                            }
+                            TransactionFilterResult::Specs(specs) => {
+                                self.resolve_replacement(specs, adjust)?
+                            }
                         }
-                        TransactionFilterResult::Specs(specs) => {
-                            self.resolve_replacement(specs, adjust)?
-                        }
-                    },
-                    Filter::Candidate(callback) => match (callback.0)(&candidate)? {
+                    }
+                    TransactionFilterKind::Candidate(callback) => match (callback.0)(&candidate)? {
                         CandidateFilterResult::Keep => candidate,
                         CandidateFilterResult::Replace(plan) => {
                             self.checked_candidate(plan, adjust)?
@@ -154,12 +212,8 @@ impl EditorState {
     ) -> Result<PreparedTransaction<'a>, EditError> {
         let start = candidate.start();
         let mut protected = Vec::new();
-        for filter in &start.config().change_filters {
-            let permission = match filter {
-                ChangeFilter::Draft(callback) => (callback.0)(start, candidate.plan()),
-                ChangeFilter::Candidate(callback) => (callback.0)(&candidate)?,
-            };
-            match permission {
+        for ChangeFilter(Callback(filter)) in start.facet(&CHANGE_FILTER)?.iter() {
+            match filter(&candidate)? {
                 ChangePermission::Allow => {}
                 ChangePermission::Reject => {
                     let plan = candidate.into_plan().reject_changes()?;
@@ -207,15 +261,10 @@ impl EditorState {
         let mut annotations = Vec::new();
         let mut scroll = false;
         let mut extended = false;
-        for extender in start.config().extenders.iter().rev() {
-            let extra = match extender {
-                Extender::Draft(callback) => {
-                    let extra = (callback.0)(start, plan);
-                    (!extra.is_empty()).then_some(extra)
-                }
-                Extender::Candidate(callback) => (callback.0)(&candidate)?,
-            };
-            let Some(extra) = extra else {
+        for TransactionExtender(Callback(extend)) in
+            start.facet(&TRANSACTION_EXTENDER)?.iter().rev()
+        {
+            let Some(extra) = extend(&candidate)? else {
                 continue;
             };
             extended = true;

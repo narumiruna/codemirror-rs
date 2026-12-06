@@ -126,8 +126,10 @@ impl JavaLanguage {
     /// Install whole-document viewport parsing with state-published prefixes.
     /// The initial pass targets at most 3,000 UTF-16 units in 3,001 live rounds.
     /// Each edited candidate starts a cold pass with `edit_rounds` live rounds.
-    /// Strict parse errors do not reject edits. One round can scan a whole
-    /// token; input setup and staging are outside the live-round quota.
+    /// A strict syntax error reached during this live pass rejects creation
+    /// or the edit. Staging failures, work limits, and errors found later by
+    /// the worker do not. One round can scan a whole token; input setup and
+    /// staging are outside the live-round quota.
     /// Use [`JavaUnitViewport`](crate::language::java::JavaUnitViewport) or
     /// [`JavaUnitClockScheduler`](crate::language::java::JavaUnitClockScheduler)
     /// to extend coverage. State passes do not use browser timing or mapped

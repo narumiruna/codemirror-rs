@@ -18,24 +18,40 @@ fn raw_python_matches_the_pinned_unit_trees_and_strict_offsets() {
 }
 
 #[test]
-fn raw_size_and_context_limits_count_units() {
+fn raw_input_size_limit_counts_units() {
     let oversized = vec![u16::from(b' '); (1 << 20) + 1];
-    let nested = |depth| format!("😀 = {}0{}\n", "[".repeat(depth), "]".repeat(depth));
-    let at_limit: Vec<_> = nested(256).encode_utf16().collect();
-    let over_limit: Vec<_> = nested(257).encode_utf16().collect();
     for strict in [true, false] {
         assert!(matches!(
             parse_raw_utf16(&oversized, strict),
             Err(ParseError::LimitExceeded { offset: 0 })
         ));
-        let tree = parse_raw_utf16(&at_limit, strict).unwrap();
-        assert_eq!(tree.root().range(), 0..at_limit.len());
-        let error = parse_raw_utf16(&over_limit, strict).unwrap_err();
-        assert!(
-            matches!(error, ParseError::LimitExceeded { offset: 262 }),
-            "{error}"
-        );
     }
+}
+
+#[test]
+fn deep_context_retains_the_shared_stack_limit() {
+    let nested = |depth| {
+        format!("a = {}\"😀\"{}\n", "[".repeat(depth), "]".repeat(depth))
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    };
+    let within_limit = nested(2790);
+    let over_limit = nested(3200);
+    let complete = parse_raw_utf16(&within_limit, true).unwrap();
+    assert_eq!(complete.root().range(), 0..within_limit.len());
+    assert!(matches!(
+        parse_raw_utf16(&over_limit, true),
+        Err(ParseError::UnexpectedToken { offset: 2802, .. })
+    ));
+    let recovered = parse_raw_utf16(&over_limit, false).unwrap();
+    let mut pending = vec![recovered.root()];
+    let has_error = std::iter::from_fn(|| {
+        let node = pending.pop()?;
+        pending.extend(node.children());
+        Some(node)
+    })
+    .any(|node| node.is_error());
+    assert!(has_error);
 }
 
 #[test]

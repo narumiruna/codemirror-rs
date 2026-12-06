@@ -113,7 +113,7 @@ fn same_document_navigation_matches_the_pinned_runtime_in_units() {
 }
 
 #[test]
-fn bounds_versions_and_open_lifetimes_limit_navigation() {
+fn bounds_and_open_lifetimes_limit_navigation() {
     const URI: &str = "file:///memory/source";
     let doc = Text::from_lines(&[&[0xd83d, 0xde00, 13, 10], &[]]).unwrap();
     let mut workspace = Utf16DocumentWorkspace::default();
@@ -212,9 +212,14 @@ fn bounds_versions_and_open_lifetimes_limit_navigation() {
         );
     }
     assert!(workspace.sync(SyncKind::None).unwrap().is_empty());
+    assert_eq!(workspace.file(&id).unwrap().version(), 1);
+    assert_eq!(req.version(), 0);
     assert_eq!(
-        req.resolve_location(&workspace, URI, split),
-        Err(stale(Some(1)))
+        req.resolve_location(&workspace, URI, split).unwrap(),
+        Some(Utf16NavigationRange {
+            source_range: 1..1,
+            draft_range: 0..0,
+        })
     );
     workspace.close_file(&id).unwrap();
     assert_eq!(

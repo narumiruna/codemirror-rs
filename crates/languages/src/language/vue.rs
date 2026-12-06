@@ -53,14 +53,17 @@ pub fn parse_raw_utf16(
     source: &[u16],
     strict: bool,
 ) -> Result<SyntaxTree, super::lezer::ParseError> {
-    let parser = match top {
-        VueTop::Content => tables::content(),
-        VueTop::Attribute => tables::attribute(),
-    };
-    parser
+    template_parser(top)
         .raw()
         .parse_lr_utf16(source, strict)
         .map(SyntaxTree::from_raw)
+}
+
+fn template_parser(top: VueTop) -> &'static super::lezer::Parser {
+    match top {
+        VueTop::Content => tables::content(),
+        VueTop::Attribute => tables::attribute(),
+    }
 }
 
 /// Name of the upstream language provider.

@@ -90,6 +90,7 @@ pub enum ViewPaint {
     FindOutline(FindOutlineDeclaration),
     SelectionMatchOutline(SelectionMatchOutlineDeclaration),
     BracketOutline(BracketOutlineDeclaration),
+    FocusOutline(FocusOutlineDeclaration),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,6 +121,20 @@ pub struct BracketOutlineDeclaration {
     pub matched: bool,
     pub focused: bool,
     pub stroke: Option<(u8, u32)>,
+}
+
+/// Paint for a focused editor root. Width is in pixels and color is RGBA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FocusOutlineStroke {
+    Hidden,
+    Dotted(u8, u32),
+    Solid(u8, u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusOutlineDeclaration {
+    id: usize,
+    pub stroke: FocusOutlineStroke,
 }
 
 impl ViewPaint {
@@ -155,6 +170,14 @@ impl ViewPaint {
             id: declaration_id(),
             matched,
             focused,
+            stroke,
+        })
+    }
+
+    /// Define an editor-scoped outline for `&.cm-focused`.
+    pub fn focus_outline(stroke: FocusOutlineStroke) -> Self {
+        Self::FocusOutline(FocusOutlineDeclaration {
+            id: declaration_id(),
             stroke,
         })
     }

@@ -570,9 +570,9 @@ fn normal_idle_effects_retry_without_rounds_and_use_the_viewport_interval() {
 }
 
 #[test]
-fn strict_stock_errors_do_not_reject_install_or_edits() {
+fn strict_stock_reports_an_error_beyond_the_edit_quota_in_idle() {
     let strict = cpp_language().configure(Some(true), None);
-    let stock = strict.stock_viewport_extension_utf16(NonZeroUsize::new(64).unwrap());
+    let stock = strict.stock_viewport_extension_utf16(NonZeroUsize::MIN);
     let doc = Text::from_lines(&[&units("int p;"), &[]]).unwrap();
     let pos = doc.len();
     let bad = change(pos, pos..pos, "@");
@@ -582,7 +582,6 @@ fn strict_stock_errors_do_not_reject_install_or_edits() {
     let browser = row_for("strict errors");
     assert_eq!(browser["install"], pos);
     assert_eq!(browser["edit"], pos);
-    assert!(syntax(editor(&bad_doc, stock.clone()).state()).is_none());
     let sync = editor(&doc, strict.utf16_extension());
     assert!(matches!(sync.state().update(&bad, None),
         Err(EditError::Configuration(ConfigurationError::StrictSyntax(e))) if e == error));
@@ -593,18 +592,27 @@ fn strict_stock_errors_do_not_reject_install_or_edits() {
     assert!(scheduler.idle_work().is_none());
     let update = dispatch_changes(&mut view, &bad);
     assert_eq!(update.state().text(), &bad_doc);
-    assert!(syntax(update.state()).is_none());
+    assert!(!syntax(update.state()).is_some_and(|tree| tree.complete()));
     scheduler.update(&update).unwrap();
     let work = scheduler.idle_work().unwrap();
     assert_eq!(
         scheduler.run_idle(&mut view, &work, 64),
         Err(CppUnitViewportError::Parse(error))
     );
+    assert!(view.state().same_snapshot(update.state()));
     assert!(scheduler.idle_work().is_none());
     let repair = change(pos + 1, pos..pos + 1, "");
     let update = dispatch_changes(&mut view, &repair);
     scheduler.update(&update).unwrap();
     assert_eq!(view.state().text(), &doc);
+    let work = scheduler.idle_work().unwrap();
+    assert!(
+        scheduler
+            .run_idle(&mut view, &work, 64)
+            .unwrap()
+            .unwrap()
+            .published
+    );
     assert!(syntax(view.state()).unwrap().complete());
     assert!(scheduler.idle_work().is_none());
 }

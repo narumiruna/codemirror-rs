@@ -37,6 +37,16 @@ try {
     const cross = location(targetUri, 0, 2, 1, 1);
     const same = location(sourceUri, 0, 3, 0, 4);
     for (const [caseName, kind, result, editSteps = [], late] of [
+        ['source-sync-before-reply', 'definition', location(sourceUri, 0, 2, 0, 4), [
+            {source: true, from: 0, insert: '!\ud800||', sync: true},
+            {source: true, from: 5, insert: '^'},
+        ]],
+        ['source-sync-during-open-display', 'typeDefinition', cross, [
+            {source: true, from: 0, insert: '\udc00||?', sync: true, duringDisplay: true},
+        ]],
+        ['source-sync-during-unopened-display', 'declaration', cross, [
+            {source: true, from: 0, insert: '\ud800||?', sync: true, duringDisplay: true},
+        ], 'detached'],
         // Split a surrogate pair. Map through a synchronized edit, an edit at
         // the mapped point, and one more edit while display is pending.
         ['mapped-first', 'typeDefinition', [cross, location(targetUri, 30, 0, 30, 1)], [
@@ -45,6 +55,8 @@ try {
             {from: 0, insert: '\udc00', duringDisplay: true},
         ]],
         ['single', 'implementation', location(targetUri, 1, 1, 1, 3)],
+        ['open-target-out-of-bounds-end', 'declaration', location(targetUri, 0, 2, 123, 50)],
+        ['detached-target-reversed-end', 'implementation', location(targetUri, 1, 1, 0, 0), [], 'detached'],
         ['unavailable-first', 'declaration', [location(unavailable, 0, 0, 0, 0), same]],
         ['detached-display', 'definition', [cross, same], [], 'detached'],
         ['attached-during-display', 'declaration', cross, [], 'attached'],
@@ -57,7 +69,11 @@ try {
         const client = new LSPClient();
         const requests = [], displayed = [], jumps = [];
         let receive;
-        const reply = (id, result) => receive(JSON.stringify({jsonrpc: '2.0', id, result}));
+        const reply = (id, result) => {
+            const frame = {jsonrpc: '2.0', id, result};
+            receive(JSON.stringify(frame));
+            return frame;
+        };
         await client.connect({subscribe(fn) { receive = fn; }, unsubscribe() {}, send(raw) {
             const message = JSON.parse(raw);
             if (message.method === 'initialize') {
@@ -86,7 +102,8 @@ try {
             return view;
         }
 
-        const source = mount(sourceUri, sourceDoc, 2);
+        const sourceHead = 2;
+        const source = mount(sourceUri, sourceDoc, sourceHead);
         let target = late ? null : mount(targetUri, targetDoc, 0);
         const display = client.workspace.displayFile.bind(client.workspace);
         let finishDisplay;
@@ -96,37 +113,44 @@ try {
                 finishDisplay = () => finish(late && uri === targetUri ? target : display(uri));
             });
         };
-        const editTarget = ({from, insert, sync}) => {
-            target.dispatch({changes: {from, insert}});
-            if (sync) client.sync();
+        const edit = step => {
+            const view = step.source ? source : target;
+            view.dispatch({changes: {from: step.from, insert: step.insert}});
+            if (step.sync) client.sync();
         };
+        const first = Array.isArray(result) ? result[0] : result;
+        const sameFile = first?.uri === sourceUri;
+        const sourceMapping = sameFile ? client.workspaceMapping() : null;
         try {
             assert(commands[kind](source));
             await tick();
             assert.equal(requests.length, 1);
-            const [{id, method, params}] = requests;
-            assert.equal(method, `textDocument/${kind}`);
-            for (const step of editSteps.filter(step => !step.duringDisplay)) editTarget(step);
-            reply(id, result);
+            const [request] = requests;
+            assert.equal(request.method, `textDocument/${kind}`);
+            for (const step of editSteps.filter(step => !step.duringDisplay)) edit(step);
+            const response = reply(request.id, result);
             await tick();
-            assert.deepEqual(jumps, []);
+            if (!sameFile) assert.deepEqual(jumps, []);
             if (late) {
                 assert(!client.workspace.getFile(targetUri));
                 target = mount(targetUri, targetDoc, 0, late === 'attached');
             }
-            for (const step of editSteps.filter(step => step.duringDisplay)) editTarget(step);
+            for (const step of editSteps.filter(step => step.duringDisplay)) edit(step);
             finishDisplay?.();
             await tick();
-            const first = Array.isArray(result) ? result[0] : result;
-            assert.deepEqual(displayed, first ? [first.uri] : []);
-            assert.equal(jumps.length, first?.uri === targetUri ? 1 : 0);
-            emit({case: caseName, kind, method, params, result,
+            assert.deepEqual(displayed, first && !sameFile ? [first.uri] : []);
+            assert.equal(jumps.length, sameFile || first?.uri === targetUri ? 1 : 0);
+            emit({case: caseName, kind, request, response,
                 edits: editSteps.map(step => ({...step, insert: units(step.insert)})),
-                displayed, jumps, sourceHead: source.state.selection.main.head,
+                displayed, jumps, sourceHead, sourceLines: lines(source.state.doc),
+                sourceVersion: client.workspace.getFile(sourceUri).version,
+                ...(sourceMapping ? {draftRange: ['start', 'end'].map(key =>
+                    sourceMapping.mapPosition(sourceUri, first.range[key]))} : {}),
                 targetLines: lines(target.state.doc),
                 targetVersion: client.workspace.getFile(targetUri)?.version ?? null,
                 ...(late ? {late} : {})});
         } finally {
+            sourceMapping?.destroy();
             LSPPlugin.get(source).destroy();
             if (target) LSPPlugin.get(target)?.destroy();
             client.disconnect();

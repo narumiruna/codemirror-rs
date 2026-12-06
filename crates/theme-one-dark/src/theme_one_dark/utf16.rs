@@ -18,7 +18,11 @@ use crate::language::{
 };
 
 use super::{
-    selection::{drop_cursor_color_from, selection_paint_from},
+    focus_outline::{editor_focus_outline_from, focus_outline_layer},
+    selection::{
+        drop_cursor_color_from, focused_content_paint_from, native_selection_background_from,
+        selection_paint_from,
+    },
     stock_cascade::{self, PaintConfiguration, local_view, shared_view},
     view_colors::{ViewColorLayer, ViewColors},
 };
@@ -26,8 +30,9 @@ use super::{
 pub use codemirror_view::view::utf16::{dark_appearance, dark_appearance_enabled};
 
 pub use super::{
-    COLOR, Color, EditorSurfaceColors, ONE_DARK_HIGHLIGHT_STYLE, ONE_DARK_THEME, SelectionPaint,
-    ViewColorProperty, ViewColorRole, ViewStyle,
+    COLOR, Color, EditorSurfaceColors, FocusOutline, FocusedContentPaint, NativeSelectionTarget,
+    ONE_DARK_HIGHLIGHT_STYLE, ONE_DARK_THEME, SelectionPaint, ViewColorProperty, ViewColorRole,
+    ViewStyle,
 };
 
 const VIEW: PaintLayer = PaintLayer::View(ViewPaint::OneDark);
@@ -118,6 +123,94 @@ pub fn selection_paint_in_root(
         platform,
         shared_view(root, &layers(state)),
     )
+}
+
+/// Resolve the native selection fill by target without requiring a renderer.
+/// See [`super::native_selection_background`] for the selector boundaries.
+#[must_use]
+pub fn native_selection_background(
+    state: &EditorState,
+    platform: SelectionPlatform,
+    target: NativeSelectionTarget,
+) -> Option<Color> {
+    native_selection_background_from(
+        installed_draw_config(state).is_some(),
+        platform,
+        target,
+        local_view(&layers(state)),
+    )
+}
+
+/// Like [`native_selection_background`], with the shared root's paint order.
+#[must_use]
+pub fn native_selection_background_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    platform: SelectionPlatform,
+    target: NativeSelectionTarget,
+) -> Option<Color> {
+    native_selection_background_from(
+        installed_draw_config(state).is_some(),
+        platform,
+        target,
+        shared_view(root, &layers(state)),
+    )
+}
+
+/// Resolve native selection and caret paint for a separately focused control.
+/// See [`super::focused_content_paint`] for the platform-specific behavior.
+#[must_use]
+pub fn focused_content_paint(
+    state: &EditorState,
+    platform: SelectionPlatform,
+    system_selection: Color,
+) -> FocusedContentPaint {
+    focused_content_paint_from(
+        dark_appearance_enabled(state),
+        installed_draw_config(state).is_some(),
+        platform,
+        system_selection,
+        local_view(&layers(state)),
+    )
+}
+
+/// Like [`focused_content_paint`], with the shared root's paint order.
+#[must_use]
+pub fn focused_content_paint_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    platform: SelectionPlatform,
+    system_selection: Color,
+) -> FocusedContentPaint {
+    focused_content_paint_from(
+        dark_appearance_enabled(state),
+        installed_draw_config(state).is_some(),
+        platform,
+        system_selection,
+        shared_view(root, &layers(state)),
+    )
+}
+
+/// Set the focused editor root outline without changing focus or appearance.
+/// See [`super::override_editor_focus_outline`] for the paint and focus policy.
+pub fn override_editor_focus_outline(outline: FocusOutline) -> Extension {
+    PAINT.of(focus_outline_layer(outline))
+}
+
+/// Resolve paint for the editor root. Pass `true` only when its content is focused.
+#[must_use]
+pub fn editor_focus_outline(state: &EditorState, focused: bool) -> FocusOutline {
+    editor_focus_outline_from(focused, local_view(&layers(state)))
+}
+
+/// Like [`editor_focus_outline`], with the paint order of the mounted root.
+#[must_use]
+pub fn editor_focus_outline_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    focused: bool,
+) -> FocusOutline {
+    editor_focus_outline_from(focused, stock_cascade::mounted_view(root, &layers(state)))
 }
 
 /// Resolve the existing drop cursor's left border without installing tracking.

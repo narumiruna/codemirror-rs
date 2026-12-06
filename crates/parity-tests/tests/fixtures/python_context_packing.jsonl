@@ -1,0 +1,4 @@
+{"name":"small bracket, format and function contexts","depth":0,"fill":0,"prefix":"","suffix":"class Demo:\n    def foo(a=[(0,)]):\n        # comment\n        return f\"😀{a[0]}\"\n","nodes":36,"packed":35,"hash":"a10b8967770b765d"}
+{"name":"deep unary before a wide number","depth":2522,"fill":1021,"prefix":"a = ","suffix":"\nnext = 0\n","nodes":5031,"packed":29,"hash":"ae7c26b49731e4db"}
+{"name":"deep unary within a suite","depth":2600,"fill":1021,"prefix":"def foo():\n    a = ","suffix":"\n    s = f\"{a}😀\"\n    return a\nx = 0\n","nodes":5125,"packed":125,"hash":"dc055af12f64bd12"}
+{"name":"deep unary following an f-string","depth":2539,"fill":1022,"prefix":"s = f\"{foo}😀\"\ndef bar():\n    a = ","suffix":"\n    return a\n","nodes":5060,"packed":61,"hash":"e154f9ad551c26ad"}

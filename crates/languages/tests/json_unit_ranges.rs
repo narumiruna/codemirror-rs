@@ -1,6 +1,6 @@
 use codemirror_languages::{
     language::{
-        json::{parse_raw_ranges, parse_raw_utf16_ranges},
+        json::{parse_raw, parse_raw_ranges, parse_raw_utf16_ranges},
         lezer::{NodeProp, ParseError, SyntaxTree},
     },
     language_data::json_language,
@@ -173,6 +173,53 @@ fn byte_range_output_projects_the_pinned_unit_tree_without_collapsing_gaps() {
         parse_raw_ranges("[😀]", &[0..1, 4..6], true).unwrap_err(),
         ParseError::InvalidInputRange { offset: 4, end: 6 },
     );
+}
+
+#[test]
+fn whole_byte_parse_projects_the_pinned_deep_tree() {
+    let token = format!("\"{}xx\"", "é😀".repeat(339));
+    let input = format!("{}{}{}", "[".repeat(2503), token, "]".repeat(2503));
+    let mut unit_at = vec![None; input.len() + 1];
+    let mut offset = 0;
+    for (at, ch) in input.char_indices() {
+        unit_at[at] = Some(offset);
+        offset += ch.len_utf16();
+    }
+    unit_at[input.len()] = Some(offset);
+    let expected: Vec<_> = include_str!("../../syntax/tests/fixtures/cold_json.tsv")
+        .lines()
+        .find(|row| row.starts_with("array-2503-1021\t"))
+        .unwrap()
+        .split('\t')
+        .collect();
+    assert_eq!(offset, expected[1].parse::<usize>().unwrap());
+    for strict in [false, true] {
+        let tree = parse_raw(&input, strict).unwrap();
+        let mut pending = vec![(0, tree.root())];
+        let (mut count, mut hash) = (0, 2_166_136_261_u32);
+        while let Some((depth, node)) = pending.pop() {
+            let range = node.range();
+            let start = unit_at[range.start].unwrap();
+            let end = unit_at[range.end].unwrap();
+            for word in [
+                depth,
+                usize::from(node.term()),
+                start,
+                end,
+                node.children().len(),
+            ] {
+                hash = (hash ^ word as u32).wrapping_mul(16_777_619);
+            }
+            pending.extend(node.children().rev().map(|child| (depth + 1, child)));
+            count += 1;
+        }
+        assert_eq!(
+            count,
+            expected[2].parse::<usize>().unwrap(),
+            "strict={strict}"
+        );
+        assert_eq!(format!("{hash:08x}"), expected[3], "strict={strict}");
+    }
 }
 
 #[test]

@@ -63,6 +63,7 @@ pub(crate) use publication::WastPublication;
 pub use publication::WastStateExt;
 pub use style_tags::{WastStyleSelectorError, WastStyleTags, WastSyntaxNodeExt, style_tags};
 pub(super) use unit_syntax::unit_syntax_field;
+pub(in crate::language) use unit_syntax::wast_sublanguage_data_utf16;
 pub use unit_syntax::{
     WastUnitClockScheduler, WastUnitIdleClock, WastUnitIdleStep, WastUnitIdleWork,
     WastUnitSublanguage, WastUnitSyntax, WastUnitViewport, WastUnitViewportError,

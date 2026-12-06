@@ -1,5 +1,6 @@
 use super::{
     Branch, Cow, Glr, GlrMode, LargeReductions, Parser, Position, Source, TokenCache, TreeBuilder,
+    cold_tape::Tape,
 };
 
 const MAX_SOURCE_BYTES: usize = 8 * 1024;
@@ -16,6 +17,7 @@ pub(super) struct CompletedPrefix {
     branch: Branch,
     tokens: TokenCache<'static>,
     tree: TreeBuilder,
+    cold_json: Option<Tape<'static>>,
     spent: usize,
     large_reductions: Option<LargeReductions>,
 }
@@ -43,7 +45,11 @@ impl CompletedPrefix {
         }
         let source = parse.tokens.input_source();
         let prefix = source.copy_prefix(reads.end, MAX_SOURCE_BYTES)?;
-        let tree = parse.tree.copy_within_budget(MAX_OUTPUT_RECORDS)?;
+        let (tree, remaining) = parse.tree.copy_within_budget(MAX_OUTPUT_RECORDS)?;
+        let cold_json = parse
+            .cold_tape
+            .as_ref()
+            .and_then(|tape| tape.copy_within_budget(remaining));
         let budget = parse.mode.work_budget(parse.parser, source.len());
         Some(Self {
             cutoff,
@@ -53,6 +59,7 @@ impl CompletedPrefix {
             branch: branch.clone(),
             tokens: parse.tokens.copy_for_input(prefix),
             tree,
+            cold_json,
             spent: budget.remaining() - parse.work.remaining(),
             large_reductions: parse.large_reductions,
         })
@@ -79,6 +86,7 @@ impl CompletedPrefix {
         parse.cursor = self.cursor;
         parse.pending = [self.branch.clone()].into();
         parse.tree = self.tree.clone();
+        parse.cold_tape = self.cold_json.clone();
         parse.large_reductions = self.large_reductions;
         Some(parse)
     }

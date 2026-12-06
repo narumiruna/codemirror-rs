@@ -59,7 +59,7 @@ impl Attachment {
     fn new(active: ActiveCss, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
         let (syntax, revision) = if active.edit_rounds.is_some() {
             (
-                viewport::initial_prefix(&active.language, text),
+                viewport::initial_prefix(&active.language, text)?,
                 Some(Arc::new(Revision::default())),
             )
         } else {
@@ -102,7 +102,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                             state.text(),
                             state.text().len(),
                             rounds.get(),
-                        ),
+                        )?,
                         active,
                         revision: Some(revision.changed(update.changes())),
                     }))),

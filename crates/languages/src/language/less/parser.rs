@@ -114,7 +114,7 @@ pub fn parse_raw_utf16_ranges(
         .map(SyntaxTree::from_raw)
 }
 
-const MAX_ATTRIBUTE_RECOVERY_BYTES: usize = 64 * 1024;
+const MAX_GRAMMAR_RECOVERY_BYTES: usize = 64 * 1024;
 
 type ScanResult = Result<Option<ExternalToken>, ParseError>;
 
@@ -192,6 +192,7 @@ pub(super) fn parse(
     };
     if let Err(error) = &result
         && let Some(nodes) = recover_attribute_closer(&input.text, error, byte)
+            .or_else(|| recover_nested_tag_escape(&input.text, error, byte))
     {
         return (nodes, None);
     }
@@ -230,7 +231,7 @@ fn recover_attribute_closer(
     let ParseError::UnexpectedToken { offset, .. } = *error else {
         return None;
     };
-    if input.len() > MAX_ATTRIBUTE_RECOVERY_BYTES
+    if input.len() > MAX_GRAMMAR_RECOVERY_BYTES
         || input.as_bytes().get(offset) != Some(&b'{')
         || !input[..offset].contains('[')
     {
@@ -263,6 +264,54 @@ fn recover_attribute_closer(
         && block.range.start == at
         && nodes[block.parent?].kind == RuleSet)
         .then_some(nodes)
+}
+
+// The Less grammar rejects a hex escape at the end of a tag name. Keep
+// Lezer's single error inside that name when the nested rule is complete.
+fn recover_nested_tag_escape(
+    input: &str,
+    error: &ParseError,
+    byte: impl Fn(usize) -> usize,
+) -> Option<Vec<Node>> {
+    let ParseError::UnexpectedToken { offset, .. } = *error else {
+        return None;
+    };
+    if input.len() > MAX_GRAMMAR_RECOVERY_BYTES {
+        return None;
+    }
+    let hex = input.get(offset..)?.strip_prefix('\\')?;
+    let digits = hex
+        .bytes()
+        .take(6)
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    let escape = byte(offset)..byte(offset + 1 + digits);
+    let tree = PARSER.parse_recovering(input).ok()?;
+    let nodes = flatten(&tree, None, byte);
+    let mut errors = nodes.iter().filter(|node| node.kind == Error);
+    let error = errors.next()?;
+    if error.range != escape || errors.next().is_some() {
+        return None;
+    }
+    let tag = &nodes[error.parent?];
+    let selector = &nodes[tag.parent?];
+    let rule = &nodes[selector.parent?];
+    let block = &nodes[*rule.children.last()?];
+    (tag.kind == TagName
+        && tag.range.start < escape.start
+        && tag.range.end == escape.end
+        && selector.kind == TagSelector
+        && rule.kind == RuleSet
+        && nodes[rule.parent?].kind == Block
+        && block.kind == Block
+        && block
+            .children
+            .last()
+            .is_some_and(|&id| nodes[id].kind == CloseBrace))
+    .then_some(nodes)
 }
 
 enum Entry<'a> {
@@ -362,4 +411,23 @@ fn push_children<'a>(
         pending.push((Entry::Syntax(child), Some(parent)));
     }
     pending.extend(errors.map(|error| (Entry::Error(error.clone()), Some(parent))));
+}
+
+#[cfg(test)]
+#[test]
+fn nested_tag_escape_recovery_rejects_other_errors_and_contexts() {
+    for source in [
+        r"x\31 { color: red; }",
+        r".card { .x\31 { color: red; } }",
+        r".card { x\31 { color: red;",
+        r".card { x\31 { color: red; } y\32 { color: blue; } }",
+    ] {
+        let error = parse_tree(source).unwrap_err();
+        assert!(matches!(error, ParseError::UnexpectedToken { offset, .. }
+            if offset == source.find('\\').unwrap()));
+        assert!(
+            recover_nested_tag_escape(source, &error, std::convert::identity).is_none(),
+            "{source}"
+        );
+    }
 }

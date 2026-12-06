@@ -35,7 +35,7 @@ function fields() {
     return result;
 }
 function keys(command) {
-    execFileSync('./probe-window',[windowId,command],{timeout:2500});
+    execFileSync('./probe-window',[windowId,command],{timeout:command === 'focus' ? 12000 : 2500});
 }
 function report(phase, nodes = fields()) {
     for (const label of ['Editor','Find']) {

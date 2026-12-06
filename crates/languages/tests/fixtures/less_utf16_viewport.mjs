@@ -167,6 +167,9 @@ try {
         offset = Number(match[1]);
         return error instanceof SyntaxError;
     });
+    const invalid = smallDoc.replace(bad.from, bad.from, Text.of([bad.insert]));
+    assert.throws(() => EditorState.create({doc: invalid, extensions: [separator, configured]}),
+        {name: 'SyntaxError', message: `No parse at ${offset}`});
     const recovered = EditorState.create({doc: smallDoc, extensions: [separator, less()]}).update({changes: bad}).state;
     emit({step: 'strict', lines: smallLines.map(units), badAt: bad.from, offset,
         nodes: fingerprint(syntaxTree(small)), recovered: fingerprint(syntaxTree(recovered)),

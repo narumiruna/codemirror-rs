@@ -1,0 +1,5 @@
+{"package":"@codemirror/autocomplete@6.20.4","integrity":"sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ=="}
+{"route":"commit","handled":false,"from":4,"key":[56322],"template":[],"doc":[55357,56832,56320,120,56321,113],"head":4,"docChanged":false,"selectionSet":false,"status":"active","rows":[[55297,115,110,105,112,112,101,116],[56321,111,116,104,101,114]]}
+{"route":"enter","handled":true,"from":4,"key":[56322],"template":[],"doc":[55357,56832,56320,120,56321,113],"head":4,"docChanged":false,"selectionSet":false,"status":"active","rows":[[55297,115,110,105,112,112,101,116],[56321,111,116,104,101,114]]}
+{"route":"commit","handled":false,"from":3,"key":[56322],"template":[55297,10,56323],"doc":[55357,56832,56320,55297,10,56323,56321,113],"head":6,"docChanged":true,"selectionSet":false,"status":"active","rows":[[56321,111,116,104,101,114]]}
+{"route":"enter","handled":true,"from":3,"key":[56322],"template":[55297,10,56323],"doc":[55357,56832,56320,55297,10,56323,56321,113],"head":6,"docChanged":true,"selectionSet":false,"status":"active","rows":[[56321,111,116,104,101,114]]}

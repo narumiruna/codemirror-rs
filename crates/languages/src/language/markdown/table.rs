@@ -42,8 +42,8 @@ pub(super) fn convert(
     let mut can_interrupt = true;
     // If the first line contains a pipe, it already starts a table candidate.
     // Even if the second line rejects it, another candidate cannot interrupt it.
-    // Unit tables use the unmasked line content. Literal CR and LF are
-    // whitespace in a delimiter line, but only space and tab pad cells.
+    // Literal CR and LF match whitespace in the delimiter pattern, but
+    // count as cell content when they occur within a stored line.
     let first_has_pipe = has_pipe(&cells[start..end]);
     while end < range.end {
         let line = end + 1;

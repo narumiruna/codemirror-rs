@@ -93,8 +93,10 @@ impl CssLanguage {
     /// Attach stock-style viewport parsing to a whole lossless document.
     /// Use the configured top, strictness, and node rows. Create an initial
     /// prefix and spend at most `edit_rounds` live parser rounds per edit.
-    /// Parse errors in this mode do not reject text. Use [`super::CssUnitViewport`]
-    /// or [`super::CssUnitClockScheduler`] to continue parsing and publish.
+    /// A strict syntax error reached by these live rounds rejects creation
+    /// or the edit. Failed cutoff staging does not reject text. Continue
+    /// parsing and publish with [`super::CssUnitViewport`] or
+    /// [`super::CssUnitClockScheduler`]; errors found later stop that job.
     /// This does not change mounted CSS or install completion sources.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> Extension {
         super::unit_syntax::install(self.clone(), None, self.metadata.clone(), Some(edit_rounds))

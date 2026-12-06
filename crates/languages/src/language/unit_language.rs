@@ -34,7 +34,9 @@ use crate::{
         },
     },
     language_data::NativeLanguage,
-    utf16::{EditorState, Extension, Facet, StateContext, StateField, language_data_provider},
+    utf16::{
+        EditorState, Extension, Facet, StateContext, StateField, language_data_provider_with_side,
+    },
 };
 
 pub(crate) mod viewport;
@@ -76,15 +78,11 @@ fn markdown_data_facet_at(
 fn markdown_metadata(
     state: &StateContext<'_>,
     position: usize,
-    side: Assoc,
+    side: Option<Assoc>,
+    numeric_side: f64,
 ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
     if let Some(syntax) = markdown::syntax_in_context(state)? {
-        if let Some(code) = syntax.code_overlay_at(position, side) {
-            return code.data_at(state, position, side);
-        }
-        if let Ok(Some(overlay)) = syntax.html_overlay_at(position, side) {
-            return overlay.html.data_at(state, position, side);
-        }
+        return syntax.metadata_at(state, position, side, numeric_side);
     }
     markdown::markdown_data_facet_utf16().read_utf16(state)
 }
@@ -511,58 +509,66 @@ pub(crate) fn syntax(state: &EditorState) -> Result<Option<UnitSyntax>, Configur
 /// Each distinct language handle installs a provider. All providers read the
 /// winning root, including providers from handles whose parsers did not win.
 pub(crate) fn metadata_provider() -> Extension {
-    language_data_provider(|state, position, side| {
+    language_data_provider_with_side(|state, position, numeric_side| {
+        let side = if numeric_side > 0.0 {
+            Assoc::After
+        } else {
+            Assoc::Before
+        };
+        let syntax_side = (numeric_side != 0.0).then_some(side);
         let active = state.facet(&ACTIVE).expect("resolved active unit language");
         let data = match active.as_ref() {
-            Some(UnitLanguage::Frontmatter) => frontmatter::data_at(state, position, side),
+            Some(UnitLanguage::Frontmatter) => frontmatter::data_at(state, position, numeric_side),
             Some(UnitLanguage::Native {
                 kind: NativeLanguage::Angular,
                 ..
             }) => angular::syntax_in_context(state).and_then(|syntax| match syntax {
-                Some(syntax) => syntax.data_at(state, position, side),
+                Some(syntax) => syntax.data_at(state, position, syntax_side, numeric_side),
                 None => Ok(Vec::new()),
             }),
             Some(UnitLanguage::Native {
                 kind: NativeLanguage::Html,
                 ..
             }) => html::syntax_in_context(state).and_then(|syntax| match syntax {
-                Some(syntax) => syntax.data_at(state, position, side),
+                Some(syntax) => syntax.data_at(state, position, syntax_side, numeric_side),
                 None => Ok(Vec::new()),
             }),
             Some(UnitLanguage::Native {
                 kind: NativeLanguage::Php,
                 ..
             }) => php::syntax_in_context(state).and_then(|syntax| match syntax {
-                Some(syntax) => syntax.data_at(state, position, side),
+                Some(syntax) => syntax.data_at(state, position, syntax_side),
                 None => Ok(Vec::new()),
             }),
             Some(UnitLanguage::Native {
                 kind: NativeLanguage::Vue,
                 ..
             }) => vue::syntax_in_context(state).and_then(|syntax| match syntax {
-                Some(syntax) => syntax.data_at(state, position, side),
+                Some(syntax) => syntax.data_at(state, position, syntax_side, numeric_side),
                 None => Ok(Vec::new()),
             }),
             Some(UnitLanguage::Native {
                 kind: NativeLanguage::Jinja | NativeLanguage::Liquid,
                 ..
             }) => template_units::syntax_in_context(state).and_then(|syntax| match syntax {
-                Some(syntax) => syntax.data_at(state, position, side),
+                Some(syntax) => syntax.data_at(state, position, syntax_side),
                 None => Ok(Vec::new()),
             }),
             Some(UnitLanguage::Native { kind, root_data }) => {
                 root_data.read(state).and_then(|facet| match (kind, facet) {
                     (NativeLanguage::Wast, Some(facet)) => {
-                        wast::wast_data_at_utf16(&facet, state, position, side)
+                        wast::wast_data_at_utf16(&facet, state, position, numeric_side)
                     }
                     (NativeLanguage::Javascript(_), Some(facet)) => {
-                        javascript::data_at_utf16(&facet, state, position, side)
+                        javascript::data_at_utf16(&facet, state, position, numeric_side)
                     }
                     (_, Some(facet)) => facet.read_utf16(state),
                     (_, None) => Ok(Vec::new()),
                 })
             }
-            Some(UnitLanguage::Markdown(_)) => markdown_metadata(state, position, side),
+            Some(UnitLanguage::Markdown(_)) => {
+                markdown_metadata(state, position, syntax_side, numeric_side)
+            }
             Some(UnitLanguage::Sql(language, _)) => language.utf16_data_facet().read_utf16(state),
             _ => return Vec::new(),
         };

@@ -1,0 +1,5 @@
+{"name":"flattens beyond the build depth","nesting":2503,"fill":1021,"extra":[],"max_depth":2503,"nodes":7510,"hash":"21f21dea2c1c80e9","byte_hash":"21f21dea2c1c80e9"}
+{"name":"near the 1024-unit buffer boundary","nesting":2503,"fill":1020,"extra":[],"max_depth":2503,"nodes":7510,"hash":"a5e2691df2189bcd","byte_hash":"a5e2691df2189bcd"}
+{"name":"below the build depth limit","nesting":2499,"fill":1021,"extra":[],"max_depth":2500,"nodes":7499,"hash":"43d3559f988a175c","byte_hash":"43d3559f988a175c"}
+{"name":"wide literal with valid UTF-8","nesting":2503,"fill":1021,"extra":[55357,56832,29483],"max_depth":2503,"nodes":7510,"hash":"be08a833052e7b79","byte_hash":"1db74510bd2b234d"}
+{"name":"wide literal with exact units","nesting":2503,"fill":1021,"extra":[55357,56832,92,55296],"max_depth":2503,"nodes":7510,"hash":"99efd630337363c7","byte_hash":null}

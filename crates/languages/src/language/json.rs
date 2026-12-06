@@ -35,7 +35,6 @@ use super::{
 };
 
 mod brackets;
-mod byte_ranges;
 mod editor_services;
 mod job;
 mod lexer;
@@ -49,7 +48,6 @@ mod unit_syntax;
 
 pub(crate) use brackets::published_quote_syntax;
 pub use brackets::{mounted_bracket_gap, viewport_bracket_gap};
-pub(crate) use byte_ranges::parse_byte_ranges;
 pub use editor_services::{select_json_parent_syntax, viewport_bidi_isolate_marks};
 pub use job::{JsonParseJob, JsonParseOutput, JsonParseStep, JsonUnitParseJob};
 pub use lr::{parse_raw, parse_raw_ranges, parse_raw_utf16, parse_raw_utf16_ranges};

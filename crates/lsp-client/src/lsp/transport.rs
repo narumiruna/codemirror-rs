@@ -228,7 +228,13 @@ pub enum LosslessTransportEvent {
         method: String,
         params_json: Box<str>,
     },
-    /// Includes scalar replies, peer RPC errors, and all connection events.
+    /// A notification whose object or array params do not fit scalar JSON.
+    /// Pass the original text to [`super::Utf16LspClient::receive_notification`].
+    RawNotification {
+        method: String,
+        params_json: Box<str>,
+    },
+    /// Includes scalar messages, peer RPC errors, and all connection events.
     Transport(TransportEvent),
 }
 
@@ -500,7 +506,8 @@ impl StdioTransport {
                 | LosslessTransportEvent::Signature(_)
                 | LosslessTransportEvent::Hover(_)
                 | LosslessTransportEvent::PublishDiagnostics { .. }
-                | LosslessTransportEvent::WindowNotification { .. } => {
+                | LosslessTransportEvent::WindowNotification { .. }
+                | LosslessTransportEvent::RawNotification { .. } => {
                     unreachable!("non-edit messages stay scalar")
                 }
             })
@@ -510,9 +517,10 @@ impl StdioTransport {
     /// Like [`Self::next_edit_event`], but also decode successful replies to
     /// prepared UTF-16 completion requests, retain the original results of
     /// prepared UTF-16 hover and signature help requests, and retain the `params`
-    /// objects of push diagnostics and window messages. Other notifications and
-    /// requests stay scalar. This does not resolve data against a workspace
-    /// or apply it.
+    /// objects of push diagnostics and window messages. Other notifications
+    /// stay scalar when representable; retain original object or array params
+    /// if scalar decoding fails. Requests stay scalar. This does not resolve
+    /// data against a workspace or apply it.
     pub fn next_lossless_event(
         &mut self,
         wait: Duration,
@@ -749,8 +757,19 @@ impl StdioTransport {
                             params_json: params.into(),
                         }
                     }
-                    TransportEvent::Message(RpcMessage::Notification { method, .. }) => {
+                    TransportEvent::Message(RpcMessage::Notification { method, .. })
+                        if matches!(
+                            method.as_str(),
+                            super::window::SHOW_METHOD | super::window::LOG_METHOD
+                        ) =>
+                    {
                         LosslessTransportEvent::WindowNotification {
+                            method,
+                            params_json: params.into(),
+                        }
+                    }
+                    TransportEvent::Message(RpcMessage::Notification { method, .. }) => {
+                        LosslessTransportEvent::RawNotification {
                             method,
                             params_json: params.into(),
                         }

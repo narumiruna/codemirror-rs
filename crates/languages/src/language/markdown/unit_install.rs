@@ -18,8 +18,8 @@ use crate::{
         },
     },
     utf16::{
-        EditorState, Extension, PreparedTransaction, StateContext, StateEffectType, StateField,
-        TransactionSpec,
+        ChangeDesc, EditorState, Extension, PreparedTransaction, StateContext, StateEffectType,
+        StateField, TransactionSpec,
     },
     view::utf16::{clipboard_paste_handler, keymap::keymap_input},
 };
@@ -390,9 +390,9 @@ static SYNTAX: LazyLock<StateField<Option<Arc<MarkdownUnitSyntax>>>> = LazyLock:
         let Some(config) = unit_language::active_markdown(state)? else {
             return Ok(None);
         };
-        if update.changes().is_empty()
-            && unit_language::active_markdown(&update.start().context())?.as_ref() == Some(&config)
-        {
+        let same_parser =
+            unit_language::active_markdown(&update.start().context())?.as_ref() == Some(&config);
+        if update.changes().is_empty() && same_parser {
             if let Some(source) = previous
                 && let Some(refresh) = update
                     .transaction()
@@ -405,7 +405,11 @@ static SYNTAX: LazyLock<StateField<Option<Arc<MarkdownUnitSyntax>>>> = LazyLock:
             }
             return Ok(previous.clone());
         }
-        parse(state, config)
+        let reuse = previous
+            .as_deref()
+            .filter(|_| same_parser)
+            .map(|syntax| (syntax, update.changes()));
+        parse(state, config, reuse)
     })
 });
 
@@ -419,12 +423,13 @@ fn parse_active(
     let Some(config) = unit_language::active_markdown(state)? else {
         return Ok(None);
     };
-    parse(state, config)
+    parse(state, config, None)
 }
 
 fn parse(
     state: &StateContext<'_>,
     config: ActiveMarkdown,
+    reuse: Option<(&MarkdownUnitSyntax, &ChangeDesc)>,
 ) -> Result<Option<Arc<MarkdownUnitSyntax>>, ConfigurationError> {
     let text = state.text();
     let Some(mut syntax) = MarkdownUnitSyntax::parse_with_dialect(
@@ -437,7 +442,7 @@ fn parse(
         syntax = syntax.with_html(text, &html)?;
     }
     if let Some(code) = config.code {
-        syntax = syntax.with_code_languages(&code);
+        syntax = syntax.with_code_languages(&code, reuse);
     }
     Ok(Some(Arc::new(syntax)))
 }

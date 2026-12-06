@@ -86,25 +86,26 @@ pub(super) fn unit_position(
         .transpose()
 }
 
+pub(super) fn unit_offset(doc: &utf16::Text, position: Position) -> Result<usize, LspError> {
+    let invalid = LspError::InvalidPosition(position);
+    if position.line > MAX_UINTEGER || position.character > MAX_UINTEGER {
+        return Err(invalid);
+    }
+    let line = doc
+        .line(position.line as usize + 1)
+        .ok_or(invalid.clone())?;
+    let column = position.character as usize;
+    if column > line.range.len() {
+        return Err(invalid);
+    }
+    Ok(line.range.start + column)
+}
+
 /// Resolve an LSP range against stored lines. Every code unit boundary is
 /// valid, including inside a surrogate pair.
 pub(super) fn unit_range(doc: &utf16::Text, range: Range) -> Result<ops::Range<usize>, LspError> {
-    let offset = |position: Position| {
-        let invalid = LspError::InvalidPosition(position);
-        if position.line > MAX_UINTEGER || position.character > MAX_UINTEGER {
-            return Err(invalid);
-        }
-        let line = doc
-            .line(position.line as usize + 1)
-            .ok_or(invalid.clone())?;
-        let column = position.character as usize;
-        if column > line.range.len() {
-            return Err(invalid);
-        }
-        Ok(line.range.start + column)
-    };
-    let start = offset(range.start)?;
-    let end = offset(range.end)?;
+    let start = unit_offset(doc, range.start)?;
+    let end = unit_offset(doc, range.end)?;
     if start > end {
         return Err(LspError::ReversedRange(range));
     }

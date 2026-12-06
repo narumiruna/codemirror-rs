@@ -309,6 +309,39 @@ fn replay(callback: bool) {
             }
             assert!(active.next().is_none());
             assert_eq!(json!(jsx), variant["jsx"], "{label} JSX comment scopes");
+            let neutral = variant["neutral"].as_str().unwrap();
+            assert_eq!(neutral.len(), doc.len() + 1);
+            let mut jsx = Vec::new();
+            for (at, expected) in neutral.chars().enumerate() {
+                let metadata = state
+                    .language_data_at_with_side::<&str>("codeProbe", at, 0.0)
+                    .unwrap()
+                    .concat();
+                assert_eq!(
+                    metadata,
+                    if expected == '-' {
+                        String::new()
+                    } else {
+                        expected.to_string()
+                    },
+                    "{label} neutral metadata {at}"
+                );
+                let comments = state
+                    .language_data_at_with_side::<CommentTokens>("commentTokens", at, 0.0)
+                    .unwrap();
+                if comments
+                    .first()
+                    .and_then(|row| row.block.as_ref())
+                    .is_some_and(|(open, _)| open == &[123, 47, 42])
+                {
+                    jsx.push(at);
+                }
+            }
+            assert_eq!(
+                json!(jsx),
+                variant["neutralJsx"],
+                "{label} neutral JSX comment scopes"
+            );
             for query in variant["completion"].as_array().unwrap() {
                 let at = query["at"].as_u64().unwrap() as usize;
                 let sources = completion_sources_at(&state, at).unwrap();

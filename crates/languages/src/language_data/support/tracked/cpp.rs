@@ -103,9 +103,11 @@ impl CppLanguage {
     /// Installation targets at most 3,000 UTF-16 units in 3,001 live rounds.
     /// Each edited candidate starts a cold pass toward EOF with `edit_rounds`
     /// live rounds. The accepted state exposes its prefix, if any, without a
-    /// syntax effect. Strict parse errors do not reject the text.
-    /// A round can scan a whole token. Neither input setup nor staging counts
-    /// toward the live-round quota, which is not a time limit.
+    /// syntax effect. A strict syntax error reached during this live pass
+    /// rejects the state change. Errors found later by the worker, staging
+    /// failures, and work limits do not. One round can scan a whole token.
+    /// Input setup and staging do not count toward the live-round quota,
+    /// which is not a time limit.
     /// Use [`CppUnitScheduler`](crate::language::cpp::CppUnitScheduler) with
     /// host geometry for idle work. This mode does not use browser timing or
     /// mapped tree fragments and installs no input handlers or keys.

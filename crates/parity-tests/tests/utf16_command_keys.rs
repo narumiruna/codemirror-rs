@@ -20,7 +20,7 @@ use codemirror_rs::{
         Extension, Precedence, SelectionRange, StateConfig, StateEffectType, Text, TextInput,
         TransactionChanges, TransactionExtension, TransactionSpec,
         command_keys::{CommandGeometry, CommandKeyDispatcher, CommandKeyError},
-        commands::{GroupGeometry, LineBoundaryGeometry, VerticalGeometry},
+        commands::{GroupGeometry, LineBoundaryGeometry, PageViewport, VerticalGeometry},
         history::{HISTORY_FIELD, history_field_json, installed_history},
         view::{
             EditorView,
@@ -307,6 +307,62 @@ fn pinned_key_sequences_match_accepted_state_and_history() {
             assert_eq!(state.same_snapshot(&before), tx.is_null(), "{label}");
         }
     }
+}
+
+#[test]
+fn page_key_uses_the_host_clock_for_both_hook_passes() {
+    struct Page;
+
+    impl VerticalGeometry for Page {
+        fn move_vertically(
+            &mut self,
+            _: SelectionRange,
+            direction: Assoc,
+            distance: Option<f64>,
+        ) -> Option<SelectionRange> {
+            assert_eq!(direction, Assoc::After);
+            assert_eq!(distance, Some(45.0));
+            Some(EditorSelection::cursor(2, None, None, None))
+        }
+
+        fn page_viewport(&mut self) -> Option<PageViewport> {
+            Some(PageViewport {
+                client_height: 16.0,
+                scroll_height: 16.0,
+                window_height: 50.0,
+                default_line_height: 16.0,
+                margin_top: 0.0,
+                margin_bottom: 0.0,
+            })
+        }
+    }
+
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let output = times.clone();
+    let config = StateConfig::default().with_change_filter(move |_, plan| {
+        output
+            .lock()
+            .unwrap()
+            .push(plan.annotation(Transaction::time_annotation()).copied());
+        ChangePermission::Allow
+    });
+    let mut view = view(config.into());
+    let mut keys = CommandKeyDispatcher::new(KeyPlatform::Linux);
+    let result = keys
+        .dispatch(
+            &mut view,
+            "editor",
+            KeyEvent::from_legacy_key_code(Some("PageDown"), 34, mods(""), KeyPlatform::Linux),
+            Duration::from_millis(1800),
+            CommandGeometry {
+                vertical: Some(&mut Page),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.command, Some(CommandId::CursorPageDown));
+    assert_eq!(*times.lock().unwrap(), [Some(1800), Some(1800)]);
+    assert_eq!(view.state().selection().main().head(), 2);
 }
 
 fn view(extensions: Extension) -> EditorView {

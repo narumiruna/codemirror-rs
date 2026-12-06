@@ -1,0 +1,67 @@
+# @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
+# @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
+# @codemirror/view 6.44.0 sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ==
+# ms action arg next-deadline status labels events
+case	reply while absent	a
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1
+51	sources	-	-	inactive	-	-
+52	reply	0	-	inactive	-	reply:0:0
+53	sources	a	-	inactive	-	-
+54	start	-	104	pending	-	-
+104	poll	-	-	pending	-	call:1:a:104:3:1
+105	reply	1	-	active	a1	reply:1:0
+case	re-add while running	a
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1
+51	sources	-	-	inactive	-	-
+52	sources	a	-	inactive	-	-
+53	type	-	-	pending	-	-
+180	poll	-	-	pending	-	-
+181	reply	0	-	pending	-	reply:0:0,call:1:a:181:4:0
+182	reply	1	-	active	a1	reply:1:0
+case	re-add while idle	a
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1
+51	sources	-	-	inactive	-	-
+52	sources	a	-	inactive	-	-
+53	reply	0	-	active	a0	reply:0:0
+case	edit while absent	a
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1
+51	sources	-	-	inactive	-	-
+52	type	-	-	inactive	-	-
+53	sources	a	-	inactive	-	-
+54	reply	0	-	inactive	-	reply:0:0
+case	replace while running	a
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1
+51	sources	b	168	pending	-	-
+52	reply	0	168	pending	-	reply:0:0
+167	poll	-	168	pending	-	-
+168	poll	-	-	pending	-	call:1:b:168:3:0
+169	reply	1	-	active	b1	reply:1:0
+case	reset while absent	a
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1
+51	sources	-	-	inactive	-	-
+52	move	-	-	inactive	-	abort:0:52
+53	sources	a	-	inactive	-	-
+54	start	-	104	pending	-	-
+104	poll	-	-	pending	-	call:1:a:104:2:1
+105	reply	0	-	pending	-	reply:0:1
+106	reply	1	-	active	a1	reply:1:0
+case	wait for removed peer	ab
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1,call:1:b:50:3:1
+51	sources	b	-	pending	-	-
+52	reply	1	65	pending	-	reply:1:0
+53	reply	0	-	active	b1	reply:0:0
+65	poll	-	-	active	b1	-
+case	publish before removed peer settles	ab
+0	start	-	50	pending	-	-
+50	poll	-	-	pending	-	call:0:a:50:3:1,call:1:b:50:3:1
+51	sources	b	-	pending	-	-
+52	reply	1	65	pending	-	reply:1:0
+65	poll	-	-	active	b1	-
+66	reply	0	-	active	b1	reply:0:0

@@ -212,6 +212,9 @@ try {
         offset = Number(match[1]);
         return true;
     });
+    const invalid = state.doc.replace(strict.from, strict.from, Text.of([strict.insert]));
+    assert.throws(() => EditorState.create({doc: invalid, extensions: [lineSeparator, styles]}),
+        {name: 'SyntaxError', message: `No parse at ${offset}`});
     emit({step: 'configured styles', lines: inline.map(units), nodes: rows(syntaxTree(state)),
         probe: state.languageDataAt('probe', 1), sources: state.languageDataAt('autocomplete', 1).length,
         strictError: offset});

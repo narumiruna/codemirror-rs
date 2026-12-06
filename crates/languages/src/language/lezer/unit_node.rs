@@ -50,6 +50,12 @@ impl<'a> UnitNode<'a> {
         self.node
     }
 
+    pub(in crate::language) fn syntax_in_source(self) -> SyntaxNode<'a> {
+        self.node
+            .shifted(self.offset)
+            .expect("unit node fits its source")
+    }
+
     pub(super) fn is_disjoint_overlay_host(self) -> bool {
         matches!(self.host, Some(Host::Disjoint(..)))
     }
@@ -249,6 +255,49 @@ impl<'a> UnitNode<'a> {
         self.children().find(|child| child.contains(pos, side))
     }
 
+    pub(in crate::language) fn resolve_children(mut self, pos: usize, side: Option<Assoc>) -> Self {
+        while let Some(child) = self.enter_child(pos, side) {
+            self = child;
+        }
+        self
+    }
+
+    /// Whether resolve can start in this node without ascending to its parent.
+    pub(in crate::language) fn holds_for_numeric_resolve(self, pos: usize, side: f64) -> bool {
+        let span = self.range();
+        let starts_before = if side < 1.0 {
+            span.start < pos
+        } else {
+            span.start <= pos
+        };
+        let ends_after = if side > -1.0 {
+            pos < span.end
+        } else {
+            pos <= span.end
+        };
+        !span.is_empty() && starts_before && ends_after
+    }
+
+    /// Resolve from this root with Lezer's numeric selector, ignoring overlays.
+    pub(in crate::language) fn resolve_numeric_root(mut self, pos: usize, side: f64) -> Self {
+        if !self.holds_for_numeric_resolve(pos, side) {
+            return self;
+        }
+        loop {
+            let matches = |child: &Self| numeric_child_matches(child.range(), pos, side);
+            // Lezer enters an ordinary tree from the first child. Inside a
+            // TreeBuffer, its nonpositive selectors use the last match.
+            let child = if self.node.is_packed() && side <= 0.0 {
+                self.children().rfind(matches)
+            } else {
+                self.children().find(matches)
+            };
+            let Some(child) = child else { break };
+            self = child;
+        }
+        self
+    }
+
     /// The stack of nodes at a position, innermost first. An overlay adds
     /// another path without removing the host path.
     pub(in crate::language) fn stack_at(self, pos: usize, side: Option<Assoc>) -> Vec<Self> {
@@ -362,6 +411,23 @@ pub(in crate::language) fn disjoint_contains(
     ranges.get(index).is_some_and(|range| {
         range.start < position || (range.start == position && side == Some(Assoc::After))
     })
+}
+
+/// Lezer's child selector is an exact case match, not a sign comparison.
+pub(in crate::language) fn numeric_child_matches(
+    span: Range<usize>,
+    pos: usize,
+    side: f64,
+) -> bool {
+    match side {
+        -2.0 => span.start < pos,
+        -1.0 => span.start < pos && pos <= span.end,
+        0.0 => span.start < pos && pos < span.end,
+        1.0 => span.start <= pos && pos < span.end,
+        2.0 => pos < span.end,
+        4.0 => true,
+        _ => false,
+    }
 }
 
 impl<'a> StyledNode<'a> for UnitNode<'a> {

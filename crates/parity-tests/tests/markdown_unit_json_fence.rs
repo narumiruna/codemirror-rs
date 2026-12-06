@@ -413,10 +413,16 @@ fn recovery_work_limit_keeps_outer_syntax_and_other_mounts() {
             .map(|line| line.encode_utf16().collect()),
     );
     let oversized = doc.line(8).unwrap().range;
-    assert!(matches!(
-        stock.parse_utf16_ranges(&doc.to_units(), std::slice::from_ref(&oversized)),
-        Err(ParseError::LimitExceeded { offset }) if offset == oversized.start + 2730
-    ));
+    let error = stock
+        .parse_utf16_ranges(&doc.to_units(), std::slice::from_ref(&oversized))
+        .unwrap_err();
+    // Recording the initial LR tape spends work before recovery takes over.
+    assert_eq!(
+        error,
+        ParseError::LimitExceeded {
+            offset: oversized.start + 2724,
+        }
+    );
     let state = editor(&doc, configured("jj", stock.clone()));
     let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
     assert_eq!(syntax.root().range(), 0..doc.len());
