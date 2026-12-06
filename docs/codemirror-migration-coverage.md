@@ -29,6 +29,59 @@ The Cargo workspace does not change these package totals. For example, `commands
 
 These rates measure native availability, not full parser or mode behavior. The [ESM export inventory](codemirror-upstream-exports.json) contains 609 export names counted per module file across the 37 CodeMirror packages. Including reference dependencies, it contains 674 names across 160 module files, or 676 entries across 161 import specifiers when aliases count separately. The inventory does not map every export to a verified native equivalent, so it cannot give an overall API or behavior coverage rate.
 
+## Remaining implementation and verification work
+
+The 35 partial packages have the known gaps below. Some need new native behavior. Others have an implementation but still differ from the pin, or have only headless evidence and need host integration or verification. This list is not a feature coverage denominator. A passing fixture closes its tested case, not the package.
+
+### Shared work to prioritize
+
+1. **Parser scheduling, reuse, and mounts.** Use viewport, input, focus, and idle events to drive parsing and publication. Keep private work out of editor queries. Reuse fragments only when the source, parser configuration, and read dependencies still match. Check recovery, packed tree structure, and service routing at nested and disjoint mount boundaries. JSON, WAST, and HTML provide initial cases for this shared work.
+2. **Native editor layout and input.** Connect the [display plans](../crates/view/src/view/utf16/display.rs) to measurement, wrapping, bidirectional text, hit testing, and paint. Route real input method editor (IME) sessions, drag and drop, focus, and accessibility events. Verify commands and widgets in the rendered editor, not only with scripted measurements.
+3. **Exact state and regex behavior.** Check `Text.children` layout and identity across slices and edits without expanding shared documents. Add pinned cases for unsupported regex forms and compatibility gaps. Verify captures, replacement text, and stream cursor state, not only whether a match exists.
+
+### Core package gaps
+
+- **`state`**: Implement the line-based `Text.children` layout and child identity across `slice`, `append`, and `ChangeSet` edits. Match directional and coincident selection ranges through mapping and merging.
+- **`view`**: Connect line and widget plans to native measurement, wrapping, hit testing, scrolling, and incremental render element reuse. Verify bidirectional caret and selection paint, live IME and undo, pointer dragging, and accessibility focus and announcements.
+- **`commands`**: Match history when an edit splits or forms a raw CRLF at a change boundary. Use live visual row and word boundaries for motion, selection, and deletion, including wrapped rows, atomic ranges, and multiple carets.
+- **`language`**: Supply shared viewport and idle scheduling, general fragment reuse, and generic parser mounting. Complete stream indentation and skip or wake behavior. Verify service precedence across nested syntax and render interactive fold and bracket widgets.
+- **`streamparser`**: Match `StringStream.match` for the remaining regex cases, including longer patterns, Unicode string sets, overlapping lookbehind suffixes, and backreferences with scoped case flags.
+- **`search`**: Match the remaining regex repetitions, captures, and replacement expansion. Connect Find and Go to Line to live focus, input selection, scrolling, and announcements.
+- **`autocomplete`**: Match deadline, cancellation, and publication behavior when edits and source replies overlap. Verify popup measurement, page navigation, clicks, accessibility linkage, and commit keys during live input.
+- **`lint`**: Connect gutter hit testing, hover timing and dismissal, panel focus, and diagnostic actions to the host. Verify custom presentation and the read-only and review pane paths.
+- **`merge`**: Provide live side-by-side and unified editing, wrapped alignment, synchronized scrolling, and offscreen widget updates. Render syntax-highlighted deletions and match remaining chunk coordinates for mixed endings and changed blank lines.
+- **`lsp-client`**: Integrate session admission, automatic sync, reconnect, and request timers. Deliver authorized open-file navigation, references, and rename edits through the host. Verify rich hover and signature help, live completion, and stale replies across document lifetimes. The [jump planner](../crates/lsp-client/src/lsp/features/utf16_navigation.rs#L178-L181) does not open a URI itself.
+- **`codemirror`**: Verify `basicSetup` and `minimalSetup` in the native event, layout, and paint loop. Check preset precedence and focus, routing from installed providers to panels and tooltips, and the full key-to-transaction path. Basic Setup need not install a completion source by itself.
+
+### Non-core package gaps
+
+- **`lang-angular`**: Support custom HTML bases and broader recovery in incomplete bindings and directives. Match service routing across HTML, Angular, and JavaScript replacements.
+- **`lang-cpp`**: Match deeper GLR forks, recovery, and staged layout. Verify fragment reuse and services inside quoted, multi-segment fences on the native host.
+- **`lang-css`**: Match recovery and completion in empty values, unfinished calls and URLs, and malformed closers. Extend query and edit services for segmented stylesheet mounts.
+- **`lang-go`**: Cover deep generic layouts that still hit the work limit and broader recovery. Connect mounted and lossless completion sources to the live editor session and scheduler.
+- **`lang-html`**: Support arbitrary script, style, and attribute routes. Match metadata and syntax routing after recovery, forks, or rebased queries across a disjoint mount boundary.
+- **`lang-java`**: Match deep generic recovery and physical packing after forks or cutoffs. Verify service precedence in mixed trees and deferred or quoted fences.
+- **`lang-javascript`**: Extend JS, TS, JSX, and TSX recovery and reuse after edits. Match packed lookup and comment metadata for forked, recovering, and disjoint parses, including embedded syntax.
+- **`lang-jinja`**: Support custom base parsers and more incomplete interpolations. Match indentation, folds, and completion across mixed HTML, script, and stylesheet ranges.
+- **`lang-json`**: Generalize `Object` and `Array` fragment reuse beyond the verified edit and buffer shapes. Connect automatic viewport and mounted parsing, including Markdown and HTML bodies.
+- **`lang-less`**: Cover multiple missing brackets, malformed declarations, and configurable grammar properties. Extend lossless mount and viewport support.
+- **`lang-lezer`**: Generalize fragment reuse and recovery. Connect native viewport scheduling and error delivery; verify more disjoint and mixed-ending inputs.
+- **`lang-liquid`**: Support custom base parsers and broader missing-closer recovery. Match which text returns to HTML and how mixed ranges resolve indentation and completion.
+- **`lang-markdown`**: Match Setext recovery, nested and lazy quote or list continuations, and multi-line link and reference syntax. Extend segmented HTML and fenced-code mounts with deferred loading, child fragment reuse, and service routing.
+- **`lang-php`**: Support arbitrary base parsers and broader recovery in plain PHP and templates. Match fold priority when PHP and HTML both offer a range on the same line.
+- **`lang-python`**: Match deep byte parsing, recovering context and tree layout, and fragment reuse. Extend recovery to cases such as missing `if` or `elif` colons and multiple delimiter errors without losing following statements or their services.
+- **`lang-rust`**: Extend missing type-parameter closer recovery to disjoint and viewport parses. Generalize mount reuse, delimiter indentation, and automatic scheduling.
+- **`lang-sass`**: Match malformed multi-line indentation, missing values, unfinished expressions, and multiple missing closers in Sass and SCSS. Extend lossless mounts and reuse.
+- **`lang-sql`**: Match recovery for longer qualified names, multiple missing identifiers, and crossed delimiters. Verify alias and schema completion when recovery changes the parse tree.
+- **`lang-vue`**: Support arbitrary HTML bases and broader recovery in unfinished values and later attributes. Match service precedence across directives, HTML, and mounted scripts.
+- **`lang-wast`**: Match packed layout and recovery outside the verified cold cases, including inputs that still hit the [native work cap](../crates/parity-tests/tests/wast_direct.rs#L232-L237). Generalize fragment reuse, unit mounts, delimiter boundaries, and viewport scheduling.
+- **`lang-xml`**: Extend malformed tag recovery and configured parser support. Verify schema completion, auto-close, folds, and node properties from native viewport and more mounted states.
+- **`lang-yaml`**: Match malformed flow recovery and packed trees. Cover front matter delimiter and prefix boundaries, arbitrary body parsers, fragment reuse, and automatic viewport services.
+- **`legacy-modes`**: Check each mode's state, factory settings, UTF-16 cursor positions, indentation, and output after edits. Match remaining language-specific behavior, such as Pug attribute boundaries around JavaScript early errors. The 144 concrete exports already have native counterparts.
+- **`theme-one-dark`**: Verify native paint and interaction for focus, selections, gutters, tooltips, panels, and widgets. Match where colors and highlights apply in nested languages, how styles inherit, and which style wins when multiple styles apply.
+
+For each gap, use a pinned case that checks the observable result before and after the change. Use a live native host when the result depends on layout, paint, focus, input, or accessibility. Port applicable behavior, not features outside the pin's scope: for example, SQL completion does not require a database connection, WAST parsing does not validate WebAssembly, and pinned LSP navigation does not advertise `LocationLink` support.
+
 ## Ported or retained
 
 The upstream reference is `@codemirror/state` 6.7.6 and `@codemirror/commands` 6.11.2. The [crate README](../crates/codemirror/README.md#codemirror-6-reference) records the exact upstream commits and how to repeat the reference checks.
