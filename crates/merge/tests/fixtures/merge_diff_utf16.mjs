@@ -33,6 +33,11 @@ function* cases() {
         ['short-insert-three-units', 'abcd', 'ab😀\udfffcd'],
         ['expand-insert-four-units', 'abcd', 'ab😀\udfffQcd'],
         ['repeated-quarter-seed', 'A\ud800\r😀\r\ud800\r😀\r\ud800Z', 'B\ud800\r😀\r\ud800\r😀\r\ud800\r😀Y'],
+        // A cut inside the last pair advances into the trimmed suffix.
+        // The leading window can contain an edit with an unchanged gap.
+        ['rounded-tail-containment', '\ud800a\udc00', 'a\ud800\ud800\udc00'],
+        ['rounded-tail-second-bisection', '\ud800aa\udc00', 'a\ud800\udc00'],
+        ['rounded-tail-repeated-high', '\ud800\ud800\n\udc00', '\r\ud800\udc00'],
     ]) {
         yield [name, a, b];
         if (a !== b) yield [`${name}-reverse`, b, a];
@@ -73,10 +78,13 @@ function* cases() {
     // the high unit, which normalization then absorbs into the deletion.
     yield ['pair-edge-after-containment', 'a\ud800\udc00\udc00', '\ud800\udc00'];
 
-    // The pin rounds past the trimmed window. The first two leading legs
-    // stop at the same pair; the third retains an unchanged gap.
+    // These rounded legs either stop, retain gaps, or split again through
+    // a seed. The expanded cases exercise rounding on A as well as B.
     for (const row of mixedAudit()) {
         if (['mixed-32-185', 'mixed-500-148', 'mixed-500-208'].includes(row[0])) yield row;
+    }
+    for (const row of mixedAudit(4000)) {
+        if (['mixed-500-2926', 'mixed-500-3630', 'mixed-500-3964'].includes(row[0])) yield row;
     }
 }
 

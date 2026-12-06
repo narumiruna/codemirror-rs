@@ -61,6 +61,17 @@ pub fn parse_raw_utf16(
         .map(SyntaxTree::from_raw)
 }
 
+pub(super) fn parse_cold_stock_utf16(
+    source: &[u16],
+    options: HtmlOptions,
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    RAW_PARSERS[parser_index(options)]
+        .raw()
+        .parse_lr_utf16_retaining_cold_layout(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
 /// Parse only the selected parts of the original UTF-16 input with the stock
 /// HTML grammar. The ranges must be in bounds, ordered, and nonoverlapping.
 /// An empty list or a single empty range selects empty input. If there is

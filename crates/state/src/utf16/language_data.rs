@@ -9,24 +9,65 @@ use crate::{Assoc, ConfigurationError, LanguageData};
 
 use super::{EditorState, Extension, Facet, StateContext};
 
-type Provider = dyn Fn(&StateContext<'_>, usize, Assoc) -> Vec<Arc<LanguageData>> + Send + Sync;
-static PROVIDERS: LazyLock<Facet<Arc<Provider>, Vec<Arc<Provider>>>> =
-    LazyLock::new(Facet::collect);
+/// A positional callback that receives a UTF-16 offset and numeric side.
+/// Numeric-side queries can pass offsets past the document end. Check the
+/// offset before using it to index the document.
+pub type LanguageDataProvider =
+    dyn Fn(&StateContext<'_>, usize, f64) -> Vec<Arc<LanguageData>> + Send + Sync;
 
-/// Register a language data provider. Providers run in extension precedence
-/// order and can return multiple records. The caller's association indicates
-/// the preferred side of a boundary. The provider defines its own scope.
+/// Fixed and computed language data providers in extension precedence order.
+/// The output is reused when the same callbacks occur in the same order.
+pub static LANGUAGE_DATA: LazyLock<
+    Facet<Arc<LanguageDataProvider>, Vec<Arc<LanguageDataProvider>>>,
+> = LazyLock::new(|| Facet::collect_by(Arc::ptr_eq));
+
+fn side_for_assoc(assoc: Assoc) -> f64 {
+    match assoc {
+        Assoc::Before => -1.0,
+        Assoc::After => 1.0,
+    }
+}
+
+/// Register a language data provider that accepts an association. Numeric-side
+/// queries pass the offset unchanged, even past the document end. This provider
+/// receives [`Assoc::After`] for a positive side and [`Assoc::Before`] otherwise
+/// (including neutral and NaN).
 pub fn language_data_provider(
     provider: impl Fn(&StateContext<'_>, usize, Assoc) -> Vec<Arc<LanguageData>> + Send + Sync + 'static,
 ) -> Extension {
-    PROVIDERS.of(Arc::new(provider))
+    language_data_provider_with_side(move |state, position, side| {
+        let assoc = if side > 0.0 {
+            Assoc::After
+        } else {
+            Assoc::Before
+        };
+        provider(state, position, assoc)
+    })
+}
+
+/// Register a [`LanguageDataProvider`] that receives the numeric side unchanged.
+/// Both kinds of providers run in extension precedence order and can return
+/// multiple records. Each provider defines its own scope.
+pub fn language_data_provider_with_side(
+    provider: impl Fn(&StateContext<'_>, usize, f64) -> Vec<Arc<LanguageData>> + Send + Sync + 'static,
+) -> Extension {
+    LANGUAGE_DATA.of(Arc::new(provider))
+}
+
+fn collect_values<T: Clone>(
+    records: Vec<Arc<LanguageData>>,
+    get: impl Fn(&LanguageData) -> Option<&T>,
+) -> Vec<T> {
+    records
+        .iter()
+        .filter_map(|data| get(data).cloned())
+        .collect()
 }
 
 impl StateContext<'_> {
-    /// Return all language data records in provider and record order. A unit
-    /// offset inside a surrogate pair is valid. An offset past the document
-    /// does not call providers. Reads in state-field callbacks use this
-    /// context's starting or resulting configuration, not a later snapshot.
+    /// Like [`Self::language_data_objects_with_side`], with `Before` as `-1`
+    /// and `After` as `1`. An offset past the document end returns no
+    /// records and does not call providers.
     pub fn language_data_objects(
         &self,
         position: usize,
@@ -35,40 +76,75 @@ impl StateContext<'_> {
         if position > self.text().len() {
             return Ok(Vec::new());
         }
+        self.language_data_objects_with_side(position, side_for_assoc(side))
+    }
+
+    /// Return all language data records in provider and record order. Pass
+    /// `0.0` for a neutral side or `-1.0` for CodeMirror's default side.
+    /// Each provider receives the UTF-16 offset unchanged, even if it is
+    /// inside a surrogate pair or past the document end. The `usize` position
+    /// cannot represent negative, fractional, or non-finite positions, or
+    /// distinguish negative zero from zero. Reads in state-field callbacks
+    /// use this context's starting or resulting configuration.
+    pub fn language_data_objects_with_side(
+        &self,
+        position: usize,
+        side: f64,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
         Ok(self
-            .facet(&PROVIDERS)?
+            .facet(&LANGUAGE_DATA)?
             .iter()
             .flat_map(|provider| provider(self, position, side))
             .collect())
     }
 
-    /// Return values with the requested name and type. Skip absent values
-    /// or values of another native type without changing their order.
+    /// Return typed values by name. Use the checked offset and side mapping
+    /// of [`Self::language_data_objects`].
     pub fn language_data_at<T: Any + Clone>(
         &self,
         name: &str,
         position: usize,
         side: Assoc,
     ) -> Result<Vec<T>, ConfigurationError> {
-        Ok(self
-            .language_data_objects(position, side)?
-            .iter()
-            .filter_map(|data| data.get::<T>(name).cloned())
-            .collect())
+        self.language_data_objects(position, side)
+            .map(|records| collect_values(records, |data| data.get(name)))
     }
 
-    /// Look up a name by exact UTF-16 units, including a lone surrogate.
+    /// Return values with the requested name and type. Skip absent values
+    /// or values of another native type without changing their order. Pass
+    /// the offset through as in [`Self::language_data_objects_with_side`].
+    pub fn language_data_at_with_side<T: Any + Clone>(
+        &self,
+        name: &str,
+        position: usize,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.language_data_objects_with_side(position, side)
+            .map(|records| collect_values(records, |data| data.get(name)))
+    }
+
+    /// Return typed values by exact UTF-16 name. Use the checked offset
+    /// and side mapping of [`Self::language_data_objects`].
     pub fn language_data_at_units<T: Any + Clone>(
         &self,
         name: &[u16],
         position: usize,
         side: Assoc,
     ) -> Result<Vec<T>, ConfigurationError> {
-        Ok(self
-            .language_data_objects(position, side)?
-            .iter()
-            .filter_map(|data| data.get_units::<T>(name).cloned())
-            .collect())
+        self.language_data_objects(position, side)
+            .map(|records| collect_values(records, |data| data.get_units(name)))
+    }
+
+    /// Look up a name by exact UTF-16 units, including a lone surrogate. Pass
+    /// the offset through as in [`Self::language_data_objects_with_side`].
+    pub fn language_data_at_units_with_side<T: Any + Clone>(
+        &self,
+        name: &[u16],
+        position: usize,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.language_data_objects_with_side(position, side)
+            .map(|records| collect_values(records, |data| data.get_units(name)))
     }
 }
 
@@ -100,5 +176,37 @@ impl EditorState {
         side: Assoc,
     ) -> Result<Vec<T>, ConfigurationError> {
         self.context().language_data_at_units(name, position, side)
+    }
+
+    /// See [`StateContext::language_data_objects_with_side`].
+    pub fn language_data_objects_with_side(
+        &self,
+        position: usize,
+        side: f64,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        self.context()
+            .language_data_objects_with_side(position, side)
+    }
+
+    /// See [`StateContext::language_data_at_with_side`].
+    pub fn language_data_at_with_side<T: Any + Clone>(
+        &self,
+        name: &str,
+        position: usize,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.context()
+            .language_data_at_with_side(name, position, side)
+    }
+
+    /// See [`StateContext::language_data_at_units_with_side`].
+    pub fn language_data_at_units_with_side<T: Any + Clone>(
+        &self,
+        name: &[u16],
+        position: usize,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.context()
+            .language_data_at_units_with_side(name, position, side)
     }
 }

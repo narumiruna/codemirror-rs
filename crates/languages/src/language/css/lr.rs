@@ -54,6 +54,9 @@ impl Mode {
                 ),
                 true,
             )
+            // A nested `a:hover` can also begin a declaration. Prune the
+            // normal GLR frontier by score to bound repeated ambiguity.
+            .with_pruned_recovery()
         }
         static SHEET: LazyLock<Parser> = LazyLock::new(|| build(Mode::Sheet));
         static STYLES: LazyLock<Parser> = LazyLock::new(|| build(Mode::Styles));

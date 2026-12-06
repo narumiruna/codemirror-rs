@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use codemirror_state::{Change, ChangeSet, Text, utf16 as unit};
 
 use super::*;
-use crate::tree::json_recovery::select::interior_gap;
+use crate::tree::json_recovery::select::fragment_gap;
 
 fn owned_units(s: &str) -> unit::Text {
     unit::Text::from_lines(&[&s.encode_utf16().collect::<Vec<_>>()]).unwrap()
@@ -248,7 +248,7 @@ fn thresholds_use_real_utf16_lengths_at_the_selector() {
             ),
         ] {
             assert_eq!(
-                interior_gap(&before, &gap.0, units.len(), &budget()),
+                fragment_gap(&before, &gap.0, units.len(), &budget()),
                 (len == 128).then_some(2..2 + len)
             );
             assert!(

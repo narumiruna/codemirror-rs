@@ -83,7 +83,7 @@ fn parser(top_rule: [u16; 2]) -> Parser {
     tokenizers.extend(LOCAL_GROUPS.map(|(data, prec, otherwise)| {
         // None of these groups has a precedence list. Prefer the longest match.
         assert_eq!(data[prec], u16::MAX);
-        Tokenizer::External(ExternalTokenizer::new(
+        Tokenizer::External(ExternalTokenizer::new_deterministic(
             ExternalOptions::default(),
             move |input, _| local_scan(input, &data[..prec], otherwise),
         ))

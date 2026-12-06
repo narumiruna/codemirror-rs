@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::view::{EditorView, PluginId, ViewException, ViewPlugin, ViewUpdate};
 
 use super::{
-    DiagnosticsSyncTimer, DocumentWorkspace, LspError, SyncKind, diagnostics::DiagnosticsSync,
+    DiagnosticsSyncTimer, DocumentWorkspace, LspError, connection::DocumentConnection,
+    diagnostics::DiagnosticsSync,
 };
 
 /// The documents and editor attachments for one language server.
@@ -28,20 +29,7 @@ pub struct LspClient {
 #[derive(Default)]
 struct ClientState {
     workspace: DocumentWorkspace,
-    connection: Connection,
-    notifications: Vec<Value>,
-}
-
-enum Connection {
-    Disconnected(SyncKind),
-    Initializing(SyncKind),
-    Ready(SyncKind),
-}
-
-impl Default for Connection {
-    fn default() -> Self {
-        Self::Disconnected(SyncKind::Full)
-    }
+    connection: DocumentConnection<Value>,
 }
 
 impl LspClient {
@@ -97,7 +85,7 @@ impl LspClient {
                 .workspace
                 .open_file(uri.clone(), language_id, view.state().text().clone())?;
         state.workspace.record_editor_state(&uri, view.state());
-        state.queue_lifecycle(open);
+        state.connection.queue(open);
         Ok(view.add_plugin(LspPlugin {
             state: Rc::downgrade(&self.state),
             uri,
@@ -110,13 +98,11 @@ impl LspClient {
     /// opens, closes, and explicit flushes in order until [`Self::connected`].
     /// If initialization fails, call [`Self::disconnected`] to discard the queue.
     pub fn connecting(&mut self) -> Result<(), LspError> {
-        let mut state = self.state.borrow_mut();
-        let Connection::Disconnected(sync) = state.connection else {
-            return Err(LspError::AlreadyConnected);
-        };
-        state.notifications = state.workspace.connected().collect();
-        state.connection = Connection::Initializing(sync);
-        Ok(())
+        let ClientState {
+            workspace,
+            connection,
+        } = &mut *self.state.borrow_mut();
+        connection.connecting(|| workspace.connected().collect())
     }
 
     /// Mark an initialized session ready, keeping the notifications captured
@@ -125,16 +111,11 @@ impl LspClient {
     /// the negotiated sync mode on the next flush. Queue `initialized` before
     /// sending any document notifications.
     pub fn connected(&mut self, capabilities: &Value) -> Result<(), LspError> {
-        let mut state = self.state.borrow_mut();
-        if matches!(state.connection, Connection::Ready(_)) {
-            return Err(LspError::AlreadyConnected);
-        }
-        let sync = SyncKind::from_server_capabilities(capabilities)?;
-        if matches!(state.connection, Connection::Disconnected(_)) {
-            state.notifications = state.workspace.connected().collect();
-        }
-        state.connection = Connection::Ready(sync);
-        Ok(())
+        let ClientState {
+            workspace,
+            connection,
+        } = &mut *self.state.borrow_mut();
+        connection.connected(capabilities, || workspace.connected().collect())
     }
 
     /// Discard the connection's queued notifications and invalidate its request
@@ -142,13 +123,7 @@ impl LspClient {
     /// and the last negotiated sync mode for a new session.
     pub fn disconnected(&mut self) {
         let mut state = self.state.borrow_mut();
-        let sync = match state.connection {
-            Connection::Disconnected(sync)
-            | Connection::Initializing(sync)
-            | Connection::Ready(sync) => sync,
-        };
-        state.connection = Connection::Disconnected(sync);
-        state.notifications.clear();
+        state.connection.disconnected();
         state.workspace.invalidate_mappings();
     }
 
@@ -164,22 +139,16 @@ impl LspClient {
     /// On connection loss, discard the suffix and call [`Self::disconnected`].
     /// An error from this method does not advance versions or consume messages.
     pub fn flush(&mut self) -> Result<Vec<Value>, LspError> {
-        let mut state = self.state.borrow_mut();
-        let kind = match state.connection {
-            Connection::Disconnected(_) => return Ok(Vec::new()),
-            Connection::Initializing(kind) | Connection::Ready(kind) => kind,
-        };
-        let changes = state.workspace.sync(kind)?;
-        state.notifications.extend(changes);
-        if matches!(state.connection, Connection::Initializing(_)) {
-            return Ok(Vec::new());
-        }
-        Ok(std::mem::take(&mut state.notifications))
+        let ClientState {
+            workspace,
+            connection,
+        } = &mut *self.state.borrow_mut();
+        connection.flush(|kind| workspace.sync(kind))
     }
 
     #[cfg(unix)]
     pub(super) fn take_lifecycle(&mut self) -> Vec<Value> {
-        std::mem::take(&mut self.state.borrow_mut().notifications)
+        self.state.borrow_mut().connection.take_queued()
     }
 
     /// Inspect the current drafts or use a native request or response adapter.
@@ -190,14 +159,6 @@ impl LspClient {
     /// borrow panic.
     pub fn with_workspace<T>(&self, inspect: impl FnOnce(&DocumentWorkspace) -> T) -> T {
         inspect(&self.state.borrow().workspace)
-    }
-}
-
-impl ClientState {
-    fn queue_lifecycle(&mut self, notification: Value) {
-        if !matches!(self.connection, Connection::Disconnected(_)) {
-            self.notifications.push(notification);
-        }
     }
 }
 
@@ -231,7 +192,7 @@ impl ViewPlugin for LspPlugin {
         if let Some(state) = self.state.upgrade() {
             let mut state = state.borrow_mut();
             if let Some(close) = state.workspace.close_file(&self.uri) {
-                state.queue_lifecycle(close);
+                state.connection.queue(close);
             }
         }
     }

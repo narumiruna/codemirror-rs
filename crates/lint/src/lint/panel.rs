@@ -59,10 +59,9 @@ pub fn close_lint_panel(state: &EditorState) -> Option<Transaction> {
         .then(|| Transaction::default().with_effects([TOGGLE_PANEL.of(false)]))
 }
 
-/// Return the non-inclusive text mark for the selected Diagnostics panel row.
-/// The mark uses the row's range in stored marker order, not the editor
-/// selection. There is no mark when the panel is closed, the row is missing,
-/// or the range is empty.
+/// Return the non-inclusive text mark for the tracked Diagnostics selection.
+/// The mark uses the tracked range, not the editor selection. There is no
+/// mark when the panel is closed or the tracked range is absent or empty.
 /// The host draws the mark with the `cm-lintRange cm-lintRange-active` classes.
 pub fn lint_panel_active_mark(state: &EditorState) -> Option<Range<MarkDecoration>> {
     let lint = LintState::get(state).filter(|lint| lint.panel_open())?;
@@ -161,7 +160,7 @@ pub fn lint_panel_key_action(
             if !key.is_ascii_alphabetic() {
                 return None;
             }
-            let diagnostic = &lint.selected()?.diagnostic;
+            let diagnostic = lint.selected_panel_diagnostic()?;
             let key = char::from(*key);
             let index = lint_panel_action_keys(diagnostic)
                 .position(|letter| letter.is_some_and(|ch| ch.eq_ignore_ascii_case(&key)));

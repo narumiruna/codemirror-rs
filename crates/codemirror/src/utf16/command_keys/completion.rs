@@ -42,6 +42,7 @@ pub struct CompletionKeyContext<'a> {
 
 /// Route completion keys to a caller-driven source session. Forward all
 /// accepted view steps to the session and poll its deadlines on the same clock.
+/// A pick updates the source results through those steps, not a manual close.
 pub struct SourceCompletionKeyContext<'a> {
     pub session: &'a mut CompletionSourceSession,
     /// When the current list first opened. Keep this time on ready refreshes.
@@ -66,7 +67,8 @@ pub enum CompletionCommitSession<'a> {
 /// A returned update is the pick only, not key consumption. Process it and
 /// forward its steps to the source session, if any, before routing the same
 /// key normally. Use the new snapshot for key routing and any ordinary input
-/// that follows. On success the list closes, even for a filtered no-op.
+/// that follows. A source session updates its list from the accepted steps.
+/// A caller-published list closes on success, even for a filtered no-op.
 /// The key dispatcher does not call this step on its own.
 pub fn commit_completion_character(
     view: &mut EditorView,
@@ -96,15 +98,10 @@ pub fn commit_completion_character(
         }
     };
     let update = pick(ready, &state, view, now, Some(character))?;
-    if update.is_some() {
-        match session {
-            CompletionCommitSession::Ready(ready) => {
-                ready.close();
-            }
-            CompletionCommitSession::Sources(sources) => {
-                sources.close_completion();
-            }
-        }
+    if update.is_some()
+        && let CompletionCommitSession::Ready(ready) = session
+    {
+        ready.close();
     }
     Ok(update)
 }
@@ -213,7 +210,6 @@ fn run_sources(
                 return Ok(None);
             };
             accepted.update = Some(update);
-            session.close_completion();
         }
         _ => return Ok(None),
     }

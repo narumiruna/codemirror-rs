@@ -173,7 +173,7 @@ impl MarkdownUnitHtml {
         self.html.mount_at(at, side)
     }
 
-    pub(super) fn contains(&self, position: usize, side: Assoc) -> bool {
-        self.html.contains(position, Some(side))
+    pub(super) fn contains(&self, position: usize, side: Option<Assoc>) -> bool {
+        self.html.contains(position, side)
     }
 }

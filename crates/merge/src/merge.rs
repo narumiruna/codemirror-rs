@@ -103,7 +103,11 @@ pub use utf16_deleted::{
     Utf16UnifiedMergeDeletionState, unified_merge_deleted_block_utf16,
     unified_merge_expanded_deleted_block_utf16,
 };
-pub use utf16_gutter::{Utf16UnifiedMergeGutterMarker, unified_merge_gutter_utf16};
+pub use utf16_gutter::{
+    Utf16MergeGutterBlock, Utf16MergeGutterBlockKind, Utf16MergeGutterGeometry,
+    Utf16MergeGutterRow, Utf16UnifiedMergeGutterMarker, unified_merge_gutter_utf16,
+    unified_merge_measured_gutter_utf16,
+};
 pub use utf16_inline::{Utf16InlineMergeChunk, Utf16InlineMergeDeletion, inline_merge_chunk_utf16};
 pub use utf16_navigation::{go_to_next_chunk_utf16, go_to_previous_chunk_utf16};
 pub use utf16_pane_paint::Utf16MergePanePaint;

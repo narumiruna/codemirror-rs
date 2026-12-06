@@ -7,7 +7,7 @@ use crate::{
     Assoc, ConfigurationError, LanguageData,
     language::{
         lezer::{
-            LanguageFacet, NodePropSource, NodeType, NodeTypes, ParseError, SyntaxTree,
+            LanguageFacet, NodePropSource, NodeType, NodeTypes, ParseError, SyntaxTree, UnitNode,
             fold_unit_tree, unit_bracket_provider, unit_indent,
         },
         unit_language,
@@ -102,7 +102,12 @@ impl JavascriptLanguage {
     /// Parse a script with these rows, without changing any input unit.
     /// See [`parse_raw_utf16`] for limits and permissive recovery behavior.
     pub fn parse_utf16(&self, source: &[u16]) -> Result<SyntaxTree, ParseError> {
-        self.parse_top_utf16(JavascriptTop::Script, source)
+        if self.options.jsx {
+            // Direct and mounted data lookups can use the optional layout.
+            self.parse_jsx_utf16_with_layout(source)
+        } else {
+            self.parse_top_utf16(JavascriptTop::Script, source)
+        }
     }
 
     /// Start a resumable parse of one whole `Script` with these node rows.
@@ -120,6 +125,19 @@ impl JavascriptLanguage {
     ) -> Result<SyntaxTree, ParseError> {
         parse_raw_utf16(top, self.options, source, self.strict)
             .map(|tree| tree.with_node_types(self.kind().highlight_id(), self.rows.clone()))
+    }
+
+    pub(in crate::language) fn parse_jsx_utf16_with_layout(
+        &self,
+        source: &[u16],
+    ) -> Result<SyntaxTree, ParseError> {
+        codemirror_syntax::javascript::parse_jsx_utf16_with_layout(
+            self.options.typescript,
+            source,
+            self.strict,
+        )
+        .map(SyntaxTree::from_raw)
+        .map(|tree| tree.with_node_types(self.kind().highlight_id(), self.rows.clone()))
     }
 
     pub(in crate::language) fn parse_top_utf16_ranges(
@@ -256,7 +274,7 @@ pub(in crate::language) fn data_at(
     facet: &LanguageFacet,
     state: &StateContext<'_>,
     position: usize,
-    side: Assoc,
+    side: f64,
 ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
     let mut rows = facet.read_utf16(state)?;
     if let Some(syntax) = state
@@ -291,18 +309,14 @@ impl JavascriptUnitSyntax {
         }))
     }
 
-    fn in_jsx(&self, position: usize, side: Assoc) -> bool {
-        let mut node = self.tree.root();
-        while let Some(child) = node.children().find(|child| {
-            let range = child.range();
-            match side {
-                Assoc::Before => range.start < position && position <= range.end,
-                Assoc::After => range.start <= position && position < range.end,
-            }
-        }) {
-            node = child;
-        }
-        node.name().starts_with("JSX")
+    fn in_jsx(&self, position: usize, side: f64) -> bool {
+        let root = UnitNode::unmounted(self.tree.root());
+        cold_jsx_at(&self.tree, root, position, side).unwrap_or_else(|| {
+            root.resolve_numeric_root(position, side)
+                .syntax()
+                .name()
+                .starts_with("JSX")
+        })
     }
 
     pub fn language(&self) -> &JavascriptLanguage {
@@ -316,6 +330,23 @@ impl JavascriptUnitSyntax {
     pub fn tree(&self) -> &SyntaxTree {
         &self.tree
     }
+}
+
+pub(in crate::language) fn cold_jsx_at(
+    tree: &SyntaxTree,
+    root: UnitNode<'_>,
+    position: usize,
+    side: f64,
+) -> Option<bool> {
+    // Selector -2 can choose a child that ends before the probe. Which child
+    // wins then depends on which siblings share a TreeBuffer.
+    if side != -2.0 || !root.holds_for_numeric_resolve(position, side) {
+        return None;
+    }
+    let local = position.checked_sub(root.range().start)?;
+    tree.raw()
+        .cold_name_at(local, side)
+        .map(|name| name.starts_with("JSX"))
 }
 
 impl FoldSyntax for JavascriptUnitSyntax {

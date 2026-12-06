@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{
-    DiagnosticPublication, LanguageServerExtensions, LspClient, LspError, WindowMessage,
+    DiagnosticPublication, LanguageServerExtensions, LspClient, LspError,
+    Utf16DiagnosticPublication, Utf16DocumentId, Utf16LspClient, Utf16WindowMessage, WindowMessage,
+    diagnostics::{PUBLISH_METHOD, server_diagnostics_from_json_utf16},
     rpc::RpcMessage,
-    window::{LOG_METHOD, SHOW_METHOD, server_window_message},
+    window::{LOG_METHOD, SHOW_METHOD, server_window_message, server_window_message_utf16},
 };
 
 /// Handle one method. Return `true` to stop routing or `false` to continue.
@@ -100,6 +102,108 @@ impl LspClient {
         }
         if let Some(unhandled) = &mut config.unhandled {
             unhandled(self, method, params);
+        }
+        Ok(None)
+    }
+}
+
+/// Handle one method. Return `true` to stop routing or `false` to continue.
+/// Parameters are the original JSON text, or `None` if omitted.
+pub type Utf16NotificationHandler<'a> = dyn FnMut(&Utf16LspClient, Option<&str>) -> bool + 'a;
+
+/// Lossless handlers keyed by exact notification method.
+pub type Utf16NotificationHandlers<'a> = BTreeMap<String, Box<Utf16NotificationHandler<'a>>>;
+
+/// Observe a notification that no configured or stock handler claimed.
+pub type Utf16UnhandledNotificationHandler<'a> =
+    dyn FnMut(&Utf16LspClient, &str, Option<&str>) + 'a;
+
+/// One entry in the ordered lossless notification extension list.
+pub enum Utf16NotificationExtension<'a> {
+    Handlers(Utf16NotificationHandlers<'a>),
+    /// Enable stock push diagnostics at this point in the list.
+    Diagnostics,
+}
+
+/// Host-owned lossless notification configuration. Reuse it across messages.
+#[derive(Default)]
+pub struct Utf16NotificationConfig<'a> {
+    /// Try the matching client handler first.
+    pub handlers: Utf16NotificationHandlers<'a>,
+    /// Try these entries in order after the client handler declines or is absent.
+    pub extensions: Vec<Utf16NotificationExtension<'a>>,
+    /// Run only when there is no matching stock window method and no earlier claim.
+    pub unhandled: Option<Box<Utf16UnhandledNotificationHandler<'a>>>,
+}
+
+/// A lossless notification action for the host to apply or display.
+#[derive(Debug)]
+pub enum Utf16NotificationAction {
+    Diagnostics(Utf16DiagnosticPublication),
+    Window(Utf16WindowMessage),
+}
+
+impl Utf16LspClient {
+    /// Route a validated peer notification. The host separates notifications
+    /// from requests and responses and supplies the original `params` JSON
+    /// when available. Re-serializing a decoded scalar value can change the
+    /// spelling, but not the string units. Use `None` for omitted params.
+    ///
+    /// Try the client handler, extension handlers, stock window handlers, then
+    /// the unhandled callback. Diagnostics for unknown files or stale versions
+    /// fall through. A stock window method consumes the message even if it
+    /// plans no action. A built-in decoding error stops routing.
+    ///
+    /// Supply displayed editor IDs in workspace order for window messages.
+    /// Callbacks run without the workspace lock. The client does not apply
+    /// the returned action, display anything, or send replies.
+    pub fn receive_notification(
+        &self,
+        config: &mut Utf16NotificationConfig<'_>,
+        displayed: &[Utf16DocumentId],
+        method: &str,
+        params_json: Option<&str>,
+    ) -> Result<Option<Utf16NotificationAction>, LspError> {
+        if config
+            .handlers
+            .get_mut(method)
+            .is_some_and(|handle| handle(self, params_json))
+        {
+            return Ok(None);
+        }
+        for extension in &mut config.extensions {
+            match extension {
+                Utf16NotificationExtension::Handlers(handlers) => {
+                    if handlers
+                        .get_mut(method)
+                        .is_some_and(|handle| handle(self, params_json))
+                    {
+                        return Ok(None);
+                    }
+                }
+                Utf16NotificationExtension::Diagnostics if method == PUBLISH_METHOD => {
+                    if let Some(publication) = self.with_workspace(|workspace| {
+                        server_diagnostics_from_json_utf16(workspace, params_json.unwrap_or("null"))
+                    })? {
+                        return Ok(Some(Utf16NotificationAction::Diagnostics(publication)));
+                    }
+                }
+                Utf16NotificationExtension::Diagnostics => {}
+            }
+        }
+        if matches!(method, LOG_METHOD | SHOW_METHOD) {
+            return self.with_workspace(|workspace| {
+                server_window_message_utf16(
+                    workspace,
+                    displayed,
+                    method,
+                    params_json.unwrap_or("null"),
+                )
+                .map(|action| action.map(Utf16NotificationAction::Window))
+            });
+        }
+        if let Some(unhandled) = &mut config.unhandled {
+            unhandled(self, method, params_json);
         }
         Ok(None)
     }

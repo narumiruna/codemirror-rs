@@ -38,8 +38,13 @@ static PROPERTIES: LazyLock<PropertiesFacet> = LazyLock::new(|| {
     Facet::new(|inputs: &[&CssPropertySnapshot]| inputs.first().map(|value| (**value).clone()))
 });
 
-/// Immutable property options from a host's style object. Without a snapshot,
-/// the source returns an empty property list, as stock CSS does without a DOM.
+type PropertyCacheFacet = Facet<Arc<PropertyCache>, Option<Arc<PropertyCache>>>;
+static PROPERTY_CACHE: LazyLock<PropertyCacheFacet> =
+    LazyLock::new(|| Facet::new(|inputs: &[&Arc<PropertyCache>]| inputs.first().copied().cloned()));
+
+/// Immutable property options from a host's style object.
+/// Without a snapshot or a successful host capture, the source returns a fresh
+/// empty property list, as upstream CSS does without a DOM.
 #[derive(Clone, Debug)]
 pub struct CssPropertySnapshot(Options);
 
@@ -84,6 +89,41 @@ impl CssPropertySnapshot {
     pub fn extension(self) -> Extension {
         PROPERTIES.of(self)
     }
+}
+
+struct PropertyCache {
+    capture: Box<dyn Fn() -> Option<CssPropertySnapshot> + Send + Sync>,
+    options: OnceLock<Options>,
+}
+
+impl PropertyCache {
+    fn options(&self) -> Option<Options> {
+        if let Some(options) = self.options.get() {
+            return Some(options.clone());
+        }
+        // Call the host outside the cache lock. Concurrent captures use the
+        // first options published, including an empty snapshot.
+        match (self.capture)() {
+            Some(snapshot) => Some(self.options.get_or_init(|| snapshot.0).clone()),
+            None => self.options.get().cloned(),
+        }
+    }
+}
+
+/// Capture the host's stylesheet property options on demand. Return `None`
+/// when the style object is not available yet, or `Some` for an available
+/// object, even if it has no property names. The first successful capture is
+/// shared across dialects, mounts, and states that install clones of this
+/// extension. Concurrent queries may call `capture` before a result is stored.
+/// An explicit [`CssPropertySnapshot::extension`] takes priority. If more than
+/// one cache is installed, the first in extension precedence order is used.
+pub fn css_property_cache_extension(
+    capture: impl Fn() -> Option<CssPropertySnapshot> + Send + Sync + 'static,
+) -> Extension {
+    PROPERTY_CACHE.of(Arc::new(PropertyCache {
+        capture: Box::new(capture),
+        options: OnceLock::new(),
+    }))
 }
 
 /// Attach synchronous CSS syntax and the stock completion datum, as in `css()`.
@@ -382,11 +422,16 @@ fn complete_at(
     let from = range.start;
     let is_dash = node.is_error() && range.len() == 1 && node_text_is(text, node, "-");
     let property = |from| -> Result<_, EditError> {
-        let properties = state.facet(&PROPERTIES)?;
-        let options = properties
-            .as_ref()
-            .as_ref()
-            .map_or_else(|| Arc::from([]), |snapshot| snapshot.0.clone());
+        let options = if let Some(snapshot) = state.facet(&PROPERTIES)?.as_ref() {
+            snapshot.0.clone()
+        } else {
+            state
+                .facet(&PROPERTY_CACHE)?
+                .as_ref()
+                .as_ref()
+                .and_then(|cache| cache.options())
+                .unwrap_or_else(|| Arc::from([]))
+        };
         Ok(Some(result(from, options, &IDENTIFIER)))
     };
     let fixed = |from, options: &Options| Ok(Some(result(from, options.clone(), &IDENTIFIER)));

@@ -1,3 +1,4 @@
+use codemirror_syntax::ColdMountLookup;
 use std::{
     ops::Range,
     sync::{Arc, LazyLock, Mutex},
@@ -185,7 +186,11 @@ impl HtmlLanguage {
             source,
             self.mounts,
             &self.json_scripts,
-            |_| false,
+            unit_mounts::MountRouting {
+                replaces_attribute: |_| false,
+                on_mount: |_| (),
+                retain_jsx_layout: false,
+            },
             Some(&ranges),
         )?;
         Ok(Some(SparseHtml {
@@ -291,47 +296,107 @@ pub struct HtmlUnitSyntax {
     tree: SyntaxTree,
     mounts: Vec<HtmlUnitMount>,
     completion_quote: Mutex<Option<Range<usize>>>,
+    cold_lookup: Option<ColdMountLookup>,
+}
+
+#[derive(Clone, Copy)]
+enum ColdLayout {
+    Disabled,
+    Direct,
+    RetainForTemplate,
 }
 
 impl HtmlUnitSyntax {
     fn parse(language: HtmlLanguage, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
-        Self::parse_units(language, text, &text.to_units())
+        let cold = if matches!(language.mounts, Mounts::Stock) && language.json_scripts.is_empty() {
+            ColdLayout::Direct
+        } else {
+            ColdLayout::Disabled
+        };
+        Self::parse_attachment(language, text, &text.to_units(), |_| false, cold).map(Arc::new)
     }
 
-    pub(in crate::language) fn parse_units(
-        language: HtmlLanguage,
-        text: &Text,
-        units: &[u16],
-    ) -> Result<Arc<Self>, ConfigurationError> {
-        Self::parse_units_with_attribute_replacements(language, text, units, |_| false)
-    }
-
-    // A replacement of the entire attribute takes precedence over its HTML value overlay.
-    pub(in crate::language) fn parse_units_with_attribute_replacements(
+    // Retain the HTML layout for the template wrapper. Do not parse HTML
+    // attribute overlays that the template replaces.
+    pub(in crate::language) fn parse_units_retaining_layout(
         language: HtmlLanguage,
         text: &Text,
         units: &[u16],
         replaces_attribute: fn(&[u16]) -> bool,
-    ) -> Result<Arc<Self>, ConfigurationError> {
-        let tree = language
-            .parse_utf16(units)
-            .map_err(ConfigurationError::StrictSyntax)?;
+    ) -> Result<Self, ConfigurationError> {
+        Self::parse_attachment(
+            language,
+            text,
+            units,
+            replaces_attribute,
+            ColdLayout::RetainForTemplate,
+        )
+    }
+
+    pub(in crate::language) fn discard_cold_layout(&mut self) {
+        self.tree.discard_cold_layout();
+    }
+
+    pub(in crate::language) fn has_stock_attribute_overlay(
+        node: SyntaxNode<'_>,
+        units: &[u16],
+    ) -> bool {
+        unit_mounts::has_stock_attribute_overlay(node, units)
+    }
+
+    fn parse_attachment(
+        language: HtmlLanguage,
+        text: &Text,
+        units: &[u16],
+        replaces_attribute: fn(&[u16]) -> bool,
+        cold: ColdLayout,
+    ) -> Result<Self, ConfigurationError> {
+        let mut tree = if !matches!(cold, ColdLayout::Disabled) {
+            super::lr::parse_cold_stock_utf16(units, language.options, language.strict)
+                .map(|tree| language.with_tree_rows(tree))
+        } else {
+            language.parse_utf16(units)
+        }
+        .map_err(ConfigurationError::StrictSyntax)?;
+        let mut anchors = Vec::new();
         let mounts = unit_mounts::collect(
             &tree,
             text,
             units,
             language.mounts,
             &language.json_scripts,
-            replaces_attribute,
+            unit_mounts::MountRouting {
+                replaces_attribute,
+                on_mount: |node| {
+                    if matches!(cold, ColdLayout::Direct) {
+                        anchors.push(node);
+                    }
+                },
+                retain_jsx_layout: matches!(cold, ColdLayout::Direct),
+            },
         )
         .map_err(ConfigurationError::StrictSyntax)?;
-        Ok(Arc::new(Self {
+        let cold_lookup = if matches!(cold, ColdLayout::Direct) {
+            mounts
+                .iter()
+                .any(HtmlUnitMount::is_jsx)
+                .then(|| tree.cold_mount_lookup_with_after(&anchors))
+                .flatten()
+                .or_else(|| tree.cold_mount_lookup(&anchors))
+        } else {
+            None
+        };
+        if !matches!(cold, ColdLayout::RetainForTemplate) {
+            tree.discard_cold_layout();
+        }
+        Ok(Self {
             language,
             text: text.clone(),
             tree,
             mounts,
             completion_quote: Mutex::new(None),
-        }))
+            cold_lookup,
+        })
     }
 
     /// The active handle and its configured rows.
@@ -357,6 +422,14 @@ impl HtmlUnitSyntax {
     /// Find the mounted root that supplies data at this position and side.
     /// This visibility rule includes bracketed edges and is not an edit rule.
     pub fn mount_at(&self, position: usize, side: Assoc) -> Option<&HtmlUnitMount> {
+        self.mount_at_side(position, Some(side))
+    }
+
+    pub(in crate::language) fn mount_at_side(
+        &self,
+        position: usize,
+        side: Option<Assoc>,
+    ) -> Option<&HtmlUnitMount> {
         let first = self
             .mounts
             .partition_point(|mount| mount.range().end < position);
@@ -420,11 +493,51 @@ impl HtmlUnitSyntax {
         &self,
         state: &StateContext<'_>,
         position: usize,
-        side: Assoc,
+        side: Option<Assoc>,
+        numeric_side: f64,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
-        if let Some(mount) = self.mount_at(position, side) {
-            mount.data_at(UnitNode::html(self), state, position, side)
-        } else if let Some(facet) = self.tree.root().node_type().and_then(NodeType::data_facet) {
+        // An unsupported selector cannot enter an HTML Document child. Stock
+        // bracketed mounts sit below the child, not directly on it.
+        if let Some(lookup) = &self.cold_lookup {
+            if let Some(index) = lookup.find(position, numeric_side, 0, |index| {
+                self.mounts[index].cold_mount_boundary()
+            }) {
+                return self.mounts[index].data_at_numeric(
+                    UnitNode::html(self),
+                    state,
+                    position,
+                    side,
+                    Some(numeric_side),
+                    |probe, side| {
+                        match side {
+                            2.0 => lookup
+                                .resolve_after(index, probe, |index| {
+                                    self.mounts[index].is_overlay()
+                                })?
+                                .map_or(Some(false), |target| {
+                                    self.mounts[target].jsx_enter_after(probe)
+                                }),
+                            // A forward scan that admits children before the probe
+                            // can reach the opener but not its script after climbing.
+                            -2.0 | 4.0 => Some(false),
+                            _ => None,
+                        }
+                    },
+                );
+            }
+        } else if matches!(numeric_side, -2.0 | -1.0 | 0.0 | 1.0 | 2.0 | 4.0)
+            && let Some(mount) = self.mount_at_side(position, side)
+        {
+            return mount.data_at_numeric(
+                UnitNode::html(self),
+                state,
+                position,
+                side,
+                Some(numeric_side),
+                |_, _| None,
+            );
+        }
+        if let Some(facet) = self.tree.root().node_type().and_then(NodeType::data_facet) {
             facet.read_utf16(state)
         } else {
             Ok(Vec::new())

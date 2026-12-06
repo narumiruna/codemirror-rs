@@ -1,0 +1,6 @@
+selection only	6..8	1	target	6..8	1
+publication then selection	6..8	1	target	6..8	1
+selection then publication	6..8	1	lead	0..1	0
+edit then publish and select	6..8	1	target	6..8	1
+remove then select	6..8	1	target	6..8	-1
+stale selection input	0	1	0

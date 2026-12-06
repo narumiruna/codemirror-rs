@@ -511,13 +511,32 @@ fn configured_styles_and_strict_errors() {
         assert!(
             matches!(bad.clone().apply(&sync), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
         );
-        let invalid = bad.clone().apply(&start).unwrap().state;
-        assert!(sass_syntax_utf16(&invalid).unwrap().is_none());
+        assert!(
+            matches!(bad.clone().apply(&start), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
+        );
+        let limited = state(
+            &doc,
+            probe,
+            strict.stock_viewport_extension_utf16(NonZeroUsize::MIN),
+        );
+        let invalid = bad.clone().apply(&limited).unwrap().state;
+        assert!(
+            !sass_syntax_utf16(&invalid)
+                .unwrap()
+                .is_some_and(|tree| tree.complete())
+        );
+        let bootstrap = EditorState::new_with_extensions(
+            TextInput::Text(invalid.text()),
+            EditorSelection::single(probe, probe),
+            strict.stock_viewport_extension_utf16(EDIT_ROUNDS),
+        );
+        assert!(
+            matches!(bootstrap, Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: at, .. }))) if at == offset)
+        );
         assert_eq!(
             invalid.text().iter_units(at..at + 1).unwrap().next(),
             Some(0)
         );
-        assert!(at_probe(&invalid).is_empty());
         let mut worker = SassUnitViewport::default();
         let error = worker
             .ensure(&invalid, invalid.text().len(), ALL_ROUNDS)
@@ -533,6 +552,11 @@ fn configured_styles_and_strict_errors() {
         assert!(worker.publication_plan(&invalid).unwrap().is_none());
         let repaired = change(&invalid, at..at + 1, "")
             .apply(&invalid)
+            .unwrap()
+            .state;
+        let repaired = worker
+            .force(&repaired, doc.len(), ALL_ROUNDS)
+            .unwrap()
             .unwrap()
             .state;
         assert_eq!(fingerprint(syntax(&repaired).tree()), pin["nodes"]);

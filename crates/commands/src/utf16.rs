@@ -50,8 +50,8 @@ pub use line_boundary::{
     delete_line_boundary, select_line_block_edge, select_line_boundary,
 };
 pub use lines::{
-    copy_line_down, copy_line_up, delete_line_with, insert_newline, insert_newline_keep_indent,
-    select_line, split_line,
+    copy_line_down, copy_line_up, delete_line, delete_line_with, insert_newline,
+    insert_newline_keep_indent, select_line, split_line,
 };
 pub use move_line::{move_line_down, move_line_up};
 pub use selection::{
@@ -68,9 +68,10 @@ pub use syntax_indent::{
 };
 pub use transpose::transpose_chars;
 pub use vertical::{
-    PAGE_SCROLL_INTO_VIEW, PageScrollGeometry, PageScrollTarget, PageViewport, VerticalGeometry,
-    add_cursor_above, add_cursor_below, cursor_line_down, cursor_line_up, cursor_page_down,
-    cursor_page_up, select_line_down, select_line_up, select_page_down, select_page_up,
+    DeleteLineWrap, PAGE_SCROLL_INTO_VIEW, PageScrollGeometry, PageScrollTarget, PageViewport,
+    VerticalGeometry, add_cursor_above, add_cursor_below, cursor_line_down, cursor_line_up,
+    cursor_page_at_time, cursor_page_down, cursor_page_up, select_line_down, select_line_up,
+    select_page_down, select_page_up,
 };
 
 /// Move each caret by one visual cluster or collapse a nonempty range to

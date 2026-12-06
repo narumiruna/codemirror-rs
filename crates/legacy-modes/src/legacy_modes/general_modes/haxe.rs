@@ -85,7 +85,7 @@ impl State {
         );
         self.keyword_allowed = kind != Kind::Punct('.');
         self.parser
-            .parse(kind, stream.current(), stream.column())
+            .parse(kind, stream.current(), stream.column_utf16())
             .or(style)
     }
 

@@ -23,7 +23,7 @@ pub(crate) struct Selection {
 }
 
 impl SyntaxTree {
-    // Both ranges must come from one interior unchanged gap in the actual
+    // Both ranges must describe the same unchanged gap in the actual
     // change description for this tree's complete, normalized source.
     // This selects an exact old Object. It does not authorize an LR transition.
     pub(crate) fn select_json_recovery(
@@ -39,12 +39,14 @@ impl SyntaxTree {
             return None;
         };
         let pack = witnesses.packing.as_ref()?;
+        let closed_end = old.end == before.len();
         if !Arc::ptr_eq(&witnesses.config, parser.json_recovery_id.as_ref()?)
             || self.root().range() != (0..before.len())
             || old.start == 0
             || new.start == 0
-            || old.end >= before.len()
-            || new.end >= after.len()
+            || old.end > before.len()
+            || new.end > after.len()
+            || closed_end != (new.end == after.len())
             || old.len() != new.len()
             || old.start > proof.span.start
             || proof.read_end > old.end
@@ -61,9 +63,15 @@ impl SyntaxTree {
         {
             return None;
         }
-        let fragment = interior_gap(before, &old, pack.root.span.end, work)?;
+        let fragment = fragment_gap(before, &old, pack.root.span.end, work)?;
         let gap_len = fragment.len();
-        let safe = pack.open_window(fragment, work)?;
+        let safe = if closed_end {
+            // With no edit after the gap, the complete old tree supplies
+            // a closed end. Apply cutAt only to the edited side.
+            cut(&pack.root, fragment.start, false, work)?..fragment.end
+        } else {
+            pack.open_window(fragment, work)?
+        };
         let candidate = pack.direct_at(pack.target.start, &safe, work)?;
         if candidate.kind != Kind::Target
             || candidate.span != pack.target
@@ -104,7 +112,7 @@ impl SyntaxTree {
     }
 }
 
-pub(super) fn interior_gap(
+pub(super) fn fragment_gap(
     source: &Source<'_>,
     native: &Range<usize>,
     whole_units: usize,

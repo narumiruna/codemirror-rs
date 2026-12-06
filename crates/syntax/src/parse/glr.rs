@@ -10,10 +10,10 @@ use super::{
     TreeBuilder, Work, reduction_base,
 };
 
-mod cold_json;
 #[cfg(test)]
 #[path = "../../tests/fixtures/cold_json.rs"]
 mod cold_json_fixture;
+mod cold_tape;
 mod completed_prefix;
 mod go;
 mod json_capture;
@@ -125,14 +125,18 @@ impl Parser {
 
     /// Parse exact UTF-16 input with the built-in DFA and context-free text
     /// specializers. This uses editor-strict GLR or ordinary bounded GLR
-    /// recovery. Node ranges and error offsets count units. There is no reuse.
+    /// recovery. Ordinary strict parses use the pinned packed layout when
+    /// it preserves exact positions. Node ranges and error offsets count units.
+    /// There is no reuse.
     ///
     /// Panics if the grammar uses a local or external tokenizer, a context
     /// tracker, or a byte-only specialization callback.
     #[doc(hidden)]
     pub fn parse_dfa_utf16(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
         let mode = self.dfa_unit_mode(strict);
-        Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode).drive()
+        let mut parse = Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode);
+        parse.enable_cold_strict_units();
+        parse.drive()
     }
 
     /// Parse selected UTF-16 ranges with the same DFA profile as the direct
@@ -146,7 +150,9 @@ impl Parser {
         ranges: &[Range<usize>],
         strict: bool,
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_unit_ranges(source, ranges, self.dfa_unit_mode(strict))
+        self.parse_unit_ranges(source, ranges, self.dfa_unit_mode(strict), |parse| {
+            parse.enable_cold_strict_units();
+        })
     }
 
     /// Parse exact UTF-16 units with the grammar's tokenizers and context
@@ -157,7 +163,27 @@ impl Parser {
     #[doc(hidden)]
     pub fn parse_lr_utf16(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
         let mode = self.lr_unit_mode(strict);
-        Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode).drive()
+        let mut parse = Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode);
+        parse.enable_cold_strict_lr();
+        parse.drive()
+    }
+
+    /// Retain the physical layout when the ordinary cold builder supplies a
+    /// tree. Optional layout work never consumes the recovering parser budget.
+    #[doc(hidden)]
+    pub fn parse_lr_utf16_retaining_cold_layout(
+        &self,
+        source: &[u16],
+        strict: bool,
+    ) -> Result<SyntaxTree, ParseError> {
+        let mode = self.lr_unit_mode(strict);
+        let mut parse = Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode);
+        if strict {
+            parse.enable_cold_strict_lr();
+        } else {
+            parse.try_cold_recovering_layout();
+        }
+        parse.drive_with_layout(true)
     }
 
     /// Parse ordered, nonoverlapping parts of exact UTF-16 input. A selection
@@ -174,7 +200,9 @@ impl Parser {
         ranges: &[Range<usize>],
         strict: bool,
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_unit_ranges(source, ranges, self.lr_unit_mode(strict))
+        self.parse_unit_ranges(source, ranges, self.lr_unit_mode(strict), |parse| {
+            parse.enable_cold_strict_lr();
+        })
     }
 
     fn parse_unit_ranges(
@@ -182,6 +210,7 @@ impl Parser {
         source: &[u16],
         ranges: &[Range<usize>],
         mode: GlrMode,
+        configure: impl FnOnce(&mut Glr<'_, '_>),
     ) -> Result<SyntaxTree, ParseError> {
         let input = RangedUnits::new(Cow::Borrowed(source), ranges)?;
         // Lezer can observe excluded units next to an empty interior range.
@@ -195,15 +224,15 @@ impl Parser {
             });
         }
         let origin = ranges.first().map_or(0, |range| range.start);
-        Glr::with_source(self, Source::Ranged(input), mode)
-            .drive()
-            .map_err(|error| match error {
-                ParseError::InvalidTokenEnd { offset, end } => ParseError::InvalidTokenEnd {
-                    offset: offset + origin,
-                    end: end.saturating_add(origin),
-                },
-                _ => error.map_offset(|position| position + origin),
-            })
+        let mut parse = Glr::with_source(self, Source::Ranged(input), mode);
+        configure(&mut parse);
+        parse.drive().map_err(|error| match error {
+            ParseError::InvalidTokenEnd { offset, end } => ParseError::InvalidTokenEnd {
+                offset: offset + origin,
+                end: end.saturating_add(origin),
+            },
+            _ => error.map_offset(|position| position + origin),
+        })
     }
 
     fn lr_unit_mode(&self, strict: bool) -> GlrMode {
@@ -236,17 +265,23 @@ impl Parser {
     }
 
     /// Parse exact UTF-16 units with the stock WAST tables and cut policy.
-    /// Recovery can reuse a failed block-comment suffix. The work limit does
-    /// not change. Use the built-in DFA and immutable specialization.
+    /// A completed strict parse can use the pinned packed tree layout. Use
+    /// the native tree if the stack cut or a fork interrupts the ordinary
+    /// parse, or if packing cannot preserve exact positions. Recovery can
+    /// reuse a failed block-comment suffix. Work limits do not change.
+    /// Use the built-in DFA and immutable specialization.
     #[doc(hidden)]
     pub fn parse_wast_units(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
         let mode = self.wast_unit_mode(strict);
-        Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode).drive()
+        let mut parse = Glr::with_source(self, Source::Units(Cow::Borrowed(source)), mode);
+        parse.enable_cold_strict_units();
+        parse.drive()
     }
 
     /// Use the stock WAST recovery profile on selected UTF-16 ranges.
     /// Positions follow [`Self::parse_lr_utf16_ranges`]. Work limits and the
     /// stack cut are unchanged. The tokenizer does not read excluded units.
+    /// Strict parses can use the packed output described in [`Self::parse_wast_units`].
     #[doc(hidden)]
     pub fn parse_wast_unit_ranges(
         &self,
@@ -254,7 +289,9 @@ impl Parser {
         ranges: &[Range<usize>],
         strict: bool,
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_unit_ranges(source, ranges, self.wast_unit_mode(strict))
+        self.parse_unit_ranges(source, ranges, self.wast_unit_mode(strict), |parse| {
+            parse.enable_cold_strict_units();
+        })
     }
 
     fn wast_unit_mode(&self, strict: bool) -> GlrMode {
@@ -287,7 +324,7 @@ impl Parser {
     ) -> Result<SyntaxTree, ParseError> {
         let source = self.json_ranged_source(Cow::Borrowed(source), ranges)?;
         let origin = ranges.first().map_or(0, |range| range.start);
-        self.parse_json_source(source, strict, false)
+        self.parse_json_source(source, strict, true)
             .map_err(|error| error.map_offset(|position| position + origin))
     }
 
@@ -344,7 +381,7 @@ struct Glr<'parser, 'input> {
     large_reductions: Option<LargeReductions>,
     json_capture: Option<Box<json_capture::Capture>>,
     json_reuse: Option<json_reuse::Reuse<'input>>,
-    cold_json: Option<cold_json::Tape<'static>>,
+    cold_tape: Option<cold_tape::Tape<'static>>,
 }
 
 impl<'parser, 'input> Glr<'parser, 'input> {
@@ -377,13 +414,12 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             tokens.memoize_wast_block_misses(parser);
         }
         let go_profile = mode.uses_go_profile(parser);
-        if go_profile {
-            tokens.memoize_single_actions();
-        } else if parser.prune_recovery_frontier
-            && matches!(mode, GlrMode::EditorStrict | GlrMode::Recovering)
+        if go_profile
+            || (parser.prune_recovery_frontier
+                && matches!(mode, GlrMode::EditorStrict | GlrMode::Recovering))
         {
-            // Java's competing type and expression branches alternate among
-            // action lists. Keep exact singleton matches across those scans.
+            // Go and Java branches alternate among action lists. Keep exact
+            // singleton matches across those scans without caching candidates.
             tokens.memoize_indexed_single_actions();
         }
         // Reuse exact gotos within this parse, including Go's recovering job.
@@ -432,14 +468,18 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 .then(LargeReductions::default),
             json_capture: None,
             json_reuse: None,
-            cold_json: None,
+            cold_tape: None,
         }
     }
 
-    fn drive(mut self) -> Result<SyntaxTree, ParseError> {
+    fn drive(self) -> Result<SyntaxTree, ParseError> {
+        self.drive_with_layout(false)
+    }
+
+    fn drive_with_layout(mut self, retain: bool) -> Result<SyntaxTree, ParseError> {
         loop {
             if let Some(roots) = self.round()? {
-                return self.finish(roots).map(|(tree, _)| tree);
+                return self.finish_with_layout(roots, retain).map(|(tree, _)| tree);
             }
         }
     }
@@ -476,7 +516,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             large_reductions,
             json_capture,
             json_reuse,
-            cold_json,
+            cold_tape,
             ..
         } = self;
         let work = &*work;
@@ -499,7 +539,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 recovery.tokens.reads = None;
             }
             *json_reuse = None;
-            *cold_json = None;
+            *cold_tape = None;
         }
         let position = cursor.byte;
         let mut stopped = Vec::new();
@@ -534,7 +574,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                         branch.stack.check_depth(action)?;
                     }
                     recovery.apply_cold_ordinary(
-                        cold_json.as_mut(),
+                        cold_tape.as_mut(),
                         json_capture.as_deref_mut(),
                         &mut branch,
                         state,
@@ -563,7 +603,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 }
                 let state = if cut_depth && branch.stack.frames.len() > MAX_STACK_DEPTH {
                     *split = true;
-                    *cold_json = None;
+                    *cold_tape = None;
                     if json_capture
                         .take()
                         .is_some_and(|capture| !capture.is_staged())
@@ -582,10 +622,12 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                     actions,
                 )?;
                 if scan.lookahead != 0
-                    && let Some(tape) = cold_json.as_mut()
+                    && let Some(tape) = cold_tape.as_mut()
                 {
                     let before = work.remaining();
-                    tape.observe(scan.lookahead, position, work)?;
+                    tape.record(work, |tape, work| {
+                        tape.observe(scan.lookahead, position, work)
+                    })?;
                     if let Some(capture) = json_capture {
                         capture.cold_tape_work += before - work.remaining();
                     }
@@ -597,6 +639,9 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 }
                 let Some((last, alternatives)) = actions.split_last() else {
                     if recovery.tokens.at_eof(position) && state.is_accepting() {
+                        if let Some(tape) = cold_tape.as_mut() {
+                            tape.record(work, |tape, work| tape.emit_context(&branch.stack, work))?;
+                        }
                         if accepted.is_none_or(|(score, _, _)| branch.score > score) {
                             accepted =
                                 Some((branch.score, branch.stack.roots, branch.lookahead == 0));
@@ -620,7 +665,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                 // The live tape is single-writer. A staged close can borrow
                 // it, but a live fork or recovery trial cannot.
                 if !alternatives.is_empty() {
-                    *cold_json = None;
+                    *cold_tape = None;
                     if json_capture
                         .as_ref()
                         .is_some_and(|capture| capture.is_staged())
@@ -656,7 +701,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
                     branch.stack.check_depth(last.0)?;
                 }
                 recovery.apply_cold_ordinary(
-                    cold_json.as_mut(),
+                    cold_tape.as_mut(),
                     json_capture.as_deref_mut(),
                     &mut branch,
                     state,
@@ -675,7 +720,7 @@ impl<'parser, 'input> Glr<'parser, 'input> {
             roots
         });
         if recover && finished.is_none() && !stopped.is_empty() {
-            *cold_json = None;
+            *cold_tape = None;
             if json_capture
                 .as_ref()
                 .is_some_and(|capture| capture.is_staged())
@@ -735,12 +780,20 @@ impl<'parser, 'input> Glr<'parser, 'input> {
         Ok(None)
     }
 
-    fn finish(mut self, roots: Roots) -> Result<(SyntaxTree, usize), ParseError> {
+    fn finish(self, roots: Roots) -> Result<(SyntaxTree, usize), ParseError> {
+        self.finish_with_layout(roots, false)
+    }
+
+    fn finish_with_layout(
+        mut self,
+        roots: Roots,
+        retain: bool,
+    ) -> Result<(SyntaxTree, usize), ParseError> {
         let end = self.cursor.byte;
         let before = self.work.remaining();
-        if let Some(mut tape) = self.cold_json.take() {
+        if let Some(mut tape) = self.cold_tape.take() {
             debug_assert_eq!(end, self.tokens.input_source().len());
-            if let Some(tree) = tape.build(self.parser, end, &self.work)? {
+            if let Some(tree) = tape.build_with_layout(self.parser, end, &self.work, retain)? {
                 return Ok((tree, before - self.work.remaining()));
             }
         }

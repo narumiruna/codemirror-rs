@@ -313,58 +313,58 @@ fn an_unread_tail_edit_retains_work_but_not_the_ready_tree() {
 }
 
 #[test]
-fn stock_strict_failures_do_not_reject_text_or_poison_later_revisions() {
+fn stock_strict_worker_reports_an_error_beyond_the_edit_quota_and_recovers() {
     let row = fixtures()
         .find(|row| row["kind"] == "strict error")
         .unwrap();
     let offset = at(&row, "offset");
     let language = lezer_language().configure(Some(true), None);
-    let state = editor(
-        &row,
-        0,
-        language.stock_viewport_extension_utf16(NonZeroUsize::new(128).unwrap()),
-    );
-    assert!(lezer_syntax_utf16(&state).unwrap().is_none());
-
+    let malformed = document(&row);
     let repair = ChangeSet::of(
-        state.text().len(),
+        malformed.len(),
         [Change::new(offset..offset + 1, Text::default())],
     )
     .unwrap();
-    let repaired = state.update(&repair, None).unwrap().state;
-    let good = lezer_syntax_utf16(&repaired).unwrap().unwrap();
+    let valid = repair.apply(&malformed).unwrap();
+    let state = EditorState::new_with_extensions(
+        TextInput::Text(&valid),
+        EditorSelection::single(0, 0),
+        language.stock_viewport_extension_utf16(NonZeroUsize::MIN),
+    )
+    .unwrap();
+    let good = lezer_syntax_utf16(&state).unwrap().unwrap();
     assert!(good.complete());
-    assert_eq!(good.text(), repaired.text());
-    assert_eq!(
-        rows(good.tree()),
-        rows(&language.parse_utf16(repaired.text()).unwrap())
-    );
 
-    let revert = ChangeSet::of(
-        repaired.text().len(),
+    let break_again = ChangeSet::of(
+        valid.len(),
         [Change::new(
             offset..offset,
             Text::from_units(&[61]).unwrap(),
         )],
     )
     .unwrap();
-    let invalid = repaired.update(&revert, None).unwrap().state;
-    assert_eq!(invalid.text(), state.text());
-    assert!(lezer_syntax_utf16(&invalid).unwrap().is_none());
+    let invalid = state.update(&break_again, None).unwrap().state;
+    assert_eq!(invalid.text(), &malformed);
+    assert!(
+        !lezer_syntax_utf16(&invalid)
+            .unwrap()
+            .is_some_and(|tree| tree.complete())
+    );
     let mut worker = LezerUnitViewport::default();
     assert!(matches!(
-        worker.ensure(&invalid, invalid.text().len(), 128),
+        worker.ensure(&invalid, malformed.len(), 128),
         Err(LezerUnitViewportError::Parse(ParseError::UnexpectedToken { offset: at, .. })) if at == offset
     ));
-    let repaired_again = invalid.update(&repair, None).unwrap().state;
-    assert!(
-        worker
-            .available(&repaired_again, repaired_again.text().len())
-            .unwrap()
-    );
+    assert!(worker.publication_plan(&invalid).unwrap().is_none());
+    let repaired = invalid.update(&repair, None).unwrap().state;
+    let finished = force(&mut worker, &repaired, valid.len(), 128);
+    let syntax = lezer_syntax_utf16(&finished).unwrap().unwrap();
+    assert!(syntax.complete());
+    assert_eq!(syntax.text(), &valid);
+    assert_eq!(rows(syntax.tree()), rows(good.tree()));
     assert!(Arc::ptr_eq(
         &good,
-        &lezer_syntax_utf16(&repaired).unwrap().unwrap()
+        &lezer_syntax_utf16(&state).unwrap().unwrap()
     ));
 }
 

@@ -194,7 +194,7 @@ type Decoder = dyn Fn(Box<RawValue>) -> FieldRegistration + Send + Sync;
 
 /// A property name and a lossless JSON codec for a unit state field.
 pub struct JsonField {
-    name: String,
+    name: Vec<u16>,
     encode: Box<Encoder>,
     decode: Box<Decoder>,
 }
@@ -205,6 +205,27 @@ impl<T: Send + Sync + 'static> StateField<T> {
     pub fn json(
         &self,
         name: impl Into<String>,
+        encode: impl Fn(&T, &StateContext<'_>) -> Result<Box<RawValue>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+        decode: impl Fn(&RawValue, &StateContext<'_>) -> Result<T, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> JsonField {
+        self.json_units(
+            name.into().encode_utf16().collect::<Vec<_>>(),
+            encode,
+            decode,
+        )
+    }
+
+    /// Like [`Self::json`], but take the name as exact UTF-16 code units.
+    /// The name can contain isolated surrogates.
+    pub fn json_units(
+        &self,
+        name: impl Into<Vec<u16>>,
         encode: impl Fn(&T, &StateContext<'_>) -> Result<Box<RawValue>, ConfigurationError>
         + Send
         + Sync
@@ -234,10 +255,12 @@ impl<T: Send + Sync + 'static> StateField<T> {
 }
 
 fn check_field_names(fields: &[JsonField]) -> Result<(), SerializationError> {
-    let mut names = HashSet::from(["doc", "selection"]);
+    let doc = b"doc".map(u16::from);
+    let selection = b"selection".map(u16::from);
+    let mut names = HashSet::from([doc.as_slice(), selection.as_slice()]);
     if fields
         .iter()
-        .any(|field| !names.insert(field.name.as_str()))
+        .any(|field| !names.insert(field.name.as_slice()))
     {
         return Err(SerializationError::InvalidFormat("unit state field names"));
     }
@@ -280,7 +303,7 @@ impl EditorState {
         for field in fields {
             if let Some(value) = (field.encode)(&context).map_err(EditError::from)? {
                 out.push(',');
-                write_json_string(&mut out, field.name.encode_utf16()).unwrap();
+                write_json_string(&mut out, field.name.iter().copied()).unwrap();
                 out.push(':');
                 out.push_str(value.get());
             }
@@ -366,10 +389,7 @@ fn read_state_with_fields(
             doc = Some(value);
         } else if key.iter().copied().eq("selection".encode_utf16()) {
             selection = Some(value);
-        } else if let Some(index) = fields
-            .iter()
-            .position(|field| key.iter().copied().eq(field.name.encode_utf16()))
-        {
+        } else if let Some(index) = fields.iter().position(|field| key == field.name.as_slice()) {
             restored[index] = Some(value);
         }
     })?;

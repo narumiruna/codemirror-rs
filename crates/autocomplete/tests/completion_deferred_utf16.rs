@@ -1,5 +1,9 @@
 //! Replay real pinned Promise completions on a manually advanced clock.
 
+#[path = "completion_deferred_utf16/mixed_sync.rs"]
+mod mixed_sync;
+#[path = "completion_deferred_utf16/removal.rs"]
+mod removal;
 #[path = "completion_deferred_utf16/sync_time.rs"]
 mod sync_time;
 
@@ -18,8 +22,8 @@ use codemirror_autocomplete::autocomplete::utf16::{
 use codemirror_state::{
     EditError,
     utf16::{
-        ChangeSpec, Compartment, EditorSelection, EditorState, Extension, StateConfig, Text,
-        TextInput, TransactionChanges, TransactionSpec,
+        ChangeSpec, EditorSelection, EditorState, Extension, StateConfig, Text, TextInput,
+        TransactionChanges, TransactionSpec,
     },
 };
 use codemirror_view::view::utf16::EditorView;
@@ -402,35 +406,6 @@ fn host_teardown_aborts_a_dismissed_request_only_if_unsettled() {
         drop(session);
         assert_eq!(request.aborted(), !settles);
     }
-}
-
-#[test]
-fn source_removal_and_session_drop_abort_unsettled_requests() {
-    let host = Inbox::default();
-    let compartment = Compartment::new();
-    let state = initial_state(compartment.of(deferred(&host, false)));
-    let mut replay = Replay {
-        host: host.clone(),
-        session: session(&state),
-        view: EditorView::new(state),
-    };
-    start(&mut replay.session);
-    let old = host.lock().unwrap().requests[0].clone();
-    replay.dispatch(
-        TransactionSpec {
-            effects: &[compartment.reconfigure(deferred(&host, false))],
-            ..TransactionSpec::default()
-        },
-        Duration::from_millis(51),
-    );
-    assert!(old.aborted());
-    assert_eq!(replay.session.resolve(&old, Ok(None)), Ok(false));
-    assert_eq!(replay.session.deadline(), Some(Duration::from_millis(151)));
-    assert!(replay.session.poll(Duration::from_millis(151)).unwrap());
-    let new = host.lock().unwrap().requests[1].clone();
-    assert!(!new.aborted());
-    drop(replay);
-    assert!(new.aborted());
 }
 
 #[test]

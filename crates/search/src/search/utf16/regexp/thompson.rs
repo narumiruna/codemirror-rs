@@ -480,6 +480,14 @@ mod tests {
             (program("(?:()|a|aa)*b"), u16::from(b'a')),
             (program("((a*?){1,3})*b"), u16::from(b'a')),
             (Program::compile(&folded, true).unwrap(), 0x212a),
+            (
+                program(r"(?:\p{sc=Unknown}|\p{scx=Zzzz}\p{sc=Unknown})*z"),
+                0xe000,
+            ),
+            (
+                program(r"(?:\p{Alpha}|\p{ID_Continue}\p{Alphabetic})*z"),
+                u16::from(b'a'),
+            ),
         ] {
             let mut previous = 0;
             for n in [1024, 2048, 4096, 8192] {
@@ -517,9 +525,18 @@ mod tests {
 
     #[test]
     fn program_guard_rejects_expansion_not_input() {
-        let expanded = "(?:(?:ab){32}){32}c+".encode_utf16().collect::<Vec<_>>();
-        for ignore_case in [false, true] {
-            assert!(Program::compile(&expanded, ignore_case).is_none());
+        for pattern in [
+            "(?:(?:ab){32}){32}c+",
+            r"(?:\p{sc=Unknown}{32}){32}c+",
+            r"(?:\P{ID_Continue}{32}){32}c+",
+        ] {
+            let expanded: Vec<_> = pattern.encode_utf16().collect();
+            for ignore_case in [false, true] {
+                assert!(Program::compile(&expanded, ignore_case).is_none());
+            }
+        }
+        for pattern in [r"\p{sc=Unknown}+", r"\p{Alpha}+", r"\P{ID_Continue}+"] {
+            assert_eq!(program(pattern).code.len(), program("a+").code.len());
         }
         assert_eq!(
             program("a{20,}")

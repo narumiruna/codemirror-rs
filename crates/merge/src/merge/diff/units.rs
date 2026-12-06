@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Deadline, DiffChange, DiffConfig, Input, presentable};
+use super::{Deadline, DiffConfig, Input, presentable};
 
 /// A pair of changed ranges in UTF-16 code units. An empty range in A marks
 /// an insertion. An empty range in B marks a deletion. Two empty ranges can
@@ -19,14 +19,18 @@ pub struct Utf16DiffChange {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Utf16Diff {
     pub changes: Vec<Utf16DiffChange>,
-    /// False if the search limit, work budget, or timeout required a coarser diff.
-    /// True does not guarantee the smallest possible edit script.
+    /// False if a search limit, the work budget, a timeout, or range
+    /// validation required a coarser diff. True does not guarantee the
+    /// smallest possible edit script.
     pub precise: bool,
 }
 
 /// Diff two UTF-16 slices with the default limits. All units are literal,
 /// including lone surrogates, CR, and LF. No line-ending conversion occurs.
-/// The native bounds and range checks can select different changes than upstream.
+/// Search trims in code units, including at a split surrogate pair. Raw
+/// normalization preserves a zero-width edit if a later trim makes it
+/// adjacent to another edit. Native work limits and validation can still
+/// select different ranges from the upstream diff.
 pub fn diff_utf16(a: &[u16], b: &[u16]) -> Utf16Diff {
     DiffConfig::default().diff_utf16(a, b)
 }
@@ -95,6 +99,7 @@ struct UnitInput<'a>(&'a [u16]);
 impl Input for UnitInput<'_> {
     type Symbol = u16;
     const LF: u16 = b'\n' as u16;
+    const SPLIT_PAIRS: bool = true;
 
     fn symbols(&self) -> &[u16] {
         self.0
@@ -110,23 +115,6 @@ impl Input for UnitInput<'_> {
 
     fn is_trim_boundary(&self, unit: usize) -> bool {
         unit == 0 || unit == self.0.len() || !high(self.0[unit - 1]) || !low(self.0[unit])
-    }
-
-    fn pair_edge_before_deletion(
-        &self,
-        other: &Self,
-        change: &DiffChange,
-    ) -> Option<(usize, usize)> {
-        let (x, y) = (change.a.start, change.b.start);
-        // Like prefix trimming, leave equal absolute offsets alone. Back up
-        // only across an actual shared high surrogate, with matching low units.
-        (change.b.is_empty()
-            && !change.a.is_empty()
-            && x != y
-            && !self.is_trim_boundary(x)
-            && !other.is_trim_boundary(y)
-            && self.0[x - 1..=x] == other.0[y - 1..=y])
-            .then(|| (x - 1, y - 1))
     }
 
     fn units(&self, range: Range<usize>) -> &[u16] {

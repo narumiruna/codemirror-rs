@@ -6,12 +6,13 @@ use super::{
 };
 
 mod arena;
-pub(crate) mod json_cold;
+pub(crate) mod cold;
 pub(super) mod json_recovery;
 mod lezer_identity;
 mod stage;
 
 use arena::Arena;
+pub use cold::{ColdMountBoundary, ColdMountLookup};
 
 // Reserved internal record. Like repeat groups, it is removed by GLR compaction.
 const LOOKAHEAD_BARRIER: u16 = u16::MAX;
@@ -20,6 +21,7 @@ const MIN_DEFERRED_REPEAT_CHILDREN: usize = 32;
 #[derive(Clone, Debug)]
 struct Node {
     term: u16,
+    packed: bool,
     range: Range<usize>,
     children: Vec<usize>,
 }
@@ -160,13 +162,13 @@ impl TreeBuilder {
         node.range.end.wrapping_add_signed(shift.bytes)
     }
 
-    pub(super) fn copy_within_budget(&self, limit: usize) -> Option<Self> {
+    pub(super) fn copy_within_budget(&self, limit: usize) -> Option<(Self, usize)> {
         let mut remaining =
             limit.checked_sub(self.nodes.len() + self.links.len() + self.deferred.len())?;
         for node in 0..self.nodes.len() {
             remaining = remaining.checked_sub(self.nodes[node].children.len())?;
         }
-        Some(self.clone())
+        Some((self.clone(), remaining))
     }
 
     fn append(&mut self, roots: &mut Roots, node: usize) {
@@ -187,6 +189,7 @@ impl TreeBuilder {
         self.append(roots, self.nodes.len());
         self.nodes.push(Node {
             term,
+            packed: false,
             range,
             children: Vec::new(),
         });
@@ -229,6 +232,7 @@ impl TreeBuilder {
                     self.append(roots, self.nodes.len());
                     self.nodes.push(Node {
                         term: 0,
+                        packed: false,
                         range,
                         children,
                     });
@@ -299,6 +303,7 @@ impl TreeBuilder {
         self.append(roots, self.nodes.len());
         self.nodes.push(Node {
             term,
+            packed: false,
             range,
             children,
         });
@@ -340,6 +345,7 @@ impl TreeBuilder {
         children.reverse();
         self.nodes.push(Node {
             term: parser.top_rule[1],
+            packed: false,
             range: 0..end,
             children,
         });
@@ -349,6 +355,7 @@ impl TreeBuilder {
         SyntaxTree {
             names: Arc::clone(&parser.names),
             nodes: self.nodes,
+            cold_layout: None,
             json_recovery: None,
             incremental: history.map(|history| IncrementalOutput {
                 history,
@@ -374,6 +381,7 @@ pub struct SyntaxTree {
     names: Arc<[Box<str>]>,
     nodes: Arena<Node>,
     incremental: Option<IncrementalOutput>,
+    cold_layout: Option<Box<cold::Layout>>,
     json_recovery: Option<Box<json_recovery::Witnesses>>,
 }
 
@@ -552,6 +560,7 @@ impl SyntaxTree {
         );
         self.discard_staged_json_closure();
         self.json_recovery = None;
+        self.cold_layout = None;
         // The parser adds each parent after its children. Edit each child
         // list in place, after all its subtrees have been processed.
         for parent in 0..self.nodes.len() {
@@ -622,6 +631,12 @@ impl<'a> SyntaxNode<'a> {
     /// Whether this node has the reserved Lezer error term (0).
     pub fn is_error(self) -> bool {
         self.term() == 0
+    }
+
+    /// Whether this node was published from a pinned cold tree buffer.
+    #[doc(hidden)]
+    pub fn is_packed(self) -> bool {
+        self.tree.nodes[self.id].packed
     }
 
     /// A range in the parser's input coordinates.

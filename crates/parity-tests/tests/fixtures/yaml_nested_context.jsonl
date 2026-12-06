@@ -1,0 +1,4 @@
+{"kind":"sequence","depth":255,"unit":{"maxDepth":514,"nodes":1033,"hash":"4a6aabdc2334b982"},"byte":{"maxDepth":514,"nodes":1033,"hash":"5585e90b9d0a4417"},"ranged":{"maxDepth":514,"nodes":1033,"hash":"7626125ebc5a9e6b"},"errorAt":520}
+{"kind":"sequence","depth":257,"unit":{"maxDepth":518,"nodes":1041,"hash":"19fe5e8e774e89a1"},"byte":{"maxDepth":518,"nodes":1041,"hash":"43f1de55e0332a74"},"ranged":{"maxDepth":518,"nodes":1041,"hash":"66ad0f0997e7b8da"},"errorAt":524}
+{"kind":"sequence","depth":300,"unit":{"maxDepth":604,"nodes":1213,"hash":"5ec027b2e0555f72"},"byte":{"maxDepth":604,"nodes":1213,"hash":"2022590c8975b841"},"ranged":{"maxDepth":604,"nodes":1213,"hash":"44a93b5a8b6ae41d"},"errorAt":610}
+{"kind":"mapping","depth":278,"unit":{"maxDepth":561,"nodes":1959,"hash":"5ccbafab084eeaf8"},"byte":{"maxDepth":561,"nodes":1959,"hash":"8264e14244f0a7f9"},"ranged":{"maxDepth":561,"nodes":1959,"hash":"de341fba23536494"},"errorAt":2234}

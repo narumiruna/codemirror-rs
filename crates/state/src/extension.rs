@@ -330,6 +330,7 @@ fn erase_compare<T: Send + Sync + 'static>(compare: Box<Compare<T>>) -> Box<Comp
 
 struct FacetDefinition {
     key: Key,
+    static_only: bool,
     default: Value,
     combine: Box<Combine>,
     compare_input: Option<Box<CompareValue>>,
@@ -357,14 +358,22 @@ enum InputSource {
     },
 }
 
-/// Comparison and extension settings for [`Facet::define`] and [`Facet::collect_with`].
+/// Settings for [`Facet::define`] and [`Facet::collect_with`].
 pub struct FacetOptions<'a, I, O> {
+    static_only: bool,
     compare_input: Option<Box<Compare<I>>>,
     compare_output: Option<Box<Compare<O>>>,
     enables: Option<Box<Enable<'a, O>>>,
 }
 
 impl<'a, I, O> FacetOptions<'a, I, O> {
+    /// Accept only fixed inputs from [`Facet::of`], like `static: true` in CodeMirror.
+    /// Methods that create computed inputs panic before declaring dependencies
+    /// or creating the provider. Facets accept computed inputs by default.
+    pub fn static_only(&mut self) {
+        self.static_only = true;
+    }
+
     /// Compare a new computed input with its cached value, in that order.
     /// Return `true` to keep the cached value. For a multi-input provider,
     /// the lists must have the same length and all pairs must compare equal.
@@ -525,6 +534,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         default_comparison: FacetComparison,
     ) -> Self {
         let mut options = FacetOptions {
+            static_only: false,
             compare_input: None,
             compare_output: None,
             enables: None,
@@ -538,6 +548,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         Self {
             definition: Arc::new(FacetDefinition {
                 key,
+                static_only: options.static_only,
                 default: reader.default.clone(),
                 combine: Box::new(move |values| {
                     let inputs = values
@@ -565,20 +576,28 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
 
     /// Compute on every transaction and reconfiguration. To declare the
     /// exact dependencies, use [`Self::compute_with_dependencies`].
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn compute(
         &self,
         compute: impl Fn(&StateContext<'_>) -> Result<I, ConfigurationError> + Send + Sync + 'static,
     ) -> Extension {
+        self.require_dynamic();
         self.compute_input(None, compute)
     }
 
     /// Compute on creation and when a declared dependency invalidates the
     /// input. Declare all document, selection, field, and facet reads.
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn compute_with_dependencies(
         &self,
         declare: impl FnOnce(&mut FacetDependencies),
         compute: impl Fn(&StateContext<'_>) -> Result<I, ConfigurationError> + Send + Sync + 'static,
     ) -> Extension {
+        self.require_dynamic();
         let mut dependencies = FacetDependencies::default();
         declare(&mut dependencies);
         self.compute_input(Some(dependencies), compute)
@@ -596,6 +615,9 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
     }
 
     /// Compute zero or more inputs on every transaction and reconfiguration.
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn compute_many(
         &self,
         compute: impl Fn(&StateContext<'_>) -> Result<Vec<I>, ConfigurationError>
@@ -603,11 +625,15 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         + Sync
         + 'static,
     ) -> Extension {
+        self.require_dynamic();
         self.compute_many_inputs(None, compute)
     }
 
     /// Compute zero or more inputs with the same invalidation rules as
     /// [`Self::compute_with_dependencies`].
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn compute_many_with_dependencies(
         &self,
         declare: impl FnOnce(&mut FacetDependencies),
@@ -616,6 +642,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         + Sync
         + 'static,
     ) -> Extension {
+        self.require_dynamic();
         let mut dependencies = FacetDependencies::default();
         declare(&mut dependencies);
         self.compute_many_inputs(Some(dependencies), compute)
@@ -642,14 +669,18 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
 
     /// Compute an input from one field. Reuse the result until the field
     /// changes. The field must be enabled while this input is enabled.
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn from_field<T: Send + Sync + 'static>(
         &self,
         field: impl Into<StateFieldReader<T>>,
         input: impl Fn(&T) -> I + Send + Sync + 'static,
     ) -> Extension {
+        self.require_dynamic();
         let field = field.into();
-        self.compute_with_dependencies(
-            |deps| deps.field(&field),
+        self.compute_input(
+            Some(FacetDependencies(vec![Dependency::Field(field.key)])),
             move |state| {
                 let value = state
                     .field(&field)?
@@ -657,6 +688,10 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
                 Ok(input(&value))
             },
         )
+    }
+
+    fn require_dynamic(&self) {
+        assert!(!self.definition.static_only, "Can't compute a static facet");
     }
 
     fn input(&self, source: InputSource) -> Extension {

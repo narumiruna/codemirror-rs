@@ -190,7 +190,7 @@ fn only_current_displayed_lifetimes_and_valid_messages_can_show() {
 #[test]
 #[ignore = "requires NODE set to the path of a local Node.js executable"]
 fn stdio_window_notifications_keep_original_params_without_applying_actions() {
-    use LosslessTransportEvent::{Transport, WindowNotification};
+    use LosslessTransportEvent::{RawNotification, Transport, WindowNotification};
     use TransportEvent::{Initialized, Message, ProtocolError};
     use codemirror_lsp_client::{
         rpc::{RpcError, RpcMessage},
@@ -241,6 +241,49 @@ fn stdio_window_notifications_keep_original_params_without_applying_actions() {
     assert!(
         matches!(poll(&mut transport), Transport(Message(RpcMessage::Notification {method, ..})) if method == "example/notice")
     );
+    let routing = include_str!("fixtures/utf16_notification_routing.jsonl");
+    let client = codemirror_lsp_client::Utf16LspClient::default();
+    for step in ["custom array", "unknown method"] {
+        let expected: Value = routing
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["step"] == step)
+            .unwrap();
+        let event = poll(&mut transport);
+        let RawNotification {
+            method,
+            params_json,
+        } = event
+        else {
+            panic!("expected a raw notification: {event:?}");
+        };
+        let mut seen = Vec::new();
+        let mut config = codemirror_lsp_client::Utf16NotificationConfig {
+            unhandled: Some(Box::new(|_, method, params| {
+                seen.push(json!(["unhandled", method, params]))
+            })),
+            ..Default::default()
+        };
+        assert!(
+            client
+                .receive_notification(&mut config, &[], &method, Some(&params_json))
+                .unwrap()
+                .is_none()
+        );
+        drop(config);
+        assert_eq!(
+            seen,
+            vec![
+                expected["trace"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .clone()
+            ],
+            "{step}"
+        );
+    }
     assert!(matches!(
         poll(&mut transport),
         Transport(ProtocolError(RpcError::InvalidMessage("params")))

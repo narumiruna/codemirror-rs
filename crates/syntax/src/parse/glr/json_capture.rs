@@ -89,7 +89,7 @@ impl Glr<'_, '_> {
     }
 
     pub(super) fn enable_staged_json_capture(&mut self) {
-        if self.cold_json.is_some()
+        if self.json_tape().is_some()
             && self.tokens.reads.is_some()
             && self.tokens.input_source().len() > MIN_WIDTH_WITHOUT_LAYOUT
         {

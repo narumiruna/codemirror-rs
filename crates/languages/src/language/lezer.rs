@@ -4,6 +4,7 @@
 //! Lezer tables. See [`codemirror_syntax`] for runtime behavior and limits.
 
 mod bracket_handle;
+mod byte_ranges;
 mod fold;
 mod fragments;
 pub(super) mod indent;
@@ -18,12 +19,13 @@ mod unit_fold;
 mod unit_highlights;
 pub(super) mod unit_indent;
 mod unit_node;
-pub(super) use unit_node::{UnitNode, disjoint_contains};
+pub(super) use unit_node::{UnitNode, disjoint_contains, numeric_child_matches};
 mod unit_quotes;
 mod unit_selection;
 
 pub(in crate::language) use bracket_handle::match_lr_marked;
 pub use bracket_handle::{BRACKET_MATCHING_HANDLE, LrBracketHandle};
+pub(crate) use byte_ranges::{parse_byte_input, parse_byte_ranges};
 pub use codemirror_language::lezer::{
     CLOSED_BY, GROUP, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, NodeProp, NodePropSource,
     NodeType, OPENED_BY, StyleSelectorError, StyleTags, SyntaxNode, SyntaxTree, style_tags,

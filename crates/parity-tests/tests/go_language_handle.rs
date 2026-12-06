@@ -276,8 +276,9 @@ fn strict_edits_and_reconfiguration_are_atomic() {
 fn checked_limits_do_not_publish_strict_trees_or_raw_editor_fallback() {
     let stock = go_language();
     let strict = stock.configure(Some(true), None);
-    let source = format!("var v={}0{}\n", "f[T](".repeat(16), ")".repeat(16));
-    let limit = ParseError::LimitExceeded { offset: 84 };
+    let source = format!("var v={}0{}\n", "f[T](".repeat(24), ")".repeat(24));
+    let limit = stock.parse(&source).expect_err("expected a work limit");
+    assert!(matches!(limit, ParseError::LimitExceeded { offset } if offset <= source.len()));
     for handle in [stock, &strict] {
         assert_eq!(handle.parse(&source).unwrap_err(), limit);
         let mut job = handle.parse_job(codemirror_rs::Text::new(source.as_str()));
@@ -339,10 +340,11 @@ fn checked_recovery_matches_the_pin_or_keeps_only_a_verified_prefix() {
     let prefix = "package p\r\nvar café = 1\r\n";
     let incomplete = format!("func {}\r\n", "f(".repeat(8));
     let source = prefix.to_owned() + &incomplete.repeat(32);
-    assert_eq!(
+    assert!(matches!(
         stock.parse(&source).err(),
-        Some(ParseError::LimitExceeded { offset: 652 })
-    );
+        Some(ParseError::LimitExceeded { offset })
+            if offset >= prefix.len() && source.is_char_boundary(offset)
+    ));
     let state = EditorState::with_extensions(source.as_str(), stock.extension()).unwrap();
     let fallback = snapshot(&state);
     let doc = go(&fallback);

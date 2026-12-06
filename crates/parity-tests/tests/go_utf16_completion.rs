@@ -193,16 +193,16 @@ fn installed_sources_keep_the_pinned_order_and_identity() {
         assert!(sources(&state, 11).is_empty());
         assert!(completion_sources_at(&state, 11).unwrap().is_empty());
         if name == "inactive Go" {
-            assert!(
-                known
-                    .iter()
-                    .all(|callback| callback(&state, 10, true).is_none())
-            );
-            assert!(
-                shared
-                    .iter()
-                    .all(|callback| callback(&state, 10, true).unwrap().is_none())
-            );
+            assert!(known[0](&state, 10, true).is_none());
+            assert!(shared[0](&state, 10, true).unwrap().is_none());
+            // The exported local source can be called directly. With no
+            // Go scope here, an explicit query returns an empty list.
+            let local = known[1](&state, 10, true).unwrap();
+            assert_eq!(local.from, 10);
+            assert!(local.options.is_empty());
+            let local = shared[1](&state, 10, true).unwrap().unwrap();
+            assert_eq!(local.from, 10);
+            assert!(local.options.is_empty());
         }
     }
 }
@@ -403,6 +403,9 @@ fn basic_setup_opens_the_go_list_and_picks_all_stock_snippets() {
         let tr = accepted.transactions()[0].transaction();
         assert!(tr.is_user_event("input.complete"));
         assert_eq!(tr.annotation(picked_completion()), Some(item.as_ref()));
+        for step in accepted.transactions() {
+            session.update(step, Duration::from_millis(126)).unwrap();
+        }
         assert_eq!(session.status(), CompletionStatus::Inactive);
         assert_eq!(
             json!(view.state().text().to_lines()),

@@ -166,21 +166,57 @@ pub(super) struct Parsed {
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
+    if strict {
+        return super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, true));
+    }
     match finish_strict(source, PARSER.parse(source)) {
-        Err(ParseError::UnexpectedToken { .. }) if !strict => PARSER.parse_recovering(source),
+        Err(ParseError::UnexpectedToken { .. }) => PARSER.parse_recovering(source),
         result => result,
     }
 }
 
 /// Parse Rust syntax from exact UTF-16 units. Ranges and error offsets count
 /// units. Do not project line endings, install editor properties, or retain
-/// checkpoints. Permissive parsing uses bounded grammar recovery without the
-/// byte attachment's editor repairs.
+/// checkpoints. Permissive parsing uses bounded grammar recovery and can
+/// repair one missing type parameter closer before a struct body.
 pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
-    PARSER
-        .raw()
-        .parse_lr_utf16(source, strict)
-        .map(SyntaxTree::from_raw)
+    let tree = PARSER.raw().parse_lr_utf16(source, strict)?;
+    let tree = if !strict && source.len() < MAX_STRUCT_REPAIR_BYTES / size_of::<u16>() {
+        repair_unit_struct_type_parameters(source, tree.root()).unwrap_or(tree)
+    } else {
+        tree
+    };
+    Ok(SyntaxTree::from_raw(tree))
+}
+
+fn repair_unit_struct_type_parameters(
+    source: &[u16],
+    root: codemirror_syntax::SyntaxNode<'_>,
+) -> Option<codemirror_syntax::SyntaxTree> {
+    let mut pending = vec![(root, false)];
+    let at = loop {
+        let (node, in_parameters) = pending.pop()?;
+        let span = node.range();
+        if in_parameters
+            && node.is_error()
+            && span.len() == 1
+            && source.get(span.start) == Some(&u16::from(b'{'))
+        {
+            break span.start;
+        }
+        pending.extend(node.children().rev().map(|child| {
+            let enters_parameters = node.name() == "StructItem" && child.name() == "TypeParamList";
+            (child, in_parameters || enters_parameters)
+        }));
+    };
+    let mut attempted = Vec::with_capacity(source.len() + 1);
+    attempted.extend_from_slice(&source[..at]);
+    attempted.push(u16::from(b'>'));
+    attempted.extend_from_slice(&source[at..]);
+    let mut repaired = PARSER.raw().parse_lr_utf16(&attempted, true).ok()?;
+    repaired
+        .project_missing_unit(at, |root| verified_struct_type_close(root, at))
+        .then_some(repaired)
 }
 
 /// Parse selected parts of exact UTF-16 input with the raw grammar. The
@@ -285,7 +321,15 @@ fn repair_struct_type_parameters(text: &str, at: usize) -> Option<SyntaxTree> {
     let mut repaired = text.to_owned();
     repaired.insert(at, '>');
     let tree = finish_strict(&repaired, PARSER.parse(&repaired)).ok()?;
-    let mut parent = tree.root();
+    verified_struct_type_close(tree.raw().root(), at)
+        .is_some()
+        .then_some(tree)
+}
+
+fn verified_struct_type_close(
+    mut parent: codemirror_syntax::SyntaxNode<'_>,
+    at: usize,
+) -> Option<codemirror_syntax::SyntaxNode<'_>> {
     loop {
         let child = parent.children().find(|node| node.range().contains(&at))?;
         if parent.name() == "StructItem" && child.name() == "TypeParamList" {
@@ -294,7 +338,7 @@ fn repair_struct_type_parameters(text: &str, at: usize) -> Option<SyntaxTree> {
                 let has_body = parent.children().any(|node| {
                     node.name() == "FieldDeclarationList" && node.range().start == at + 1
                 });
-                return has_body.then_some(tree);
+                return has_body.then_some(close);
             }
         }
         parent = child;

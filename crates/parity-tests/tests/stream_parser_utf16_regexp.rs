@@ -31,6 +31,13 @@ fn isolated_non_word_boundary_matches_pinned_streamparser() {
     ));
 }
 
+#[test]
+fn composed_non_word_boundary_matches_pinned_streamparser() {
+    assert_pinned_cases(include_str!(
+        "fixtures/stream_parser_composed_non_word_boundary.jsonl"
+    ));
+}
+
 fn assert_pinned_cases(fixture: &str) {
     for row in fixture.lines() {
         let case: Value = serde_json::from_str(row).unwrap();

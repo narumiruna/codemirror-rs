@@ -52,6 +52,19 @@ pub fn parse_raw_utf16(
     raw_parser(typescript, jsx, expression).parse_lr_utf16(source, strict)
 }
 
+/// Parse a stock JSX script and retain its ordinary cold resolution layout.
+#[doc(hidden)]
+pub fn parse_jsx_utf16_with_layout(
+    typescript: bool,
+    source: &[u16],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    if source.len() > MAX_RAW_UNITS {
+        return Err(ParseError::LimitExceeded { offset: 0 });
+    }
+    raw_parser(typescript, true, false).parse_lr_utf16_retaining_cold_layout(source, strict)
+}
+
 /// As [`parse_raw_utf16`], but read only the selected parts of the original
 /// input buffer. Parts must be ordered, in bounds, and nonoverlapping. A
 /// selection of multiple parts cannot include empty ranges. Node positions
@@ -162,12 +175,15 @@ fn build(typescript: bool, jsx: bool, expression: bool, exact_units: bool) -> Pa
         ],
     )
     .and_then(|parser| parser.with_dynamic_precedence(tables::DYNAMIC_PRECEDENCE))
-    .expect("valid tables for the pinned JavaScript grammar")
-    .with_deterministic_context_tracker(tokens::track_newline());
+    .expect("valid tables for the pinned JavaScript grammar");
+    let tracker = tokens::track_newline();
     if exact_units {
-        // Prune competing type and expression branches on the raw path only.
-        parser.with_pruned_recovery()
-    } else {
+        // Use the pin's non-strict context and prune recovery branches on
+        // the raw path only. Keep the legacy byte path's token cache policy.
         parser
+            .with_deterministic_context_tracker(tracker.with_non_strict_token_cache())
+            .with_pruned_recovery()
+    } else {
+        parser.with_deterministic_context_tracker(tracker)
     }
 }

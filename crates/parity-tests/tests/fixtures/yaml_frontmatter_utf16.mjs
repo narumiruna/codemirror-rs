@@ -135,7 +135,7 @@ try {
         const runtime = extra ? {
             shift: units(shift), editedBody: editedBody ?? null,
             regions: bodyLanguage.findRegions(active).map(({from, to}) => [from, to]),
-            data: probe.map((_, pos) => [-1, 1].map(side => active.languageDataAt('mountProbe', pos, side))),
+            data: probe.map((_, pos) => [-1, 1, 0].map(side => active.languageDataAt('mountProbe', pos, side))),
             indents: probe.map((_, pos) => getIndentation(active, pos)),
             brackets: probe.map((_, pos) => [4, 10000].map(maxScanDistance => [-1, 1].map(side => {
                 const result = matchBrackets(active, pos, side, {maxScanDistance});

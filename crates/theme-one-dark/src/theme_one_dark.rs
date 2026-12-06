@@ -40,7 +40,8 @@
 //! [`lint_active_range_background`] for the separate active range in the editor.
 //! Use [`active_line_background`] for active body lines.
 //! Use [`editor_focus_outline`] for the stock outline around the focused editor.
-//! Use [`selection_paint`] for native and drawn selection layers,
+//! Use [`selection_paint`] for native line and drawn selection layers,
+//! [`native_selection_background`] for selection paint by content target,
 //! [`selection_handle_color`] for iOS selection handle fill, and
 //! [`drop_cursor_color`] for the drag-and-drop insertion cursor.
 //! Use [`match_paint`] for Find, selection-match, and bracket declarations.
@@ -65,7 +66,9 @@ mod stock_cascade;
 pub mod utf16;
 mod view_colors;
 
-pub use focus_outline::{FocusOutline, editor_focus_outline, override_editor_focus_outline};
+pub use focus_outline::{
+    FocusOutline, editor_focus_outline, editor_focus_outline_in_root, override_editor_focus_outline,
+};
 pub use highlight::{
     Color, HighlightLayer, HighlightStyle, ONE_DARK_HIGHLIGHT_STYLE, TextDecoration,
     TextDecorationColor, TextDecorationStyle, TextDecorationThickness, highlight_style,
@@ -89,7 +92,9 @@ pub use install::{
 };
 pub use match_styles::{MatchOutline, MatchPaint, MatchPaintRole};
 pub use selection::{
-    SelectionPaint, drop_cursor_color, drop_cursor_color_in_root, selection_handle_color,
+    FocusedContentPaint, NativeSelectionTarget, SelectionPaint, drop_cursor_color,
+    drop_cursor_color_in_root, focused_content_paint, focused_content_paint_in_root,
+    native_selection_background, native_selection_background_in_root, selection_handle_color,
     selection_paint, selection_paint_in_root,
 };
 pub use snippet_position::{

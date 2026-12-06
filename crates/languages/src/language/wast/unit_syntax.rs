@@ -7,10 +7,10 @@ use std::{
 use codemirror_syntax::TreeFragment;
 
 use crate::{
-    Assoc, ConfigurationError, LanguageData,
+    ConfigurationError, LanguageData,
     language::{
         lezer::{
-            SyntaxNode, SyntaxTree, fold_unit_tree, unit_bracket_provider, unit_indent,
+            SyntaxNode, SyntaxTree, UnitNode, fold_unit_tree, unit_bracket_provider, unit_indent,
             unit_quote_provider,
         },
         unit_language::{
@@ -103,7 +103,7 @@ impl Attachment {
             (Some(Arc::new(syntax)), None)
         } else {
             (
-                viewport::initial_prefix(&active, text),
+                viewport::initial_prefix(&active, text)?,
                 Some(Arc::new(Revision::default())),
             )
         };
@@ -133,7 +133,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             if !update.changes().is_empty() {
                 return match &previous.revision {
                     Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text()),
+                        syntax: viewport::edit_prefix(&active, state.text())?,
                         active,
                         revision: Some(revision.changed(update.changes())),
                     }))),
@@ -308,7 +308,7 @@ pub(crate) fn wast_data_at_utf16(
     facet: &WastDataFacet,
     state: &StateContext<'_>,
     position: usize,
-    side: Assoc,
+    side: f64,
 ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
     let base = facet.read_utf16(state)?;
     let value = state.field(&SYNTAX)?;
@@ -319,22 +319,27 @@ pub(crate) fn wast_data_at_utf16(
     else {
         return Ok(base);
     };
-    let mut node = syntax.tree().root();
-    let Some(rules) = node
+    let root = syntax.tree().root();
+    wast_sublanguage_data_utf16(root, state, base, || {
+        UnitNode::unmounted(root)
+            .resolve_numeric_root(position, side)
+            .syntax()
+    })
+}
+
+pub(in crate::language) fn wast_sublanguage_data_utf16<'a>(
+    rule_root: SyntaxNode<'_>,
+    state: &StateContext<'_>,
+    base: Vec<Arc<LanguageData>>,
+    lookup: impl FnOnce() -> SyntaxNode<'a>,
+) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+    let Some(rules) = rule_root
         .prop(&UNIT_SUBLANGUAGES)
         .filter(|rules| !rules.is_empty())
     else {
         return Ok(base);
     };
-    while let Some(child) = node.children().find(|child| {
-        let range = child.range();
-        match side {
-            Assoc::Before => range.start < position && position <= range.end,
-            Assoc::After => range.start <= position && position < range.end,
-        }
-    }) {
-        node = child;
-    }
+    let node = lookup();
     let Some(rule) = rules.iter().find(|rule| (rule.test)(node, state)) else {
         return Ok(base);
     };

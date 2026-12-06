@@ -9,7 +9,7 @@ use std::{
 use codemirror_state::{
     Assoc, ConfigurationError, EditError, RangeTouch,
     utf16::{
-        EditorState, Extension, Facet, SelectionRange, StateEffect, StateEffectType, StateField,
+        EditorState, Extension, SelectionRange, StateEffect, StateEffectType, StateField,
         StateUpdate, TransactionPlan,
     },
 };
@@ -19,14 +19,16 @@ use codemirror_view::view::utf16::tooltips::{
 
 use crate::lint::providers::combine_callbacks;
 
-use super::{BATCH, Diagnostic, action::TooltipActions};
+use super::{
+    BATCH, Diagnostic,
+    action::TooltipActions,
+    config::{CONFIG, Input},
+};
 
 /// Filter the display rows for a tooltip without changing its markers.
 /// Reuse one allocation to share callback identity across registrations.
 pub type TooltipFilter =
     Arc<dyn Fn(Vec<Arc<Diagnostic>>, &EditorState) -> Vec<Arc<Diagnostic>> + Send + Sync>;
-
-static FILTERS: LazyLock<Facet<TooltipFilter, Vec<TooltipFilter>>> = LazyLock::new(Facet::collect);
 
 static LINT_HOVER: LazyLock<HoverTooltip> = LazyLock::new(|| {
     hover_tooltip(HoverOptions {
@@ -50,7 +52,7 @@ pub fn lint_hover_tooltip() -> &'static HoverTooltip {
 /// Install a body tooltip filter. Filters run in extension precedence order.
 /// A filtered empty list retains the tooltip's anchor and range.
 pub fn tooltip_filter(filter: TooltipFilter) -> Extension {
-    Extension::group([super::extension(), FILTERS.of(filter)])
+    Extension::group([super::extension(), CONFIG.of(Input::TooltipFilter(filter))])
 }
 
 /// The marker segment and display rows for one body hit. Rendering and
@@ -104,7 +106,6 @@ pub(super) fn navigation_hover_extension() -> Extension {
 /// A hide callback. The range is a body or keyboard hover's displayed
 /// segment, or a gutter tooltip's anchor (`pos..pos`), in old UTF-16 units.
 pub type TooltipHide = Arc<dyn Fn(&StateUpdate<'_>, Range<usize>) -> Option<bool> + Send + Sync>;
-static HIDE_ON: LazyLock<Facet<TooltipHide, Vec<TooltipHide>>> = LazyLock::new(Facet::collect);
 
 /// Configure lint tooltip dismissal without installing lint. Use the result
 /// configuration. In extension order, stop at the first `Some(true)`;
@@ -113,7 +114,7 @@ static HIDE_ON: LazyLock<Facet<TooltipHide, Vec<TooltipHide>>> = LazyLock::new(F
 /// line or segment. Otherwise View maps its anchors. A keyboard hover must
 /// still satisfy its lock. A gutter tooltip checks the policy only on edits.
 pub fn tooltip_hide_on(hide: TooltipHide) -> Extension {
-    HIDE_ON.of(hide)
+    CONFIG.of(Input::TooltipHide(hide))
 }
 
 /// Hide callback for [`navigation_hover_hide_on`].
@@ -144,9 +145,13 @@ pub(super) fn hide_tooltip(
     update: &StateUpdate<'_>,
     range: Range<usize>,
 ) -> Result<bool, ConfigurationError> {
-    let callbacks = update.state().facet(&HIDE_ON)?;
+    let inputs = update.state().facet(&CONFIG)?;
+    let callbacks = inputs.iter().filter_map(|input| match input {
+        Input::TooltipHide(hide) => Some(hide),
+        _ => None,
+    });
     let mut decision = None;
-    for hide in combine_callbacks(callbacks.iter()) {
+    for hide in combine_callbacks(callbacks) {
         decision = hide(update, range.clone());
         if decision == Some(true) {
             break;
@@ -185,9 +190,11 @@ pub fn active_navigation_hover(state: &EditorState) -> Result<Option<Arc<LintToo
 
 /// After accepting the navigation transaction, look for a body tooltip at
 /// the original destination's anchor, on its after side, in the accepted
-/// state. Dispatch the returned plan separately, with normal filters. A
-/// miss does not replace an existing hover. The destination's directed
-/// endpoints (not the segment bounds or accepted selection) lock the hover.
+/// state. Dispatch the returned plan separately, with normal filters. An
+/// accepted activation replaces the current body hover, even if the filtered
+/// list is empty. A miss leaves the current hover unchanged. The destination's
+/// directed endpoints (not the segment bounds or accepted selection) lock the
+/// hover.
 pub fn plan_navigation_hover(
     state: &EditorState,
     target: SelectionRange,
@@ -199,6 +206,14 @@ pub fn plan_navigation_hover(
         return Ok(None);
     };
     let mut plan = super::plan(state)?;
+    // Stock lint uses one source for both presentations. Retire the pointer
+    // section in the activation transaction, not in the selection transaction.
+    if LINT_HOVER
+        .active(state)
+        .is_some_and(|hover| !hover.tooltips().is_empty())
+    {
+        plan.effects.push(LINT_HOVER.close());
+    }
     plan.effects.push(SET_NAVIGATION_HOVER.of(NavigationHover {
         tooltip: Arc::new(tooltip),
         target,
@@ -328,8 +343,12 @@ pub fn lint_tooltip_at(
     let Some((range, diagnostics)) = found else {
         return Ok(None);
     };
-    let filters = state.facet(&FILTERS)?;
+    let inputs = state.facet(&CONFIG)?;
+    let filters = inputs.iter().filter_map(|input| match input {
+        Input::TooltipFilter(filter) => Some(filter),
+        _ => None,
+    });
     let diagnostics =
-        combine_callbacks(filters.iter()).fold(diagnostics, |list, filter| filter(list, state));
+        combine_callbacks(filters).fold(diagnostics, |list, filter| filter(list, state));
     Ok(Some(LintTooltip { range, diagnostics }))
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         lezer::{LrParseOutput, LrParseStep, ParseError},
         unit_language::viewport::{Publication, Revision},
@@ -17,21 +17,27 @@ pub use clock::{WastUnitClockScheduler, WastUnitIdleClock, WastUnitIdleStep, Was
 
 const INIT_TARGET: usize = 3_000;
 
-pub(super) fn initial_prefix(active: &ActiveWast, text: &Text) -> Option<Arc<WastUnitSyntax>> {
+pub(super) fn initial_prefix(
+    active: &ActiveWast,
+    text: &Text,
+) -> Result<Option<Arc<WastUnitSyntax>>, ConfigurationError> {
     match active.mode {
         WastUnitMode::StockViewport { .. } => {
             parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
-pub(super) fn edit_prefix(active: &ActiveWast, text: &Text) -> Option<Arc<WastUnitSyntax>> {
+pub(super) fn edit_prefix(
+    active: &ActiveWast,
+    text: &Text,
+) -> Result<Option<Arc<WastUnitSyntax>>, ConfigurationError> {
     match active.mode {
         WastUnitMode::StockViewport { edit_rounds } => {
             parse_prefix(active, text, text.len(), edit_rounds.get())
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -40,15 +46,13 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<WastUnitSyntax>> {
-    // Use the manual job, including its metered comment scan and staging
-    // limits. No live parser or recovery proof is stored in EditorState.
+) -> Result<Option<Arc<WastUnitSyntax>>, ConfigurationError> {
     let output = active
         .language
         .parse_job_utf16(text.to_units())
         .advance_prefix(target, rounds)
-        .ok()??;
-    Some(snapshot(active, text, output))
+        .map_err(ConfigurationError::StrictSyntax)?;
+    Ok(output.map(|out| snapshot(active, text, out)))
 }
 
 fn snapshot(active: &ActiveWast, text: &Text, out: LrParseOutput) -> Arc<WastUnitSyntax> {

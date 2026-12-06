@@ -1,4 +1,4 @@
-// Passive stdio peer. Replay two original notification payloads from the pinned capture.
+// Passive stdio peer. Replay original window and custom notification payloads.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
@@ -6,6 +6,8 @@ const rows = readFileSync(new URL('./utf16_window_notifications.jsonl', import.m
     .trim().split('\n').map(line => JSON.parse(line));
 const show = rows.find(row => row.name === 'error is literal in first view');
 const log = rows.find(row => row.name === 'warning log');
+const routing = readFileSync(new URL('./utf16_notification_routing.jsonl', import.meta.url), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
 const expected = ['initialize', 'initialized', 'shutdown', 'exit'];
 const send = message => {
     const body = `{"jsonrpc":"2.0",${message}}`;
@@ -34,6 +36,10 @@ for await (const chunk of process.stdin) {
             notify(log);
             send('"id":9,"method":"window/showMessage","params":{"type":3,"message":"request"}');
             notify({method: 'example/notice', paramsJSON: '{}'});
+            for (const step of ['custom array', 'unknown method']) {
+                const {wire} = routing.find(row => row.step === step);
+                send(wire.slice('{"jsonrpc":"2.0",'.length, -1));
+            }
             notify({method: 'window/logMessage', paramsJSON: '[]'});
             notify(log); // The scalar poll still rejects the isolated unit.
             notify({method: 'window/logMessage', paramsJSON: '{"type":2,"message":"scalar"}'});

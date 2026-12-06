@@ -229,6 +229,12 @@ pub(super) fn parse(
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     match parse_tree(source) {
         Err(ParseError::UnexpectedToken { .. }) if !strict => PARSER.parse_recovering(source),
+        Err(error @ ParseError::LimitExceeded { .. }) if strict => {
+            // The byte path uses pruned GLR for ambiguity. Keep it primary;
+            // use the packed unit path if it can finish within its own budget.
+            super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, true))
+                .or(Err(error))
+        }
         result => result,
     }
 }

@@ -122,7 +122,8 @@ impl RpcMessage {
     }
 
     /// Validate a complete envelope without scalar-decoding its result or,
-    /// on the lossless poll, the params of supported notifications. The
+    /// on the lossless poll, object params for stock notifications or params
+    /// that cannot be scalar-decoded on another notification. The
     /// returned message has a placeholder in place of the borrowed text.
     #[cfg(unix)]
     pub(in crate::lsp) fn with_raw_payload(
@@ -139,25 +140,27 @@ impl RpcMessage {
             return Ok(None);
         };
         let Some(result) = fields.remove("result") else {
-            if !include_notifications
-                || fields.contains_key("id")
-                || !fields.get("method").is_some_and(|raw| {
-                    serde_json::from_str::<String>(raw.get()).is_ok_and(|method| {
-                        matches!(
-                            method.as_str(),
-                            super::diagnostics::PUBLISH_METHOD
-                                | super::window::SHOW_METHOD
-                                | super::window::LOG_METHOD
-                        )
-                    })
-                })
-            {
+            if !include_notifications || fields.contains_key("id") {
                 return Ok(None);
             }
-            let params = fields
-                .get("params")
-                .map(|raw| raw.get())
-                .filter(|params| params.starts_with('{'))
+            let Some(method) = fields
+                .get("method")
+                .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+            else {
+                return Ok(None);
+            };
+            let stock = matches!(
+                method.as_str(),
+                super::diagnostics::PUBLISH_METHOD
+                    | super::window::SHOW_METHOD
+                    | super::window::LOG_METHOD
+            );
+            let params = fields.get("params").map(|raw| raw.get());
+            if !stock && params.is_none_or(|raw| serde_json::from_str::<Value>(raw).is_ok()) {
+                return Ok(None);
+            }
+            let params = params
+                .filter(|raw| raw.starts_with('{') || !stock && raw.starts_with('['))
                 .ok_or(RpcError::InvalidMessage("params"))?;
             // Replace only this borrowed slice of the input. The scalar parser
             // still sees every other field, including repeated field names.

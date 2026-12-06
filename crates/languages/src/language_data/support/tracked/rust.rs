@@ -100,11 +100,12 @@ impl RustLanguage {
         install_rust_utf16(self.clone(), self.1.clone(), RustUnitMode::ManualViewport)
     }
 
-    /// Install whole-document lossless viewport syntax. Publish a prefix up
-    /// to 3,000 units on install. On each accepted edit, start a new prefix
-    /// with at most `edit_rounds` live rounds. A token can extend past the
-    /// covered position. A parse or staging error leaves no new tree and
-    /// does not reject the edit.
+    /// Install whole-document lossless viewport syntax. Installation targets
+    /// at most 3,000 UTF-16 units in 3,001 live rounds. Each edited candidate
+    /// starts a cold pass with `edit_rounds` live rounds. A token can extend
+    /// past the covered position. A strict syntax error reached during this
+    /// live pass rejects creation or the edit. Staging failures, work limits,
+    /// and errors found later by the worker do not.
     ///
     /// This uses native round quotas, not CodeMirror's 20 ms state budget.
     /// It does not reuse mapped fragments from published trees. Drive idle

@@ -7,6 +7,7 @@ import {pinnedModules} from './pinned_modules.mjs';
 
 assert.equal(process.argv.length, 3, 'provide local npm archives');
 const scratch = mkdtempSync(join(tmpdir(), 'markdown-unit-code-languages-'));
+const dateNow = Date.now;
 try {
     const {pins, installed, load} = pinnedModules(resolve(process.argv[2]), scratch, {offline: true});
     const {Compartment, EditorState, Text} = await load('@codemirror/state');
@@ -19,6 +20,8 @@ try {
     const {htmlLanguage} = await load('@codemirror/lang-html');
     const {javascriptLanguage, typescriptLanguage, tsxLanguage} = await load('@codemirror/lang-javascript');
     const {jsonLanguage} = await load('@codemirror/lang-json');
+    // These cases test completed trees and callback order, not parse deadlines.
+    Date.now = () => 4_000_000;
     const packages = [...installed.keys()].sort().map(key => {
         const {name, version, integrity, commit} = pins.get(key);
         return {name, version, integrity, commit};
@@ -93,6 +96,14 @@ try {
             if (state.languageDataAt('commentTokens', at, side)[0]?.block?.open === '{/*') jsx.push([at, side]);
             return found[0] ?? '-';
         }).join('')).join('');
+        const neutralJsx = [];
+        const neutral = Array.from({length: state.doc.length + 1}, (_, at) => {
+            const metadata = state.languageDataAt('codeProbe', at, 0);
+            const found = languages.filter(([, language]) => language.isActiveAt(state, at, 0)).map(([name]) => name);
+            assert.deepEqual(metadata, found);
+            if (state.languageDataAt('commentTokens', at, 0)[0]?.block?.open === '{/*') neutralJsx.push(at);
+            return found[0] ?? '-';
+        }).join('');
         const highlights = [];
         if (probes.length) highlightTree(tree, {style: values => values.map(tag => {
             assert(tagNames.has(tag));
@@ -123,7 +134,7 @@ try {
             });
             completion.push({at, results});
         }
-        return {config, calls, overlays, regions, active, highlights, services, completion, jsx};
+        return {config, calls, overlays, regions, active, highlights, services, completion, jsx, neutral, neutralJsx};
     };
     const examples = [
         ['mixed with HTML and indented fallback', [
@@ -221,5 +232,6 @@ try {
     assert.deepEqual(calls, []);
     emit({lines: lines.map(units), changes, lifecycle, retained: [markers(original), markers(edited)]});
 } finally {
+    Date.now = dateNow;
     rmSync(scratch, {recursive: true, force: true});
 }

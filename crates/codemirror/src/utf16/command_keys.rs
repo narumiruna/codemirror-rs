@@ -68,8 +68,9 @@ pub struct CommandGeometry<'a> {
     pub horizontal: Option<&'a mut dyn cmd::GroupGeometry>,
     pub vertical: Option<&'a mut dyn cmd::VerticalGeometry>,
     pub line_boundary: Option<&'a mut dyn cmd::LineBoundaryGeometry>,
-    /// Downward movement for Delete Line. On wrapped lines, supply the
+    /// Optional override for Delete Line. On wrapped lines, return the
     /// movement past the current block, not just a step to the next row.
+    /// If omitted, Delete Line uses `vertical` and its wrap measurements.
     pub delete_line_down: Option<&'a mut dyn FnMut(SelectionRange) -> Option<SelectionRange>>,
     /// Displayed line block containing the given UTF-16 position, including
     /// folded spans. Both endpoints are inclusive. Return `None` for a block
@@ -419,9 +420,12 @@ fn command_bindings(inputs: &KeymapInputs) -> Vec<KeyBinding<SetupCommand>> {
     bindings
 }
 
+fn command_millis(now: Duration) -> u64 {
+    u64::try_from(now.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn command_time(now: Duration) -> Annotation {
-    let milliseconds = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-    Transaction::time_annotation().of(milliseconds)
+    Transaction::time_annotation().of(command_millis(now))
 }
 
 fn run_setup(
@@ -532,7 +536,9 @@ fn publish(
     view: &mut EditorView,
     now: Duration,
 ) -> Result<ViewUpdate, EditError> {
-    plan.annotations.push(command_time(now));
+    if plan.annotation(Transaction::time_annotation()).is_none() {
+        plan.annotations.push(command_time(now));
+    }
     view.dispatch_prepared(state.prepare_transaction(&[plan.as_spec()])?)
 }
 
@@ -564,7 +570,7 @@ fn run(
                     cmd::IndentSelection::Changed(plan) => Some(plan),
                 }
             } else {
-                plan(id, state, geometry)?
+                plan(id, state, geometry, now)?
             };
             return plan
                 .map(|plan| publish(plan, state, view, now).map(Some))
@@ -581,6 +587,7 @@ fn plan(
     id: CommandId,
     state: &EditorState,
     geometry: &mut CommandGeometry<'_>,
+    now: Duration,
 ) -> Result<Option<TransactionPlan>, EditError> {
     use CommandId::*;
 
@@ -669,13 +676,24 @@ fn plan(
         CursorLineDown => vertical!(cursor_line_down),
         SelectLineUp => vertical!(select_line_up),
         SelectLineDown => vertical!(select_line_down),
-        CursorPageUp => vertical!(cursor_page_up),
-        CursorPageDown => vertical!(cursor_page_down),
+        CursorPageUp | CursorPageDown => cmd::cursor_page_at_time(
+            state,
+            need!(geometry.vertical.as_deref_mut()),
+            if id == CursorPageUp {
+                Assoc::Before
+            } else {
+                Assoc::After
+            },
+            command_millis(now),
+        ),
         SelectPageUp => vertical!(select_page_up),
         SelectPageDown => vertical!(select_page_down),
         AddCursorAbove => vertical!(add_cursor_above),
         AddCursorBelow => vertical!(add_cursor_below),
-        DeleteLine => cmd::delete_line_with(state, need!(geometry.delete_line_down.as_deref_mut())),
+        DeleteLine => match geometry.delete_line_down.as_deref_mut() {
+            Some(move_down) => cmd::delete_line_with(state, move_down),
+            None => vertical!(delete_line),
+        },
         MoveLineUp => cmd::move_line_up(state),
         MoveLineDown => cmd::move_line_down(state),
         CopyLineUp => cmd::copy_line_up(state),

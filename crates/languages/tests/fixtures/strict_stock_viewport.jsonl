@@ -1,0 +1,25 @@
+{"language":"go","name":"invalid creation","source":"package p\nvar x = 1\n)","change":null,"padding":0,"result":{"offset":20}}
+{"language":"go","name":"invalid edit","source":"package p\nvar x = 1\n","change":[20,20,")"],"padding":0,"result":{"offset":20}}
+{"language":"go","name":"incomplete edit at EOF","source":"package p\nvar x = 1\n","change":[20,20,"\nvar y ="],"padding":0,"result":{"offset":28}}
+{"language":"go","name":"valid edit","source":"package p\nvar x = 1\n","change":[20,20,"\nvar y = 2"],"padding":0,"result":{"length":30}}
+{"language":"go","name":"unread invalid tail on creation","source":"package p\nvar x = 1\n)","change":null,"padding":3500,"result":{"length":3521}}
+{"language":"cpp","name":"invalid creation","source":"int p;\n@","change":null,"padding":0,"result":{"offset":7}}
+{"language":"cpp","name":"invalid edit","source":"int p;\n","change":[7,7,"@"],"padding":0,"result":{"offset":7}}
+{"language":"cpp","name":"incomplete edit at EOF","source":"int p;\n","change":[7,7,"int x ="],"padding":0,"result":{"offset":14}}
+{"language":"cpp","name":"valid edit","source":"int p;\n","change":[7,7,"int x = 2;"],"padding":0,"result":{"length":17}}
+{"language":"cpp","name":"unread invalid tail on creation","source":"int p;\n@","change":null,"padding":3500,"result":{"length":3508}}
+{"language":"lezer","name":"invalid creation","source":"@top Main { \"😀\" }\n=","change":null,"padding":0,"result":{"offset":19}}
+{"language":"lezer","name":"invalid edit","source":"@top Main { \"😀\" }\n","change":[19,19,"="],"padding":0,"result":{"offset":19}}
+{"language":"lezer","name":"incomplete edit at EOF","source":"@top Main { \"😀\" }\n","change":[19,19,"Other {"],"padding":0,"result":{"offset":26}}
+{"language":"lezer","name":"valid edit","source":"@top Main { \"😀\" }\n","change":[19,19,"Other { \"x\" }"],"padding":0,"result":{"length":32}}
+{"language":"lezer","name":"unread invalid tail on creation","source":"@top Main { \"😀\" }\n=","change":null,"padding":3500,"result":{"length":3520}}
+{"language":"xml","name":"invalid creation","source":"<r/>😀&","change":null,"padding":0,"result":{"offset":6}}
+{"language":"xml","name":"invalid edit","source":"<r/>😀","change":[6,6,"&"],"padding":0,"result":{"offset":6}}
+{"language":"xml","name":"incomplete edit at EOF","source":"<r/>😀","change":[6,6,"<s"],"padding":0,"result":{"offset":8}}
+{"language":"xml","name":"valid edit","source":"<r/>😀","change":[6,6,"<s/>"],"padding":0,"result":{"length":10}}
+{"language":"xml","name":"unread invalid tail on creation","source":"<r/>😀&","change":null,"padding":3500,"result":{"length":3507}}
+{"language":"yaml","name":"invalid creation","source":"key: [\"😀\", ok]\n@","change":null,"padding":0,"result":{"offset":16}}
+{"language":"yaml","name":"invalid edit","source":"key: [\"😀\", ok]\n","change":[16,16,"@"],"padding":0,"result":{"offset":16}}
+{"language":"yaml","name":"incomplete edit at EOF","source":"key: [\"😀\", ok]\n","change":[16,16,"more: ["],"padding":0,"result":{"offset":23}}
+{"language":"yaml","name":"valid edit","source":"key: [\"😀\", ok]\n","change":[16,16,"more: []"],"padding":0,"result":{"length":24}}
+{"language":"yaml","name":"unread invalid tail on creation","source":"key: [\"😀\", ok]\n@","change":null,"padding":3500,"result":{"length":3517}}

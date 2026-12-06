@@ -196,7 +196,7 @@ impl State {
 
     fn open(&mut self, stream: &mut StringStream<'_>, ch: char) {
         let after_open = stream.pos();
-        let column = stream.column();
+        let column = stream.column_utf16();
         stream.eat_while(|ch| !js_space(ch) && !"([;)]".contains(ch));
         let head = &stream.line()[after_open..stream.pos()];
         let offset = if words::indent_word(head) {

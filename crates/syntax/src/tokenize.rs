@@ -211,7 +211,6 @@ const SINGLE_ACTION_SLOTS: usize = 64;
 #[derive(Clone)]
 enum SingleActionMemo {
     Disabled,
-    Inline(Option<SingleActionEntry>),
     Indexed(Box<[Option<SingleActionEntry>; SINGLE_ACTION_SLOTS]>),
 }
 
@@ -219,7 +218,6 @@ impl SingleActionMemo {
     fn slot(&mut self, (actions, skip, term): ActionKey) -> Option<&mut Option<SingleActionEntry>> {
         match self {
             Self::Disabled => None,
-            Self::Inline(entry) => Some(entry),
             Self::Indexed(entries) => {
                 let hash = actions.wrapping_mul(31) ^ skip.wrapping_mul(17) ^ u32::from(term);
                 Some(&mut entries[hash as usize & (entries.len() - 1)])
@@ -389,10 +387,6 @@ impl<'a> TokenCache<'a> {
     pub(super) fn use_precise_dfa_reads(&mut self) {
         debug_assert!(!self.track_lookahead);
         self.precise_dfa_reads = true;
-    }
-
-    pub(super) fn memoize_single_actions(&mut self) {
-        self.single_actions = SingleActionMemo::Inline(None);
     }
 
     pub(super) fn memoize_indexed_single_actions(&mut self) {

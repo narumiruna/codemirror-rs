@@ -204,16 +204,18 @@ impl WastLanguage {
     }
 
     /// Install whole-document lossless viewport syntax. Install targets at
-    /// most 3,000 units in 3,001 live rounds. Each accepted edit starts a cold
-    /// prefix toward EOF with at most `edit_rounds` live rounds. Input is
+    /// most 3,000 units in 3,001 live rounds. Each edited candidate starts a
+    /// cold pass toward EOF with at most `edit_rounds` live rounds. Input is
     /// exact UTF-16 content with one LF per stored break. A round can scan a
     /// whole token, which can extend past coverage. Input setup and staging
     /// are separate from the live-round quota. The parser's limits still apply.
     ///
-    /// A parse or staging error leaves no new tree and does not reject the
-    /// edit. This does not reuse published fragments or emulate CodeMirror's
-    /// 20 ms state budget. Use [`crate::language::wast::WastUnitClockScheduler`]
-    /// for host-driven idle work. Syntax services use only published trees.
+    /// A strict syntax error reached during this live pass rejects creation
+    /// or the edit. Staging failures, work limits, and errors found later by
+    /// the worker do not. This does not reuse published fragments or emulate
+    /// CodeMirror's 20 ms state budget. Use
+    /// [`crate::language::wast::WastUnitClockScheduler`] for host-driven idle
+    /// work. Syntax services use only published trees.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
         install_wast_utf16(
             self.clone(),

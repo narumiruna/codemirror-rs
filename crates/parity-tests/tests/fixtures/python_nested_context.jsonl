@@ -1,0 +1,5 @@
+{"name":"parens control","depth":255,"head":"a = ","open":"(","atom":[34,55357,56832,34],"close":")","tail":"\nafter = 1\n","unit":{"maxDepth":257,"nodes":774,"hash":"91f9c9851d698d26"},"recovery":{"at":517,"offset":518}}
+{"name":"parens","depth":301,"head":"a = ","open":"(","atom":[34,55357,56832,34],"close":")","tail":"\nafter = 1\n","unit":{"maxDepth":303,"nodes":912,"hash":"33115d0a81feebd7"},"recovery":{"at":609,"offset":610}}
+{"name":"mixed brackets","depth":317,"head":"a = ","open":"[(","atom":[34,56320,55357,56832,34],"close":")]","tail":"\nafter = 1\n","unit":{"maxDepth":636,"nodes":1911,"hash":"1b318ae21b7c25c3"},"recovery":{"at":1276,"offset":1277}}
+{"name":"f-string","depth":382,"head":"a = f\"🦀{","open":"(","atom":[99],"close":")","tail":"}\"\nafter = 1\n","unit":{"maxDepth":386,"nodes":1159,"hash":"31676c2ae0bb7ea9"},"recovery":{"at":773,"offset":773}}
+{"name":"indentation","depth":268,"head":"","open":"","atom":[112,114,105,110,116,40,34,55357,56832,34,41],"close":"","tail":"\nafter = 1\n","unit":{"maxDepth":540,"nodes":1352,"hash":"4a967e292f532bbc"},"recovery":null}

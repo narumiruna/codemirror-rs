@@ -42,6 +42,144 @@ pub fn selection_handle_color(state: &EditorState, inherited_foreground: Color) 
         .unwrap_or(inherited_foreground)
 }
 
+/// Where a host draws a native text selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeSelectionTarget {
+    /// The editor content element itself (`.cm-content`), not a descendant.
+    ContentRoot,
+    /// A document line (`.cm-line`) or a descendant, such as a syntax span.
+    Line,
+    /// Another descendant of the editor content, such as a block widget.
+    OtherContentDescendant,
+    /// An element outside the editor content, such as a panel.
+    OutsideContent,
+}
+
+/// Resolve the native selection fill for a stock content target.
+/// One Dark's `.cm-content ::selection` sets the fill on descendants only.
+/// With `drawSelection` on non-iOS platforms, the stock suppression rule
+/// applies to lines and their descendants, not to other content descendants.
+/// `None` leaves the paint to the host; `Some` transparent suppresses it.
+/// For separately focused controls, use [`focused_content_paint`]. This
+/// query does not decide whether the platform draws a selection.
+#[must_use]
+pub fn native_selection_background(
+    state: &EditorState,
+    platform: SelectionPlatform,
+    target: NativeSelectionTarget,
+) -> Option<Color> {
+    native_selection_background_from(
+        installed_draw_config(state).is_some(),
+        platform,
+        target,
+        local_view(&layers(state)),
+    )
+}
+
+/// Like [`native_selection_background`], but use the mounted root order.
+#[must_use]
+pub fn native_selection_background_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    platform: SelectionPlatform,
+    target: NativeSelectionTarget,
+) -> Option<Color> {
+    native_selection_background_from(
+        installed_draw_config(state).is_some(),
+        platform,
+        target,
+        mounted_view(root, &layers(state)),
+    )
+}
+
+pub(super) fn native_selection_background_from(
+    drawn: bool,
+    platform: SelectionPlatform,
+    target: NativeSelectionTarget,
+    paint: impl Iterator<Item = ViewPaint>,
+) -> Option<Color> {
+    match target {
+        NativeSelectionTarget::ContentRoot | NativeSelectionTarget::OutsideContent => None,
+        NativeSelectionTarget::Line if drawn && platform != SelectionPlatform::Ios => {
+            Some(TRANSPARENT)
+        }
+        NativeSelectionTarget::Line | NativeSelectionTarget::OtherContentDescendant => {
+            color_from(paint, PaintProperty::NativeSelectionFill, None)
+        }
+    }
+}
+
+/// Native selection and caret paint for a separately focused content control.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusedContentPaint {
+    /// `None` leaves the selection fill to the host.
+    pub native_selection: Option<Color>,
+    /// `None` requests the control's automatic caret color, not transparency.
+    pub native_caret: Option<Color>,
+}
+
+/// Resolve paint for a focused control under editor content, such as an input
+/// in a block widget. Supply the host's current system selection color.
+/// Drawing the main selection resets the control's caret to automatic and
+/// its selection fill to the system color. On iOS only the caret resets.
+/// The host still owns focus, native selection, and rendering.
+#[must_use]
+pub fn focused_content_paint(
+    state: &EditorState,
+    platform: SelectionPlatform,
+    system_selection: Color,
+) -> FocusedContentPaint {
+    focused_content_paint_from(
+        dark_appearance_enabled(state),
+        installed_draw_config(state).is_some(),
+        platform,
+        system_selection,
+        local_view(&layers(state)),
+    )
+}
+
+/// Like [`focused_content_paint`], with the mounted root's paint order.
+#[must_use]
+pub fn focused_content_paint_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    platform: SelectionPlatform,
+    system_selection: Color,
+) -> FocusedContentPaint {
+    focused_content_paint_from(
+        dark_appearance_enabled(state),
+        installed_draw_config(state).is_some(),
+        platform,
+        system_selection,
+        mounted_view(root, &layers(state)),
+    )
+}
+
+pub(super) fn focused_content_paint_from(
+    dark: bool,
+    drawn: bool,
+    platform: SelectionPlatform,
+    system_selection: Color,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> FocusedContentPaint {
+    FocusedContentPaint {
+        native_selection: if drawn && platform != SelectionPlatform::Ios {
+            Some(system_selection)
+        } else {
+            color_from(paint.clone(), PaintProperty::NativeSelectionFill, None)
+        },
+        native_caret: (!drawn).then(|| native_caret_color(dark, paint)),
+    }
+}
+
+fn native_caret_color(dark: bool, paint: impl Iterator<Item = ViewPaint>) -> Color {
+    color_from(paint, PaintProperty::ContentCaret, None).unwrap_or(rgb(if dark {
+        0xffffff
+    } else {
+        0x000000
+    }))
+}
+
 /// Resolved paint for the native editor content and the `drawSelection` layers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SelectionPaint {
@@ -51,8 +189,10 @@ pub struct SelectionPaint {
     pub drawn_cursor: Option<Color>,
     /// Caret color for native editor content. Transparent when drawing is installed.
     pub native_caret: Color,
-    /// Native selection background. `None` leaves it to the host. A transparent
-    /// value suppresses native paint when the main selection is drawn instead.
+    /// Native selection background on a document line or its descendants.
+    /// `None` leaves it to the host. A transparent value suppresses native
+    /// paint when the main selection is drawn instead. For other targets, use
+    /// [`native_selection_background`].
     pub native_selection: Option<Color>,
 }
 
@@ -104,9 +244,7 @@ pub(super) fn selection_paint_from(
     platform: SelectionPlatform,
     paint: impl Iterator<Item = ViewPaint> + Clone,
 ) -> SelectionPaint {
-    use PaintProperty::{
-        ContentCaret, CursorLeft, FocusedSelectionFill, NativeSelectionFill, SelectionFill,
-    };
+    use PaintProperty::{CursorLeft, FocusedSelectionFill, SelectionFill};
 
     let color = |property| color_from(paint.clone(), property, None);
     SelectionPaint {
@@ -124,12 +262,13 @@ pub(super) fn selection_paint_from(
         native_caret: if drawn {
             TRANSPARENT
         } else {
-            color(ContentCaret).unwrap_or(rgb(if dark { 0xffffff } else { 0x000000 }))
+            native_caret_color(dark, paint.clone())
         },
-        native_selection: if drawn && platform != SelectionPlatform::Ios {
-            Some(TRANSPARENT)
-        } else {
-            color(NativeSelectionFill)
-        },
+        native_selection: native_selection_background_from(
+            drawn,
+            platform,
+            NativeSelectionTarget::Line,
+            paint,
+        ),
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     field_value::{Compare, Key, Value, next_key},
 };
 
-use super::{Extension, StateContext};
+use super::{Extension, PHRASES, StateContext};
 
 /// The first input sets the command read-only policy. Direct edits still apply.
 pub static READ_ONLY: LazyLock<Facet<bool, bool>> = LazyLock::new(|| Facet::first(false));
@@ -27,14 +27,22 @@ type Equal = dyn Fn(&Value, &Value) -> bool + Send + Sync;
 type Compute = dyn Fn(&StateContext<'_>) -> Result<Vec<Value>, ConfigurationError> + Send + Sync;
 type Enable<'a, O> = dyn FnOnce(FacetReader<O>) -> Extension + 'a;
 
-/// Options for typed facet comparisons and enabled extensions.
+/// Settings for [`Facet::define`] and [`Facet::collect_with`].
 pub struct FacetOptions<'a, I, O> {
+    static_only: bool,
     input: Option<Box<Compare<I>>>,
     output: Option<Box<Compare<O>>>,
     enable: Option<Box<Enable<'a, O>>>,
 }
 
 impl<'a, I, O> FacetOptions<'a, I, O> {
+    /// Accept only fixed inputs from [`Facet::of`], like `static: true` in CodeMirror.
+    /// Methods that create computed inputs panic before declaring dependencies
+    /// or creating the provider. Facets accept computed inputs by default.
+    pub fn static_only(&mut self) {
+        self.static_only = true;
+    }
+
     /// Treat a new input as equal to its previously cached value.
     pub fn compare_input(&mut self, compare: impl Fn(&I, &I) -> bool + Send + Sync + 'static) {
         self.input = Some(Box::new(compare));
@@ -66,7 +74,6 @@ pub(super) enum Dependency {
 pub(super) enum StockDependency {
     LineSeparator,
     MultipleSelections,
-    Phrases,
 }
 
 impl FacetDependencies {
@@ -102,7 +109,7 @@ impl FacetDependencies {
 
     /// Invalidate when the ordered translation map identities change.
     pub fn phrases(&mut self) {
-        self.0.push(Dependency::Stock(StockDependency::Phrases));
+        self.facet(&PHRASES);
     }
 
     pub fn field<T>(&mut self, field: &StateFieldReader<T>) {
@@ -168,6 +175,16 @@ impl<I: Clone + Send + Sync + 'static> Facet<I, Vec<I>> {
         Self::collect_with(|_| {})
     }
 
+    // Use the input's own identity for both cached inputs and ordered outputs.
+    pub(super) fn collect_by(equal: fn(&I, &I) -> bool) -> Self {
+        Self::collect_with(|options| {
+            options.compare_input(equal);
+            options.compare(move |next, old| {
+                next.len() == old.len() && next.iter().zip(old).all(|(a, b)| equal(a, b))
+            });
+        })
+    }
+
     /// Collect inputs with optional comparators and enabled extensions.
     pub fn collect_with<'a>(configure: impl FnOnce(&mut FacetOptions<'a, I, Vec<I>>)) -> Self {
         Self::build(
@@ -197,6 +214,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         compare_inputs: bool,
     ) -> Self {
         let mut options = FacetOptions {
+            static_only: false,
             input: None,
             output: None,
             enable: None,
@@ -233,6 +251,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         Self {
             definition: Arc::new(Definition {
                 key: reader.key,
+                static_only: options.static_only,
                 default: reader.default.clone(),
                 combine,
                 compare_input: options.input.map(erase_compare),
@@ -256,6 +275,9 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
 
     /// Compute one input when a declared dependency changes. An empty list
     /// caches the computed value until this provider is removed.
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn compute(
         &self,
         declare: impl FnOnce(&mut FacetDependencies),
@@ -265,6 +287,9 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
     }
 
     /// Compute zero or more inputs at this provider's position in the facet.
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn compute_many(
         &self,
         declare: impl FnOnce(&mut FacetDependencies),
@@ -273,6 +298,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         + Sync
         + 'static,
     ) -> Extension {
+        assert!(!self.definition.static_only, "Can't compute a static facet");
         let mut deps = FacetDependencies::default();
         declare(&mut deps);
         Extension::facet(self.provider(Source::Dynamic {
@@ -288,6 +314,9 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
 
     /// Compute from one field. The field must be installed whenever this
     /// provider is active.
+    ///
+    /// # Panics
+    /// Panics if this facet is [static-only](FacetOptions::static_only).
     pub fn from_field<T: Send + Sync + 'static>(
         &self,
         field: StateFieldReader<T>,
@@ -332,6 +361,7 @@ impl<T: Eq + Send + Sync + 'static> Facet<T, T> {
                 Ok(absent.clone())
             }),
             FacetOptions {
+                static_only: false,
                 input: Some(Box::new(PartialEq::eq)),
                 output: Some(Box::new(PartialEq::eq)),
                 enable: None,
@@ -359,6 +389,7 @@ pub(super) enum Source {
 
 pub(super) struct Definition {
     pub(super) key: Key,
+    static_only: bool,
     pub(super) default: Value,
     pub(super) combine: Box<Combine>,
     pub(super) compare_input: Option<Box<Equal>>,

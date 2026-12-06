@@ -100,8 +100,10 @@ impl YamlLanguage {
     /// Installation targets at most 3,000 UTF-16 units in 3,001 live rounds.
     /// An edited candidate starts a cold pass with `edit_rounds` live rounds.
     /// The accepted state exposes its prefix, if any, without a syntax effect.
-    /// Strict errors do not reject the text. A round can scan a whole token;
-    /// the quota does not limit input setup, staging, or elapsed time.
+    /// A strict syntax error reached during this live pass rejects the state
+    /// change. Errors found later by the worker, staging failures, and work
+    /// limits do not. One round can scan a whole token; the quota does not
+    /// limit input setup, staging, or elapsed time.
     /// Use [`crate::language::yaml::YamlUnitScheduler`] with host geometry to
     /// extend coverage. This adds no mounts or input handlers.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {

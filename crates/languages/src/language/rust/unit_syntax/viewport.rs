@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         lezer::ParseError,
         unit_language::viewport::{Publication, Revision},
@@ -17,21 +17,27 @@ pub use clock::{RustUnitClockScheduler, RustUnitIdleClock, RustUnitIdleStep, Rus
 
 const INIT_TARGET: usize = 3_000;
 
-pub(super) fn initial_prefix(active: &ActiveRust, text: &Text) -> Option<Arc<RustUnitSyntax>> {
+pub(super) fn initial_prefix(
+    active: &ActiveRust,
+    text: &Text,
+) -> Result<Option<Arc<RustUnitSyntax>>, ConfigurationError> {
     match active.mode {
         RustUnitMode::StockViewport { .. } => {
             parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
-pub(super) fn edit_prefix(active: &ActiveRust, text: &Text) -> Option<Arc<RustUnitSyntax>> {
+pub(super) fn edit_prefix(
+    active: &ActiveRust,
+    text: &Text,
+) -> Result<Option<Arc<RustUnitSyntax>>, ConfigurationError> {
     match active.mode {
         RustUnitMode::StockViewport { edit_rounds } => {
             parse_prefix(active, text, text.len(), edit_rounds.get())
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -40,21 +46,21 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<RustUnitSyntax>> {
-    // Use the same contextual tokenizers and limits as the manual job.
-    // A live or staging error must not reject a viewport transaction.
-    let out = active
+) -> Result<Option<Arc<RustUnitSyntax>>, ConfigurationError> {
+    let output = active
         .language
         .parse_job_utf16(text.to_units())
         .advance_prefix(target, rounds)
-        .ok()??;
-    Some(Arc::new(RustUnitSyntax::from_tree(
-        active.language.clone(),
-        text,
-        out.tree,
-        out.parsed_to,
-        out.complete,
-    )))
+        .map_err(ConfigurationError::StrictSyntax)?;
+    Ok(output.map(|out| {
+        Arc::new(RustUnitSyntax::from_tree(
+            active.language.clone(),
+            text,
+            out.tree,
+            out.parsed_to,
+            out.complete,
+        ))
+    }))
 }
 
 /// Failure to parse or stage syntax, or to publish a ready snapshot.

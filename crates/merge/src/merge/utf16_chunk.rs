@@ -80,8 +80,21 @@ impl Utf16Chunk {
         changes: &ChangeSet,
         config: DiffConfig,
     ) -> Result<Vec<Self>, EditError> {
+        Self::update_docs(chunks, [a, b], edited, before, changes, config, false)
+    }
+
+    // Only unified snapshots with distinct first and last original effects
+    // can update chunks whose unchanged gaps no longer match the documents.
+    pub(super) fn update_docs(
+        chunks: &[Self],
+        docs: [&Text; 2],
+        edited: Side,
+        before: &Text,
+        changes: &ChangeSet,
+        config: DiffConfig,
+        allow_mixed_original: bool,
+    ) -> Result<Vec<Self>, EditError> {
         let side = usize::from(edited == Side::B);
-        let docs = [a, b];
         let mut old = docs;
         old[side] = before;
         if changes.length() != before.len() || changes.new_length() != docs[side].len() {
@@ -90,7 +103,8 @@ impl Utf16Chunk {
         if changes.apply(before)? != *docs[side] {
             return Err(EditError::MismatchedSnapshot);
         }
-        if !update::valid_chunks(chunks, old) {
+        let valid_old = update::valid_chunks(chunks, old);
+        if !valid_old && !allow_mixed_original {
             return Err(EditError::InvalidRange);
         }
         if changes.is_empty() {
@@ -104,8 +118,8 @@ impl Utf16Chunk {
             changes.desc(),
             config,
         )
-        .filter(|result| update::valid_chunks(result, docs))
-        .unwrap_or_else(|| Self::build_with_config(a, b, config)))
+        .filter(|result| !valid_old || update::valid_chunks(result, docs))
+        .unwrap_or_else(|| Self::build_with_config(docs[0], docs[1], config)))
     }
 
     /// The line range on this side. It is empty if this side covers no lines.

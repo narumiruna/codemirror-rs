@@ -11,7 +11,7 @@ use super::{
         LanguageFacet, LrBracketHandle, LrFoldCallback, LrIndentStrategy, LrSyntaxNode,
         LrUnitBracketHandle, LrUnitFold, LrUnitIndent, NodeTypes, OPENED_BY, ParseError, Parser,
         ReuseStats, SyntaxNode, SyntaxTree, TreeFragment, UNIT_BRACKET_MATCHING_HANDLE, UNIT_FOLD,
-        UNIT_INDENT,
+        UNIT_INDENT, parse_byte_input,
     },
     Node,
     XmlNodeKind::{self, *},
@@ -103,7 +103,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
     if strict {
-        PARSER.parse_editor_strict(source)
+        parse_byte_input(source, |units| parse_raw_utf16(units, true))
     } else {
         PARSER
             .parse(source)

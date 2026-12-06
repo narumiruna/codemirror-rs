@@ -365,6 +365,7 @@ impl Render for LspHoverProbe {
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(Self::motion))
             .on_key_down(cx.listener(Self::key))
+            .child(super::scene_marker())
             .child(
                 div()
                     .absolute()

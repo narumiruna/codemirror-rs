@@ -1,0 +1,9 @@
+{"name":"selection-only update","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[8]","head":1,"docChanged":false,"reused":true,"committedProjection":true,"result":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]"}
+{"name":"split unchanged sections","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[1,4,3]","head":1,"docChanged":true,"reused":true,"committedProjection":true,"result":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]"}
+{"name":"zero-width unchanged section","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[1,0,7]","head":1,"docChanged":true,"reused":true,"committedProjection":true,"result":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]"}
+{"name":"empty document","source":"[\"\"]","wire":"[]","head":0,"docChanged":false,"reused":true,"committedProjection":true,"result":"[\"\"]"}
+{"name":"split unchanged sections in an empty document","source":"[\"\"]","wire":"[0,0]","head":0,"docChanged":true,"reused":true,"committedProjection":true,"result":"[\"\"]"}
+{"name":"explicit zero-width replacement inside a pair","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[1,[0],7]","head":1,"docChanged":true,"reused":false,"committedProjection":true,"result":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]"}
+{"name":"equal replacement of the low half of a pair","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[1,[1,\"\\ude00\"],6]","head":1,"docChanged":true,"reused":false,"committedProjection":true,"result":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]"}
+{"name":"content LF becomes a stored break","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[2,[1,\"\",\"\"],5]","head":1,"docChanged":true,"reused":false,"committedProjection":true,"result":"[\"😀\",\"\\r\",\"\",\"\\udc00Z\"]"}
+{"name":"deletion of an isolated low surrogate","source":"[\"😀\\n\\r\",\"\",\"\\udc00Z\"]","wire":"[6,[1],1]","head":1,"docChanged":true,"reused":false,"committedProjection":true,"result":"[\"😀\\n\\r\",\"\",\"Z\"]"}

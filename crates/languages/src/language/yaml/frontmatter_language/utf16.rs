@@ -9,14 +9,16 @@ use crate::{
     Assoc, ConfigurationError, LanguageData,
     language::{
         css::utf16::Options as CssOptions,
+        javascript::{JavascriptOptions, cold_jsx_at, jsx_data_utf16},
         lezer::{
-            LanguageFacet, ParseError, SyntaxNode, SyntaxTree, unit_bracket_provider,
-            unit_quote_provider,
+            LanguageFacet, ParseError, SyntaxNode, SyntaxTree, UnitNode, numeric_child_matches,
+            unit_bracket_provider, unit_quote_provider,
         },
         unit_language,
         utf16::{FoldSyntax, IndentSyntax, fold_syntax_provider, indent_syntax_provider},
+        wast::wast_sublanguage_data_utf16,
     },
-    language_data::{YamlLanguage, yaml_language},
+    language_data::{NativeLanguage, YamlLanguage, yaml_language},
     utf16::{EditorState, Extension, Facet, StateContext, StateField, Text},
 };
 
@@ -93,12 +95,26 @@ impl YamlUnitFrontmatter {
     pub fn mount_at(&self, position: usize, side: Assoc) -> Option<&FrontmatterMount> {
         self.mounts().find(|mount| {
             let range = &mount.range;
-            range.start < range.end
-                && match side {
-                    Assoc::Before => range.start < position && position <= range.end,
-                    Assoc::After => range.start <= position && position < range.end,
-                }
+            match side {
+                Assoc::Before => range.start < position && position <= range.end,
+                Assoc::After => range.start <= position && position < range.end,
+            }
         })
+    }
+
+    fn mount_at_numeric_side(&self, position: usize, side: f64) -> Option<&FrontmatterMount> {
+        // The pin's top lookup ignores packed wrapper tokens (such as DashLine).
+        // Select the outer holder first, even when it has no matching mount.
+        let holder = self.wrapper.root().children().find(|node| {
+            matches!(node.name(), "Frontmatter" | "Body")
+                && numeric_child_matches(node.range(), position, side)
+        })?;
+        let mount = match holder.name() {
+            "Frontmatter" => self.header.as_ref()?,
+            "Body" => self.body.as_ref()?,
+            _ => return None,
+        };
+        numeric_child_matches(mount.range.clone(), position, side).then_some(mount)
     }
 
     // Completion uses a left-biased lookup and never enters the header.
@@ -268,15 +284,65 @@ pub(in crate::language) fn attachment(
 pub(crate) fn data_at(
     state: &StateContext<'_>,
     position: usize,
-    side: Assoc,
+    side: f64,
 ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
     let value = state.field(&ATTACHED)?;
-    let facet = value
-        .as_deref()
-        .and_then(Option::as_ref)
-        .and_then(|a| a.syntax.mount_at(position, side))
-        .and_then(FrontmatterMount::data_facet);
-    facet.map_or_else(|| Ok(Vec::new()), |facet| facet.read_utf16(state))
+    let Some(wrapper) = value.as_deref().and_then(Option::as_ref).map(|a| &a.syntax) else {
+        return Ok(Vec::new());
+    };
+    let Some(mount) = wrapper.mount_at_numeric_side(position, side) else {
+        return Ok(Vec::new());
+    };
+    let Some(facet) = mount.data_facet() else {
+        return Ok(Vec::new());
+    };
+    let mut base = facet.read_utf16(state)?;
+    let Some(root) = mount
+        .tree
+        .root_at(mount.range.start)
+        .filter(|root| root.range() == mount.range)
+    else {
+        return Ok(base);
+    };
+    let is_wast = root.language_id() == Some(NativeLanguage::Wast.into());
+    let is_jsx = [false, true].into_iter().any(|typescript| {
+        root.language_id()
+            == Some(
+                NativeLanguage::Javascript(JavascriptOptions {
+                    jsx: true,
+                    typescript,
+                })
+                .into(),
+            )
+    });
+    if !is_wast && !is_jsx {
+        return Ok(base);
+    }
+    // The pin resolves against host positions after subtracting the body
+    // origin. Unlike an overlay, a direct mount can exit to its parent.
+    let lookup = || {
+        let outer = UnitNode::frontmatter(wrapper);
+        let Some(at) = position.checked_sub(mount.range.start) else {
+            return outer.syntax_in_source();
+        };
+        let inner = UnitNode::unmounted(root);
+        let start = if inner.holds_for_numeric_resolve(at, side) {
+            inner
+        } else {
+            outer
+        };
+        start.resolve_numeric_root(at, side).syntax_in_source()
+    };
+    if is_wast {
+        return wast_sublanguage_data_utf16(root, state, base, lookup);
+    }
+    let cold = position
+        .checked_sub(mount.range.start)
+        .and_then(|at| cold_jsx_at(&mount.tree, UnitNode::unmounted(root), at, side));
+    if cold.unwrap_or_else(|| lookup().name().starts_with("JSX")) {
+        base.insert(0, jsx_data_utf16());
+    }
+    Ok(base)
 }
 
 fn parse_mount(

@@ -91,11 +91,13 @@ impl ParentProbe {
 impl Render for ParentProbe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .child(super::scene_marker())
             .children(SOURCE.lines().map(|line| div().child(line)))
     }
 }

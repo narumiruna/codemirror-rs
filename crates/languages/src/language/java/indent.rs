@@ -1,12 +1,15 @@
 // Indent rules from @codemirror/lang-java 6.0.2 and the Lezer delimiter properties.
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use crate::Assoc;
 
 use super::{
     super::{
         IndentContext, IndentOptions, StreamSettings,
-        lezer::{LrIndentStrategy, indent::indent_units},
+        lezer::{LrIndentContext, LrIndentStrategy, NodeType, indent::indent_units},
     },
     JavaDocument, JavaNode, tables, trim_js_space,
 };
@@ -47,8 +50,7 @@ pub(super) fn stock_strategy(term: u16, name: &str) -> Option<&'static LrIndentS
         LazyLock::new(|| indent_units(|after| rules_units(IndentRule::Try, after)));
     static SWITCH: LazyLock<LrIndentStrategy> =
         LazyLock::new(|| indent_units(|after| rules_units(IndentRule::Switch, after)));
-    static BLOCK: LazyLock<LrIndentStrategy> =
-        LazyLock::new(|| Arc::new(|cx| cx.indent_closing('}')));
+    static BLOCK: LazyLock<LrIndentStrategy> = LazyLock::new(|| Arc::new(block_indent));
     static STATEMENT: LazyLock<LrIndentStrategy> =
         LazyLock::new(|| indent_units(|after| rules_units(IndentRule::Statement, after)));
     Some(match named_rule(term, name)? {
@@ -159,26 +161,57 @@ fn enter_unfinished(mut node: JavaNode<'_>, position: usize) -> JavaNode<'_> {
     node
 }
 
+fn block_indent(cx: &LrIndentContext<'_>) -> Option<usize> {
+    let lines = cx.line_context();
+    let after = lines.text_after_pos(lines.position(), Assoc::After)?;
+    let closed = trim_js_space(after).starts_with('}');
+    let node = cx.node();
+    let children = node.children().map(|child| {
+        (
+            child.range(),
+            child.node_type().is_some_and(NodeType::is_skipped),
+        )
+    });
+    let alignment = aligned(children, node.range().start, lines);
+    delimited_column(lines, alignment, closed, || cx.base_indent())
+}
+
 fn delimited(
     doc: &JavaDocument,
     node: JavaNode<'_>,
     context: &IndentContext<'_>,
     closed: bool,
 ) -> Option<usize> {
-    if let Some((open, after)) = aligned(node, context) {
+    let children = node
+        .children()
+        .map(|child| (child.range(), child.is_skipped()));
+    let alignment = aligned(children, node.range().start, context);
+    delimited_column(context, alignment, closed, || {
+        base_indent(doc, node, context)
+    })
+}
+
+fn delimited_column(
+    context: &IndentContext<'_>,
+    alignment: Option<(usize, usize)>,
+    closed: bool,
+    base: impl FnOnce() -> Option<usize>,
+) -> Option<usize> {
+    if let Some((open, after)) = alignment {
         let column = context.column(if closed { open } else { after }, Assoc::After)?;
         return Some(column.max(0) as usize);
     }
-    base_indent(doc, node, context)
-        .map(|base| base.saturating_add(if closed { 0 } else { context.unit() }))
+    Some(base()?.saturating_add(if closed { 0 } else { context.unit() }))
 }
 
-fn aligned(node: JavaNode<'_>, context: &IndentContext<'_>) -> Option<(usize, usize)> {
-    let mut children = node.children();
-    let start = node.data().range.start;
-    let open = children
-        .find(|child| child.data().range.end > start)?
-        .range();
+fn aligned(
+    mut children: impl Iterator<Item = (Range<usize>, bool)>,
+    start: usize,
+    context: &IndentContext<'_>,
+) -> Option<(usize, usize)> {
+    // Lezer uses childAfter(node.from), which passes a zero-width error
+    // for a missing opener and selects the first child that extends past it.
+    let (open, _) = children.find(|(range, _)| range.end > start)?;
     let line = context.text().line_at(open.start)?;
     let line_end = context
         .simulated_break()
@@ -186,8 +219,8 @@ fn aligned(node: JavaNode<'_>, context: &IndentContext<'_>) -> Option<(usize, us
         .map_or(line.range.end, |point| point.min(line.range.end));
     // Lezer's childAfter and lastChild return separate node wrappers. The
     // closing token can itself establish alignment, as in `call()`.
-    let next = children.find(|child| child.data().range.end > open.end && !child.is_skipped())?;
-    if next.data().range.start >= line_end {
+    let (next, _) = children.find(|(range, skipped)| range.end > open.end && !skipped)?;
+    if next.start >= line_end {
         return None;
     }
     let spaces = context

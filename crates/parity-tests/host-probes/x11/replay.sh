@@ -3,22 +3,29 @@ set -euo pipefail
 
 probe=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$probe/../../../.." && pwd -P)
+mode=all
+case ${1:-} in
+    --build-only|--replay-built) mode=${1#--}; shift ;;
+esac
 scratch=${1:-"${XDG_CACHE_HOME:-$HOME/.cache}/codemirror-native-x11"}
-mkdir -p -- "$scratch/src" "$scratch/link"
+mkdir -p -- "$scratch"
 cd -- "$scratch"
 scratch=$PWD
-manifest_path=${repo//\\/\\\\}
-manifest_path=${manifest_path//\"/\\\"}
-cp -- "$probe/main.rs" "$probe/layout.rs" "$probe/clipboard.rs" "$probe/find.rs" "$probe/highlights.rs" "$probe/platform_text.rs" "$probe/accessibility.rs" "$probe/bidi_row.rs" "$probe/completion_probe.rs" "$probe/lint_probe.rs" "$probe/merge_probe.rs" "$probe/lsp_hover_probe.rs" "$probe/gutter_probe.rs" "$probe/collab_probe.rs" "$probe/drag_probe.rs" "$probe/parent_probe.rs" src/
-for library in libxkbcommon libxkbcommon-x11; do
-    # Some systems install the runtime library without the linker name.
-    if [[ ! -f $(cc -print-file-name="$library.so") ]]; then
-        runtime=$(cc -print-file-name="$library.so.0")
-        test -f "$runtime"
-        ln -sfn -- "$runtime" "link/$library.so"
-    fi
-done
-tee Cargo.toml.next >/dev/null <<TOML
+
+if [[ $mode != replay-built ]]; then
+    mkdir -p -- src link
+    manifest_path=${repo//\\/\\\\}
+    manifest_path=${manifest_path//\"/\\\"}
+    cp -- "$probe/main.rs" "$probe/layout.rs" "$probe/clipboard.rs" "$probe/find.rs" "$probe/highlights.rs" "$probe/platform_text.rs" "$probe/accessibility.rs" "$probe/bidi_row.rs" "$probe/completion_probe.rs" "$probe/lint_probe.rs" "$probe/merge_probe.rs" "$probe/lsp_hover_probe.rs" "$probe/gutter_probe.rs" "$probe/collab_probe.rs" "$probe/drag_probe.rs" "$probe/parent_probe.rs" src/
+    for library in libxkbcommon libxkbcommon-x11; do
+        # Some systems install the runtime library without the linker name.
+        if [[ ! -f $(cc -print-file-name="$library.so") ]]; then
+            runtime=$(cc -print-file-name="$library.so.0")
+            test -f "$runtime"
+            ln -sfn -- "$runtime" "link/$library.so"
+        fi
+    done
+    tee Cargo.toml.next >/dev/null <<TOML
 [package]
 name = "codemirror-native-gpui-probe"
 version = "0.0.0"
@@ -37,17 +44,22 @@ gpui-platform = { package = "gpui-fast-platform", version = "=0.1.13", default-f
 [profile.dev]
 debug = 0
 TOML
-if ! cmp -s Cargo.toml Cargo.toml.next; then
-    mv -- Cargo.toml.next Cargo.toml
-    cargo generate-lockfile --offline
-else
-    rm -- Cargo.toml.next
-    if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile --offline; fi
+    if ! cmp -s Cargo.toml Cargo.toml.next; then
+        mv -- Cargo.toml.next Cargo.toml
+        cargo generate-lockfile --offline
+    else
+        rm -- Cargo.toml.next
+        if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile --offline; fi
+    fi
+    env LIBRARY_PATH="$scratch/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+        TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" \
+        cargo build --offline --locked
+    cc -Wall -Wextra -Werror "$probe/probe-window.c" -o probe-window -lX11 -l:libXtst.so.6
 fi
-env LIBRARY_PATH="$scratch/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-    TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" \
-    cargo build --offline --locked
-cc -Wall -Wextra -Werror "$probe/probe-window.c" -o probe-window -lX11 -l:libXtst.so.6
+if [[ $mode == build-only ]]; then exit 0; fi
+for binary in target/debug/codemirror-native-gpui-probe probe-window; do
+    [[ -x $binary ]] || { printf 'Missing executable: %s/%s\n' "$scratch" "$binary" >&2; exit 1; }
+done
 
 # Send input only on a private X11 display. Never use the user's desktop.
 env -u WAYLAND_DISPLAY xvfb-run -a -s '-noreset -screen 0 1024x768x24 +extension GLX +extension XTEST' \
@@ -124,6 +136,7 @@ for attempt in {1..35}; do
     break
 done
 "$ready" || { tail -30 "$log"; exit 1; }
+./probe-window "$id" scene-ready || { tail -30 "$log"; exit 1; }
 ./probe-window "$id" "$scene" "${args[@]}" | tee "$trace" || { tail -30 "$log"; exit 1; }
 wait "$app" || { tail -30 "$log"; exit 1; }
 awk -v prefix="$prefix=" 'index($0, prefix) == 1' "$log" | tee -a "$trace"

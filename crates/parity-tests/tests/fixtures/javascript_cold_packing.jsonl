@@ -1,0 +1,12 @@
+{"dialect":"js","top":"Script","depth":2450,"fill":1021,"unit":{"maxDepth":2452,"nodes":7357,"hash":"abef37d4559bf2cc"},"ranged":{"maxDepth":2452,"nodes":7357,"hash":"2ef203f27a84f0e5"}}
+{"dialect":"js","top":"Script","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7542,"hash":"e1a05d8a32259ce3"},"ranged":{"maxDepth":2503,"nodes":7542,"hash":"1980dd5cb42a8d15"}}
+{"dialect":"js","top":"SingleExpression","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7538,"hash":"38b9214bc38d2091"},"ranged":{"maxDepth":2503,"nodes":7538,"hash":"186d94aba81fa3b0"}}
+{"dialect":"jsx","top":"Script","depth":2450,"fill":1021,"unit":{"maxDepth":2452,"nodes":7357,"hash":"abef37d4559bf2cc"},"ranged":{"maxDepth":2452,"nodes":7357,"hash":"2ef203f27a84f0e5"}}
+{"dialect":"jsx","top":"Script","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7542,"hash":"e1a05d8a32259ce3"},"ranged":{"maxDepth":2503,"nodes":7542,"hash":"1980dd5cb42a8d15"}}
+{"dialect":"jsx","top":"SingleExpression","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7538,"hash":"38b9214bc38d2091"},"ranged":{"maxDepth":2503,"nodes":7538,"hash":"186d94aba81fa3b0"}}
+{"dialect":"ts","top":"Script","depth":2450,"fill":1021,"unit":{"maxDepth":2452,"nodes":7357,"hash":"abef37d4559bf2cc"},"ranged":{"maxDepth":2452,"nodes":7357,"hash":"2ef203f27a84f0e5"}}
+{"dialect":"ts","top":"Script","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7542,"hash":"e1a05d8a32259ce3"},"ranged":{"maxDepth":2503,"nodes":7542,"hash":"1980dd5cb42a8d15"}}
+{"dialect":"ts","top":"SingleExpression","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7538,"hash":"38b9214bc38d2091"},"ranged":{"maxDepth":2503,"nodes":7538,"hash":"186d94aba81fa3b0"}}
+{"dialect":"tsx","top":"Script","depth":2450,"fill":1021,"unit":{"maxDepth":2452,"nodes":7357,"hash":"abef37d4559bf2cc"},"ranged":{"maxDepth":2452,"nodes":7357,"hash":"2ef203f27a84f0e5"}}
+{"dialect":"tsx","top":"Script","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7542,"hash":"e1a05d8a32259ce3"},"ranged":{"maxDepth":2503,"nodes":7542,"hash":"1980dd5cb42a8d15"}}
+{"dialect":"tsx","top":"SingleExpression","depth":2517,"fill":1021,"unit":{"maxDepth":2503,"nodes":7538,"hash":"38b9214bc38d2091"},"ranged":{"maxDepth":2503,"nodes":7538,"hash":"186d94aba81fa3b0"}}

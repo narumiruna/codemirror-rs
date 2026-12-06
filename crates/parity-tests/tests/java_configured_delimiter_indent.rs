@@ -1,5 +1,5 @@
-//! The pinned Java editor uses configured delimiter rows for indentation even
-//! when no indentation callback changes.
+//! The pinned Java editor uses configured delimiter rows without replacing
+//! Java's stock indentation rules, including on recovered blocks.
 
 use std::num::NonZeroUsize;
 
@@ -8,13 +8,16 @@ use codemirror_rs::{
     language::{
         INDENT_UNIT, IndentOptions, IndentStyle, get_indentation, java::JavaTop, lezer::CLOSED_BY,
     },
-    language_data::java_language,
+    language_data::{NativeSyntax, attached_language_snapshot, java_language},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[test]
 fn java_indentation_reads_configured_delimiters_after_reconfiguration() {
-    for line in include_str!("fixtures/java_configured_delimiter_indent.jsonl").lines() {
+    for (case, line) in include_str!("fixtures/java_configured_delimiter_indent.jsonl")
+        .lines()
+        .enumerate()
+    {
         let fixture: Value = serde_json::from_str(line).unwrap();
         let top = fixture["top"].as_str().unwrap();
         let stock = java_language().configure(
@@ -49,6 +52,24 @@ fn java_indentation_reads_configured_delimiters_after_reconfiguration() {
             .update(Transaction::default().with_effects([slot.reconfigure(stock.extension())]))
             .unwrap();
 
+        if let Some(expected) = fixture.get("recoveredNodes") {
+            for state in [&original, &updated, &restored] {
+                let attached = attached_language_snapshot(state).unwrap();
+                let NativeSyntax::Java(doc) = attached.syntax() else {
+                    panic!("expected attached Java syntax");
+                };
+                let nodes: Vec<_> = doc
+                    .nodes()
+                    .map(|node| {
+                        let depth =
+                            std::iter::successors(node.parent(), |parent| parent.parent()).count();
+                        let range = node.range();
+                        json!([depth, node.term(), node.name(), range.start, range.end])
+                    })
+                    .collect();
+                assert_eq!(&json!(nodes), expected, "case {case}, {top}, tree");
+            }
+        }
         let probes: Vec<(usize, String, usize, usize)> =
             serde_json::from_value(fixture["probes"].clone()).unwrap();
         for (at, mode, before, after) in probes {
@@ -57,7 +78,7 @@ fn java_indentation_reads_configured_delimiters_after_reconfiguration() {
                 simulate_double_break: mode == "double",
                 ..Default::default()
             };
-            for (state, case, expected) in [
+            for (state, stage, expected) in [
                 (&original, "stock", before),
                 (&updated, "configured", after),
                 (&restored, "restored", before),
@@ -65,7 +86,7 @@ fn java_indentation_reads_configured_delimiters_after_reconfiguration() {
                 assert_eq!(
                     get_indentation(state, at, options, None).unwrap(),
                     Some(expected),
-                    "{top}, {case}, {mode} at byte {at}"
+                    "case {case}, {top}, {stage}, {mode} at byte {at}"
                 );
             }
         }

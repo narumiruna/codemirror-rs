@@ -7,7 +7,10 @@ use std::{
 use crate::{
     Assoc, EditError,
     autocomplete::utf16::{Completion, CompletionSource, PickedCompletion},
-    language::{html::html_syntax_utf16, javascript::javascript_syntax_utf16, lezer::SyntaxNode},
+    language::{
+        html::html_syntax_utf16, javascript::javascript_syntax_utf16, lezer::SyntaxNode,
+        markdown::markdown_syntax_utf16,
+    },
     utf16::{EditorState, Text},
 };
 
@@ -23,15 +26,19 @@ pub struct CompletionPath {
     pub name: Vec<u16>,
 }
 
-/// Read a completion path from the active JavaScript-family tree or stock HTML
-/// JavaScript mount. The caret is left-biased and counts UTF-16 units. This
-/// reads the current syntax without parsing or evaluating source text.
+/// Read a completion path from the active JavaScript-family tree, a stock HTML
+/// JavaScript mount, or a configured Markdown code overlay that uses a
+/// JavaScript-family parser. The caret is left-biased and counts UTF-16 units
+/// in the original document. This reads published syntax without parsing or
+/// evaluating source text.
 ///
 /// Read full tokens, even when the caret is inside one. Stored breaks read as
 /// LF regardless of the state's output separator. Computed receivers, calls,
 /// and parenthesized receivers are not followed. Without a name, an explicit
-/// query in an eligible context can return an empty path and name. Return
-/// `None` outside JavaScript syntax or for an out-of-bounds caret.
+/// query in an eligible context can return an empty path and name. This
+/// includes a code segment start that exposes JavaScript language data even
+/// when the left-biased query still sees host syntax. Otherwise return `None`
+/// outside JavaScript syntax or for an out-of-bounds caret.
 pub fn completion_path(
     state: &EditorState,
     position: usize,
@@ -60,6 +67,23 @@ pub fn completion_path(
             && html
                 .mount_at(position, Assoc::Before)
                 .is_some_and(|mount| mount.local_scopes().is_some())
+        {
+            return Ok(Some(empty_path()));
+        }
+    }
+    if let Some(markdown) = markdown_syntax_utf16(state)? {
+        let side = Assoc::Before;
+        if let Some(code) = markdown.code_content_at(position, Some(side))
+            && code.local_scopes().is_some()
+        {
+            return path_in_tree(text, code.root_in_source(), position, explicit);
+        }
+        // Fences expose language data at the start of each code segment,
+        // where the left-biased syntax query still resolves to Markdown.
+        if explicit
+            && markdown
+                .code_overlay_at(position, side)
+                .is_some_and(|code| code.local_scopes().is_some())
         {
             return Ok(Some(empty_path()));
         }
@@ -151,8 +175,10 @@ fn member_path<'a>(
 /// register it as `autocomplete` on the JavaScript-family language data facet.
 ///
 /// The replacement start is the caret minus the full name's unit length, not
-/// the token start. Return `None` if this subtraction underflows. A missing or
-/// unavailable path segment also returns `None`.
+/// the token start. Return `None` if this subtraction underflows. In a mount,
+/// the result can start before the code segment. The host must check the edit
+/// range before applying a pick. A missing or unavailable path segment also
+/// returns `None`.
 pub fn scope_completion_source(scope: &JavascriptScope<'_>) -> CompletionSource {
     let (targets, top) = snapshot(scope);
     Arc::new(move |state, position, explicit| {

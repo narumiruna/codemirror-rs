@@ -205,11 +205,26 @@ impl LintState {
         &self.markers
     }
 
-    /// Get the selected lint-list entry, independently of the editor selection.
-    /// The panel range follows stored marker order. It can be shorter than the
-    /// full mapped diagnostic range used by [`run_action`].
+    /// Get the tracked panel selection, independently of the editor selection.
+    /// Its range follows stored marker order. It can be shorter than the full
+    /// mapped diagnostic range used by [`run_action`]. A publication before
+    /// a selection effect can leave the tracked diagnostic without a live row.
     pub fn selected(&self) -> Option<&LocatedDiagnostic> {
         self.selected.as_ref()
+    }
+
+    fn selected_panel_diagnostic(&self) -> Option<&Arc<Diagnostic>> {
+        let selected = &self.selected()?.diagnostic;
+        let mut live = false;
+        self.markers.between(0, self.markers.end(), |marker| {
+            live = marker
+                .value
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| Arc::ptr_eq(diagnostic, selected));
+            !live
+        });
+        live.then_some(selected)
     }
 
     pub fn panel_open(&self) -> bool {
@@ -320,11 +335,13 @@ impl LintState {
                 next.replace(publication, update.state(), &configs)?;
             } else if let Some(open) = effect.get(&panel::TOGGLE_PANEL) {
                 Arc::make_mut(&mut next).panel_open = *open;
-            } else if let Some(diagnostic) = effect.get(&SELECT_DIAGNOSTIC)
-                && let Some(found) =
-                    markers::find_panel_selection(&next.markers, Some(diagnostic), 0)
-            {
-                Arc::make_mut(&mut next).selected = Some(found);
+            } else if let Some(selected) = effect.get(&MOVE_PANEL_SELECTION) {
+                let text = update.state().text();
+                if text.is_char_boundary(selected.range.start)
+                    && text.is_char_boundary(selected.range.end)
+                {
+                    Arc::make_mut(&mut next).selected = Some(selected.clone());
+                }
             }
         }
         Ok(next)
@@ -349,7 +366,7 @@ static SET_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Diagnostic>>> =
     LazyLock::new(StateEffectType::new);
 static SET_SHARED_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Arc<Diagnostic>>>> =
     LazyLock::new(StateEffectType::new);
-static SELECT_DIAGNOSTIC: LazyLock<StateEffectType<Arc<Diagnostic>>> =
+static MOVE_PANEL_SELECTION: LazyLock<StateEffectType<LocatedDiagnostic>> =
     LazyLock::new(StateEffectType::new);
 type MarkerFilter = Arc<dyn Fn(&Diagnostic, &StateContext<'_>) -> bool + Send + Sync>;
 static MARKER_FILTERS: LazyLock<Facet<MarkerFilter, Vec<MarkerFilter>>> =
@@ -629,15 +646,15 @@ pub fn previous_diagnostic(state: &EditorState) -> Option<Transaction> {
 /// order. If the end precedes the start, place a caret at the start instead.
 /// Return `None` if the diagnostic is no longer active. An open panel with no
 /// selected row also ignores selection requests, even if other rows remain.
+/// The selection effect stores the planned range and applies in effect order.
+/// Ignore a captured range with an invalid byte boundary in the result.
 pub fn select_diagnostic(state: &EditorState, diagnostic: &Arc<Diagnostic>) -> Option<Transaction> {
     let lint = LintState::get(state)?;
-    if lint.panel_open() && lint.selected().is_none() {
+    if lint.panel_open() && lint.selected_panel_diagnostic().is_none() {
         return None;
     }
     let found = markers::find_panel_selection(&lint.markers, Some(diagnostic), 0)?;
-    Some(
-        selection_transaction(found.range).with_effects([SELECT_DIAGNOSTIC.of(diagnostic.clone())]),
-    )
+    Some(selection_transaction(found.range.clone()).with_effects([MOVE_PANEL_SELECTION.of(found)]))
 }
 
 /// Build a transaction for an action using the full mapped range of the diagnostic's markers.

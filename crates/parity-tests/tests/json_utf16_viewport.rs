@@ -272,9 +272,10 @@ fn packed_prefix_stays_private_until_published_and_coverage_increases() {
     let complete = json_syntax_utf16(&complete).unwrap().unwrap();
     assert_eq!(complete.parsed_to(), text.len());
     assert!(complete.complete());
-    // EOF keeps the existing native session tree, including the wrapper.
+    // The pinned whole parse drops the same innermost Array at EOF.
     let string = complete.resolve(2504, None).unwrap();
-    assert_eq!(complete.range(complete.parent(string).unwrap()), 2502..3525);
+    assert_eq!(complete.range(string), 2503..3524);
+    assert_eq!(complete.range(complete.parent(string).unwrap()), 2501..3526);
     assert!(Arc::ptr_eq(
         &old,
         &json_syntax_utf16(&prior).unwrap().unwrap()

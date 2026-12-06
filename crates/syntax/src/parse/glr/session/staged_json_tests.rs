@@ -1,10 +1,10 @@
 use std::sync::LazyLock;
 
 use super::{
-    super::{cold_json::STAGED_ROWS, cold_json_fixture as fixture},
+    super::{cold_json_fixture as fixture, cold_tape::STAGED_ROWS},
     *,
 };
-use crate::{parse::Work, tree::json_cold};
+use crate::{parse::Work, tree::cold};
 
 static PARSER: LazyLock<Parser> = LazyLock::new(Parser::stock_json);
 
@@ -17,7 +17,7 @@ fn input(name: &str) -> (Vec<u16>, usize) {
 
 fn native(units: Vec<u16>, strict: bool) -> RecoveringSession {
     let mut session = RecoveringSession::new_json_units(&PARSER, units, strict);
-    session.start_staged_json_tape = false;
+    session.start_json_tape = false;
     session
 }
 
@@ -31,6 +31,12 @@ fn hash(rows: &[Vec<usize>]) -> u32 {
     let mut hash = 2_166_136_261;
     fixture::hash(&mut hash, rows.iter().flatten().copied());
     hash
+}
+
+fn assert_pinned_complete_rows(key: &str, output: &[Vec<usize>]) {
+    let row = fixture::rows().find(|row| row[0] == key).unwrap();
+    assert_eq!(output.len(), row[2].parse::<usize>().unwrap(), "{key}");
+    assert_eq!(format!("{:08x}", hash(output)), row[3], "{key}");
 }
 
 fn stage(session: &mut RecoveringSession, cut: usize, rounds: usize) -> SyntaxTree {
@@ -61,7 +67,7 @@ fn compare_pin(emit: bool) {
             let named = rows(&tree);
             let mut layout = Vec::new();
             let (projection, _, _) =
-                json_cold::probe(&PARSER, &tape, end, &Work::for_test(10_000_000), |row| {
+                cold::probe(&PARSER, &tape, end, &Work::for_test(10_000_000), |row| {
                     layout.push(row.to_vec())
                 });
             let quads: Vec<_> = tape
@@ -158,7 +164,7 @@ fn staged_packing_is_repeatable_and_exhaustion_is_atomic() {
         let frontier = job.frontier().unwrap();
         let live = |job: &RecoveringSession| {
             let parse = job.live.as_ref().unwrap();
-            let tape = &parse.cold_json.as_ref().unwrap().records;
+            let tape = &parse.json_tape().unwrap().records;
             let reads = parse.tokens.reads.as_ref().unwrap().get();
             (
                 parse.tree.node_count(),
@@ -190,7 +196,7 @@ fn staged_packing_is_repeatable_and_exhaustion_is_atomic() {
         assert_eq!(job.frontier(), Some(frontier));
 
         // The same reached boundary without any stage closure leaves the
-        // same native finalization and the same live Work balance.
+        // same finalization and the same live Work balance.
         let mut control = new_job();
         let _ = control.advance(cut, 1).unwrap();
         let parse = control.live.as_mut().unwrap();
@@ -219,36 +225,39 @@ fn staged_packing_is_repeatable_and_exhaustion_is_atomic() {
 }
 
 #[test]
-fn no_staged_tape_is_published_after_reuse_or_live_recovery() {
+fn live_rebind_keeps_the_tape_but_recovery_does_not() {
     let (mut units, cut) = input("array-2503-1021");
     let mut warm = RecoveringSession::new_json_units(&PARSER, units.clone(), true);
     let packed = stage(&mut warm, cut, 10_000);
     let unchanged = units.len() - 1;
     units.push(32);
     assert!(warm.rebind_unread_unit_tail(units.clone(), unchanged));
-    assert!(warm.live.as_ref().unwrap().cold_json.is_none());
     let resumed = stage(&mut warm, cut, 0);
-    assert_eq!(
-        rows(&resumed),
-        rows(&stage(&mut native(units, true), cut, 10_000))
-    );
+    assert_eq!(rows(&resumed), rows(&packed));
+    let (tree, _) = finish(&mut warm, units.len());
+    assert_pinned_complete_rows("rebound-live-eof", &tree);
     assert_eq!(hash(&rows(&packed)), 4_085_086_618);
-
-    let mut units: Vec<_> = "[0,1]  ".encode_utf16().collect();
-    let mut completed = RecoveringSession::new_json_units(&PARSER, units.clone(), false);
-    let original = stage(&mut completed, 4, 100);
-    let _ = finish(&mut completed, units.len());
-    assert_eq!(completed.completed_prefix(), Some(4));
-    let unchanged = units.len() - 1;
-    units.push(32);
-    assert!(completed.rebind_unread_unit_tail(units, unchanged));
-    assert!(completed.live.as_ref().unwrap().cold_json.is_none());
-    assert_eq!(rows(&stage(&mut completed, 4, 0)), rows(&original));
 
     let units = fixture::input("astral-error");
     let mut recovered = RecoveringSession::new_json_units(&PARSER, units.clone(), false);
     let old = stage(&mut native(units, false), 5, 100);
     let repaired = stage(&mut recovered, 5, 100);
-    assert!(recovered.live.as_ref().unwrap().cold_json.is_none());
+    assert!(recovered.live.as_ref().unwrap().cold_tape.is_none());
     assert_eq!(rows(&old), rows(&repaired));
+}
+
+#[test]
+fn completed_prefix_retains_the_verified_tape() {
+    let edited = fixture::input("rebound-checkpoint-eof");
+    let units = &edited[..edited.len() - 1];
+    for strict in [false, true] {
+        let mut job = RecoveringSession::new_json_units(&PARSER, units.to_vec(), strict);
+        let original = stage(&mut job, 1, 100);
+        let _ = finish(&mut job, units.len());
+        assert_eq!(job.completed_prefix(), Some(1));
+        assert!(job.rebind_unread_unit_tail(edited.clone(), units.len() - 1));
+        assert_eq!(rows(&stage(&mut job, 1, 0)), rows(&original));
+        let (output, _) = finish(&mut job, edited.len());
+        assert_pinned_complete_rows("rebound-checkpoint-eof", &output);
+    }
 }

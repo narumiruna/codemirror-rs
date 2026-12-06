@@ -7,6 +7,7 @@ import {pinnedModules} from './pinned_modules.mjs';
 
 assert.equal(process.argv.length, 3, 'provide local npm archives');
 const scratch = mkdtempSync(join(tmpdir(), 'template-unit-completion-'));
+const dateNow = Date.now;
 const units = text => text.split('').map(unit => unit.charCodeAt(0));
 const words = ['', 'x_09', 'å😀\ud800', 'abc.abc', '\u00b7', '\u00c0', '\n', 'a\r', '\uFEFF'];
 try {
@@ -17,6 +18,7 @@ try {
     const {CompletionContext, checkValid} = await load('@codemirror/autocomplete');
     const {jinja, jinjaCompletionSource} = await load('@codemirror/lang-jinja');
     const {liquid, liquidCompletionSource} = await load('@codemirror/lang-liquid');
+    Date.now = () => 4_000_000; // Compare completed syntax, not deadlines.
     for (const [grammar, bundle, configured] of [
         ['jinja', jinja(), jinjaCompletionSource], ['liquid', liquid(), liquidCompletionSource],
     ]) {
@@ -40,6 +42,10 @@ try {
             ['CSS attribute near an excluded range', ['<div style="color: r•{{ word }}ed">x</div>'], true],
             ['HTML markup', ['{{ word }}<di•v>'], true],
             ['JS locals', ['{{ word }}<script>const example = 1; ex•ample;</script>'], true],
+            ['JS definition suppresses fixed completions', ['<script>const a• = 1; a.x;</script>{{ word }}'], true],
+            ['JS definition suppresses implicit fixed completions', ['<script>const a• = 1; a.x;</script>{{ word }}'], false],
+            ['JS dot suppresses fixed completions', ['<script>const a = 1; a.•x;</script>{{ word }}'], true],
+            ['JS property suppresses fixed completions across a template gap', ['<script>const a = {{ value }}; a.x•;</script>'], true],
         ];
         if (grammar === 'jinja') cases.push(['comment', ['{# comme•nt #}'], true]);
         else cases.push(['inline comment', ['{% # comme•nt %}'], true], ['comment', ['{% comment %}co•mment{% endcomment %}'], false]);
@@ -81,5 +87,6 @@ try {
         }
     }
 } finally {
+    Date.now = dateNow;
     rmSync(scratch, {recursive: true, force: true});
 }

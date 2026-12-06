@@ -14,7 +14,7 @@ use codemirror_languages::{
         lezer::{LANGUAGE_DATA, LanguageFacet, ParseError, SyntaxTree},
         rust::{
             RustUnitClockScheduler, RustUnitIdleClock, RustUnitIdleStep, RustUnitSyntax,
-            RustUnitViewport, RustUnitViewportError, rust_syntax_utf16,
+            RustUnitViewport, rust_syntax_utf16,
         },
         utf16::{BracketConfig, IndentContext, foldable, get_indentation, match_brackets},
     },
@@ -648,7 +648,7 @@ fn private_stages_and_live_work_stay_revision_bound() {
 }
 
 #[test]
-fn strict_viewport_errors_do_not_reject_edits_or_publish() {
+fn strict_stock_edit_rejection_preserves_the_published_tree() {
     let input = fixture("input");
     let pin = fixture("strict");
     let lines: Vec<Vec<u16>> = decode!(pin["lines"]);
@@ -660,35 +660,11 @@ fn strict_viewport_errors_do_not_reject_edits_or_publish() {
     let unit = decode!(pin["badUnit"]);
     let offset: usize = decode!(pin["offset"]);
     let bad = plan(&valid, [change(at..at, &[unit])]);
-    let direct = editor(&doc, strict.utf16_extension());
+    let before = syntax(&valid);
+    let mut view = EditorView::new(valid.clone());
     assert!(
-        matches!(bad.clone().apply(&direct), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
+        matches!(view.dispatch(&[bad.as_spec()]), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
     );
-    let invalid = bad.apply(&valid).unwrap().state;
-    assert!(rust_syntax_utf16(&invalid).unwrap().is_none());
-    assert_eq!(unit_at(&invalid, at), unit);
-    let installed = editor(
-        invalid.text(),
-        strict.stock_viewport_extension_utf16(EDIT_ROUNDS),
-    );
-    assert!(rust_syntax_utf16(&installed).unwrap().is_none());
-    let mut worker = RustUnitViewport::default();
-    let err = worker
-        .ensure(&invalid, invalid.text().len(), ALL_ROUNDS)
-        .err()
-        .unwrap();
-    assert!(
-        matches!(err, RustUnitViewportError::Parse(ParseError::UnexpectedToken { offset: pos, .. }) if pos == offset)
-    );
-    assert_eq!(
-        worker.ensure(&invalid, invalid.text().len(), 0).err(),
-        Some(err)
-    );
-    assert!(worker.publication_plan(&invalid).unwrap().is_none());
-    let fixed = plan(&invalid, [change(at..at + 1, &[])])
-        .apply(&invalid)
-        .unwrap()
-        .state;
-    assert_eq!(fixed.text(), &doc);
-    compare(&fixed, &input, &pin["valid"]);
+    assert!(view.state().same_snapshot(&valid));
+    assert!(Arc::ptr_eq(&before, &syntax(view.state())));
 }

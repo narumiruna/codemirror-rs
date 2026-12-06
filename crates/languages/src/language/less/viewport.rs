@@ -7,7 +7,7 @@ pub use crate::language::unit_language::viewport::{
     scheduler::{IdleStep as LessUnitIdleStep, IdleWork as LessUnitIdleWork},
 };
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         lezer::{LrParseStep, LrUnitParseJob, ParseError},
         unit_language::viewport::{
@@ -29,19 +29,20 @@ pub(super) fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<LessUnitSyntax>> {
-    // A live or staging failure does not reject an accepted edit.
+) -> Result<Option<Arc<LessUnitSyntax>>, ConfigurationError> {
     let output = language
         .viewport_job(text.to_units())
         .advance_prefix(target, rounds)
-        .ok()??;
-    Some(Arc::new(LessUnitSyntax::from_tree(
-        language.clone(),
-        text,
-        output.tree,
-        output.parsed_to,
-        output.complete,
-    )))
+        .map_err(ConfigurationError::StrictSyntax)?;
+    Ok(output.map(|output| {
+        Arc::new(LessUnitSyntax::from_tree(
+            language.clone(),
+            text,
+            output.tree,
+            output.parsed_to,
+            output.complete,
+        ))
+    }))
 }
 
 /// Failure to parse, stage, or publish a Less snapshot.

@@ -7,11 +7,15 @@ use codemirror_languages::{
             CLOSED_BY, FOLD, GROUP, INDENT, LANGUAGE_DATA, NodeProp, OPENED_BY, ParseError,
             SyntaxTree,
         },
-        lezer_grammar::{parse_raw, parse_raw_utf16},
+        lezer_grammar::{lezer_syntax_utf16, parse_raw, parse_raw_utf16},
+        markdown::{
+            MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser, markdown_syntax_utf16,
+            markdown_utf16_with_code_languages,
+        },
     },
     language_data::lezer_language,
 };
-use codemirror_state::utf16::Text;
+use codemirror_state::utf16::{EditorSelection, EditorState, Text, TextInput};
 use serde_json::{Value, json};
 
 #[test]
@@ -89,34 +93,178 @@ fn exact_grammar_source_matches_pinned_utf16_and_utf8_oracles() {
     }
 }
 
+#[test]
+fn strict_deep_lezer_trees_match_the_pinned_named_layout() {
+    let language = lezer_language().configure(Some(true), None);
+    let grammar = parse_raw_utf16(&[], true).unwrap();
+    let configured = language.parse_utf16(&Text::default()).unwrap();
+    let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let markdown = markdown_utf16_with_code_languages(
+        MarkdownConfig::default(),
+        MarkdownUnitCodeConfig {
+            code_languages: [(
+                units("lezer"),
+                MarkdownUnitCodeParser::Lezer(language.clone()),
+            )]
+            .into(),
+            default_code_language: None,
+        },
+    );
+    for line in include_str!("fixtures/lezer_cold_packing.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let n = |field| row[field].as_u64().unwrap() as usize;
+        let extra = serde_json::from_value::<Vec<u16>>(row["extra"].clone()).unwrap();
+        let units: Vec<_> = "@top Program { "
+            .encode_utf16()
+            .chain(std::iter::repeat_n(u16::from(b'('), n("depth")))
+            .chain([u16::from(b'"')])
+            .chain(std::iter::repeat_n(u16::from(b'x'), n("fill")))
+            .chain(extra)
+            .chain([u16::from(b'"')])
+            .chain(std::iter::repeat_n(u16::from(b')'), n("depth")))
+            .chain(" }".encode_utf16())
+            .collect();
+        let same = |tree: &SyntaxTree, scoped, path, expect: &Value| {
+            let snapshot = snapshot_tree(tree, if scoped { &configured } else { &grammar }, scoped);
+            let nodes = snapshot["nodes"].as_array().unwrap();
+            let depth = nodes
+                .iter()
+                .map(|node| node[0].as_u64().unwrap() as usize)
+                .max()
+                .unwrap();
+            assert_eq!(
+                (depth, nodes.len()),
+                (
+                    expect["maxDepth"].as_u64().unwrap() as usize,
+                    expect["nodes"].as_u64().unwrap() as usize
+                ),
+                "{path}: {row}"
+            );
+            let hash = serde_json::to_vec(nodes)
+                .unwrap()
+                .into_iter()
+                .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            assert_eq!(
+                format!("{hash:016x}"),
+                expect["hash"].as_str().unwrap(),
+                "{path}: {row}"
+            );
+        };
+        same(
+            &parse_raw_utf16(&units, true).unwrap(),
+            false,
+            "raw units",
+            &row,
+        );
+        if let Ok(source) = String::from_utf16(&units) {
+            same(
+                &parse_raw(&source, true).unwrap(),
+                false,
+                "raw bytes",
+                &row["byte"],
+            );
+        } else {
+            assert!(row["byte"].is_null());
+        }
+        let state = EditorState::new_with_extensions(
+            TextInput::Units(&units),
+            EditorSelection::single(0, 0),
+            language.utf16_extension(),
+        )
+        .unwrap();
+        same(
+            lezer_syntax_utf16(&state).unwrap().unwrap().tree(),
+            true,
+            "attachment",
+            &row,
+        );
+        let len = units.len();
+        let from = 1015;
+        let to = len - 1002;
+        let quoted = |part: &[u16]| {
+            "> ".encode_utf16()
+                .chain(part.iter().copied())
+                .collect::<Vec<_>>()
+        };
+        let lines = [
+            "prefix".encode_utf16().collect::<Vec<_>>(),
+            Vec::new(),
+            "> ```lezer".encode_utf16().collect(),
+            quoted(&units[..from]),
+            quoted(&units[from..to]),
+            quoted(&units[to..]),
+            "> ```".encode_utf16().collect(),
+        ];
+        let doc = Text::from_lines(&lines.each_ref().map(Vec::as_slice)).unwrap();
+        let state = EditorState::new_with_extensions(
+            TextInput::Text(&doc),
+            EditorSelection::single(0, 0),
+            markdown.clone(),
+        )
+        .unwrap();
+        let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
+        let [mount] = syntax.code_overlays() else {
+            panic!("expected one completed Lezer grammar mount")
+        };
+        let ranges = mount
+            .included_ranges()
+            .iter()
+            .map(|r| [r.start, r.end])
+            .collect::<Vec<_>>();
+        let ranged = &row["ranged"];
+        assert_eq!(json!(ranges), ranged["ranges"]);
+        assert_eq!(
+            mount.tree().root().range(),
+            0..ranged["len"].as_u64().unwrap() as usize
+        );
+        same(mount.tree(), true, "quoted fence", ranged);
+        let mut job = language.parse_job_utf16(units);
+        let output = loop {
+            let step = job.advance(len, 127).unwrap();
+            assert!(step.rounds <= 127);
+            if let Some(output) = step.output {
+                break output;
+            }
+            assert!(step.rounds > 0);
+        };
+        assert!(output.complete);
+        assert_eq!(output.parsed_to, len);
+        same(&output.tree, true, "owned EOF", &row);
+    }
+}
+
 fn snapshot(parsed: Result<SyntaxTree, ParseError>, grammar: &SyntaxTree, scoped: bool) -> Value {
     match parsed {
-        Ok(tree) => {
-            assert_eq!(tree.highlight_context().is_some(), scoped);
-            let types = tree.configured_node_types().unwrap();
-            assert!(types.same_set(grammar.configured_node_types().unwrap()));
-            let mut nodes = Vec::new();
-            let mut pending = vec![(0, tree.root())];
-            while let Some((depth, node)) = pending.pop() {
-                assert_eq!(node.language_id().is_some(), scoped);
-                assert!(ptr::eq(
-                    node.node_type().unwrap(),
-                    types.get(node.term()).unwrap()
-                ));
-                let range = node.range();
-                nodes.push(json!([
-                    depth,
-                    node.term(),
-                    node.name(),
-                    range.start,
-                    range.end,
-                    node.is_error(),
-                ]));
-                pending.extend(node.children().rev().map(|child| (depth + 1, child)));
-            }
-            json!({"nodes": nodes})
-        }
+        Ok(tree) => snapshot_tree(&tree, grammar, scoped),
         Err(ParseError::UnexpectedToken { offset, .. }) => json!({"offset": offset}),
         Err(error) => panic!("unexpected native parser error: {error}"),
     }
+}
+
+fn snapshot_tree(tree: &SyntaxTree, grammar: &SyntaxTree, scoped: bool) -> Value {
+    assert_eq!(tree.highlight_context().is_some(), scoped);
+    let types = tree.configured_node_types().unwrap();
+    assert!(types.same_set(grammar.configured_node_types().unwrap()));
+    let mut nodes = Vec::new();
+    let mut pending = vec![(0, tree.root())];
+    while let Some((depth, node)) = pending.pop() {
+        assert_eq!(node.language_id().is_some(), scoped);
+        assert!(ptr::eq(
+            node.node_type().unwrap(),
+            types.get(node.term()).unwrap()
+        ));
+        let range = node.range();
+        nodes.push(json!([
+            depth,
+            node.term(),
+            node.name(),
+            range.start,
+            range.end,
+            node.is_error(),
+        ]));
+        pending.extend(node.children().rev().map(|child| (depth + 1, child)));
+    }
+    json!({"nodes": nodes})
 }

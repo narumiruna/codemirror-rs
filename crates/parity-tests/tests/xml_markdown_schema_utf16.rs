@@ -138,15 +138,22 @@ fn schema_reads_published_markdown_xml_and_keeps_exact_completion_geometry() {
                 row["direct"][i],
                 "{name}, explicit={explicit}"
             );
-            let borrowed = complete_from_schema(&state, at, explicit, schema).unwrap();
+            let borrowed = complete_from_schema(&state, at, explicit, schema)
+                .unwrap()
+                .map(|result| {
+                    json!({
+                        "from": result.from, "to": result.to,
+                        "options": result.options.iter().map(|option| {
+                            let o = option.as_completion();
+                            json!([o.label, String::from_utf16(o.kind.unwrap()).unwrap(), o.boost.unwrap_or(0)])
+                        }).collect::<Vec<_>>(),
+                        "validity": validity.iter().map(|v| result.valid_for(v)).collect::<Vec<_>>(),
+                    })
+                });
             assert_eq!(
-                borrowed.map(|r| (r.from, r.to, r.options.len())),
-                result.as_ref().map(|r| (
-                    r["from"].as_u64().unwrap() as usize,
-                    r["to"].as_u64().map(|v| v as usize),
-                    r["options"].as_array().unwrap().len(),
-                )),
-                "borrowed: {name}"
+                json!(borrowed),
+                row["direct"][i],
+                "borrowed: {name}, explicit={explicit}"
             );
         }
         if let Some(pick) = row["pick"].as_object() {

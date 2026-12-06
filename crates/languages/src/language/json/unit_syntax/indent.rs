@@ -108,7 +108,7 @@ pub(super) fn indent_from(
         let Some(closers) = open.node_type().prop(&CLOSED_BY) else {
             continue;
         };
-        let last = children.next_back();
+        let last = node.children().next_back();
         let options = context.options();
         let use_closer =
             !(options.simulate_double_break && options.simulate_break == Some(position));
@@ -126,11 +126,12 @@ pub(super) fn indent_from(
             .simulate_break
             .filter(|&at| at > open_line.start)
             .map_or(open_line.end, |at| at.min(open_line.end));
+        let end = open.range().end;
+        // Like childAfter(open.to), alignment can use the closer itself.
         if children
-            .find(|child| !child.node_type().is_skipped())
+            .find(|child| child.range().end > end && !child.node_type().is_skipped())
             .is_some_and(|child| child.range().start < line_end)
         {
-            let end = open.range().end;
             let spaces = text
                 .iter_units(end..open_line.end)
                 .ok()?

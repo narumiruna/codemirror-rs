@@ -415,7 +415,7 @@ pub struct EditorView<M> {
     measurements: Option<ViewMeasurements>,
     viewport_worker: ConfiguredViewport,
     scroll_request: Option<ScrollRequest>,
-    scroll_anchor: Option<ScrollAnchor>,
+    scroll_anchor: ScrollAnchor,
     text_drag: TextDrag,
     tab_focus: TabFocusMode,
     focused: bool,
@@ -449,7 +449,7 @@ impl<M: Clone> EditorView<M> {
             measurements: None,
             viewport_worker,
             scroll_request,
-            scroll_anchor: None,
+            scroll_anchor: ScrollAnchor::default(),
             text_drag: TextDrag::default(),
             tab_focus: TabFocusMode::default(),
             focused: false,
@@ -485,7 +485,7 @@ impl<M: Clone> EditorView<M> {
         self.measurements = None;
         self.viewport_worker = ConfiguredViewport::default();
         self.scroll_request = None;
-        self.scroll_anchor = None;
+        self.scroll_anchor = ScrollAnchor::default();
         self.end_text_drag();
         self.revision = self.revision.wrapping_add(1);
         self.history = History::new(state);
@@ -585,12 +585,13 @@ impl<M: Clone> EditorView<M> {
         geometry: ScrollAnchorGeometry,
         line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
     ) -> bool {
-        self.scroll_anchor = if self.scroll_request.is_none() {
-            ScrollAnchor::capture(self.state().text(), geometry, line_at_height)
-        } else {
-            None
-        };
-        self.scroll_anchor.is_some()
+        let text = self.history.state().text();
+        self.scroll_anchor.capture(
+            self.scroll_request.is_some(),
+            geometry,
+            |pos| text.is_valid_range(pos..pos),
+            line_at_height,
+        )
     }
 
     /// Prepare the anchor before the first round of a measurement pass. Retain
@@ -605,18 +606,13 @@ impl<M: Clone> EditorView<M> {
         geometry: ScrollAnchorGeometry,
         line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
     ) -> bool {
-        if self.scroll_request.is_some() {
-            self.scroll_anchor = None;
-        } else if !self
-            .scroll_anchor
-            .as_ref()
-            .is_some_and(|anchor| anchor.matches_offset(geometry))
-        {
-            self.scroll_anchor =
-                ScrollAnchor::capture(self.state().text(), geometry, line_at_height)
-                    .map(ScrollAnchor::for_measurement);
-        }
-        self.scroll_anchor.is_some()
+        let text = self.history.state().text();
+        self.scroll_anchor.prepare(
+            self.scroll_request.is_some(),
+            geometry,
+            |pos| text.is_valid_range(pos..pos),
+            line_at_height,
+        )
     }
 
     /// Take an automatic adjustment after a stable measurement round with a
@@ -635,10 +631,11 @@ impl<M: Clone> EditorView<M> {
         height_map_height: f64,
         line_top_at: impl FnOnce(usize) -> Option<f64>,
     ) -> Option<ScrollAnchorAdjustment> {
-        self.scroll_anchor.take()?.plan(
-            self.state().text(),
+        let text = self.history.state().text();
+        self.scroll_anchor.take_adjustment(
             scale_y,
             height_map_height,
+            |pos| text.is_valid_range(pos..pos),
             line_top_at,
         )
     }
@@ -1025,10 +1022,8 @@ impl<M: Clone> EditorView<M> {
         if !changes.is_empty() {
             self.viewport = self.viewport.map(&changes);
             self.text_drag.map(&changes);
-            self.scroll_anchor = self
-                .scroll_anchor
-                .take()
-                .and_then(|anchor| anchor.map(&changes));
+            self.scroll_anchor
+                .map(|pos, assoc, mode| changes.map_pos(pos, assoc, mode));
             self.revision = self.revision.wrapping_add(1);
         }
         if transactions.is_empty() {
@@ -1058,7 +1053,7 @@ impl<M: Clone> EditorView<M> {
             }
         }
         if self.scroll_request.is_some() {
-            self.scroll_anchor = None;
+            self.scroll_anchor = ScrollAnchor::default();
         }
         if let Some(start) = start {
             self.notify_details(

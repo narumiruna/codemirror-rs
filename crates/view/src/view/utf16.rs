@@ -10,8 +10,10 @@ use codemirror_state::{
 pub mod active_lines;
 mod appearance;
 mod clipboard;
+mod composition;
 mod crosshair;
 pub mod decorations;
+pub mod display;
 pub mod drop_cursor;
 pub mod events;
 mod focus;
@@ -31,12 +33,16 @@ mod updates;
 mod viewport;
 mod whitespace;
 
-pub use super::{ViewException, ViewMeasurements};
+pub use super::{
+    ScrollAnchorAdjustment, ScrollAnchorGeometry, ViewException, ViewMeasurements,
+    input::CompositionPhase,
+};
 pub use appearance::{dark_appearance, dark_appearance_enabled};
 pub use clipboard::{
     ClipboardCopy, ClipboardLinewiseMemory, clipboard_input_filter, clipboard_output_filter,
     clipboard_paste_handler, plan_clipboard_copy, plan_clipboard_paste,
 };
+pub use composition::{CompositionInput, plan_composition_input, plan_composition_start};
 pub use focus::{focus_change_effect, focus_change_transaction};
 pub use input::{InputChange, InputHandling, input_handler};
 pub use listeners::{exception_sink, log_exception, update_listener};

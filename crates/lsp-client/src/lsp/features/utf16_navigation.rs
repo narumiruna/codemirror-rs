@@ -7,10 +7,10 @@ use crate::{
     utf16::{ChangeSet, EditorSelection, EditorState, TransactionPlan},
 };
 
-use super::{FeatureError, NavigationKind, check_order};
+use super::{FeatureError, NavigationKind};
 use crate::lsp::{
-    LspError, Range, Utf16DocumentId, Utf16DocumentWorkspace, Utf16WorkspaceFile,
-    position::{unit_position, unit_range},
+    LspError, Position, Range, Utf16DocumentId, Utf16DocumentWorkspace, Utf16WorkspaceFile,
+    position::{unit_offset, unit_position, unit_range},
     utf16_workspace::Utf16RequestSnapshot,
 };
 
@@ -35,7 +35,7 @@ impl Utf16NavigationKind {
     }
 }
 
-/// The same location in the synchronized text and the latest accepted draft.
+/// The same location in the request-time text and the latest accepted draft.
 /// Both ranges count UTF-16 units. A stored line break counts as one unit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Utf16NavigationRange {
@@ -54,7 +54,6 @@ pub struct Utf16NavigationLocation {
 #[derive(Debug)]
 pub struct Utf16NavigationRequest {
     id: Utf16DocumentId,
-    version: i32,
     source_offset: usize,
     kind: Utf16NavigationKind,
     params: Value,
@@ -85,7 +84,6 @@ pub fn navigation_request_utf16(
     };
     Ok(Some(Utf16NavigationRequest {
         id: id.clone(),
-        version: file.version(),
         source_offset,
         kind,
         params: json!({
@@ -110,7 +108,7 @@ impl Utf16NavigationRequest {
     }
 
     pub fn version(&self) -> i32 {
-        self.version
+        self.source().version
     }
 
     /// The exact original request offset in UTF-16 units.
@@ -122,12 +120,11 @@ impl Utf16NavigationRequest {
     /// for a different URI, without looking it up. The caller handles null,
     /// lists, and result selection. `LocationLink` is not supported.
     ///
-    /// Require the original open lifetime and synchronized version. Reject
-    /// invalid positions and reversed ranges before mapping. Map each end
-    /// left through accepted pending changes, even when an edit touches the
-    /// location or the query. This is the upstream `mapPosition` default;
-    /// the upstream jump uses only the start. Use the result with this draft
-    /// before further edits. No cursor movement or URI I/O is performed.
+    /// Require the original open lifetime. Check positions and range order
+    /// in the request-time text. Map each end with left affinity through
+    /// synchronized and pending changes, even when an edit touches the
+    /// location or the query. The upstream jump uses only the start. Use the
+    /// result with this draft before further edits. No URI I/O is performed.
     pub fn resolve_location(
         &self,
         workspace: &Utf16DocumentWorkspace,
@@ -137,12 +134,16 @@ impl Utf16NavigationRequest {
         if uri != self.id.uri() {
             return Ok(None);
         }
-        let file = self.current_source(workspace)?;
-        let source_range = unit_range(file.synced(), range)?;
+        let source = self.source();
+        let file = current_target(workspace, source)?;
+        let source_range = unit_range(&source.synced, range)?;
+        let changes = source
+            .draft_changes(file)
+            .ok_or(LspError::InvalidChangeSet)?;
         let map = |offset| {
-            file.pending_desc()
+            changes
                 .map_pos(offset, Assoc::Before, MapMode::Simple)
-                .expect("navigation endpoint is in the synchronized document")
+                .expect("navigation endpoint is in the request-time text")
         };
         let draft_range = map(source_range.start)..map(source_range.end);
         Ok(Some(Utf16NavigationRange {
@@ -155,17 +156,18 @@ impl Utf16NavigationRequest {
     /// empty slice for null or an empty list, and a one-item slice for a single
     /// location. `LocationLink` is not supported. Do not inspect later items.
     ///
-    /// Require the same source lifetime and synchronized version. Only use a
-    /// target that was open when the request was prepared. Return `None` if the
+    /// Require the same source lifetime, even if its version advanced. Only use
+    /// a target that was open when the request was prepared. Return `None` if the
     /// first URI was not open; do not fall back to another location. Reject a
-    /// closed or reopened target and check both endpoints in the request-time
-    /// target text. The host chooses whether to display the target editor.
+    /// closed or reopened target. Check only the start in the request-time
+    /// target text. Ignore the end because the jump does not select a range.
+    /// The host chooses whether to display the target editor.
     pub fn resolve_jump<'a>(
         &'a self,
         workspace: &Utf16DocumentWorkspace,
         locations: &[Utf16NavigationLocation],
     ) -> Result<Option<Utf16NavigationJump<'a>>, FeatureError> {
-        self.current_source(workspace)?;
+        self.check_source(workspace)?;
         let Some(location) = locations.first() else {
             return Ok(None);
         };
@@ -181,15 +183,14 @@ impl Utf16NavigationRequest {
         workspace: &Utf16DocumentWorkspace,
         locations: &[Utf16NavigationLocation],
     ) -> Result<Option<Utf16NavigationDisplayJump<'_>>, FeatureError> {
-        self.current_source(workspace)?;
+        self.check_source(workspace)?;
         let Some(location) = locations.first() else {
             return Ok(None);
         };
         let target = if let Some(jump) = self.open_jump(workspace, location)? {
             DisplayTarget::Open(jump)
         } else {
-            check_order(location.range)?;
-            DisplayTarget::Unopened(location.range)
+            DisplayTarget::Unopened(location.range.start)
         };
         Ok(Some(Utf16NavigationDisplayJump {
             request: self,
@@ -207,7 +208,7 @@ impl Utf16NavigationRequest {
             return Ok(None);
         };
         current_target(workspace, target)?;
-        let start = unit_range(&target.synced, location.range)?.start;
+        let start = unit_offset(&target.synced, location.range.start)?;
         Ok(Some(Utf16NavigationJump {
             request: self,
             target,
@@ -215,18 +216,12 @@ impl Utf16NavigationRequest {
         }))
     }
 
-    fn current_source<'a>(
-        &self,
-        workspace: &'a Utf16DocumentWorkspace,
-    ) -> Result<&'a Utf16WorkspaceFile, FeatureError> {
-        let file = workspace.file(&self.id);
-        let current = file.map(Utf16WorkspaceFile::version);
-        file.filter(|_| current == Some(self.version))
-            .ok_or_else(|| FeatureError::StaleResponse {
-                uri: self.id.uri().into(),
-                requested: self.version,
-                current,
-            })
+    fn source(&self) -> &Utf16RequestSnapshot {
+        &self.targets[self.id.uri()]
+    }
+
+    fn check_source(&self, workspace: &Utf16DocumentWorkspace) -> Result<(), FeatureError> {
+        current_target(workspace, self.source()).map(|_| ())
     }
 }
 
@@ -256,7 +251,7 @@ impl Utf16NavigationJump<'_> {
         editor: &Utf16DocumentId,
         state: &EditorState,
     ) -> Result<TransactionPlan, FeatureError> {
-        self.request.current_source(workspace)?;
+        self.request.check_source(workspace)?;
         let file = current_target(workspace, self.target)?;
         if !workspace
             .file(editor)
@@ -286,7 +281,7 @@ pub struct Utf16NavigationDisplayJump<'a> {
 #[derive(Debug)]
 enum DisplayTarget<'a> {
     Open(Utf16NavigationJump<'a>),
-    Unopened(Range),
+    Unopened(Position),
 }
 
 impl Utf16NavigationDisplayJump<'_> {
@@ -297,11 +292,11 @@ impl Utf16NavigationDisplayJump<'_> {
 
     /// Plan a selection and scroll in the supplied editor. Pass its open ID
     /// if the workspace tracks it, or `None` for an unattached editor. A
-    /// different URI declines the jump. Recheck the source lifetime and version.
+    /// different URI declines the jump. Recheck the source lifetime.
     ///
     /// For a target not open at request time, decline if the supplied ID or
     /// draft does not match the workspace. Use the current stored lines to
-    /// check both endpoints, without remapping. For a previously open target,
+    /// check the start, without remapping. For a previously open target,
     /// require the original ID and map accepted edits as in
     /// [`Utf16NavigationJump::transaction`].
     pub fn transaction(
@@ -319,8 +314,8 @@ impl Utf16NavigationDisplayJump<'_> {
         {
             return jump.transaction(workspace, id, state).map(Some);
         }
-        self.request.current_source(workspace)?;
-        let DisplayTarget::Unopened(range) = self.target else {
+        self.request.check_source(workspace)?;
+        let DisplayTarget::Unopened(start) = self.target else {
             return Ok(None);
         };
         match (workspace.file_by_uri(editor_uri), editor_id) {
@@ -330,7 +325,7 @@ impl Utf16NavigationDisplayJump<'_> {
                     && file.draft() == state.text() => {}
             _ => return Ok(None),
         }
-        let offset = unit_range(state.text(), range)?.start;
+        let offset = unit_offset(state.text(), start)?;
         Ok(Some(jump_plan(state, offset)))
     }
 }

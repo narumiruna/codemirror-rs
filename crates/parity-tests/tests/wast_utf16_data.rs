@@ -167,12 +167,10 @@ fn wast_unit_data_matches_pinned_positions_and_provider_order() {
         );
         for probe in row["probes"].as_array().unwrap() {
             let pos = number(&probe["pos"]);
-            let side = if probe["side"] == -1 {
-                Assoc::Before
-            } else {
-                Assoc::After
-            };
-            let actual = state.language_data_at::<&str>("scope", pos, side).unwrap();
+            let side = probe["side"].as_f64().unwrap();
+            let actual = state
+                .language_data_at_with_side::<&str>("scope", pos, side)
+                .unwrap();
             assert_eq!(json!(actual), probe["data"], "{step} at {pos} {side:?}");
             let actual = std::mem::take(&mut *trace.lock().unwrap());
             assert_eq!(json!(actual), probe["trace"], "{step} at {pos} {side:?}");

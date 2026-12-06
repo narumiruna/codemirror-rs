@@ -17,10 +17,13 @@ use super::{CollapseConfig, DiffConfig, Side, Utf16Chunk, projection::build_coll
 
 /// A snapshot of the original document, chunks, and collapsed ranges for a
 /// lossless unified editor. The editor document is side B.
+/// When a transaction has several original effects, the chunks can describe
+/// a different original than the stored text.
 #[derive(Clone, Debug)]
 pub struct Utf16UnifiedMerge {
     original: Arc<Text>,
     chunks: Arc<[Utf16Chunk]>,
+    mixed_original: bool,
     config: DiffConfig,
     collapsed: Arc<CollapsedRanges>,
 }
@@ -54,41 +57,44 @@ impl Utf16UnifiedMerge {
     fn update(&self, update: &StateUpdate<'_>) -> Result<Self, ConfigurationError> {
         let mut next = self.clone();
         let invalid = |_| ConfigurationError::InvalidFieldData;
-        if let Some(edit) = update
+        let mut edits = update
             .transaction()
             .effects
             .iter()
-            .rev()
-            .find_map(|e| e.get(&ORIGINAL_EDIT))
-        {
-            if !Arc::ptr_eq(&self.original, &edit.before) {
+            .filter_map(|e| e.get(&ORIGINAL_EDIT));
+        if let Some(first) = edits.next() {
+            let last = edits.next_back().unwrap_or(first);
+            if !Arc::ptr_eq(&self.original, &first.before)
+                || !Arc::ptr_eq(&self.original, &last.before)
+            {
                 return Err(ConfigurationError::InvalidFieldData);
             }
-            next.original = edit.after.clone();
-            if !edit.changes.is_empty() {
-                next.chunks = Utf16Chunk::update(
+            next.original = last.after.clone();
+            if !first.changes.is_empty() {
+                next.chunks = Utf16Chunk::update_docs(
                     &next.chunks,
-                    &next.original,
-                    update.start().text(),
+                    [&first.after, update.start().text()],
                     Side::A,
-                    &edit.before,
-                    &edit.changes,
+                    &first.before,
+                    &first.changes,
                     self.config,
+                    self.mixed_original,
                 )
                 .map_err(invalid)?
                 .into();
             }
+            next.mixed_original |= !Arc::ptr_eq(&first.after, &last.after);
         }
         let changes = &update.transaction().changes;
         if !changes.is_empty() {
-            next.chunks = Utf16Chunk::update(
+            next.chunks = Utf16Chunk::update_docs(
                 &next.chunks,
-                &next.original,
-                update.state().text(),
+                [&next.original, update.state().text()],
                 Side::B,
                 update.start().text(),
                 changes,
                 self.config,
+                next.mixed_original,
             )
             .map_err(invalid)?
             .into();
@@ -253,6 +259,7 @@ fn unified_merge_extension(
             Ok(Utf16UnifiedMerge {
                 original: Arc::new(original.clone()),
                 chunks: chunks.into(),
+                mixed_original: false,
                 config,
                 collapsed,
             })
@@ -268,9 +275,10 @@ pub fn unified_merge_state_utf16(
 }
 
 /// Prepare an effect against the current original. Use the original's own
-/// UTF-16 coordinates. A stale effect or one from another editor is rejected
-/// when resolved. If a transaction contains several effects, the last one
-/// supplies both the original text and its change set.
+/// UTF-16 coordinates. If a transaction contains several original effects,
+/// the first one updates the original-side chunks. The last one supplies the
+/// stored original text, which is also used to update chunks for editor edits.
+/// The first and last effects must belong to the current original revision.
 pub fn original_doc_change_effect_utf16(
     state: &EditorState,
     changes: ChangeSet,

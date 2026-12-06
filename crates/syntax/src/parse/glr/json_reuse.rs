@@ -34,30 +34,30 @@ impl<'a> Revision<'a> {
         {
             return None;
         }
-        // Check only the revision profile with one interior gap and short
-        // edited edges. A separate edit close to the Object can change the
-        // winner even when the Object passes cutAt.
+        // Admit one short prefix edit and, optionally, one short tail edit.
+        // A separate edit close to the Object can change the winner even
+        // when the Object passes cutAt.
         let (old_left, new_left) = changes.next()?;
-        let (old_right, new_right) = changes.next()?;
-        let suffix = before.len().checked_sub(old_right.end)?;
-        if changes.next().is_some()
-            || old_left.start != new_left.start
-            || after_len.checked_sub(new_right.end)? != suffix
-            || [
-                old_left.end,
-                new_left.end,
-                before.len() - old_right.start,
-                after_len - new_right.start,
-            ]
-            .into_iter()
-            .any(|edge| edge >= MIN_GAP)
-        {
+        if old_left.start != new_left.start || old_left.end >= MIN_GAP || new_left.end >= MIN_GAP {
             return None;
         }
+        let (old_end, new_end, suffix) = if let Some((old_right, new_right)) = changes.next() {
+            let suffix = before.len().checked_sub(old_right.end)?;
+            if changes.next().is_some()
+                || after_len.checked_sub(new_right.end)? != suffix
+                || before.len().checked_sub(old_right.start)? >= MIN_GAP
+                || after_len.checked_sub(new_right.start)? >= MIN_GAP
+            {
+                return None;
+            }
+            (old_right.start, new_right.start, suffix)
+        } else {
+            (before.len(), after_len, 0)
+        };
         Some(Self {
             tree,
             before,
-            gap: (old_left.end..old_right.start, new_left.end..new_right.start),
+            gap: (old_left.end..old_end, new_left.end..new_end),
             prefix: old_left.start,
             suffix,
         })
@@ -70,8 +70,8 @@ impl<'a> Revision<'a> {
         if selection.work == 0 || !work.try_spend(self.prefix + self.suffix) {
             return None;
         }
-        // The selector checked the unchanged interior gap. Check both other
-        // gaps too so a stale description cannot authorize a live transition.
+        // The selector checked the fragment gap. Check any remaining
+        // unchanged edges so a stale description cannot authorize a transition.
         let edges_match = match (&self.before, after) {
             (Source::Bytes(a), Source::Bytes(b)) => {
                 same_edges(a.as_bytes(), b.as_bytes(), self.prefix, self.suffix)

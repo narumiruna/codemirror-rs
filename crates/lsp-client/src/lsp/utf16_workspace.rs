@@ -173,6 +173,7 @@ impl Utf16RequestSnapshot {
 #[derive(Debug)]
 pub struct Utf16WorkspaceFile {
     id: Utf16DocumentId,
+    language_id: String,
     version: i32,
     synced: Text,
     draft: Text,
@@ -187,6 +188,15 @@ pub struct Utf16WorkspaceFile {
 impl Utf16WorkspaceFile {
     pub(super) fn id(&self) -> &Utf16DocumentId {
         &self.id
+    }
+
+    fn open_event(&self) -> Utf16DocumentEvent {
+        Utf16DocumentEvent::DidOpen {
+            uri: self.id.uri().into(),
+            language_id: self.language_id.clone(),
+            version: self.version,
+            text: self.synced.to_units(),
+        }
     }
 
     pub fn version(&self) -> i32 {
@@ -299,6 +309,13 @@ impl Utf16DocumentWorkspace {
             .collect()
     }
 
+    pub(super) fn open_events(&self) -> Vec<Utf16DocumentEvent> {
+        self.files
+            .iter()
+            .map(Utf16WorkspaceFile::open_event)
+            .collect()
+    }
+
     /// Open a URI at version zero, or one more than its last closed version.
     /// A URI can be open only once at a time.
     pub fn open_file(
@@ -313,14 +330,9 @@ impl Utf16DocumentWorkspace {
         }
         let version = next_version(&uri, self.closed_versions.get(&uri).copied().unwrap_or(-1))?;
         let id = Utf16DocumentId(Arc::from(uri.as_str()));
-        let event = Utf16DocumentEvent::DidOpen {
-            uri,
-            language_id: language_id.into(),
-            version,
-            text: doc.to_units(),
-        };
-        self.files.push(Utf16WorkspaceFile {
+        let file = Utf16WorkspaceFile {
             id: id.clone(),
+            language_id: language_id.into(),
             version,
             synced: doc.clone(),
             pending: empty_changes(&doc),
@@ -329,7 +341,9 @@ impl Utf16DocumentWorkspace {
             edit_guard: Arc::new(()),
             pending_diagnostics_sync: None,
             signature_anchors: DraftAnchors::default(),
-        });
+        };
+        let event = file.open_event();
+        self.files.push(file);
         Ok((id, event))
     }
 

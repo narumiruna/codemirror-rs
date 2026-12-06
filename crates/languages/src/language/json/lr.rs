@@ -10,7 +10,7 @@ use super::{JsonNodeKind, Node};
 use crate::language::lezer::{
     CLOSED_BY, FOLD, INDENT, ISOLATE, Isolation, LANGUAGE_DATA, LanguageFacet, NodeTypes,
     OPENED_BY, ParseError, Parser, STYLE_RULES, StyleRules, SyntaxTree, UNIT_FOLD, UNIT_INDENT,
-    indent::stock_json_indent, stock_fold, stock_unit_fold,
+    indent::stock_json_indent, parse_byte_input, parse_byte_ranges, stock_fold, stock_unit_fold,
 };
 
 use codemirror_syntax::STOCK_JSON_GRAMMAR;
@@ -23,14 +23,10 @@ pub(super) static PARSER: LazyLock<Parser> =
 /// bounded and may fail without producing a tree. This is not JSON lint.
 ///
 /// The tree has grammar bracket roles, highlight tags, and bidi isolation,
-/// but no CodeMirror fold, indent, or language data properties.
+/// but no CodeMirror fold, indent, or language data properties. Project the
+/// raw unit tree to byte coordinates without splitting UTF-8 scalars.
 pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    let tree = if strict {
-        PARSER.parse_editor_strict(source)
-    } else {
-        PARSER.parse_incremental_json_recovering(source, &[])
-    }?;
-    Ok(with_grammar_node_types(tree))
+    parse_byte_input(source, |units| parse_raw_utf16(units, strict))
 }
 
 /// Parse disjoint parts of the original bytes with the bare grammar. Check
@@ -43,7 +39,7 @@ pub fn parse_raw_ranges(
     ranges: &[Range<usize>],
     strict: bool,
 ) -> Result<SyntaxTree, ParseError> {
-    super::parse_byte_ranges(source, ranges, |units, ranges| {
+    parse_byte_ranges(source, ranges, |units, ranges| {
         parse_raw_utf16_ranges(units, ranges, strict)
     })
 }

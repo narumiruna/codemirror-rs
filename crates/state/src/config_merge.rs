@@ -10,9 +10,28 @@ use std::collections::BTreeMap;
 pub fn combine_config<'a, T: Clone + PartialEq>(
     configs: &[&[(&'a str, Option<T>)]],
     defaults: &[(&'a str, Option<T>)],
-    mut combine: impl FnMut(&str, &T, &T) -> Option<Option<T>>,
+    combine: impl FnMut(&str, &T, &T) -> Option<Option<T>>,
 ) -> Result<BTreeMap<&'a str, Option<T>>, &'a str> {
-    let mut result: BTreeMap<&str, Option<T>> = BTreeMap::new();
+    merge(configs, defaults, combine)
+}
+
+/// Like [`combine_config`], with field names in exact UTF-16 units. Keys can
+/// contain isolated surrogates. Neither object inheritance nor JavaScript
+/// property enumeration order is applied to the input lists or output map.
+pub fn combine_config_units<'a, T: Clone + PartialEq>(
+    configs: &[&[(&'a [u16], Option<T>)]],
+    defaults: &[(&'a [u16], Option<T>)],
+    combine: impl FnMut(&[u16], &T, &T) -> Option<Option<T>>,
+) -> Result<BTreeMap<&'a [u16], Option<T>>, &'a [u16]> {
+    merge(configs, defaults, combine)
+}
+
+fn merge<'a, K: Ord + ?Sized, T: Clone + PartialEq>(
+    configs: &[&[(&'a K, Option<T>)]],
+    defaults: &[(&'a K, Option<T>)],
+    mut combine: impl FnMut(&K, &T, &T) -> Option<Option<T>>,
+) -> Result<BTreeMap<&'a K, Option<T>>, &'a K> {
+    let mut result: BTreeMap<&K, Option<T>> = BTreeMap::new();
     for (key, value) in configs.iter().flat_map(|entries| entries.iter()) {
         let current = result.entry(key).or_default();
         match (&*current, value) {

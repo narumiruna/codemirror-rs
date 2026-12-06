@@ -14,7 +14,7 @@ use codemirror_languages::{
     language_data::json_language,
 };
 use codemirror_state::{
-    ConfigurationError, Transaction,
+    ConfigurationError, EditError, SyntaxError, Transaction,
     utf16::{
         CandidateFilterResult, Change, ChangeSet, ChangeSpec, Compartment, EditorSelection,
         EditorState, Extension, StateConfig, StateEffectType, StateField, Text, TextInput,
@@ -345,12 +345,54 @@ fn replay_pinned_chromium_schedule(stock: bool) {
 }
 
 #[test]
-fn stock_strict_errors_do_not_reject_edits_or_poison_the_next_revision() {
+fn stored_json_stock_strict_parse_errors_match_the_pin() {
+    let strict = json_language().configure(Some(true), None);
+    let extension = strict.stock_viewport_extension_utf16(NonZeroUsize::new(32).unwrap());
+    for line in include_str!("fixtures/json_strict_stock_viewport.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let source: Vec<_> = row["source"].as_str().unwrap().encode_utf16().collect();
+        let state = EditorState::new_with_extensions(
+            TextInput::Units(&source),
+            EditorSelection::single(0, 0),
+            extension.clone(),
+        );
+        let result = if let Some(change) = row["change"].as_array() {
+            let from = change[0].as_u64().unwrap() as usize;
+            let to = change[1].as_u64().unwrap() as usize;
+            let insert: Vec<_> = change[2].as_str().unwrap().encode_utf16().collect();
+            let start = state.unwrap();
+            let mut view = EditorView::new(start.clone());
+            let result = view.dispatch(&[TransactionSpec {
+                changes: Some(TransactionChanges::Specs(&[ChangeSpec {
+                    range: from..to,
+                    insert: TextInput::Units(&insert),
+                }])),
+                ..TransactionSpec::default()
+            }]);
+            if result.is_err() {
+                assert!(view.state().same_snapshot(&start));
+            }
+            result.map(|_| view.state().clone())
+        } else {
+            state
+        };
+        let actual = match result {
+            Ok(state) => json!({"length": state.text().len()}),
+            Err(EditError::Configuration(ConfigurationError::StrictSyntax(
+                SyntaxError::UnexpectedToken { offset, .. },
+            ))) => json!({"offset": offset}),
+            Err(error) => panic!("unexpected result for {name}: {error:?}"),
+        };
+        assert_eq!(actual, row["result"], "{name}");
+    }
+}
+
+#[test]
+fn stock_strict_errors_beyond_the_edit_budget_do_not_poison_the_next_revision() {
     let strict = json_language().configure(Some(true), None);
     let extension = strict.stock_viewport_extension_utf16(NonZeroUsize::MIN);
-    let malformed = editor(&Text::from_units(&[33]).unwrap(), extension.clone());
-    assert!(json_syntax_utf16(malformed.state()).unwrap().is_none());
-    let doc = Text::from_units(&[91, 93]).unwrap();
+    let doc = Text::from_units(&[91, 48, 93]).unwrap();
     let mut view = editor(&doc, extension);
     let start = view.state().clone();
     let original = json_syntax_utf16(&start).unwrap().unwrap();
@@ -358,9 +400,13 @@ fn stock_strict_errors_do_not_reject_edits_or_poison_the_next_revision() {
     let mut scheduler = JsonUnitScheduler::new(&view).unwrap();
     assert!(scheduler.idle_work().is_none());
 
-    let invalid = edit(&mut view, 0..1, "!");
-    assert_eq!(invalid.state().text().to_units(), [33, 93]);
-    assert!(json_syntax_utf16(invalid.state()).unwrap().is_none());
+    let invalid = edit(&mut view, 1..2, "!");
+    assert_eq!(invalid.state().text().to_units(), [91, 33, 93]);
+    assert!(
+        !json_syntax_utf16(invalid.state())
+            .unwrap()
+            .is_some_and(|tree| tree.complete())
+    );
     scheduler.update(&invalid).unwrap();
     let wake = scheduler.idle_work().unwrap();
     assert!(matches!(
@@ -370,7 +416,7 @@ fn stock_strict_errors_do_not_reject_edits_or_poison_the_next_revision() {
     assert!(view.state().same_snapshot(invalid.state()));
     assert!(scheduler.idle_work().is_none());
 
-    let repair = edit(&mut view, 0..1, "[0");
+    let repair = edit(&mut view, 1..2, "0");
     // A new revision can publish again. This one-round slice has not
     // validated the entire Array, so the scheduler still has work to do.
     let prefix = json_syntax_utf16(repair.state()).unwrap().unwrap();

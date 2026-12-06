@@ -7,8 +7,8 @@ use super::{
     super::lezer::{
         CLOSED_BY, FOLD, GROUP, GrammarSpec, INDENT, ISOLATE, Isolation, LANGUAGE_DATA,
         LanguageFacet, LrFoldCallback, NodeTypes, OPENED_BY, ParseError, Parser, SerializedTables,
-        Specializer, SyntaxTree, Tokenizer, TreeFragment, UNIT_FOLD, UNIT_INDENT, stock_fold,
-        stock_unit_comment_fold, stock_unit_fold,
+        Specializer, SyntaxTree, Tokenizer, TreeFragment, UNIT_FOLD, UNIT_INDENT, parse_byte_input,
+        stock_fold, stock_unit_comment_fold, stock_unit_fold,
     },
     FoldRule, Node, closed_by, fold_rule, group, highlight, indent, isolates_direction,
     language_data, opened_by, tables, unit_indent,
@@ -150,9 +150,12 @@ impl Mode {
 }
 
 pub(crate) fn parse_raw(top: Mode, source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
+    if strict {
+        return parse_byte_input(source, |units| parse_raw_utf16(top, units, true));
+    }
     let parser = top.parser();
     match parse(parser, source) {
-        Err(ParseError::UnexpectedToken { .. }) if !strict => parser.parse_recovering(source),
+        Err(ParseError::UnexpectedToken { .. }) => parser.parse_recovering(source),
         result => result,
     }
 }

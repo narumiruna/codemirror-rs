@@ -95,17 +95,17 @@ fn pinned_unit_offsets_and_unchanged_gaps() {
 #[test]
 #[ignore = "requires the generated offline audit matrix"]
 fn pinned_unit_audit() {
-    check_unit_audit("MERGE_UTF16_AUDIT", (26_315, 21), [0, 0]);
+    check_unit_audit("MERGE_UTF16_AUDIT", (26_315, 21));
 }
 
 // Generate this matrix with --audit-expanded and set MERGE_UTF16_EXPANDED_AUDIT.
 #[test]
 #[ignore = "requires the expanded offline audit matrix"]
 fn pinned_unit_expanded_audit() {
-    check_unit_audit("MERGE_UTF16_EXPANDED_AUDIT", (629_535, 426), [63, 0]);
+    check_unit_audit("MERGE_UTF16_EXPANDED_AUDIT", (629_535, 426));
 }
 
-fn check_unit_audit(variable: &str, rows: (usize, usize), mismatches: [usize; 2]) {
+fn check_unit_audit(variable: &str, rows: (usize, usize)) {
     let audit = File::open(std::env::var_os(variable).unwrap()).unwrap();
     let (mut compared, mut unavailable) = (0, 0);
     let mut different = [Vec::new(), Vec::new()];
@@ -136,7 +136,7 @@ fn check_unit_audit(variable: &str, rows: (usize, usize), mismatches: [usize; 2]
         "compared: {compared}; no valid upstream result: {unavailable}; different raw/display ranges: {counts:?}"
     );
     assert_eq!((compared, unavailable), rows);
-    assert_eq!(counts, mismatches, "{different:?}");
+    assert_eq!(counts, [0, 0], "{different:?}");
 }
 
 #[test]
@@ -146,6 +146,19 @@ fn malformed_pair_that_stalls_upstream_still_returns_valid_ranges() {
     for result in [diff_utf16(&a, &b), presentable_diff_utf16(&a, &b)] {
         assert!(!result.changes.is_empty());
         assert_gaps(&a, &b, &result.changes, "LF between surrogate units");
+    }
+}
+
+#[test]
+fn reversed_tail_with_unequal_gaps_falls_back_before_presentation() {
+    // short-83-213 in the expanded audit: the pin does not return a script
+    // with equal gaps. Keep the matching suffix and replace the rest.
+    let a = [0xdc00, 97, 0xdc00];
+    let b = [97, 0xdc00, 0xd800, 0xdc00];
+    for result in [diff_utf16(&a, &b), presentable_diff_utf16(&a, &b)] {
+        assert!(!result.precise);
+        assert_eq!(ranges(&result), [[0, 2, 0, 3]]);
+        assert_gaps(&a, &b, &result.changes, "reversed tail");
     }
 }
 

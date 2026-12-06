@@ -266,6 +266,6 @@ impl Render for MergeProbe {
                     ),
             );
         }
-        root
+        root.child(super::scene_marker())
     }
 }

@@ -94,7 +94,7 @@ impl State {
             return Some("string");
         }
         let ch = stream.next()?;
-        let column = stream.column();
+        let column = stream.column_utf16();
         Some(match (column, ch) {
             (0..=5, _) => "def",
             (72..=79, _) => {

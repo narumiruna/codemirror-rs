@@ -79,6 +79,7 @@ pub(super) fn tracker() -> ContextTracker<Context> {
                 .filter(|_| term == ELEMENT)
                 .map(|frame| frame.parent.clone())
         })
+        .with_non_strict_token_cache()
         .with_recovery_state_dedup()
 }
 

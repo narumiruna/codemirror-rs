@@ -15,7 +15,7 @@ pub(crate) use staged_pack::{STAGED_RECORD_LIMIT, layout as staged_layout};
 #[cfg(test)]
 mod tests;
 
-pub(super) use pack::BUFFER;
+use super::cold::BUFFER;
 pub(crate) use pack::PACK_WORK;
 use pack::Packing;
 
@@ -219,6 +219,7 @@ impl TreeBuilder {
             let shift = prior.bytes.wrapping_add(selection.shift);
             self.nodes.push(Node {
                 term: node.term,
+                packed: node.packed,
                 range: node.range.start.wrapping_add_signed(shift)
                     ..node.range.end.wrapping_add_signed(shift),
                 children: node

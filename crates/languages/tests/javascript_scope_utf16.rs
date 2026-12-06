@@ -13,6 +13,10 @@ use codemirror_languages::language::{
         javascript_language,
         utf16::{completion_path, scope_completion_source},
     },
+    markdown::{
+        MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser,
+        markdown_utf16_with_code_languages,
+    },
 };
 use codemirror_state::{
     LanguageData,
@@ -77,6 +81,33 @@ fn source() -> CompletionSource {
     })
 }
 
+fn markdown() -> Extension {
+    let code_languages = [
+        ("js", JavascriptOptions::default()),
+        (
+            "tsx",
+            JavascriptOptions {
+                jsx: true,
+                typescript: true,
+            },
+        ),
+    ];
+    markdown_utf16_with_code_languages(
+        MarkdownConfig::default(),
+        MarkdownUnitCodeConfig {
+            code_languages: code_languages
+                .map(|(name, options)| {
+                    (
+                        name.encode_utf16().collect(),
+                        MarkdownUnitCodeParser::Javascript(javascript_language(options).clone()),
+                    )
+                })
+                .into(),
+            default_code_language: None,
+        },
+    )
+}
+
 fn units(value: &Value) -> Vec<u16> {
     serde_json::from_value(value.clone()).unwrap()
 }
@@ -135,10 +166,11 @@ fn direct_and_mounted_scope_match_the_pin() {
             TextInput::Text(&doc),
             EditorSelection::single(0, 0),
             Extension::group([
-                if row["mode"] == "html" {
-                    html_language().with_stock_mounts().utf16_extension()
-                } else {
-                    js.utf16_extension()
+                match row["mode"].as_str().unwrap() {
+                    "js" => js.utf16_extension(),
+                    "html" => html_language().with_stock_mounts().utf16_extension(),
+                    "markdown" => markdown(),
+                    mode => panic!("unknown replay mode: {mode}"),
                 },
                 js.utf16_data(LanguageData::default().with("autocomplete", source.clone())),
                 StateConfig::new(&units(&row["separator"]), false).into(),
@@ -236,6 +268,39 @@ fn scope_source_uses_edited_syntax_and_reuses_owned_items_for_aliases() {
     let second = get(&edited);
     assert_eq!((first.from, second.from), (4, 10));
     assert!(Arc::ptr_eq(&first.options, &second.options));
+}
+
+#[test]
+fn scope_stays_in_configured_markdown_code_segments() {
+    let source = source();
+    let js = javascript_language(JavascriptOptions::default());
+    let input: Vec<_> = "env.x\n\n> ```js\n> env.x\n> env.x\n> ```\n\n```text\nenv.x\n```"
+        .encode_utf16()
+        .collect();
+    let doc = Text::from_units(&input).unwrap();
+    let state = state(
+        &doc,
+        0,
+        Extension::group([
+            markdown(),
+            js.utf16_data(LanguageData::default().with("autocomplete", source.clone())),
+        ]),
+    );
+    // Prose, fence info, the second quote prefix, the closing fence, and
+    // an unconfigured fence do not acquire JavaScript scope completion.
+    for (line, column) in [(1, 5), (3, 7), (5, 1), (6, 4), (9, 5)] {
+        let pos = doc.line(line).unwrap().range.start + column;
+        assert!(
+            !completion_sources_at(&state, pos)
+                .unwrap()
+                .iter()
+                .any(|candidate| Arc::ptr_eq(&source, candidate))
+        );
+        assert!(
+            source(&state, pos, true).unwrap().is_none(),
+            "{line}:{column}"
+        );
+    }
 }
 
 #[test]

@@ -55,6 +55,14 @@ try {
         ['changed-facet', fence(['<ro¦ot/>'], 'facet'), true],
         ['support-not-installed', fence(['<ro¦ot/>']), false],
         ['literal-and-stored-breaks', quote(['<root>\r\n<leaf glo¦bal="1"/>', '</root>'])],
+        ['finished indented XML in a continuing quote', [...header, '>     <root/>¦', '>', '> prose']],
+        ['finished indented XML at the end of a quote', [...header, '>     <root/>¦', '', 'prose']],
+        ['finished indented XML in a continuing list', [...header, '-     <root>', '      </root>¦', '- next']],
+        ['finished indented XML at the end of a list', [...header, '-     <root>', '      </root>¦', '', 'prose']],
+        ['unfinished indented XML in a continuing quote', [...header, '>     <root>¦', '>', '> prose']],
+        ['attribute value in a continuing quote', [...header, '>     <root mode="o¦"/>', '>', '> prose']],
+        ['unclosed fence in a continuing list', [...header, '- ```mx', '  <root/>¦', '- next']],
+        ['unclosed fence at the end of a list', [...header, '- ```mx', '  <root/>¦']],
     ];
     for (const [name, marked, withSupport = true] of cases) {
         const index = marked.findIndex(line => line.includes('¦'));
@@ -73,7 +81,8 @@ try {
             };
         });
         let pick = null;
-        if (['attribute-value', 'closing-tag', 'mismatched-close'].includes(name)) {
+        if (['attribute-value', 'closing-tag', 'mismatched-close', 'finished indented XML at the end of a quote',
+            'unfinished indented XML in a continuing quote', 'attribute value in a continuing quote'].includes(name)) {
             const result = source(new CompletionContext(state, at, true));
             const caret = state.update({selection: {anchor: at}}).state;
             const edit = caret.update(insertCompletionText(caret, result.options.at(-1).label, result.from, result.to ?? at));

@@ -1,6 +1,6 @@
 use super::{
-    Arena, DeferredChildren, Node, ParseError, Parser, Roots, SyntaxTree, TreeBuilder, Work,
-    json_recovery::Projection,
+    Arena, DeferredChildren, Node, ParseError, Parser, Roots, SyntaxNode, SyntaxTree, TreeBuilder,
+    Work, json_recovery::Projection,
 };
 
 impl TreeBuilder {
@@ -105,6 +105,7 @@ impl TreeBuilder {
                     children.push(output.len());
                     output.push(Node {
                         term: node.term,
+                        packed: node.packed,
                         range: node.range.clone(),
                         children: direct,
                     });
@@ -115,12 +116,44 @@ impl TreeBuilder {
             names: parser.names.clone(),
             nodes: output,
             incremental: None,
+            cold_layout: None,
             json_recovery: None,
         })
     }
 }
 
 impl SyntaxTree {
+    /// Remove one speculative input unit from a fresh repair tree. The
+    /// verified leaf must span that unit exactly. Keep the leaf as a
+    /// zero-width error and map all ranges back to the original input.
+    #[doc(hidden)]
+    pub fn project_missing_unit(
+        &mut self,
+        at: usize,
+        verify: impl for<'a> FnOnce(SyntaxNode<'a>) -> Option<SyntaxNode<'a>>,
+    ) -> bool {
+        let Some(end) = at.checked_add(1) else {
+            return false;
+        };
+        if self.has_incremental_state() {
+            return false;
+        }
+        let root = self.root();
+        let Some(leaf) = verify(root).filter(|leaf| {
+            leaf.same_tree(root) && leaf.children().len() == 0 && leaf.range() == (at..end)
+        }) else {
+            return false;
+        };
+        let id = leaf.id;
+        // The speculative layout is no longer evidence of buffer membership.
+        for node in self.nodes.unshared() {
+            node.packed = false;
+        }
+        self.nodes.unshared()[id].term = 0;
+        self.project_glr_ranges(|unit| unit - usize::from(unit > at));
+        true
+    }
+
     // Staged and complete job output has no shared checkpoint blocks.
     // Return the number of mapped endpoints for the output work report.
     #[doc(hidden)]
@@ -128,6 +161,7 @@ impl SyntaxTree {
         assert!(self.incremental.is_none());
         self.discard_staged_json_closure();
         self.json_recovery = None;
+        self.cold_layout = None;
         let nodes = self.nodes.unshared();
         for node in nodes.iter_mut() {
             node.range = original_byte(node.range.start)..original_byte(node.range.end);

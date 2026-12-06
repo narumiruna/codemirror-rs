@@ -125,13 +125,20 @@ impl LrUnitParseJob {
         Ok(())
     }
 
+    /// Only a live strict syntax error can reject a stock viewport prefix.
+    /// An exhausted quota, a failed staged close, or a work limit cannot.
     pub(crate) fn advance_prefix(
         &mut self,
         cutoff: usize,
         rounds: usize,
     ) -> Result<Option<LrParseOutput>, ParseError> {
-        let (cutoff, step) = advance_unit_prefix(&mut self.session, cutoff, rounds)?;
-        Ok(self.unit_step(cutoff, step).output)
+        match advance_unit_prefix(&mut self.session, cutoff, rounds) {
+            Ok((cutoff, step)) => Ok(self.unit_step(cutoff, step).output),
+            // The live parser reports UnexpectedToken only without recovery.
+            // A staged close can report it too, but leaves the frontier live.
+            Err(error @ ParseError::UnexpectedToken { .. }) if !self.is_live() => Err(error),
+            Err(_) => Ok(None),
+        }
     }
 
     fn unit_step(&self, cutoff: usize, step: Advance) -> LrParseStep {

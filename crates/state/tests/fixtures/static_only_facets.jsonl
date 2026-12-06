@@ -1,0 +1,5 @@
+{"version":"6.7.6","integrity":"sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==","rejections":[{"compute":"Can't compute a static facet","computeN":"Can't compute a static facet","from":"Can't compute a static facet"},{"compute":"Can't compute a static facet","computeN":"Can't compute a static facet","from":"Can't compute a static facet"}]}
+{"step":"initial","fixed":21,"list":[2,1],"observer":[21],"dynamic":[1,11,21,7]}
+{"step":"edit","fixed":21,"list":[2,1],"observer":[21],"dynamic":[2,12,22,7]}
+{"step":"replace","fixed":43,"list":[4,3],"observer":[43],"dynamic":[2,12,22,7]}
+{"step":"remove","fixed":0,"list":[],"observer":[],"dynamic":[2,12,22,7]}

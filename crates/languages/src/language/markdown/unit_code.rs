@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
+    fmt,
     ops::Range,
     ptr,
     sync::{Arc, OnceLock},
@@ -15,13 +16,14 @@ use crate::{
         lezer::{LanguageFacet, ParseError, SyntaxNode, SyntaxTree, UnitNode, disjoint_contains},
         python::utf16::LocalScopes as PythonScopes,
         sass::SassLanguage,
+        wast::wast_sublanguage_data_utf16,
     },
     language_data::{
         CppLanguage, GoLanguage, JavaLanguage, JsonLanguage, LanguageDescription, LezerLanguage,
-        NativeAsyncLanguageLoad, PythonLanguage, RustLanguage, UnavailableLanguage, WastLanguage,
-        XmlLanguage, YamlLanguage,
+        NativeAsyncLanguageLoad, NativeLanguage, PythonLanguage, RustLanguage, UnavailableLanguage,
+        WastLanguage, XmlLanguage, YamlLanguage,
     },
-    utf16::StateContext,
+    utf16::{ChangeDesc, StateContext},
 };
 
 use super::{MarkdownNodeKind, MarkdownSyntaxSource, MarkdownUnitSyntax};
@@ -303,13 +305,25 @@ impl MarkdownJsonFence {
     }
 }
 
-#[derive(Debug)]
 struct CodeOverlay {
     kind: MarkdownNodeKind,
     host: Range<usize>,
     ranges: Vec<Range<usize>>,
-    tree: SyntaxTree,
+    tree: Arc<SyntaxTree>,
+    wast: Option<WastLanguage>,
     completion: CodeCompletion,
+}
+
+impl fmt::Debug for CodeOverlay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeOverlay")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("ranges", &self.ranges)
+            .field("tree", &self.tree)
+            .field("completion", &self.completion)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -358,12 +372,29 @@ impl CodeOverlays {
     pub(super) fn collect(
         syntax: &MarkdownUnitSyntax,
         selection: &MarkdownUnitCodeSelection,
+        reuse: Option<(&MarkdownUnitSyntax, &ChangeDesc)>,
     ) -> Self {
         use MarkdownNodeKind::{CodeBlock, CodeInfo, CodeText, FencedCode};
 
         let mut nodes = vec![syntax.root()];
         let mut result = Self::default();
         let mut source = None;
+        let reuse = reuse
+            .filter(|(previous, _)| {
+                matches!(selection, MarkdownUnitCodeSelection::Deferred { .. })
+                    && previous.pending_code_overlays().is_empty()
+                    && previous
+                        .code_overlays()
+                        .iter()
+                        .any(|code| code.0.wast.is_some())
+            })
+            .map(|(previous, changes)| {
+                WastReuse::new(
+                    previous,
+                    changes,
+                    source.get_or_insert_with(|| units(syntax.source())),
+                )
+            });
         let mut loaded = HashMap::new();
         while let Some(node) = nodes.pop() {
             let kind = node.kind();
@@ -408,13 +439,15 @@ impl CodeOverlays {
                 }
             };
             if !ranges.is_empty() {
-                result.mount(
-                    &parser,
-                    kind,
-                    host,
-                    ranges,
-                    source.get_or_insert_with(|| units(syntax.source())),
-                );
+                let input = source.get_or_insert_with(|| units(syntax.source()));
+                let tree = match (&reuse, &parser) {
+                    (Some(reuse), MarkdownUnitCodeParser::Wast(language)) => {
+                        reuse.tree(syntax, language, &host, &ranges, kind, input)
+                    }
+                    _ => None,
+                }
+                .or_else(|| parser.parse(input, &ranges).ok().map(Arc::new));
+                result.mount(&parser, kind, host, ranges, tree);
             }
         }
         result
@@ -440,12 +473,16 @@ impl CodeOverlays {
             match &ready[&Arc::as_ptr(&fence.load)] {
                 Some(parser) => {
                     if !fence.ranges.is_empty() {
+                        let tree = parser
+                            .parse(input.get_or_insert_with(|| units(source)), &fence.ranges)
+                            .ok()
+                            .map(Arc::new);
                         result.mount(
                             parser,
                             fence.kind,
                             fence.host.clone(),
                             fence.ranges.clone(),
-                            input.get_or_insert_with(|| units(source)),
+                            tree,
                         );
                     }
                 }
@@ -467,10 +504,10 @@ impl CodeOverlays {
         kind: MarkdownNodeKind,
         host: Range<usize>,
         ranges: Vec<Range<usize>>,
-        source: &[u16],
+        tree: Option<Arc<SyntaxTree>>,
     ) {
         // A failed inner parse leaves the outer tree and other mounts available.
-        let Ok(tree) = parser.parse(source, &ranges) else {
+        let Some(tree) = tree else {
             return;
         };
         use MarkdownUnitCodeParser::{
@@ -481,6 +518,10 @@ impl CodeOverlays {
             host,
             ranges,
             tree,
+            wast: match parser {
+                Wast(language) => Some(language.clone()),
+                _ => None,
+            },
             completion: match parser {
                 Css(_) | Less(_) | Sass(_) => CodeCompletion::Stylesheet(OnceLock::new()),
                 Javascript(language) => CodeCompletion::Javascript {
@@ -498,6 +539,81 @@ impl CodeOverlays {
             self.json.push(MarkdownUnitJson(overlay.clone()));
         }
         self.code.push(overlay);
+    }
+}
+
+struct WastReuse<'a> {
+    previous: &'a MarkdownUnitSyntax,
+    gaps: Vec<(Range<usize>, Range<usize>)>,
+}
+
+impl<'a> WastReuse<'a> {
+    fn new(previous: &'a MarkdownUnitSyntax, changes: &ChangeDesc, input: &[u16]) -> Self {
+        let gaps = changes
+            .gaps()
+            .filter_map(|(old, mut new)| {
+                if old.end != changes.length() || new.end != changes.new_length() {
+                    // Lezer drops short fragments between changes. At an open
+                    // end, Markdown stops reuse before the last blank line.
+                    if old.len() < 128 {
+                        return None;
+                    }
+                    let blank = input[new.clone()]
+                        .windows(2)
+                        .rposition(|pair| pair == [10, 10])?;
+                    new.end = new.start + blank.checked_sub(1)?;
+                }
+                Some((old, new))
+            })
+            .collect();
+        Self { previous, gaps }
+    }
+
+    fn tree(
+        &self,
+        syntax: &MarkdownUnitSyntax,
+        language: &WastLanguage,
+        host: &Range<usize>,
+        ranges: &[Range<usize>],
+        kind: MarkdownNodeKind,
+        input: &[u16],
+    ) -> Option<Arc<SyntaxTree>> {
+        use MarkdownNodeKind::{Blockquote, FencedCode};
+        let (outer_kind, outer) = syntax.top_level_block_at(host.start)?;
+        if !matches!(outer_kind, Blockquote | FencedCode) {
+            return None;
+        }
+        let index = self.gaps.partition_point(|(_, new)| new.end <= outer.start);
+        let (old, new) = self.gaps.get(index)?;
+        if outer.start < new.start || outer.end > new.end {
+            return None;
+        }
+        // At an open start, take only blocks separated from the edit by a
+        // blank line. The outer projection already checks the new context.
+        if (old.start != 0 || new.start != 0)
+            && (outer.start - new.start < 2 || input[outer.start - 2..outer.start] != [10, 10])
+        {
+            return None;
+        }
+        // The inner tree is relative to the first included range. Reuse it
+        // only if a uniform shift maps every segment back to the old mount.
+        let map = |range: &Range<usize>| {
+            range.start - new.start + old.start..range.end - new.start + old.start
+        };
+        let old_host = map(host);
+        if self.previous.top_level_block_at(old_host.start) != Some((outer_kind, map(&outer))) {
+            return None;
+        }
+        let codes = self.previous.code_overlays();
+        let index = codes
+            .binary_search_by_key(&old_host.start, |code| code.0.host.start)
+            .ok()?;
+        let code = &codes[index].0;
+        (code.kind == kind
+            && code.host == old_host
+            && code.wast.as_ref() == Some(language)
+            && ranges.iter().map(map).eq(code.ranges.iter().cloned()))
+        .then(|| code.tree.clone())
     }
 }
 
@@ -576,47 +692,77 @@ impl MarkdownUnitCode {
         }
     }
 
-    pub(crate) fn data_at(
+    pub(super) fn data_at(
         &self,
         state: &StateContext<'_>,
         position: usize,
-        side: Assoc,
+        side: Option<Assoc>,
+        numeric_side: f64,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
         let Some(facet) = self.data_facet() else {
             return Ok(Vec::new());
         };
         let mut data = facet.read_utf16(state)?;
+        let root = self.root_in_source();
+        // The pin resolves top.resolve(pos - top.from, side) against host
+        // ranges, even when the rebased position precedes the mounted root.
+        if root.language_id() == Some(NativeLanguage::Wast.into()) {
+            let at = position - root.range().start;
+            return wast_sublanguage_data_utf16(root, state, data, || {
+                resolve_metadata_node(root, at, side, numeric_side).syntax_in_source()
+            });
+        }
         if matches!(
             self.0.completion,
             CodeCompletion::Javascript { jsx: true, .. }
         ) {
-            // The pin resolves a root-relative argument against document ranges.
             let at = position - self.included_ranges()[0].start;
-            let mut node = UnitNode::unmounted(self.root_in_source());
-            while let Some(child) = node.enter_child(at, Some(side)) {
-                node = child;
-            }
-            if node.syntax().name().starts_with("JSX") {
+            if resolve_metadata_node(root, at, side, numeric_side)
+                .syntax()
+                .name()
+                .starts_with("JSX")
+            {
                 data.insert(0, jsx_data_utf16());
             }
         }
         Ok(data)
     }
 
-    pub(super) fn contains(&self, position: usize, side: Assoc) -> bool {
-        if self.0.kind != MarkdownNodeKind::FencedCode {
-            return disjoint_contains(&self.0.ranges, position, Some(side));
-        }
-        // EnterBracketed accepts both sides of a CodeText edge, but only
-        // after the side-sensitive walk has entered the outer FencedCode.
-        if position < self.0.host.start || position == self.0.host.start && side == Assoc::Before {
+    pub(super) fn contains(&self, position: usize, side: Option<Assoc>) -> bool {
+        if self.0.kind == MarkdownNodeKind::FencedCode
+            && (position < self.0.host.start
+                || (position == self.0.host.start && side != Some(Assoc::After)))
+        {
             return false;
         }
+        self.contains_ranges(position, side)
+    }
+
+    pub(super) fn contains_ranges(&self, position: usize, side: Option<Assoc>) -> bool {
+        if self.0.kind != MarkdownNodeKind::FencedCode {
+            return disjoint_contains(&self.0.ranges, position, side);
+        }
+        // EnterBracketed accepts both sides and neutral CodeText edges
+        // after the side-sensitive walk enters the outer FencedCode.
         let index = self.0.ranges.partition_point(|range| range.end < position);
         self.0
             .ranges
             .get(index)
             .is_some_and(|range| range.start <= position)
+    }
+}
+
+fn resolve_metadata_node(
+    root: SyntaxNode<'_>,
+    at: usize,
+    side: Option<Assoc>,
+    numeric_side: f64,
+) -> UnitNode<'_> {
+    let root = UnitNode::unmounted(root);
+    if matches!(numeric_side, -1.0 | 0.0 | 1.0) {
+        root.resolve_children(at, side)
+    } else {
+        root.resolve_numeric_root(at, numeric_side)
     }
 }
 

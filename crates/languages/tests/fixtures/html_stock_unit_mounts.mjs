@@ -114,15 +114,17 @@ try {
             m.route === 'Styles' || m.route === 'Sheet').map(m => m.range));
         const boundary = detail ? Array.from({length: doc.length + 1}, (_, at) => at) :
             [...new Set([0, doc.length, ...mounts.flatMap(m => m.range)])];
-        const data = boundary.map(at => [-1, 1].map(side => query(() => {
+        const dataAt = (at, side) => query(() => {
             const [probe] = state.languageDataAt('probe', at, side);
             const [comments] = state.languageDataAt('commentTokens', at, side);
             assert.equal(javascriptLanguage.isActiveAt(state, at, side), probe === 'J');
             assert.equal(cssLanguage.isActiveAt(state, at, side), probe === 'C');
             assert.equal(htmlLanguage.isActiveAt(state, at, side), probe === 'H');
             return comments.block.open === '{/*' ? 'X' : probe;
-        })).join(''));
-        const result = {label, options, transition, lines: lines(doc), mounts, boundary, data: data.join('')};
+        });
+        const data = boundary.flatMap(at => [-1, 1].map(side => dataAt(at, side))).join('');
+        const neutral = boundary.map(at => dataAt(at, 0)).join('');
+        const result = {label, options, transition, lines: lines(doc), mounts, boundary, data, neutral};
         if (!detail) return emit(result);
         const highlights = [];
         highlightTree(tree, {style: set => set.map(tag => {

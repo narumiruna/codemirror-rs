@@ -198,14 +198,20 @@ fn query<T>(
             .code_overlay_at(position, Assoc::Before)
             .and_then(|mount| {
                 let root = mount.xml_root_before(position)?;
-                let fence_continues = mount.host_kind() == MarkdownNodeKind::FencedCode
-                    && position < mount.host_range().end;
+                // A finished XML root can climb through its Markdown ancestors
+                // at the same end position. It stops at the first one that
+                // extends past the caret, not necessarily the code block.
+                let markdown_continues = explicit
+                    && position == root.range().end
+                    && markdown.node_path(position, Assoc::Before).any(|node| {
+                        node.kind() != MarkdownNodeKind::Document && position < node.range().end
+                    });
                 complete(
                     state,
                     root,
                     position,
                     explicit,
-                    fence_continues,
+                    markdown_continues,
                     schema,
                     option,
                 )
@@ -225,11 +231,11 @@ fn complete<T>(
     root: SyntaxNode<'_>,
     pos: usize,
     explicit: bool,
-    fence_continues: bool,
+    markdown_continues: bool,
     schema: XmlSchema<'_>,
     option: impl Fn(Choice) -> T,
 ) -> Option<QueryResult<T>> {
-    let (location, from, context) = find_location(root, pos, fence_continues)?;
+    let (location, from, context) = find_location(root, pos, markdown_continues)?;
     let text = state.text();
     let end_with = |delimiter| {
         let next = text
@@ -545,7 +551,7 @@ fn parent_element<'a>(ancestors: &[SyntaxNode<'a>]) -> Option<SyntaxNode<'a>> {
 fn find_location(
     root: SyntaxNode<'_>,
     pos: usize,
-    fence_continues: bool,
+    markdown_continues: bool,
 ) -> Option<(Location, usize, Option<SyntaxNode<'_>>)> {
     // resolveInner(pos, -1), without mounts. Keep the borrowed ancestors
     // for parent context and the walk up from a finished node at the caret.
@@ -613,9 +619,9 @@ fn find_location(
         at = path[index];
     }
     match at.name() {
-        // The pinned walk leaves a finished inner root at the end of the code
-        // and stops in the fence when the fence still extends past the caret.
-        "Document" if fence_continues && at.range().end == pos && !incomplete(at) => None,
+        // The pin stops in the containing Markdown node instead of offering
+        // top-level XML suggestions from the outer Document.
+        "Document" if markdown_continues && at.range().end == pos && !incomplete(at) => None,
         "Element" => Some((Location::Tag, pos, Some(at))),
         "Text" | "Document" => Some((Location::Tag, pos, parent_element(&path[..index]))),
         _ => None,

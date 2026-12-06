@@ -1,0 +1,20 @@
+{"language":"java","top":"Program","name":"invalid creation","source":"// 😀\nclass A {}\n)","padding":0,"change":null,"result":{"offset":17}}
+{"language":"java","top":"Program","name":"invalid edit","source":"// 😀\nclass A {}\n","padding":0,"change":[17,17,")"],"result":{"offset":17}}
+{"language":"java","top":"Program","name":"incomplete edit at EOF","source":"// 😀\nclass A {}\n","padding":0,"change":[17,17,"class B {"],"result":{"offset":26}}
+{"language":"java","top":"Program","name":"valid edit","source":"// 😀\nclass A {}\n","padding":0,"change":[17,17,"class B {}"],"result":{"length":27}}
+{"language":"java","top":"Program","name":"unread invalid tail on creation","source":"// 😀\nclass A {}\n)","padding":3500,"change":null,"result":{"length":3518}}
+{"language":"java","top":"ClassContent","name":"invalid creation","source":"// 😀\nint n;\n)","padding":0,"change":null,"result":{"offset":13}}
+{"language":"java","top":"ClassContent","name":"invalid edit","source":"// 😀\nint n;\n","padding":0,"change":[13,13,")"],"result":{"offset":13}}
+{"language":"java","top":"ClassContent","name":"incomplete edit at EOF","source":"// 😀\nint n;\n","padding":0,"change":[13,13,"int m ="],"result":{"offset":20}}
+{"language":"java","top":"ClassContent","name":"valid edit","source":"// 😀\nint n;\n","padding":0,"change":[13,13,"int m = 0;"],"result":{"length":23}}
+{"language":"java","top":"ClassContent","name":"unread invalid tail on creation","source":"// 😀\nint n;\n)","padding":3500,"change":null,"result":{"length":3514}}
+{"language":"rust","top":null,"name":"invalid creation","source":"// 😀\nfn f() {}\n)","padding":0,"change":null,"result":{"offset":16}}
+{"language":"rust","top":null,"name":"invalid edit","source":"// 😀\nfn f() {}\n","padding":0,"change":[16,16,")"],"result":{"offset":16}}
+{"language":"rust","top":null,"name":"incomplete edit at EOF","source":"// 😀\nfn f() {}\n","padding":0,"change":[16,16,"fn g() {"],"result":{"offset":24}}
+{"language":"rust","top":null,"name":"valid edit","source":"// 😀\nfn f() {}\n","padding":0,"change":[16,16,"fn g() {}"],"result":{"length":25}}
+{"language":"rust","top":null,"name":"unread invalid tail on creation","source":"// 😀\nfn f() {}\n)","padding":3500,"change":null,"result":{"length":3517}}
+{"language":"wast","top":null,"name":"invalid creation","source":";; 😀\n(module)\n)","padding":0,"change":null,"result":{"offset":15}}
+{"language":"wast","top":null,"name":"invalid edit","source":";; 😀\n(module)\n","padding":0,"change":[15,15,")"],"result":{"offset":15}}
+{"language":"wast","top":null,"name":"incomplete edit at EOF","source":";; 😀\n(module)\n","padding":0,"change":[15,15,"(module"],"result":{"offset":22}}
+{"language":"wast","top":null,"name":"valid edit","source":";; 😀\n(module)\n","padding":0,"change":[15,15,"(module)"],"result":{"length":23}}
+{"language":"wast","top":null,"name":"unread invalid tail on creation","source":";; 😀\n(module)\n)","padding":3500,"change":null,"result":{"length":3516}}

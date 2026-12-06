@@ -61,7 +61,7 @@ impl Attachment {
                     text,
                     text.len().min(INIT_TARGET),
                     INIT_TARGET + 1,
-                ),
+                )?,
                 Some(Arc::new(Revision::default())),
             )
         } else {
@@ -105,7 +105,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                             state.text(),
                             state.text().len(),
                             rounds.get(),
-                        ),
+                        )?,
                         language: active.language,
                         edit_rounds: active.edit_rounds,
                         revision: Some(revision.changed(update.changes())),

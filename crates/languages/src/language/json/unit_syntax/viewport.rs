@@ -1,7 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         json::{JsonParseStep, JsonUnitParseJob, job::StagedFragment},
         lezer::ParseError,
@@ -22,12 +22,15 @@ static PUBLISH: LazyLock<StateEffectType<Publication<JsonUnitSyntax>>> =
 
 const INIT_TARGET: usize = 3_000;
 
-pub(super) fn initial_prefix(active: &ActiveJson, text: &Text) -> Option<Arc<JsonUnitSyntax>> {
+pub(super) fn initial_prefix(
+    active: &ActiveJson,
+    text: &Text,
+) -> Result<Option<Arc<JsonUnitSyntax>>, ConfigurationError> {
     match active.mode {
         JsonUnitMode::StockViewport { .. } => {
             parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -36,33 +39,34 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<JsonUnitSyntax>> {
-    // Keep live and staging errors inside the viewport. In particular, a
-    // strict parse can fail to close a valid but incomplete prefix.
+) -> Result<Option<Arc<JsonUnitSyntax>>, ConfigurationError> {
     let output = active
         .language
         .parse_job_utf16(text)
-        .advance_prefix(target, rounds)
-        .ok()??;
-    Some(Arc::new(JsonUnitSyntax::from_tree(
-        active.language.clone(),
-        text,
-        output.tree,
-        output.parsed_to,
-        output.complete,
-    )))
+        .advance_prefix(target, rounds);
+    match output {
+        Err(error) if active.language.is_strict() => Err(ConfigurationError::StrictSyntax(error)),
+        Err(_) | Ok(None) => Ok(None),
+        Ok(Some(output)) => Ok(Some(Arc::new(JsonUnitSyntax::from_tree(
+            active.language.clone(),
+            text,
+            output.tree,
+            output.parsed_to,
+            output.complete,
+        )))),
+    }
 }
 
 pub(super) fn update(
     previous: &Arc<Attachment>,
     revision: &Arc<Revision>,
     update: &StateUpdate<'_>,
-) -> Arc<Attachment> {
+) -> Result<Arc<Attachment>, ConfigurationError> {
     if !update.changes().is_empty() {
         let text = update.state().text();
         let syntax = match previous.active.mode {
             JsonUnitMode::StockViewport { edit_rounds } => {
-                parse_prefix(&previous.active, text, text.len(), edit_rounds.get())
+                parse_prefix(&previous.active, text, text.len(), edit_rounds.get())?
             }
             _ => None,
         };
@@ -74,12 +78,12 @@ pub(super) fn update(
                 .and_then(|(old, edited)| StagedFragment::from_edit(old, edited, update.changes())),
             _ => None,
         };
-        return Arc::new(Attachment {
+        return Ok(Arc::new(Attachment {
             active: previous.active.clone(),
             syntax,
             revision: Some(revision.changed(update.changes())),
             fragment,
-        });
+        }));
     }
     if let Some(syntax) = Publication::newest(
         &PUBLISH,
@@ -88,14 +92,14 @@ pub(super) fn update(
         update,
         JsonUnitSyntax::coverage,
     ) {
-        Arc::new(Attachment {
+        Ok(Arc::new(Attachment {
             active: previous.active.clone(),
             syntax: Some(syntax.clone()),
             revision: Some(revision.clone()),
             fragment: None,
-        })
+        }))
     } else {
-        previous.clone()
+        Ok(previous.clone())
     }
 }
 

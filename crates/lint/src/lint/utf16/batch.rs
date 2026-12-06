@@ -8,7 +8,7 @@ use std::{
 use codemirror_state::{
     Assoc, ConfigurationError, EditError, MapMode, RangeValue,
     utf16::{
-        ChangeSet, EditorSelection, EditorState, Extension, Facet, RangeSet, RangeSetBuilder,
+        ChangeSet, EditorSelection, EditorState, Extension, RangeSet, RangeSetBuilder,
         StateContext, StateEffect, StateEffectType, StateField, StateFieldOptions, StateUpdate,
         Text, TransactionPlan,
     },
@@ -17,6 +17,7 @@ use codemirror_state::{
 use crate::lint::{Severity, markers};
 
 mod action;
+mod config;
 pub mod gutter;
 pub mod hover;
 pub mod panel;
@@ -88,16 +89,6 @@ pub fn marker_class(marker: &DiagnosticMarker) -> Vec<u16> {
     classes
 }
 
-type MarkerFilter = dyn Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Result<Vec<Arc<Diagnostic>>, ConfigurationError>
-    + Send
-    + Sync;
-static MARKER_FILTERS: LazyLock<Facet<Arc<MarkerFilter>, Vec<Arc<MarkerFilter>>>> =
-    LazyLock::new(|| {
-        Facet::new(|inputs: &[&Arc<MarkerFilter>]| {
-            inputs.iter().map(|input| (*input).clone()).collect()
-        })
-    });
-
 /// Install a marker list filter. Filters run in extension precedence order on
 /// each publication and read the candidate result, including its configuration.
 /// A filter can retain, reorder, drop, or add diagnostic identities.
@@ -111,7 +102,10 @@ pub fn marker_filter(
     + Sync
     + 'static,
 ) -> Extension {
-    Extension::group([MARKER_FILTERS.of(Arc::new(filter)), extension()])
+    Extension::group([
+        config::CONFIG.of(config::Input::MarkerFilter(Arc::new(filter))),
+        extension(),
+    ])
 }
 
 /// Replace the active batch. Use ranges in the result document's units.
@@ -158,8 +152,8 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
                     panel::find(&markers, Some(&selected.diagnostic), after)
                         .or_else(|| panel::find(&markers, None, after))
                 });
-                let panel_open = old.panel_open
-                    && (!markers.is_empty() || !*update.state().facet(&panel::AUTO_PANEL)?);
+                let panel_open =
+                    old.panel_open && (!markers.is_empty() || !config::auto_panel(update.state())?);
                 result = Some(BatchState {
                     markers: Arc::new(markers),
                     selected,
@@ -168,19 +162,22 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
             }
             for effect in &update.transaction().effects {
                 if let Some(diagnostics) = publication(effect, update)? {
-                    let filters = update.state().facet(&MARKER_FILTERS)?;
+                    let inputs = update.state().facet(&config::CONFIG)?;
+                    let mut filters = inputs.iter().filter_map(|input| match input {
+                        config::Input::MarkerFilter(filter) => Some(filter),
+                        _ => None,
+                    });
                     let text = update.state().text();
-                    let markers = if filters.is_empty() {
-                        build(text, diagnostics)?
-                    } else {
-                        let filtered = filters
-                            .iter()
-                            .try_fold(diagnostics.to_vec(), |list, filter| {
-                                filter(list, update.state())
-                            })?;
+                    let markers = if let Some(first) = filters.next() {
+                        let filtered = filters.try_fold(
+                            first(diagnostics.to_vec(), update.state())?,
+                            |list, filter| filter(list, update.state()),
+                        )?;
                         build(text, &filtered)?
+                    } else {
+                        build(text, diagnostics)?
                     };
-                    let panel_open = if *update.state().facet(&panel::AUTO_PANEL)? {
+                    let panel_open = if config::auto_panel(update.state())? {
                         !diagnostics.is_empty()
                     } else {
                         result.as_ref().unwrap_or(old).panel_open
@@ -196,8 +193,11 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
                         .get_or_insert_with(|| old.as_ref().clone())
                         .panel_open = *open;
                 } else if let Some(selected) = effect.get(&panel::SELECT_ROW) {
-                    result.get_or_insert_with(|| old.as_ref().clone()).selected =
-                        Some(selected.clone());
+                    let end = update.state().text().len();
+                    if selected.anchor <= end && selected.head <= end {
+                        result.get_or_insert_with(|| old.as_ref().clone()).selected =
+                            Some(selected.clone());
+                    }
                 }
             }
             Ok(result.map_or_else(|| old.clone(), Arc::new))

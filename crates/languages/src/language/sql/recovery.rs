@@ -10,6 +10,7 @@ const MAX_RETRY_BYTES: usize = 16 * 1024;
 
 /// Accept one deleted semicolon or closing delimiter in a closed group,
 /// or one stray delimiter or unrecognized character in a qualified name.
+/// An unrecognized character can also follow the last name in a qualified path.
 /// The deletion can follow one missing name after a dot before `FROM` or `*`.
 /// Also accept one missing name between two leading dots of a single-part path.
 pub(super) fn bounded_retry(
@@ -76,12 +77,17 @@ pub(super) fn bounded_retry(
     }
     let parent = &nodes[error.parent?];
     let Some(deleted) = deleted else {
+        // Keep a trailing deletion under the path. A statement-level error
+        // between the path and its alias would break alias lookup.
         return (parent.kind == Kind::CompositeIdentifier
             && matches!(
                 qualified_neighbors(&nodes, parent, error_id),
                 Some(
-                    (Kind::Dot, Kind::Identifier | Kind::QuotedIdentifier)
-                        | (Kind::Identifier | Kind::QuotedIdentifier, Kind::Dot)
+                    (Kind::Dot, Some(Kind::Identifier | Kind::QuotedIdentifier))
+                        | (
+                            Kind::Identifier | Kind::QuotedIdentifier,
+                            Some(Kind::Dot) | None
+                        )
                 )
             ))
         .then_some(nodes);
@@ -91,7 +97,7 @@ pub(super) fn bounded_retry(
         return match deleted {
             Kind::OpenParen | Kind::OpenBrace | Kind::OpenBracket => matches!(
                 qualified_neighbors(&nodes, parent, error_id),
-                Some((Kind::Dot, Kind::Identifier | Kind::QuotedIdentifier))
+                Some((Kind::Dot, Some(Kind::Identifier | Kind::QuotedIdentifier)))
             )
             .then_some(nodes),
             Kind::CloseParen | Kind::CloseBrace | Kind::CloseBracket => Some(nodes),
@@ -180,7 +186,11 @@ fn missing_leading_name(nodes: &[Node], error_id: usize, offset: usize) -> bool 
         && parts.next().is_none()
 }
 
-fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option<(Kind, Kind)> {
+fn qualified_neighbors(
+    nodes: &[Node],
+    parent: &Node,
+    error_id: usize,
+) -> Option<(Kind, Option<Kind>)> {
     let mut parts = parent
         .children
         .iter()
@@ -188,7 +198,7 @@ fn qualified_neighbors(nodes: &[Node], parent: &Node, error_id: usize) -> Option
         .filter(|&id| !nodes[id].kind.is_comment());
     // `take_while` consumes the error itself; the next item is its right neighbor.
     let previous = parts.by_ref().take_while(|&id| id != error_id).last()?;
-    Some((nodes[previous].kind, nodes[parts.next()?].kind))
+    Some((nodes[previous].kind, parts.next().map(|id| nodes[id].kind)))
 }
 
 /// Keep usable syntax when the strict runtime cannot finish. Missing tokens

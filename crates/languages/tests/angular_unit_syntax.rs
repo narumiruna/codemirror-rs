@@ -1,6 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 use codemirror_autocomplete::brackets::utf16::CloseBracketData;
+use codemirror_commands::utf16::CommentTokens;
 use codemirror_languages::{
     language::{
         angular::{AngularRegionKind, angular_syntax_utf16, angular_utf16_extension},
@@ -37,6 +38,10 @@ fn create(row: &Value, extension: Extension) -> EditorState {
             StateConfig::default()
                 .with_line_separator(&[b'|' as u16])
                 .into(),
+            html_language().utf16_data(LanguageData::default().with("probe", 'H')),
+            css_language().utf16_data(LanguageData::default().with("probe", 'C')),
+            javascript_language(Default::default())
+                .utf16_data(LanguageData::default().with("probe", 'J')),
         ]),
     )
     .unwrap()
@@ -117,7 +122,7 @@ fn check_host(host: &HtmlUnitSyntax, state: &EditorState, row: &Value, label: &s
         let kind = match want["dialect"].as_str() {
             Some(dialect) => NativeLanguage::Javascript(JavascriptOptions {
                 typescript: dialect == "ts",
-                jsx: false,
+                jsx: dialect == "jsx",
             }),
             None => NativeLanguage::Css,
         };
@@ -144,6 +149,7 @@ fn check(state: &EditorState, row: &Value) {
     };
     assert!(html.is_none());
     check_host(syntax.host(), state, row, label);
+    check_data(state, row, label);
     check_services(state, &row["services"], label);
     let regions = row["templates"].as_array().unwrap();
     assert_eq!(
@@ -188,6 +194,74 @@ fn check(state: &EditorState, row: &Value) {
             );
         }
     }
+}
+
+fn check_data(state: &EditorState, row: &Value, label: &str) {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let comment = |line: Option<&str>, open, close| CommentTokens {
+        line: line.map(units),
+        block: Some((units(open), units(close))),
+    };
+    let providers = at(&row["dataProviders"]);
+    let mut directed = row["data"].as_str().unwrap().chars();
+    let mut neutral = row["neutral"].as_str().unwrap().chars();
+    for pos in 0..=state.text().len() {
+        for (side, code) in [
+            (-1.0, directed.next().unwrap()),
+            (0.0, neutral.next().unwrap()),
+            (1.0, directed.next().unwrap()),
+        ] {
+            let point = format!("{label}: data at {pos} side {side}");
+            let probe = if code == 'X' { 'J' } else { code };
+            assert_eq!(
+                state
+                    .language_data_at_with_side::<char>("probe", pos, side)
+                    .unwrap(),
+                vec![probe; if probe == '-' { 0 } else { providers }],
+                "{point}"
+            );
+            let expected = match code {
+                'H' => vec![comment(None, "<!--", "-->")],
+                'C' => vec![comment(None, "/*", "*/")],
+                'J' => vec![comment(Some("//"), "/*", "*/")],
+                'X' => vec![comment(None, "{/*", "*/}"), comment(Some("//"), "/*", "*/")],
+                '-' => Vec::new(),
+                _ => panic!("unknown data code {code}"),
+            };
+            assert_eq!(
+                state
+                    .language_data_at_with_side::<CommentTokens>("commentTokens", pos, side)
+                    .unwrap(),
+                (0..providers)
+                    .flat_map(|_| expected.iter().cloned())
+                    .collect::<Vec<_>>(),
+                "{point}: comments"
+            );
+            let brackets: Option<&[&str]> = match probe {
+                'H' => Some(&["[", "{", "\""]),
+                'J' => Some(&["(", "[", "{", "'", "\"", "`"]),
+                _ => None,
+            };
+            let expected =
+                brackets.map(|parts| Some(parts.iter().map(|part| units(part)).collect()));
+            assert_eq!(
+                state
+                    .language_data_at_with_side::<CloseBracketData>("closeBrackets", pos, side)
+                    .unwrap()
+                    .into_iter()
+                    .map(|data| data.brackets)
+                    .collect::<Vec<_>>(),
+                (0..providers)
+                    .filter_map(|_| expected.clone())
+                    .collect::<Vec<_>>(),
+                "{point}: brackets"
+            );
+        }
+    }
+    assert!(
+        directed.next().is_none() && neutral.next().is_none(),
+        "{label}"
+    );
 }
 
 fn check_services(state: &EditorState, services: &Value, label: &str) {
@@ -355,14 +429,7 @@ fn angular_services_use_exact_units_and_retained_state() {
     let slot = Compartment::new();
     let html = html_language();
     let js = javascript_language(Default::default());
-    let state = create(
-        &row,
-        Extension::group([
-            slot.of(angular_utf16_extension()),
-            html.utf16_data(LanguageData::default().with("probe", 'H')),
-            js.utf16_data(LanguageData::default().with("probe", 'J')),
-        ]),
-    );
+    let state = create(&row, slot.of(angular_utf16_extension()));
     assert_eq!(json!(state.text().to_lines()), row["lines"]);
     let probe = |state: &EditorState, pos, side| {
         state.language_data_at::<char>("probe", pos, side).unwrap()

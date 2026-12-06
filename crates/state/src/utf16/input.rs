@@ -3,13 +3,15 @@ use std::{collections::BTreeMap, num::NonZeroUsize, ops::Range, sync::Arc};
 use crate::{EditError, field_value::Key};
 
 use super::{
-    CandidateFilterResult, Change, ChangePermission, ChangeSet, EditorSelection, EditorState,
-    Extension, FieldRegistration, PhraseMap, PreparedTransaction, READ_ONLY, StateEffect, TAB_SIZE,
-    Text, Transaction, TransactionChanges, TransactionExtension, TransactionFilterResult,
-    TransactionPlan, TransactionSpec,
+    CHANGE_FILTER, CandidateFilterResult, Change, ChangeFilter, ChangePermission, ChangeSet,
+    EditorSelection, EditorState, Extension, FieldRegistration, PHRASES, PhraseMap,
+    PreparedTransaction, READ_ONLY, StateEffect, TAB_SIZE, TRANSACTION_EXTENDER,
+    TRANSACTION_FILTER, Text, Transaction, TransactionChanges, TransactionExtender,
+    TransactionExtension, TransactionFilter, TransactionFilterResult, TransactionPlan,
+    TransactionSpec,
     facets::{FacetGroup, Provider},
-    hooks::{Callback, ChangeFilter, Extender, Filter},
-    phrases::Phrases,
+    hooks::{Callback, TransactionFilterKind},
+    phrases::{fixed_map, same_phrase_settings},
     word::WordCharacters,
 };
 
@@ -22,18 +24,35 @@ const CR: u16 = b'\r' as u16;
 /// them by identity in registration order. State JSON does not store the
 /// config. Named field codecs can preserve field values; otherwise restoring
 /// with this config creates fresh fields.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct StateConfig {
     line_separator: Option<Arc<[u16]>>,
     allow_multiple_selections: bool,
-    pub(super) change_filters: Vec<ChangeFilter>,
-    pub(super) filters: Vec<Filter>,
-    pub(super) extenders: Vec<Extender>,
     pub(super) word_characters: Vec<Callback<WordCharacters>>,
     pub(super) fields: Vec<FieldRegistration>,
     pub(super) facets: BTreeMap<Key, FacetGroup>,
-    pub(super) phrases: Vec<Phrases>,
 }
+
+impl PartialEq for StateConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.line_separator == other.line_separator
+            && self.allow_multiple_selections == other.allow_multiple_selections
+            && self.word_characters == other.word_characters
+            && self.fields == other.fields
+            && self.facets.len() == other.facets.len()
+            && self.facets.iter().all(|(key, group)| {
+                other.facets.get(key).is_some_and(|other| {
+                    if *key == PHRASES.key {
+                        same_phrase_settings(group, other)
+                    } else {
+                        group == other
+                    }
+                })
+            })
+    }
+}
+
+impl Eq for StateConfig {}
 
 impl StateConfig {
     /// Configure a nonempty separator as a literal sequence of UTF-16 units.
@@ -86,19 +105,7 @@ impl StateConfig {
             self.line_separator.clone_from(&added.line_separator);
         }
         self.allow_multiple_selections |= added.allow_multiple_selections;
-        append_unique(&mut self.change_filters, &added.change_filters);
-        append_unique(&mut self.filters, &added.filters);
-        append_unique(&mut self.extenders, &added.extenders);
         append_unique(&mut self.word_characters, &added.word_characters);
-        for input in &added.phrases {
-            if !self
-                .phrases
-                .iter()
-                .any(|prior| prior.registration == input.registration)
-            {
-                self.phrases.push(input.clone());
-            }
-        }
         for group in added.facets.values() {
             for provider in &group.providers {
                 self.add_provider(provider.clone());
@@ -154,14 +161,14 @@ impl StateConfig {
     }
 
     /// Append a filter that reads the starting state and the merged, unfiltered
-    /// proposal. Runs in registration order with candidate change filters.
+    /// proposal. Registers a static input to [`CHANGE_FILTER`].
     pub fn with_change_filter(
-        mut self,
+        self,
         filter: impl Fn(&EditorState, &TransactionPlan) -> ChangePermission + Send + Sync + 'static,
     ) -> Self {
-        self.change_filters
-            .push(ChangeFilter::Draft(Callback(Arc::new(filter))));
-        self
+        self.with_candidate_change_filter(move |candidate| {
+            Ok(filter(candidate.start(), candidate.plan()))
+        })
     }
 
     /// Append a read-only change filter. All change filters see the same
@@ -183,14 +190,13 @@ impl StateConfig {
         + Sync
         + 'static,
     ) -> Self {
-        self.change_filters
-            .push(ChangeFilter::Candidate(Callback(Arc::new(filter))));
+        self.add_provider(CHANGE_FILTER.static_input(ChangeFilter::new(filter)));
         self
     }
 
     /// Append a filter that receives a mutable draft. This discards any
-    /// cached result, even when the filter returns the same draft. All
-    /// transaction filters run together in reverse registration order.
+    /// cached result, even when the filter returns the same draft. Registers
+    /// a static input to [`TRANSACTION_FILTER`].
     pub fn with_transaction_filter(
         mut self,
         filter: impl Fn(&EditorState, TransactionPlan) -> Result<TransactionFilterResult, EditError>
@@ -198,7 +204,9 @@ impl StateConfig {
         + Sync
         + 'static,
     ) -> Self {
-        self.filters.push(Filter::Draft(Callback(Arc::new(filter))));
+        self.add_provider(TRANSACTION_FILTER.static_input(TransactionFilter(
+            TransactionFilterKind::Draft(Callback(Arc::new(filter))),
+        )));
         self
     }
 
@@ -212,21 +220,20 @@ impl StateConfig {
         + Sync
         + 'static,
     ) -> Self {
-        self.filters
-            .push(Filter::Candidate(Callback(Arc::new(filter))));
+        self.add_provider(TRANSACTION_FILTER.static_input(TransactionFilter::new(filter)));
         self
     }
 
-    /// Append a metadata-only hook. Extenders run in reverse registration
-    /// order, even when a spec bypasses filters. In each pass all extenders
-    /// read the same candidate, without the other additions from that pass.
+    /// Append a static input to [`TRANSACTION_EXTENDER`]. In each pass all
+    /// extenders read the same candidate, without the other additions from
+    /// that pass.
     pub fn with_transaction_extender(
-        mut self,
+        self,
         extend: impl Fn(&EditorState, &TransactionPlan) -> TransactionExtension + Send + Sync + 'static,
     ) -> Self {
-        self.extenders
-            .push(Extender::Draft(Callback(Arc::new(extend))));
-        self
+        self.with_candidate_extender(move |candidate| {
+            Ok(extend(candidate.start(), candidate.plan()))
+        })
     }
 
     /// Append a metadata-only hook that can read the candidate's cached
@@ -258,8 +265,7 @@ impl StateConfig {
         + Sync
         + 'static,
     ) -> Self {
-        self.extenders
-            .push(Extender::Candidate(Callback(Arc::new(extend))));
+        self.add_provider(TRANSACTION_EXTENDER.static_input(TransactionExtender::new(extend)));
         self
     }
 
@@ -274,18 +280,25 @@ impl StateConfig {
         self
     }
 
-    /// Register an ordered translation map. For each phrase, the first map
+    /// Register a fixed input to [`PHRASES`]. For each phrase, the first map
     /// with a value wins. Calling this twice creates two registrations, even
     /// for the same map. Cloning the configuration keeps its registrations.
     pub fn with_phrases(mut self, phrases: Arc<PhraseMap>) -> Self {
-        self.phrases.push(Phrases::new(phrases));
+        self.add_provider(PHRASES.static_input(phrases));
         self
     }
 
-    /// Read the registered phrase maps in resolution order, including maps
-    /// used by multiple registrations. Each handle retains the map's identity.
+    /// Read the fixed phrase maps in resolution order, including maps used
+    /// by multiple registrations. Each handle retains the map's identity.
+    /// Use [`EditorState::facet`] with [`PHRASES`] to include computed maps.
     pub fn phrase_maps(&self) -> impl ExactSizeIterator<Item = &Arc<PhraseMap>> {
-        self.phrases.iter().map(|input| &input.map)
+        self.facets
+            .get(&PHRASES.key)
+            .into_iter()
+            .flat_map(|group| &group.providers)
+            .filter_map(|provider| fixed_map(provider))
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     pub(super) fn line_break(&self) -> &[u16] {
@@ -370,6 +383,13 @@ impl EditorState {
     /// breaks are replaced. The range is in the document before rendering.
     pub fn slice_doc(&self, range: Range<usize>) -> Result<Vec<u16>, EditError> {
         self.text().slice_units(range, self.line_break())
+    }
+
+    /// Copy a unit range using this state's output separator and CodeMirror's
+    /// signed clipping rules. Clamp the start to the document, then clamp the
+    /// end between that start and EOF. A reversed range yields no units.
+    pub fn slice_doc_clipped(&self, range: Range<isize>) -> Result<Vec<u16>, EditError> {
+        self.slice_doc(self.text().clip(range))
     }
 
     /// Parse raw UTF-16 units as text using this state's separator.

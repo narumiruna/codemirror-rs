@@ -13,7 +13,7 @@ use codemirror_languages::{
     language::{
         java::{
             JavaTop, JavaUnitClockScheduler, JavaUnitIdleClock, JavaUnitIdleStep, JavaUnitSyntax,
-            JavaUnitViewport, JavaUnitViewportError, java_syntax_utf16,
+            JavaUnitViewport, java_syntax_utf16,
         },
         lezer::{LANGUAGE_DATA, LanguageFacet, ParseError, SyntaxTree},
     },
@@ -446,7 +446,7 @@ fn private_publications_and_unread_work_are_revision_bound() {
 }
 
 #[test]
-fn strict_viewport_errors_leave_the_original_units_in_state() {
+fn strict_stock_edit_rejection_preserves_the_published_tree() {
     for (language, rows) in cases() {
         let input = step(&rows, "input");
         let pin = step(&rows, "strict");
@@ -459,45 +459,12 @@ fn strict_viewport_errors_leave_the_original_units_in_state() {
         let unit: u16 = decode!(pin["badUnit"]);
         let offset: usize = decode!(pin["offset"]);
         let bad = change(&valid, at..at, &[unit]);
-        let direct = editor(&doc, strict.utf16_extension());
+        let before = syntax(&valid);
+        let mut view = EditorView::new(valid.clone());
         assert!(
-            matches!(bad.clone().apply(&direct), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
+            matches!(view.dispatch(&[bad.as_spec()]), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset: pos, .. }))) if pos == offset)
         );
-        let invalid = bad.apply(&valid).unwrap().state;
-        assert!(java_syntax_utf16(&invalid).unwrap().is_none());
-        assert!(
-            invalid
-                .language_data_at::<&str>("probe", split, Assoc::Before)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            invalid.text().iter_units(at..at + 1).unwrap().next(),
-            Some(unit)
-        );
-        let installed = editor(
-            invalid.text(),
-            strict.stock_viewport_extension_utf16(EDIT_ROUNDS),
-        );
-        assert!(java_syntax_utf16(&installed).unwrap().is_none());
-        let mut worker = JavaUnitViewport::default();
-        let err = worker
-            .ensure(&invalid, invalid.text().len(), ALL_ROUNDS)
-            .err()
-            .unwrap();
-        assert!(
-            matches!(err, JavaUnitViewportError::Parse(ParseError::UnexpectedToken { offset: pos, .. }) if pos == offset)
-        );
-        assert_eq!(
-            worker.ensure(&invalid, invalid.text().len(), 0).err(),
-            Some(err)
-        );
-        assert!(worker.publication_plan(&invalid).unwrap().is_none());
-        let fixed = change(&invalid, at..at + 1, &[])
-            .apply(&invalid)
-            .unwrap()
-            .state;
-        assert_eq!(fixed.text(), &doc);
-        compare(&fixed, split, &pin["valid"]);
+        assert!(view.state().same_snapshot(&valid));
+        assert!(Arc::ptr_eq(&before, &syntax(view.state())));
     }
 }

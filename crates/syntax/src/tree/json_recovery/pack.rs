@@ -1,7 +1,7 @@
 //! Restricted projection of the winning JSON records, not a second syntax tree.
 //! Reference: `@lezer/common` 1.5.7 (`buildTree`), MIT notice in `src/lib.rs`.
 
-use super::{Closure, MIN_WIDTH, OBJECT, UnitOffsets};
+use super::{BUFFER, Closure, MIN_WIDTH, OBJECT, UnitOffsets};
 use crate::{
     external::Source,
     parse::Work,
@@ -9,7 +9,6 @@ use crate::{
 };
 use std::ops::Range;
 
-pub(crate) const BUFFER: usize = 1024;
 pub(crate) const PACK_WORK: usize = 32_768;
 pub(super) const MAX_RECORDS: usize = 128;
 const MAX_DEPTH: usize = 24;
@@ -246,7 +245,7 @@ impl Packing {
     }
 }
 
-const REUSE: usize = crate::tree::json_cold::Record::REUSE;
+const REUSE: usize = crate::tree::cold::Record::REUSE;
 
 struct Pack<'a> {
     pos: usize,

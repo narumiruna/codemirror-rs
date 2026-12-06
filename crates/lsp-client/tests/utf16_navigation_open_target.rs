@@ -1,9 +1,12 @@
+use std::num::NonZeroUsize;
+
 use codemirror_lsp_client::{
     LspError, Position, SyncKind, Utf16DocumentId, Utf16DocumentWorkspace,
     features::{
         FeatureError, Utf16NavigationKind, Utf16NavigationLocation, navigation_request_utf16,
     },
     lsp::Range,
+    rpc::{LspEvent, LspSession},
 };
 use codemirror_state::utf16::{
     Change, ChangeSet, EditorSelection, EditorState, StateConfig, Text, TextInput,
@@ -41,6 +44,8 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
         let (source, _) = workspace
             .open_file(source_uri, "plaintext", source_doc.clone())
             .unwrap();
+        let offset = index(&row["sourceHead"]);
+        let mut source_state = editor_at(&source_doc, offset);
         let late = row["late"].as_str();
         let mut target = late.is_none().then(|| {
             workspace
@@ -49,7 +54,6 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
                 .0
         });
         let mut target_state = editor(&target_doc);
-        let offset = index(&row["sourceHead"]);
         let kind = match row["kind"].as_str().unwrap() {
             "definition" => Utf16NavigationKind::Definition,
             "declaration" => Utf16NavigationKind::Declaration,
@@ -57,23 +61,50 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
             "typeDefinition" => Utf16NavigationKind::TypeDefinition,
             kind => panic!("unexpected navigation kind {kind}"),
         };
-        let request = navigation_request_utf16(&workspace, &source, offset, kind)
-            .unwrap()
-            .unwrap();
-        assert_eq!(request.method(), row["method"]);
+        let request = navigation_request_utf16(
+            &workspace,
+            &source,
+            source_state.selection().main().head(),
+            kind,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(header["capabilities"][request.capability()], true);
         assert_eq!(request.source_offset(), offset);
-        assert_eq!(request.params(), &row["params"]);
+
+        let mut session = LspSession::new(NonZeroUsize::MIN);
+        let (init, _) = session.initialize(Default::default()).unwrap();
+        let initialized = json!({"jsonrpc": "2.0", "id": init.get(),
+            "result": {"capabilities": header["capabilities"]}});
+        assert!(matches!(
+            session.receive(initialized.try_into().unwrap()).unwrap(),
+            LspEvent::Initialized(_)
+        ));
+        let (id, frame) = session
+            .request(request.method(), Some(request.params().clone()))
+            .unwrap();
+        assert_eq!(Value::from(frame), row["request"], "{case_name}");
 
         let edits = row["edits"].as_array().unwrap();
         for edit in edits.iter().filter(|edit| edit["duringDisplay"] != true) {
-            apply_edit(&mut workspace, target.as_ref(), &mut target_state, edit);
+            if edit["source"] == true {
+                apply_edit(&mut workspace, Some(&source), &mut source_state, edit);
+            } else {
+                apply_edit(&mut workspace, target.as_ref(), &mut target_state, edit);
+            }
         }
-        let result = &row["result"];
-        let locations = match result {
+        let LspEvent::Resolution(reply) = session
+            .receive(row["response"].clone().try_into().unwrap())
+            .unwrap()
+        else {
+            panic!("expected navigation reply for {case_name}");
+        };
+        assert_eq!(reply.id, id);
+        let result = reply.outcome.unwrap();
+        let locations = match &result {
             Value::Null => &[],
             Value::Array(locations) => locations.as_slice(),
-            _ => std::slice::from_ref(result),
+            _ => std::slice::from_ref(&result),
         }
         .iter()
         .map(|location| Utf16NavigationLocation {
@@ -81,14 +112,20 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
             range: (&location["range"]).try_into().unwrap(),
         })
         .collect::<Vec<_>>();
-        let jump = request.resolve_jump(&workspace, &locations).unwrap();
+        let jump = request
+            .resolve_jump(&workspace, &locations)
+            .unwrap_or_else(|err| panic!("{case_name}: {err}"));
         if late.is_some() {
             assert!(jump.is_none());
         }
         let display = request
             .resolve_jump_for_display(&workspace, &locations)
             .unwrap();
-        let displayed: Vec<_> = display.iter().map(|jump| jump.target_uri()).collect();
+        let displayed: Vec<_> = display
+            .iter()
+            .map(|jump| jump.target_uri())
+            .filter(|&uri| uri != source_uri)
+            .collect();
         assert_eq!(json!(displayed), row["displayed"], "{case_name}");
         if late == Some("attached") {
             target = Some(
@@ -99,31 +136,52 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
             );
         }
         for edit in edits.iter().filter(|edit| edit["duringDisplay"] == true) {
-            apply_edit(&mut workspace, target.as_ref(), &mut target_state, edit);
+            if edit["source"] == true {
+                apply_edit(&mut workspace, Some(&source), &mut source_state, edit);
+            } else {
+                apply_edit(&mut workspace, target.as_ref(), &mut target_state, edit);
+            }
         }
         let actual = display
-            .filter(|jump| jump.target_uri() == target_uri)
-            .map(|display| {
+            .and_then(|display| {
+                let uri = display.target_uri();
+                let (editor, state) = if uri == source_uri {
+                    let mapped = request
+                        .resolve_location(&workspace, uri, locations[0].range)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        json!([mapped.draft_range.start, mapped.draft_range.end]),
+                        row["draftRange"]
+                    );
+                    (Some(&source), &source_state)
+                } else if uri == target_uri {
+                    (target.as_ref(), &target_state)
+                } else {
+                    return None;
+                };
                 let plan = display
-                    .transaction(&workspace, target_uri, target.as_ref(), &target_state)
-                    .unwrap()
+                    .transaction(&workspace, uri, editor, state)
+                    .unwrap_or_else(|err| panic!("{case_name}: {err}"))
                     .unwrap();
                 if let Some(jump) = jump {
                     let open = jump
-                        .transaction(&workspace, target.as_ref().unwrap(), &target_state)
+                        .transaction(&workspace, editor.unwrap(), state)
                         .unwrap();
                     assert_eq!(open.selection, plan.selection);
                 }
                 assert!(plan.is_user_event("select.definition"));
-                let tr = target_state
+                let tr = state
                     .prepare_transaction(&[plan.as_spec()])
                     .unwrap()
                     .apply()
                     .unwrap();
-                assert_eq!(tr.state.text(), target_state.text());
+                assert_eq!(tr.state.text(), state.text());
                 let main = tr.state.selection().main();
-                json!({"uri": display.target_uri(), "anchor": main.anchor(), "head": main.head(),
-                    "scroll": tr.scroll_into_view, "changed": plan.doc_changed()})
+                Some(
+                    json!({"uri": uri, "anchor": main.anchor(), "head": main.head(),
+                    "scroll": tr.scroll_into_view, "changed": plan.doc_changed()}),
+                )
             })
             .into_iter()
             .collect::<Vec<_>>();
@@ -134,13 +192,21 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
         }
         assert_eq!(json!(target_state.text().to_lines()), row["targetLines"]);
         assert_eq!(json!(file.map(|file| file.version())), row["targetVersion"]);
-        assert_eq!(workspace.file(&source).unwrap().draft(), &source_doc);
+        let source = workspace.file(&source).unwrap();
+        assert_eq!(source.draft(), source_state.text());
+        assert_eq!(json!(source.draft().to_lines()), row["sourceLines"]);
+        assert_eq!(json!(source.version()), row["sourceVersion"]);
     }
     assert_eq!(
         cases,
         [
+            "source-sync-before-reply",
+            "source-sync-during-open-display",
+            "source-sync-during-unopened-display",
             "mapped-first",
             "single",
+            "open-target-out-of-bounds-end",
+            "detached-target-reversed-end",
             "unavailable-first",
             "detached-display",
             "attached-during-display",
@@ -152,7 +218,7 @@ fn open_target_jumps_match_the_pinned_runtime_in_units() {
 }
 
 #[test]
-fn jump_requires_the_source_snapshot_and_the_original_open_target() {
+fn jump_requires_the_original_source_and_target_lifetimes() {
     const SOURCE: &str = "file:///memory/source";
     const TARGET: &str = "file:///memory/target";
     let doc = Text::from_lines(&[&[0xd83d, 0xde00, 13], &[]]).unwrap();
@@ -228,36 +294,21 @@ fn jump_requires_the_source_snapshot_and_the_original_open_target() {
         stale(SOURCE, None)
     );
 
-    let invalid_end = Position {
+    let invalid_start = Position {
         line: 0,
         character: 4,
     };
-    let reversed = Range {
-        start: point,
-        end: Position {
-            line: 0,
-            character: 0,
+    let invalid = Utf16NavigationLocation {
+        range: Range {
+            start: invalid_start,
+            end: point,
         },
+        ..target_location.clone()
     };
-    for (range, error) in [
-        (
-            Range {
-                start: point,
-                end: invalid_end,
-            },
-            LspError::InvalidPosition(invalid_end),
-        ),
-        (reversed, LspError::ReversedRange(reversed)),
-    ] {
-        let invalid = Utf16NavigationLocation {
-            range,
-            ..target_location.clone()
-        };
-        assert_eq!(
-            request.resolve_jump(&workspace, &[invalid]).unwrap_err(),
-            error.into()
-        );
-    }
+    assert_eq!(
+        request.resolve_jump(&workspace, &[invalid]).unwrap_err(),
+        LspError::InvalidPosition(invalid_start).into()
+    );
 
     workspace.close_file(&target).unwrap();
     assert_eq!(
@@ -288,10 +339,7 @@ fn jump_requires_the_source_snapshot_and_the_original_open_target() {
     ));
     assert!(jump.transaction(&workspace, &reopened, &state).is_ok());
     workspace.sync(SyncKind::None).unwrap();
-    assert_eq!(
-        jump.transaction(&workspace, &reopened, &state).unwrap_err(),
-        stale(SOURCE, Some(1))
-    );
+    assert!(jump.transaction(&workspace, &reopened, &state).is_ok());
     workspace.close_file(&source).unwrap();
     workspace.open_file(SOURCE, "plaintext", doc).unwrap();
     assert_eq!(
@@ -338,17 +386,17 @@ fn displayed_target_requires_current_lifetimes_and_stored_bounds() {
             .unwrap()
             .is_none()
     );
-    assert!(matches!(
-        display(Range {
-            start: range.end,
-            end: range.start
-        }),
-        Err(FeatureError::Protocol(LspError::ReversedRange(_)))
-    ));
+    let at_second_line = display(Range {
+        start: range.end,
+        end: range.start,
+    })
+    .unwrap()
+    .unwrap();
     let flat = editor(&Text::from_lines(&[&doc.to_units()]).unwrap());
     assert_eq!(flat.text().to_units(), doc.to_units());
     assert_eq!(
-        jump.transaction(&workspace, TARGET, None, &flat)
+        at_second_line
+            .transaction(&workspace, TARGET, None, &flat)
             .unwrap_err(),
         LspError::InvalidPosition(range.end).into()
     );
@@ -393,9 +441,13 @@ fn fixture_doc(value: &Value) -> Text {
 }
 
 fn editor(doc: &Text) -> EditorState {
+    editor_at(doc, 0)
+}
+
+fn editor_at(doc: &Text, head: usize) -> EditorState {
     EditorState::new_with_config(
         TextInput::Text(doc),
-        EditorSelection::single(0, 0),
+        EditorSelection::single(0, head),
         StateConfig::new(&[124, 124], false),
     )
     .unwrap()

@@ -259,7 +259,7 @@ impl Parse<'_, '_, '_> {
                 state.lexical.push(Lexical {
                     kind,
                     indented,
-                    column: self.stream.column(),
+                    column: self.stream.column_utf16(),
                     align: None,
                     info,
                 });

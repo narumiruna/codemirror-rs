@@ -6,10 +6,10 @@ use codemirror_state::{
 };
 
 use super::{
-    super::{events::run_default, layout::LayoutFlags},
+    super::{events::run_default, layout::LayoutFlags, scroll::anchor::ScrollAnchor},
     ANNOUNCE, CURSOR_SCROLL_MARGIN, PluginContext, SCROLL_INTO_VIEW, SCROLL_SNAPSHOT,
-    ScrollRequest, ScrollSnapshot, ScrollTarget, ViewException, ViewMeasurements, ViewPlugin,
-    ViewPluginType, Viewport,
+    ScrollAnchorAdjustment, ScrollAnchorGeometry, ScrollBlock, ScrollRequest, ScrollSnapshot,
+    ScrollTarget, ViewException, ViewMeasurements, ViewPlugin, ViewPluginType, Viewport,
     events::HostEvent,
     focus::{focus_change_transaction, has_focus_marker},
     listeners::{log_exception, notify},
@@ -178,6 +178,7 @@ pub struct EditorView {
     viewport: Viewport,
     measurements: Option<ViewMeasurements>,
     scroll_request: Option<ScrollRequest>,
+    scroll_anchor: ScrollAnchor,
     plugins: Plugins,
 }
 
@@ -200,6 +201,7 @@ impl EditorView {
             viewport,
             measurements: None,
             scroll_request,
+            scroll_anchor: ScrollAnchor::default(),
             plugins: Plugins::default(),
         };
         view.refresh_plugins(None);
@@ -216,6 +218,71 @@ impl EditorView {
 
     pub fn viewport(&self) -> &Viewport {
         &self.viewport
+    }
+
+    /// Capture a vertical anchor before changing the editor's own scroller layout.
+    /// The lookup receives a scaled height relative to the content, without
+    /// padding. No lookup is needed near the bottom. Use positions in the
+    /// current document's UTF-16 units, including inside surrogate pairs.
+    /// Accepted changes map the anchor with before association. An accepted
+    /// reveal or restore, or a state reset, discards it.
+    ///
+    /// Replace the previous sample. Invalid or missing geometry, or a pending
+    /// reveal or restore, clears the anchor and returns `false`.
+    pub fn capture_scroll_anchor(
+        &mut self,
+        geometry: ScrollAnchorGeometry,
+        line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+    ) -> bool {
+        let len = self.state.text().len();
+        self.scroll_anchor.capture(
+            self.scroll_request.is_some(),
+            geometry,
+            |pos| pos <= len,
+            line_at_height,
+        )
+    }
+
+    /// Prepare the anchor before measuring. Retain it if the scaled scroll
+    /// offset moved by at most one unit. Otherwise sample the current document
+    /// with the pre-measurement geometry, which can be estimated. This also
+    /// initializes an anchor without a transaction. Return `false` if a reveal
+    /// or restore is pending or if no valid sample is available.
+    pub fn prepare_scroll_anchor(
+        &mut self,
+        geometry: ScrollAnchorGeometry,
+        line_at_height: impl FnOnce(f64) -> Option<ScrollBlock>,
+    ) -> bool {
+        let len = self.state.text().len();
+        self.scroll_anchor.prepare(
+            self.scroll_request.is_some(),
+            geometry,
+            |pos| pos <= len,
+            line_at_height,
+        )
+    }
+
+    /// Consume the anchor after a stable measurement round with a nonzero
+    /// client height and no pending measurement writes. Pass the new vertical
+    /// scale and scaled document height, without padding or compression. The
+    /// lookup returns the scaled top of the block containing the supplied
+    /// UTF-16 position, excluding padding.
+    ///
+    /// Return no correction for movement of at most one unscaled unit. The
+    /// host applies and clamps any correction and schedules further measurements.
+    pub fn take_scroll_anchor_adjustment(
+        &mut self,
+        scale_y: f64,
+        height_map_height: f64,
+        line_top_at: impl FnOnce(usize) -> Option<f64>,
+    ) -> Option<ScrollAnchorAdjustment> {
+        let len = self.state.text().len();
+        self.scroll_anchor.take_adjustment(
+            scale_y,
+            height_map_height,
+            |pos| pos <= len,
+            line_top_at,
+        )
     }
 
     /// Take the pending request in the current document's units. Unclaimed
@@ -278,7 +345,8 @@ impl EditorView {
         accepted || run_default(event, default_handler)
     }
 
-    /// Replace the state and discard measured geometry and pending scroll.
+    /// Replace the state and discard measured geometry, pending scroll, and the
+    /// automatic scroll anchor.
     /// Destroy and recreate all configured plugins, including disabled plugins.
     /// Keep host focus. This does not create a transaction or call listeners.
     pub fn set_state(&mut self, state: EditorState) {
@@ -286,6 +354,7 @@ impl EditorView {
         self.viewport = Viewport::complete(state.text());
         self.measurements = None;
         self.scroll_request = None;
+        self.scroll_anchor = ScrollAnchor::default();
         self.state = state;
         self.refresh_plugins(None);
     }
@@ -450,6 +519,12 @@ impl EditorView {
             self.state = next;
             if !changes.is_empty() {
                 self.viewport = self.viewport.map(changes.desc());
+            }
+            if self.scroll_request.is_some() {
+                self.scroll_anchor = ScrollAnchor::default();
+            } else if !changes.is_empty() {
+                self.scroll_anchor
+                    .map(|pos, assoc, mode| changes.map_pos(pos, assoc, mode));
             }
         }
         let update = ViewUpdate {

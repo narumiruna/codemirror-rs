@@ -23,9 +23,10 @@ impl Direction {
 /// is a separate chunk that contains one LF unit. CR and LF within a stored
 /// line are content, not breaks. Chunks are persistent [`Text`] slices.
 ///
-/// Use [`Text::cursor`] or [`Text::cursor_range`] to start a cursor. Call
-/// [`Iterator::next`] to advance without skipping. This iterator is not fused:
-/// a signed skip can produce more chunks after a step returned `None`.
+/// Use [`Text::cursor`], [`Text::cursor_range`], or [`Text::cursor_range_signed`]
+/// to start a cursor. Call [`Iterator::next`] to advance without skipping.
+/// This iterator is not fused: a signed skip can produce more chunks after a
+/// step returned `None`.
 #[derive(Debug)]
 pub struct TextCursor<'a> {
     text: &'a Text,
@@ -76,14 +77,24 @@ impl Text {
     /// is greater than `to`, read in reverse. Equal endpoints give no chunks.
     /// Return `None` if either offset is beyond the document end. Any offset
     /// within the document is valid, including between the units of a pair.
+    /// For endpoints outside the document, use [`Self::cursor_range_signed`].
     ///
     /// With no skips, the endpoints bound the returned chunks. Signed skips
     /// follow CodeMirror's range rules and can read outside the upper bound
     /// in reverse. See [`TextCursor::next_with_skip`].
     pub fn cursor_range(&self, from: usize, to: usize) -> Option<TextCursor<'_>> {
-        if from.max(to) > self.len() {
-            return None;
-        }
+        // Document lengths fit in isize, so the checked endpoints do too.
+        (from.max(to) <= self.len()).then(|| self.cursor_range_signed(from as isize, to as isize))
+    }
+
+    /// Start a range cursor with CodeMirror's signed UTF-16 endpoints.
+    /// If `from` is greater than `to`, read in reverse. Unlike
+    /// [`Self::cursor_range`], this accepts endpoints outside the document.
+    /// It does not clip them: they still control skips and when the range
+    /// ends, even though the cursor can only return text from the document.
+    /// If the range has not ended, a signed skip can resume iteration after
+    /// reaching a document edge.
+    pub fn cursor_range_signed(&self, from: isize, to: isize) -> TextCursor<'_> {
         let mut cursor = self.cursor(if from > to {
             Direction::Reverse
         } else {
@@ -94,7 +105,7 @@ impl Text {
             lower: from.min(to) as i128,
             upper: from.max(to) as i128,
         });
-        Some(cursor)
+        cursor
     }
 
     /// Iterate over all logical lines, like CodeMirror's `Text.iterLines()`.
@@ -145,10 +156,10 @@ impl TextCursor<'_> {
     ///
     /// A range cursor uses CodeMirror's `iterRange` skip rules. They also
     /// account for the distance from its internal position to the range's
-    /// bounds. For example, the first negative skip in a forward range reads
-    /// from twice `from` (capped at `to`). The first positive skip in reverse
-    /// reads from the document end, even when that is above `from`. At the
-    /// directional endpoint, a range cursor cannot rewind.
+    /// bounds. With in-bounds endpoints, the first negative skip in a forward
+    /// range reads from twice `from` (capped at `to`). The first positive skip
+    /// in reverse reads from the document end, even when that is above `from`.
+    /// At the directional endpoint, a range cursor cannot rewind.
     pub fn next_with_skip(&mut self, skip: isize) -> Option<Text> {
         self.value = self
             .next_span(skip as i128)

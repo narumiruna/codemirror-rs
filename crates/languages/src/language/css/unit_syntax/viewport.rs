@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    EditError,
+    ConfigurationError, EditError,
     language::{
         lezer::ParseError,
         unit_language::viewport::{Publication, Revision},
@@ -21,7 +21,10 @@ pub use clock::{CssUnitClockScheduler, CssUnitIdleClock};
 
 const INIT_TARGET: usize = 3_000;
 
-pub(super) fn initial_prefix(language: &CssLanguage, text: &Text) -> Option<Arc<CssUnitSyntax>> {
+pub(super) fn initial_prefix(
+    language: &CssLanguage,
+    text: &Text,
+) -> Result<Option<Arc<CssUnitSyntax>>, ConfigurationError> {
     parse_prefix(language, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
 }
 
@@ -30,19 +33,20 @@ pub(super) fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
-) -> Option<Arc<CssUnitSyntax>> {
-    // A parse or staging error must not reject the state change.
+) -> Result<Option<Arc<CssUnitSyntax>>, ConfigurationError> {
     let output = language
         .viewport_job(text.to_units())
         .advance_prefix(target, rounds)
-        .ok()??;
-    Some(Arc::new(CssUnitSyntax::from_tree(
-        language.clone(),
-        text,
-        output.tree,
-        output.parsed_to,
-        output.complete,
-    )))
+        .map_err(ConfigurationError::StrictSyntax)?;
+    Ok(output.map(|output| {
+        Arc::new(CssUnitSyntax::from_tree(
+            language.clone(),
+            text,
+            output.tree,
+            output.parsed_to,
+            output.complete,
+        ))
+    }))
 }
 
 /// Failure to parse or stage syntax, or to publish a ready snapshot.
