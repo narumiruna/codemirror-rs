@@ -1,3 +1,15 @@
+## 0.5.0
+
+### Minor Changes
+
+- Deliver host measurements and alignment transactions to paired merge listeners even when a pane filters out its chunk initializer.
+
+- Improve CodeMirror migration parity for parser recovery, incremental parsing, selection mapping, history, regular expressions, stream modes, and native editor interactions. Preserve identity for shared state fields and report strict parse errors from JavaScript fences in Markdown.
+
+### Patch Changes
+
+- Route stock key bindings in the native editor without a completion overlay. Recognize F1 through F24 and place completion info using the space inside the editor.
+
 ## 0.4.1
 
 ### Patch Changes
