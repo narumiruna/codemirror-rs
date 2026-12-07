@@ -59,10 +59,16 @@ pub trait NativeOverlay {
     ) -> Option<AnyElement>;
     fn key(
         &mut self,
-        view: &mut EditorView,
-        event: codemirror_view::keymap::KeyEvent<'_>,
-        composing: bool,
-    ) -> codemirror_view::keymap::KeyResult;
+        _view: &mut EditorView,
+        _event: codemirror_view::keymap::KeyEvent<'_>,
+        _composing: bool,
+    ) -> codemirror_view::keymap::KeyResult {
+        Default::default()
+    }
+    /// Number of whole rows visible in a mounted completion list.
+    fn completion_visible_rows(&self) -> Option<usize> {
+        None
+    }
     /// Whether `key` dispatches the native command groups for this event.
     /// Do not invoke declined commands twice.
     fn routes_native_keys(&self, _: &EditorView, _: bool) -> bool {
@@ -102,7 +108,7 @@ impl NativeEditor {
         })
         .detach();
         cx.on_blur(&focus, win, |this: &mut Self, _, cx| {
-            this.keys.dispatcher.clear_sequence();
+            this.keys.clear_sequence();
             if let Some(layer) = &mut this.overlay {
                 layer.blur();
             }

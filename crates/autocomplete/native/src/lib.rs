@@ -4,7 +4,7 @@ mod info;
 mod mounted_info;
 pub use appearance::*;
 pub use mounted_info::{CompletionInfo, InfoFactory, InfoResult};
-use std::{cell::Cell, rc::Rc, time::SystemTime};
+use std::{cell::Cell, rc::Rc};
 
 use codemirror_native_view::{NativeEditor, NativeOverlay};
 use codemirror_rs::{
@@ -13,12 +13,8 @@ use codemirror_rs::{
     theme_one_dark::Color,
     utf16::{
         TransactionSpec,
-        command_keys::{CommandGeometry, CommandKeyDispatcher},
         theme_one_dark::{completion_selection_colors, tooltip_surface_colors},
-        view::{
-            EditorView,
-            keymap::{KeyEvent, KeyPlatform, KeyResult},
-        },
+        view::EditorView,
     },
 };
 use gpui::{prelude::*, *};
@@ -28,8 +24,8 @@ const MAX_HEIGHT: f32 = 160.;
 
 /// Attach to `NativeEditor::with_overlay`. Install `autocompletion()` (or
 /// Basic Setup) on the state. Dropping the layer cancels its pending wake.
+#[derive(Default)]
 pub struct NativeCompletionList {
-    keys: CommandKeyDispatcher,
     timer: Option<Task<()>>,
     scroll: ScrollHandle,
     reveal: Option<usize>,
@@ -37,20 +33,6 @@ pub struct NativeCompletionList {
     selected_id: Rc<Cell<Option<accesskit::NodeId>>>,
     has_sources: bool,
     info: mounted_info::InfoSlot,
-}
-impl NativeCompletionList {
-    pub fn new(platform: KeyPlatform) -> Self {
-        Self {
-            keys: CommandKeyDispatcher::new(platform),
-            timer: None,
-            scroll: ScrollHandle::new(),
-            reveal: None,
-            has_sources: false,
-            info: Default::default(),
-            list_id: Default::default(),
-            selected_id: Default::default(),
-        }
-    }
 }
 impl NativeOverlay for NativeCompletionList {
     fn accessible(&self) -> Option<codemirror_native_view::OverlayAccessibility> {
@@ -72,35 +54,13 @@ impl NativeOverlay for NativeCompletionList {
             }
         }))
     }
-    fn routes_native_keys(&self, view: &EditorView, composing: bool) -> bool {
-        !composing && ViewCompletions::get(view).is_some()
-    }
-    fn blur(&mut self) {
-        self.keys.clear_sequence();
-    }
-    fn key(&mut self, view: &mut EditorView, event: KeyEvent<'_>, composing: bool) -> KeyResult {
-        if !self.routes_native_keys(view, composing) {
-            return KeyResult::default();
-        }
-        let measured = self.scroll.bounds_for_item(0).and_then(|r| {
+    fn completion_visible_rows(&self) -> Option<usize> {
+        self.scroll.bounds_for_item(0).and_then(|r| {
             (r.size.height > px(0.)).then(|| {
                 (f32::from(self.scroll.bounds().size.height) / f32::from(r.size.height)).floor()
                     as usize
             })
-        });
-        self.keys
-            .dispatch(
-                view,
-                "editor",
-                event,
-                SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
-                CommandGeometry {
-                    completion_visible_rows: measured,
-                    ..Default::default()
-                },
-            )
-            .map(|r| r.key)
-            .unwrap_or_default()
+        })
     }
     fn render(
         &mut self,

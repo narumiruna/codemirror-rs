@@ -1,6 +1,28 @@
 use super::appearance::{InfoBounds, InfoPosition};
 use gpui::{prelude::*, *};
 
+const FALLBACK_MARGIN: Pixels = px(30.);
+
+/// Width for remeasurement and whether to place the pane below the option.
+fn fallback_layout(
+    list: Bounds<Pixels>,
+    space: Bounds<Pixels>,
+    intrinsic: Size<Pixels>,
+    rtl: bool,
+) -> (Pixels, bool) {
+    let above = list.top() - space.top();
+    let below = space.bottom() - list.bottom();
+    let max_width = if rtl {
+        list.right() - space.left()
+    } else {
+        space.right() - list.left()
+    } - FALLBACK_MARGIN;
+    (
+        intrinsic.width.min(max_width.max(px(0.))),
+        below >= intrinsic.height || below > above,
+    )
+}
+
 /// Measure after the list prepaints so the selected option's real scroll
 /// position and the intrinsic size of custom info are both available.
 pub(crate) fn pane(
@@ -49,30 +71,19 @@ pub(crate) fn pane(
                                 .max(space.top()),
                         )
                     } else {
-                        let below = space.bottom() - list.bottom();
-                        let margin = px(30.);
-                        let max_width = if rtl {
-                            list.right()
-                        } else {
-                            space.right() - list.left()
-                        } - margin;
+                        let (width, place_below) = fallback_layout(list, space, intrinsic, rtl);
                         let measured = child.layout_as_root(
-                            size(
-                                AvailableSpace::Definite(
-                                    intrinsic.width.min(max_width.max(px(0.))),
-                                ),
-                                AvailableSpace::MaxContent,
-                            ),
+                            size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
                             w,
                             cx,
                         );
                         point(
                             if rtl {
-                                list.right() - margin - measured.width
+                                list.right() - FALLBACK_MARGIN - measured.width
                             } else {
-                                list.left() + margin
+                                list.left() + FALLBACK_MARGIN
                             },
-                            if below >= intrinsic.height || below > list.top() {
+                            if place_below {
                                 option.bottom()
                             } else {
                                 option.top() - measured.height
@@ -101,4 +112,24 @@ pub(crate) fn pane(
     .absolute()
     .size_0()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_layout;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn fallback_layout_is_invariant_under_editor_translation() {
+        let intrinsic = size(px(350.), px(240.)); // Too wide for either side.
+        for (x, y) in [(0., 0.), (100., 500.)] {
+            let space = Bounds::new(point(px(x), px(y)), size(px(400.), px(300.)));
+            for (top, below) in [(50., true), (190., false)] {
+                let list = Bounds::new(point(px(x + 40.), px(y + top)), size(px(130.), px(60.)));
+                let layout = |rtl| fallback_layout(list, space, intrinsic, rtl);
+                assert_eq!(layout(false), (px(330.), below));
+                assert_eq!(layout(true), (px(140.), below));
+            }
+        }
+    }
 }

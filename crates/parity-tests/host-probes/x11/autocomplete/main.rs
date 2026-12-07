@@ -11,7 +11,7 @@ use codemirror_rs::{
         EditorSelection, EditorState, Extension, READ_ONLY, TextInput,
         view::{
             EditorView,
-            keymap::{KeyBinding, KeyPlatform, keymap_input},
+            keymap::{KeyBinding, keymap_input},
             update_listener,
         },
     },
@@ -298,7 +298,7 @@ fn main() {
                         w,
                         cx,
                     )
-                    .with_overlay(NativeCompletionList::new(KeyPlatform::Linux))
+                    .with_overlay(NativeCompletionList::default())
                 });
                 editor.read(cx).focus_handle(cx).focus(w, cx);
                 Scene {

@@ -10,6 +10,7 @@ license = "MIT AND Unicode-3.0"
 
 [dependencies]
 accesskit = "=0.24.1"
+codemirror-rs = { path = "../../codemirror" }
 codemirror-state = { path = "../../state" }
 codemirror-view = { path = ".." }
 codemirror-search = { path = "../../search" }

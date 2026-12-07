@@ -936,6 +936,7 @@ name = "codemirror-native-view"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "codemirror-rs",
  "codemirror-search",
  "codemirror-state",
  "codemirror-theme-one-dark",
