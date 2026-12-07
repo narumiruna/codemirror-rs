@@ -1,3 +1,9 @@
+## 0.4.1
+
+### Patch Changes
+
+- Align Rust continuation lines and closing delimiters to the first nonempty child when a configured delimiter rule starts at a missing token.
+
 ## 0.4.0
 
 ### Minor Changes
