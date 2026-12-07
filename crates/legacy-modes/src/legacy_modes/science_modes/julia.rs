@@ -92,15 +92,12 @@ impl State {
         style
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let closing = matches!(text_after, "]" | ")")
             || keyword(text_after, "end catch").is_some()
             || text_after.starts_with("else")
             || text_after.starts_with("finally");
-        self.scopes
-            .len()
-            .saturating_sub(usize::from(closing))
-            .saturating_mul(unit)
+        (self.scopes.len() as i128 - i128::from(closing)) * unit as i128
     }
 
     fn base(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {
@@ -346,7 +343,7 @@ fn operator(stream: &mut StringStream<'_>) -> bool {
         // In the upstream RegExp constructor the escape before the dot is lost.
         if !after.starts_with('(')
             && !after.chars().next().is_some_and(|ch| {
-                ch.len_utf16() == 1
+                stream.unit_width(ch) == 1
                     && !js_line_terminator(ch)
                     && after[ch.len_utf8()..].starts_with('(')
             })

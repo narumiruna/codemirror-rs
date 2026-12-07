@@ -85,6 +85,20 @@ try {
         emit({kind: 'job', strict, units: units(source), stages});
     }
 
+    const malformed = "/*😀*/\npub struct S<'a, 'b {\n  field: &'a str,\n}\n\nfn later<T>() {}";
+    const brace = malformed.indexOf('{');
+    for (const strict of [false, true]) {
+        const p = parser.configure({strict});
+        const stages = [];
+        for (const upto of strict ? [6, malformed.length] : [6, brace - 1, brace, malformed.indexOf('field') + 1,
+            malformed.indexOf('}'), malformed.indexOf('later'), malformed.length]) {
+            const expected = parseAt(p, malformed, upto);
+            stages.push([upto, expected]);
+            if (expected.offset != null) break;
+        }
+        emit({kind: 'job', strict, units: units(malformed), stages});
+    }
+
     // Drop the eager tree to model the caller-driven mode. The upstream
     // ParseContext still produces both the private and adopted syntax.
     Date.now = () => 0;
@@ -117,6 +131,34 @@ try {
             indent: probes.map(at => getIndentation(state, at)),
             bracket: hit ? [span(hit.start), span(hit.end), hit.matched] : null,
             quotes: quoteProbes.map(at => input(insertBracket(select(state, at), '"'))), highlights, enter};
+    }
+    // Services read only the adopted tree. Retain a closed struct prefix
+    // while an unread tail edit changes the following function's geometry.
+    {
+        const doc = Text.of(malformed.split('\n'));
+        const view = viewOf(seed(doc, language));
+        const stop = malformed.indexOf('}'), tail = malformed.indexOf('later');
+        const inspect = state => {
+            const tree = syntaxTree(state), fields = [];
+            highlightTree(tree, {style: set => set.includes(tags.propertyName) ? 'field' : null},
+                (from, to) => fields.push([from, to]));
+            const line = state.doc.line(2), at = state.doc.line(3).from;
+            const hit = matchBrackets(state, brace, 1);
+            return {nodes: tree.length ? rows(tree) : [], fields, indent: getIndentation(state, at),
+                fold: span(foldable(state, line.from, line.to)), bracket: hit && [span(hit.start), span(hit.end), hit.matched]};
+        };
+        const empty = inspect(view.state);
+        assert(ensureSyntaxTree(view.state, stop));
+        assert.deepEqual(inspect(view.state), empty);
+        assert(forceParsing(view, stop));
+        const prefix = inspect(view.state);
+        acceptEdit(view, [tail, tail + 5, 'renamed'], language);
+        assert(forceParsing(view, view.state.doc.length));
+        const edited = inspect(view.state);
+        acceptEdit(view, [brace, brace, '>'], language);
+        assert(forceParsing(view, view.state.doc.length));
+        emit({kind: 'struct-services', lines: doc.toJSON().map(units), stop, brace, tail,
+            empty, prefix, edited, repaired: inspect(view.state)});
     }
     const state = seed(doc, language), view = viewOf(state);
     const before = snapshot(state), staged = ensureSyntaxTree(state, split);

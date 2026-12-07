@@ -120,6 +120,7 @@ fn build(top_rule: [u16; 2]) -> Parser {
     .and_then(|parser| parser.with_dynamic_precedence(tables::DYNAMIC_PRECEDENCE))
     .expect("valid tables for the pinned Java grammar")
     .with_pruned_recovery()
+    .with_forward_unit_fragments()
 }
 
 /// The top rule for a Java parse.
@@ -150,14 +151,7 @@ impl Mode {
 }
 
 pub(crate) fn parse_raw(top: Mode, source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    if strict {
-        return parse_byte_input(source, |units| parse_raw_utf16(top, units, true));
-    }
-    let parser = top.parser();
-    match parse(parser, source) {
-        Err(ParseError::UnexpectedToken { .. }) => parser.parse_recovering(source),
-        result => result,
-    }
+    parse_byte_input(source, |units| parse_raw_utf16(top, units, strict))
 }
 
 /// Parse exact UTF-16 code units with the selected top rule. Ranges and error

@@ -94,6 +94,7 @@ pub fn bracket_matching(options: BracketMatchingOptions) -> Extension {
         OPTIONS.of(options),
         (&*INSTALLED).into(),
         PLUGIN_EXTENSION.clone(),
+        codemirror_view::view::stock_paint::BasePaint::Brackets.extension_utf16(),
     ])
 }
 

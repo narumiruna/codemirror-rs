@@ -1,7 +1,8 @@
 use std::{cmp::Ordering, collections::HashMap, ops::Range, ptr};
 
 use codemirror_autocomplete::autocomplete::utf16::{
-    Completion, CompletionResult, CompletionSection, MatchMode, SectionRank, rank_completions_by,
+    Completion, CompletionResult, CompletionSection, MatchMode, SectionRank, compare_completions,
+    rank_completions_by,
 };
 use codemirror_state::EditError;
 
@@ -47,7 +48,9 @@ impl Candidate {
             detail,
             kind,
             info,
+            info_markdown: false,
             insert,
+            apply: None,
             snippet: None,
             commit_characters: None,
             boost: self.boost,
@@ -166,7 +169,11 @@ fn lossless_ranking_matches_the_pinned_sort_options() {
             .collect();
         let ranked = rank_completions_by(&doc, &results, mode, |a, b| match *order {
             "equal" => Ordering::Equal,
-            "locale" => collation[a.sort_key()].cmp(&collation[b.sort_key()]),
+            "locale" => {
+                let order = compare_completions(a, b);
+                assert_eq!(order, collation[a.sort_key()].cmp(&collation[b.sort_key()]));
+                order
+            }
             "reverse-detail" => b
                 .detail
                 .unwrap_or_default()

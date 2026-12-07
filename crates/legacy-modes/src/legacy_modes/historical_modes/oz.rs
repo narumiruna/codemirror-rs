@@ -164,13 +164,15 @@ impl State {
         "comment"
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let text = text_after.trim_matches(js_space);
         let closing = MIDDLE.contains(&leading_word(text)) || text.contains("[]");
-        (self.indent - isize::from(closing))
-            .max(0)
-            .unsigned_abs()
-            .saturating_mul(unit)
+        let depth = if closing {
+            self.indent.saturating_sub(1)
+        } else {
+            self.indent.max(0)
+        };
+        depth as i128 * unit as i128
     }
 }
 

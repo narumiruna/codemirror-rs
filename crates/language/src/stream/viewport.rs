@@ -198,6 +198,17 @@ impl StreamViewportOutput {
         position: usize,
         options: IndentOptions<'_>,
     ) -> Result<Option<usize>, TokenizeError> {
+        Self::indentation_signed(state, position, options)
+            .map(|n| n.map(super::indentation::applied_column))
+    }
+
+    /// Read the signed lexer result from the published prefix before applying
+    /// it to a nonnegative editor column. Does not advance the worker.
+    pub fn indentation_signed(
+        state: &EditorState,
+        position: usize,
+        options: IndentOptions<'_>,
+    ) -> Result<Option<i128>, TokenizeError> {
         let Some(output) = Self::published(state) else {
             return Ok(None);
         };
@@ -254,7 +265,7 @@ trait IndentSnapshot: Send + Sync {
         text: &Text,
         position: usize,
         options: IndentOptions<'_>,
-    ) -> Result<Option<usize>, TokenizeError>;
+    ) -> Result<Option<i128>, TokenizeError>;
 }
 
 struct StreamIndentSnapshot<M: StreamParser> {
@@ -274,7 +285,7 @@ where
         text: &Text,
         position: usize,
         options: IndentOptions<'_>,
-    ) -> Result<Option<usize>, TokenizeError> {
+    ) -> Result<Option<i128>, TokenizeError> {
         IndentReplay {
             language: &self.language,
             text,

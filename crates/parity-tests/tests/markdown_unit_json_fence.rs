@@ -1,7 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 use codemirror_rs::{
-    Assoc, LanguageData, Transaction,
+    Assoc, ConfigurationError, EditError, LanguageData, Transaction,
     language::{
         html::html_language,
         json::json_syntax_utf16,
@@ -392,13 +392,19 @@ fn replays_pinned_markdown_code_languages_and_json_metadata() {
             let ranges = previous.json_overlays()[0].included_ranges();
             assert!(matches!(strict.parse_utf16_ranges(&doc.to_units(), ranges),
                 Err(ParseError::UnexpectedToken { offset: got, .. }) if got == offset as usize));
-            let state = reconfigure(&start, &slot, configured("jj", strict));
-            let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
-            assert!(syntax.json_overlays().is_empty());
-            assert_eq!(state.text(), &doc);
-            let mut got = Vec::new();
-            outer_rows(syntax.root(), 0, &mut got);
-            assert_eq!(got, outer);
+            let change = slot.reconfigure(configured("jj", strict));
+            let error = start
+                .prepare_transaction(&[TransactionSpec {
+                    effects: &[change],
+                    ..Default::default()
+                }])
+                .and_then(|transaction| transaction.apply())
+                .err()
+                .unwrap();
+            assert!(matches!(error, EditError::Configuration(
+                ConfigurationError::StrictSyntax(ParseError::UnexpectedToken {offset: got,..})
+            ) if got == offset as usize));
+            assert_eq!(start.text(), &doc);
             assert_eq!(previous.json_overlays().len(), 1);
         }
     }
@@ -446,19 +452,21 @@ fn edits_and_parser_identity_republish_only_the_current_snapshot() {
     ));
 
     let change = ChangeSet::of(doc.len(), [Change::new(7..8, stored(&[vec![44]]))]).unwrap();
-    let broken = start
+    let rejected = start
         .prepare_transaction(&[TransactionSpec {
             changes: Some(TransactionChanges::Prepared(&change)),
             ..TransactionSpec::default()
         }])
-        .unwrap()
-        .apply()
-        .unwrap()
-        .state;
-    assert_eq!(broken.text().line(2).unwrap().text.to_units(), [91, 44, 93]);
-    let failed = markdown_syntax_utf16(&broken).unwrap().unwrap();
-    assert!(failed.json_overlays().is_empty());
-    assert_eq!(failed.root().range(), 0..doc.len());
+        .and_then(|transaction| transaction.apply())
+        .err()
+        .unwrap();
+    assert!(matches!(
+        rejected,
+        EditError::Configuration(ConfigurationError::StrictSyntax(
+            ParseError::UnexpectedToken { offset: 7, .. }
+        ))
+    ));
+    assert_eq!(start.text(), &doc);
     assert_eq!(original.json_overlays().len(), 1);
 
     let data = LanguageFacet::new(None);
@@ -466,14 +474,15 @@ fn edits_and_parser_identity_republish_only_the_current_snapshot() {
         let data = data.clone();
         move |row| (row.name() == "JsonText").then(|| Some(data.clone()))
     })]);
-    let recovered = reconfigure(
-        &broken,
+    let reconfigured = reconfigure(
+        &start,
         &slot,
         Extension::group([
             configured("jj", changed),
             data.of_utf16(LanguageData::default().with("fenceProbe", "custom")),
         ]),
     );
+    let recovered = reconfigured.update(&change, None).unwrap().state;
     assert_eq!(
         markdown_syntax_utf16(&recovered)
             .unwrap()

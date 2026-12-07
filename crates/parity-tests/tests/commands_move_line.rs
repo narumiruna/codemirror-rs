@@ -2,8 +2,8 @@
 //! Regenerate: `node crates/parity-tests/tests/fixtures/commands_move_line.mjs <archives>`.
 
 use codemirror_rs::{
-    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditorSelection, EditorState, Extension, READ_ONLY, Text,
-    commands,
+    ALLOW_MULTIPLE_SELECTIONS, Assoc, EditError, EditorSelection, EditorState, Extension,
+    READ_ONLY, Text, commands,
     line_projection::{editor_line_extension, splits_crlf},
 };
 use serde_json::{Value, json};
@@ -43,13 +43,8 @@ fn read_selection(value: &Value) -> EditorSelection {
 
 fn check_selection(actual: &EditorSelection, expected: &Value, text: &str, name: &str) {
     let expected_ranges = expected["ranges"].as_array().unwrap();
-    // The pin can leave the primary index outside the array. Rust requires a
-    // primary range, so use the last remaining range in this case.
-    let expected_main = if expected["hasMain"] == true {
-        index(&expected["main"])
-    } else {
-        expected_ranges.len() - 1
-    };
+    assert_eq!(expected["hasMain"], true);
+    let expected_main = index(&expected["main"]);
     assert_eq!(
         actual.ranges().len(),
         expected_ranges.len(),
@@ -112,8 +107,16 @@ fn blocked_line_moves_match_pinned_edits_and_selection() {
             "up" => commands::move_line_up(&state),
             "down" => commands::move_line_down(&state),
             _ => panic!("{name}: invalid direction"),
+        };
+        if row["after"]["hasMain"] == false {
+            assert!(
+                matches!(transaction, Err(EditError::InvalidSelection)),
+                "{name}"
+            );
+            assert_eq!(state.text().as_str(), source);
+            continue;
         }
-        .unwrap();
+        let transaction = transaction.unwrap();
         assert_eq!(transaction.is_some(), row["handled"] == true, "{name}");
         assert_eq!(state.text().as_str(), source, "{name}: before dispatch");
         check_selection(state.selection(), &row["before"], source, name);

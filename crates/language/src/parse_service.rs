@@ -2,12 +2,15 @@
 //!
 //! The service publishes trees immediately, without an editor state update.
 //! Both kinds of skip block prefix availability. A job controls how it builds
-//! a tree, including any mounted children. There are no Lezer tree fragments,
-//! mixed-parse wrappers, or view workers. A step is not a time limit.
+//! a tree, including any mounted children. The service maps accepted edits to
+//! the previous snapshot. It has no mixed-parse wrapper or view worker. A step
+//! is not a time limit.
 
 use std::ops::Range;
 
-use codemirror_state::{Assoc, ChangeSet, EditError, Text};
+use codemirror_state::{Assoc, ChangeDesc, ChangeSet, EditError, Text};
+mod lr;
+pub use lr::{incremental_lr, viewport_lr};
 
 /// One parse job. The service keeps it between work calls.
 pub trait ParseJob {
@@ -25,6 +28,12 @@ pub trait ParseJob {
     /// Discard in-flight state, but keep parser configuration. The next step
     /// can use the previous snapshot and its dirty ranges to reuse output.
     fn restart(&mut self);
+
+    /// The service accepted edits. By default, discard live work. A job that
+    /// tracks its input reads can retain a verified frontier on the new text.
+    fn changed(&mut self, _text: &Text, _changes: &ChangeSet) {
+        self.restart();
+    }
 }
 
 /// Input for one step. All input positions use UTF-8 bytes.
@@ -36,6 +45,10 @@ pub struct ParseRequest<'a, T> {
     /// Most recent snapshot, even if it is from an earlier text version.
     /// Check dirty ranges before reusing it. Old tree positions are unchanged.
     pub previous: Option<&'a ParseSnapshot<T>>,
+    /// Accepted text changes from `previous` to `text`. None before the first
+    /// publication or if the text has not changed since publication. Unchanged
+    /// gaps are candidate ranges only: check coverage, skips, and parser reads.
+    pub changes_since_previous: Option<&'a ChangeDesc>,
     /// Edits and regions woken since `previous`, in current text coordinates.
     /// These are invalidation hints, not offsets for mapping old tree nodes.
     pub dirty_ranges: &'a [Range<usize>],
@@ -117,7 +130,7 @@ pub struct ParseService<J: ParseJob> {
     job: J,
     viewport: Range<usize>,
     snapshot: Option<ParseSnapshot<J::Tree>>,
-    stale: bool,
+    changes_since_previous: Option<ChangeDesc>,
     dirty: Vec<Range<usize>>,
     skipped: Vec<ParseSkip>,
 }
@@ -131,7 +144,7 @@ impl<J: ParseJob> ParseService<J> {
             job,
             viewport,
             snapshot: None,
-            stale: false,
+            changes_since_previous: None,
             dirty: Vec::new(),
             skipped: Vec::new(),
         }
@@ -151,6 +164,9 @@ impl<J: ParseJob> ParseService<J> {
         if !self.text.is_valid_range(viewport.clone()) {
             return Err(EditError::InvalidRange);
         }
+        if viewport == self.viewport {
+            return Ok(false);
+        }
         let woke = self.wake_visible(&viewport);
         self.viewport = viewport;
         Ok(woke)
@@ -159,7 +175,9 @@ impl<J: ParseJob> ParseService<J> {
     /// The latest snapshot for the current text, even if incomplete. Returns
     /// `None` before the first publication and after an edit until publication.
     pub fn syntax_tree(&self) -> Option<&ParseSnapshot<J::Tree>> {
-        self.snapshot.as_ref().filter(|_| !self.stale)
+        self.snapshot
+            .as_ref()
+            .filter(|_| self.changes_since_previous.is_none())
     }
 
     /// Test whether one published snapshot covers `0..upto` without any
@@ -186,7 +204,7 @@ impl<J: ParseJob> ParseService<J> {
         if steps != 0 && !self.available(upto) {
             let viewport = 0..upto;
             self.wake_visible(&viewport);
-            let result = self.run_to(viewport.clone(), steps);
+            let result = self.run_to(viewport.clone(), steps, || false);
             if viewport != self.viewport {
                 self.wake_visible(&self.viewport.clone());
             }
@@ -198,7 +216,20 @@ impl<J: ParseJob> ParseService<J> {
     /// Spend at most `steps` calls to the job towards the saved viewport end.
     /// A skip does not trigger another parse until it is woken.
     pub fn work(&mut self, steps: usize) -> Result<(), J::Error> {
-        self.run_to(self.viewport.clone(), steps)
+        self.work_until(steps, || false).map(|_| ())
+    }
+
+    /// Run toward the saved viewport end. Check `should_yield` after each
+    /// incomplete step, never before the first step or after completion.
+    /// The hard step limit applies even if the host clock does not advance.
+    /// Return true if the job covered the target, including unwoken skips.
+    /// A step that scans a long token cannot be interrupted.
+    pub fn work_until(
+        &mut self,
+        steps: usize,
+        should_yield: impl FnMut() -> bool,
+    ) -> Result<bool, J::Error> {
+        self.run_to(self.viewport.clone(), steps, should_yield)
     }
 
     /// Pending invalidation hints in current text coordinates. Ranges are
@@ -213,12 +244,22 @@ impl<J: ParseJob> ParseService<J> {
     }
 
     /// Apply edits atomically, map the viewport and outstanding ranges, and
-    /// restart the job. Keep the old tree only as a reuse hint for the job.
+    /// notify the job. Keep the old tree only as a reuse hint for the job.
     pub fn apply_changes(&mut self, changes: &ChangeSet) -> Result<(), EditError> {
         if changes.is_empty() {
             return Ok(());
         }
+        let mapped = if self.snapshot.is_some() {
+            let desc = changes.desc(self.text.len())?;
+            Some(match &self.changes_since_previous {
+                Some(previous) => previous.compose(&desc)?,
+                None => desc,
+            })
+        } else {
+            None
+        };
         changes.apply_to(&mut self.text)?;
+        self.changes_since_previous = mapped;
         self.viewport = map_range(changes, &self.viewport, Assoc::Before, Assoc::After);
         for range in &mut self.dirty {
             *range = map_range(changes, range, Assoc::Before, Assoc::After);
@@ -236,8 +277,7 @@ impl<J: ParseJob> ParseService<J> {
             self.dirty.push(start..new_end);
         }
         merge_ranges(&mut self.dirty);
-        self.stale = true;
-        self.job.restart();
+        self.job.changed(&self.text, changes);
         Ok(())
     }
 
@@ -249,11 +289,10 @@ impl<J: ParseJob> ParseService<J> {
     }
 
     fn wake_visible(&mut self, viewport: &Range<usize>) -> bool {
-        !viewport.is_empty()
-            && self.wake(|skip| {
-                matches!(skip, ParseSkip::UntilVisible(range)
-                    if range.start < viewport.end && viewport.start < range.end)
-            })
+        self.wake(|skip| {
+            matches!(skip, ParseSkip::UntilVisible(range)
+                if range.start < viewport.end && viewport.start < range.end)
+        })
     }
 
     fn wake(&mut self, matches: impl Fn(&ParseSkip) -> bool) -> bool {
@@ -280,17 +319,23 @@ impl<J: ParseJob> ParseService<J> {
         })
     }
 
-    fn run_to(&mut self, viewport: Range<usize>, steps: usize) -> Result<(), J::Error> {
+    fn run_to(
+        &mut self,
+        viewport: Range<usize>,
+        steps: usize,
+        mut should_yield: impl FnMut() -> bool,
+    ) -> Result<bool, J::Error> {
         let upto = viewport.end;
+        if self.covers(upto) {
+            return Ok(true);
+        }
         for _ in 0..steps {
-            if self.covers(upto) {
-                break;
-            }
             let step = self.job.advance(ParseRequest {
                 text: &self.text,
                 upto,
                 viewport: viewport.clone(),
                 previous: self.snapshot.as_ref(),
+                changes_since_previous: self.changes_since_previous.as_ref(),
                 dirty_ranges: &self.dirty,
                 skipped_ranges: &self.skipped,
             });
@@ -314,15 +359,21 @@ impl<J: ParseJob> ParseService<J> {
                     self.snapshot = Some(ParseSnapshot { tree, parsed_to });
                     self.dirty.clear();
                     self.skipped = skipped;
-                    self.stale = false;
+                    self.changes_since_previous = None;
+                    if self.covers(upto) {
+                        return Ok(true);
+                    }
                 }
                 Err(error) => {
                     self.job.restart();
                     return Err(error);
                 }
             }
+            if should_yield() {
+                break;
+            }
         }
-        Ok(())
+        Ok(false)
     }
 }
 

@@ -1,17 +1,17 @@
 //! Shared C-like token scanners and hooks for the bundled dialects.
 
 use super::{
-    Kind, LegacyClikeConfig, LegacyClikeHookResult, LegacyClikeWords, LegacyMode, Previous,
-    Punctuation, State, StringStream, TokenControl, identifier_ascii, js_line_terminator, js_space,
-    remaining,
+    Kind, LegacyClikeConfig, LegacyClikeHookResult, LegacyClikeWords, LegacyMode, Punctuation,
+    State, StringStream, TokenControl, identifier_ascii, js_line_terminator, js_space, remaining,
     spec::{Spec, spec},
     word_ascii,
 };
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 #[derive(Clone, Debug)]
 pub(super) enum Scan {
+    Callback(super::Continuation),
     Quoted {
         quote: char,
         multi_line: bool,
@@ -40,6 +40,9 @@ impl Scan {
         stream: &mut StringStream<'_>,
     ) -> Option<&'static str> {
         match self {
+            Self::Callback(_) => {
+                unreachable!("callback scanners return owned styles in token_with")
+            }
             Self::Directive => directive(state, stream),
             Self::Comment => {
                 let mut star = false;
@@ -204,22 +207,37 @@ pub(super) fn base(
     stream: &mut StringStream<'_>,
     control: &mut TokenControl,
     config: &LegacyClikeConfig,
-) -> Option<&'static str> {
+) -> Option<Cow<'static, str>> {
     let ch = stream.next()?;
     if let Some(mode) = state.mode {
         if let Some(style) = hook(mode, state, stream, control, ch) {
-            return style;
+            return style.map(Cow::Borrowed);
         }
-    } else if let Some((_, hook)) = config.hooks.iter().find(|(leading, _)| *leading == ch) {
-        let after_leading = stream.pos();
-        let result = hook(stream);
-        if result == LegacyClikeHookResult::Continue || stream.pos() < after_leading {
-            stream.set_pos(after_leading).unwrap();
-        }
+    } else {
+        let result = if let Some(callbacks) = &config.callbacks {
+            let unit = crate::legacy_modes::unit_document::line::decode(ch);
+            super::units::callback(stream, state, |s, state| {
+                callbacks.character(unit, s, state)
+            })
+        } else if let Some((_, hook)) = config.hooks.iter().find(|(leading, _)| *leading == ch) {
+            hook(stream)
+        } else {
+            LegacyClikeHookResult::Continue
+        };
         if result != LegacyClikeHookResult::Continue {
             return result.style(None);
         }
     }
+    base_after_char(ch, state, stream, control, config).map(Cow::Borrowed)
+}
+
+fn base_after_char(
+    ch: char,
+    state: &mut State,
+    stream: &mut StringStream<'_>,
+    control: &mut TokenControl,
+    config: &LegacyClikeConfig,
+) -> Option<&'static str> {
     if matches!(ch, '"' | '\'') {
         let multi_line = config.multi_line_strings
             || matches!(
@@ -233,7 +251,11 @@ pub(super) fn base(
         .read(state, stream);
     }
     let ceylon = state.mode == Some(LegacyMode::Ceylon);
-    let number_start = config.number_start.as_ref().map_or_else(
+    let p = config.patterns.as_deref();
+    let number_start = char_matches(
+        ch,
+        p.and_then(|p| p.number_start.as_ref()),
+        config.number_start.as_ref(),
         || {
             ch.is_ascii_digit()
                 || if ceylon {
@@ -242,29 +264,42 @@ pub(super) fn base(
                     ch == '.'
                 }
         },
-        |pattern| char_matches(pattern, ch),
     );
     if number_start {
         let after_leading = stream.pos();
-        stream.set_pos(stream.start()).unwrap();
-        stream.match_regex(
-            config.number.as_ref().unwrap_or_else(|| number(state.mode)),
-            true,
-        );
-        if stream.pos() > stream.start() {
+        let width = stream.line()[..after_leading]
+            .chars()
+            .next_back()
+            .map_or(0, char::len_utf8);
+        stream.back_up(width).unwrap();
+        let number_at = stream.pos();
+        let js = p.and_then(|p| p.number.as_ref());
+        let matched = if let Some(re) = js {
+            crate::legacy_modes::lexer_patterns::suffix(stream, re, true)
+        } else {
+            stream
+                .match_regex(
+                    config.number.as_ref().unwrap_or_else(|| number(state.mode)),
+                    true,
+                )
+                .is_some()
+        };
+        if matched && (js.is_some() || state.retain_stalls || stream.pos() > number_at) {
             return Some("number");
         }
         // An empty match (for example on a Ceylon # or $) must not stall.
         stream.set_pos(after_leading).unwrap();
     }
-    let punctuation = config.is_punctuation_char.as_ref().map_or_else(
+    let punctuation = char_matches(
+        ch,
+        p.and_then(|p| p.is_punctuation_char.as_ref()),
+        config.is_punctuation_char.as_ref(),
         || {
             matches!(
                 ch,
                 '[' | ']' | '{' | '}' | '(' | ')' | ',' | ';' | ':' | '.'
             ) || (ceylon && ch == '`')
         },
-        |pattern| char_matches(pattern, ch),
     );
     if punctuation {
         control.punc = Some(Punctuation::Char(ch));
@@ -280,9 +315,11 @@ pub(super) fn base(
         }
     }
     let is_operator = |ch| {
-        config.is_operator_char.as_ref().map_or_else(
+        char_matches(
+            ch,
+            p.and_then(|p| p.is_operator_char.as_ref()),
+            config.is_operator_char.as_ref(),
             || operator(state.mode, ch),
-            |pattern| char_matches(pattern, ch),
         )
     };
     if is_operator(ch) {
@@ -293,9 +330,11 @@ pub(super) fn base(
         return Some("operator");
     }
     let id = |ch| {
-        config.is_identifier_char.as_ref().map_or_else(
+        char_matches(
+            ch,
+            p.and_then(|p| p.is_identifier_char.as_ref()),
+            config.is_identifier_char.as_ref(),
             || identifier(ch) || (state.mode == Some(LegacyMode::Cpp) && ch == '~'),
-            |pattern| char_matches(pattern, ch),
         )
     };
     stream.eat_while(id);
@@ -308,12 +347,25 @@ pub(super) fn base(
             .filter(|separator| !separator.is_empty())
     };
     if let Some(separator) = separator {
+        let encoded;
+        let separator = if stream.has_unit_scalars() && separator.chars().any(|c| c.len_utf16() > 1)
+        {
+            encoded = crate::legacy_modes::unit_document::line::Line::new(
+                separator.encode_utf16().collect(),
+            );
+            encoded.text()
+        } else {
+            separator
+        };
         while stream.match_str(separator, true, false) {
             stream.eat_while(id);
         }
     }
 
-    let word = stream.current();
+    let original = super::units::spelling(stream);
+    let Some(word) = original.as_deref() else {
+        return Some("variable");
+    };
     let spec = state.mode.map(spec);
     let has_word = |table: fn(&Spec) -> &str, custom: &LegacyClikeWords| {
         spec.map_or_else(|| custom.contains(word), |spec| contains(table(spec), word))
@@ -343,8 +395,19 @@ pub(super) fn base(
     }
 }
 
-fn char_matches(pattern: &Regex, ch: char) -> bool {
-    pattern.is_match(ch.encode_utf8(&mut [0; 4]))
+fn char_matches(
+    ch: char,
+    js: Option<&crate::legacy_modes::LegacyPattern>,
+    native: Option<&Regex>,
+    default: impl FnOnce() -> bool,
+) -> bool {
+    if let Some(re) = js {
+        return re
+            .lock()
+            .unwrap()
+            .test(&[crate::legacy_modes::unit_document::line::decode(ch)]);
+    }
+    native.map_or_else(default, |re| re.is_match(ch.encode_utf8(&mut [0; 4])))
 }
 
 fn hook(
@@ -368,11 +431,11 @@ fn hook(
         {
             Some(directive(state, stream))
         }
-        '*' if uses_pointer_hook(mode) && state.prev == Some(Previous::Style("type")) => {
+        '*' if uses_pointer_hook(mode) && state.prev_token.as_deref() == Some("type") => {
             Some(Some("type"))
         }
         '*' if mode == LegacyMode::Kotlin => {
-            Some(Some(if state.prev == Some(Previous::Punctuation('.')) {
+            Some(Some(if state.prev_token.as_deref() == Some(".") {
                 "variable"
             } else {
                 "operator"
@@ -422,7 +485,20 @@ fn hook(
                 r"|[^\\'\u{10000}-\u{10ffff}])'",
             )).unwrap()
             });
-            if stream.match_regex(&CHAR, true).is_some() {
+            static UNIT_CHAR: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(&CHAR.as_str().replace(r"\u{10000}-\u{10ffff}", "")).unwrap()
+            });
+            if stream
+                .match_regex(
+                    if stream.has_unit_scalars() {
+                        &UNIT_CHAR
+                    } else {
+                        &CHAR
+                    },
+                    true,
+                )
+                .is_some()
+            {
                 Some(Some(if mode == LegacyMode::Scala {
                     "character"
                 } else {
@@ -510,7 +586,11 @@ fn cpp_string(state: &mut State, stream: &mut StringStream<'_>) -> Option<&'stat
     {
         let tail = remaining(stream).strip_prefix('"')?;
         let (delimiter, _) = tail.split_once('(')?;
-        if delimiter.encode_utf16().count() > 16
+        if delimiter
+            .chars()
+            .map(|c| stream.unit_width(c))
+            .sum::<usize>()
+            > 16
             || delimiter.contains(|ch| js_space(ch) || matches!(ch, '\\' | ')'))
         {
             return None;

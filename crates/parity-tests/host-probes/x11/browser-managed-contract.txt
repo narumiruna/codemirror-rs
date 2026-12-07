@@ -1,0 +1,13 @@
+contract=hover bold=Bold code=code
+contract=signature literal=<b>literal</b> **plain**
+contract=completion bold=Choice code=item
+contract=table hit=https://cm.invalid/r tasks=true,false head=4
+contract=review text=Host preview
+contract=review-hit target=memory:review
+contract=await-preview calls=3 rows=0
+contract=preview rows=2 text=lib:1: go |symbol| hidden=true order=symbol,go
+contract=await-display calls=2 hidden=true
+contract=jump head=3
+contract=replace head=5 text=++go symbol
+contract=error label=Formatting request failed: <offline>
+contract=reopen head=0 text=other

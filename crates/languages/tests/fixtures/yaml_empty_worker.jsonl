@@ -1,0 +1,8 @@
+{"mixed":false,"step":"empty","ready":true,"end":0,"through":0,"pending":false}
+{"mixed":false,"step":"insert","ready":true,"end":1,"through":1,"pending":false}
+{"mixed":false,"step":"erase","ready":true,"end":0,"through":0,"pending":false}
+{"mixed":false,"step":"wake","ready":true,"end":0,"through":0,"pending":false}
+{"mixed":true,"step":"empty","ready":true,"end":0,"through":0,"pending":false}
+{"mixed":true,"step":"insert","ready":false,"end":1,"through":0,"pending":true}
+{"mixed":true,"step":"erase","ready":true,"end":0,"through":0,"pending":true}
+{"mixed":true,"step":"wake","ready":true,"end":0,"through":0,"pending":false}

@@ -29,6 +29,13 @@ class ModuleSourceTests(unittest.TestCase):
             expected,
         )
 
+    def test_field_type_can_start_immediately_after_a_colon(self):
+        source = "struct S {field:crate::tree::Node, other:local::codemirror_state::Text}"
+        self.assertEqual(
+            module_source(source, {"codemirror_state"}, "codemirror_syntax"),
+            source.replace("field:crate::", "field:crate::__bundled::codemirror_syntax::"),
+        )
+
     def test_component_visibility_does_not_expand_to_the_package(self):
         source = "pub(crate) struct Work;\npub(in crate) fn stage() {}\n"
         expected = (
@@ -63,6 +70,26 @@ use crate::EditorState;
         )
         self.assertEqual(
             module_source(source, {"codemirror_state"}, "codemirror_state"), expected
+        )
+
+    def test_component_doctests_use_the_public_crate(self):
+        source = """//! See codemirror_state::EditorState.
+//! ```
+//! use codemirror_state::utf16::EditorState;
+//! use codemirror_autocomplete::autocomplete::utf16::Completion;
+//! use codemirror_autocomplete::Snippet;
+//! use codemirror_view::view::utf16::EditorView;
+//! ```
+//! ```text
+//! use codemirror_state::utf16::EditorState;
+//! ```
+"""
+        self.assertEqual(
+            module_source(source, {"codemirror_state"}, "codemirror_state"),
+            source.replace("codemirror_state::utf16", "codemirror_rs::utf16", 1)
+            .replace("codemirror_autocomplete::autocomplete::", "codemirror_rs::autocomplete::")
+            .replace("codemirror_autocomplete::Snippet", "codemirror_rs::autocomplete::Snippet")
+            .replace("codemirror_view::view::", "codemirror_rs::view::"),
         )
 
     def test_exported_macro_keeps_the_public_hygienic_paths(self):
@@ -116,6 +143,10 @@ class StandaloneCrateTests(unittest.TestCase):
         with prepared_crate(ROOT) as crate:
             manifest = read_manifest(crate)
             self.assertEqual(manifest["package"]["version"], version)
+            self.assertEqual(
+                manifest["package"]["license"],
+                "MIT AND Unicode-3.0 AND BSD-3-Clause AND CC-BY-SA-4.0",
+            )
             self.assertIn("raw_value", manifest["dependencies"]["serde_json"]["features"])
             package_lock = tomllib.loads((crate / "Cargo.lock").read_text())["package"]
             self.assertEqual(
@@ -126,11 +157,17 @@ class StandaloneCrateTests(unittest.TestCase):
                 [p for p in workspace_lock if "source" in p],
                 [p for p in package_lock if "source" in p],
             )
-            licenses = (crate / "LICENSE").read_text()
-            project = (ROOT / "LICENSE").read_text()
+            licenses = (crate / "LICENSE").read_text(encoding="utf-8")
+            perex = ROOT / "vendor/perex"
+            self.assertIn((perex / "LICENSE").read_text(encoding="utf-8"), licenses)
+            for name in ("PROVENANCE.md", "third_party/unicode/17.0.0/receipt.json",
+                         "third_party/unicode/17.0.0/LICENSE.txt"):
+                self.assertEqual((crate / "components/perex" / name).read_bytes(),
+                                 (perex / name).read_bytes())
+            project = (ROOT / "LICENSE").read_text(encoding="utf-8")
             for path in (ROOT / "crates").glob("*/LICENSE"):
                 self.assertIn(
-                    path.read_text().removeprefix(project).lstrip("\n"), licenses
+                    path.read_text(encoding="utf-8").removeprefix(project).lstrip("\n"), licenses
                 )
 
     def test_package_relays_exported_macros_to_component_paths(self):

@@ -36,14 +36,14 @@
 //! any. Replace All announces the number of precise matches replaced.
 //! Configure translations with [`codemirror_state::utf16::StateConfig::with_phrases`].
 //! Bulk selection does not announce. Read-only states can still select matches.
-//! Use [`scroll_to_match`] to replace the default selection reveal with a
-//! [`MATCH_REVEAL`] effect or a host-defined effect.
+//! Find and Replace reveal the match with [`MATCH_REVEAL`]. Use
+//! [`scroll_to_match`] to replace that effect with a host-defined effect.
 //! Install [`extension`] to retain a [`SearchQuery`] and the requested panel
 //! state. A lossless view mounts the panel through its shared registry.
 //! Set the stock side with [`search_panel_placement`], or install a custom
 //! constructor with [`search_panel_factory`]. Use [`get_search_panel`] to
-//! read the live instance and [`SearchPanelForm`] for the separate stock
-//! form's query synchronization and Enter actions.
+//! read the mounted [`StockSearchPanel`]. Edit its fields with
+//! [`stock_search_form_mut`]; accepted query effects synchronize them.
 //! Use [`select_next_occurrence`] for selection expansion and matching,
 //! [`selection_match_extension`] for configured marks, and [`goto_line`] for a
 //! centered reveal from the dialog's opening snapshot. The host supplies
@@ -61,7 +61,7 @@ mod panel_form;
 mod query;
 mod query_spec;
 mod query_state;
-mod regexp;
+pub(super) mod regexp;
 mod regexp_commands;
 mod regexp_query;
 
@@ -79,11 +79,13 @@ pub use highlight::{
     SearchHighlight, SelectionMatch, highlight_search_matches, highlight_selection_matches,
     selection_match_decorations, selection_match_extension, selection_match_options,
 };
-pub use match_scroll::{MATCH_REVEAL, MatchReveal, scroll_to_match};
-pub use navigation::{SEARCH_REVEAL, SearchReveal, goto_line, select_next_occurrence};
+pub use match_scroll::{MATCH_REVEAL, MatchReveal, SearchTarget, scroll_to_match};
+pub use navigation::{
+    SEARCH_REVEAL, SearchReveal, goto_line, goto_line_in, select_next_occurrence,
+};
 pub use panel::{
     StockSearchPanel, get_search_panel, search_panel_factory, search_panel_id,
-    search_panel_placement,
+    search_panel_placement, stock_search_form_mut,
 };
 pub use panel_form::{SearchPanelField, SearchPanelFields, SearchPanelForm};
 pub use query::{LiteralMatchTest, LiteralQueryOptions, MatchTest, StateSearchCursor};
@@ -92,7 +94,7 @@ pub use query_state::{
     SearchConfig, close_search_panel, extension, get_search_query, open_search_panel,
     search_panel_open, set_search_query,
 };
-pub use regexp::{RegExpCursor, RegExpError, RegExpMatch};
+pub use regexp::{RegExpCursor, RegExpError, RegExpExec, RegExpGroups, RegExpMatch};
 pub use regexp_commands::{
     RegExpCommandError, find_next_regexp, find_next_regexp_with_options, find_previous_regexp,
     find_previous_regexp_with_options, replace_all_regexp_command,
@@ -126,6 +128,8 @@ pub struct SearchMatch {
     pub precise: bool,
 }
 
+type CandidateTest<'a> = dyn FnMut(&SearchMatch) -> bool + Send + Sync + 'a;
+
 /// An iterator over non-overlapping literal matches. It scans a shared text
 /// snapshot without copying or transcoding the document window. An empty query
 /// after normalization yields no matches.
@@ -134,7 +138,10 @@ pub struct SearchCursor<'q> {
     pos: usize,
     query: Cow<'q, [u16]>,
     fallback: Vec<usize>,
-    normalized: Option<NormalizedScan<'q>>,
+    normalized: NormalizedScan<'q>,
+    text: Text,
+    range: Range<usize>,
+    test: Option<Box<CandidateTest<'q>>>,
 }
 
 impl<'q> SearchCursor<'q> {
@@ -152,11 +159,14 @@ impl<'q> SearchCursor<'q> {
     pub fn in_range(text: &Text, query: &'q [u16], range: Range<usize>) -> Result<Self, EditError> {
         let pos = range.start;
         Ok(Self {
-            units: text.iter_units(range)?.peekable(),
+            units: text.iter_units(range.clone())?.peekable(),
             pos,
             query: Cow::Borrowed(query),
             fallback: fallback_table(query),
-            normalized: None,
+            normalized: NormalizedScan::raw(),
+            text: text.clone(),
+            range,
+            test: None,
         })
     }
 
@@ -197,7 +207,7 @@ impl<'q> SearchCursor<'q> {
         mut normalized: NormalizedScan<'q>,
     ) -> Result<Self, EditError> {
         let pos = range.start;
-        let units = text.iter_units(range)?.peekable();
+        let units = text.iter_units(range.clone())?.peekable();
         let query = normalized.map_query(query);
         let fallback = fallback_table(&query);
         Ok(Self {
@@ -205,12 +215,15 @@ impl<'q> SearchCursor<'q> {
             pos,
             query: Cow::Owned(query),
             fallback,
-            normalized: Some(normalized),
+            normalized,
+            text: text.clone(),
+            range,
+            test: None,
         })
     }
 }
 
-impl SearchCursor<'static> {
+impl<'q> SearchCursor<'q> {
     /// Search the entire document as in [`Self::in_range_normalized`].
     pub fn new_normalized(text: &Text, query: &[u16], ignore_case: bool) -> Self {
         Self::in_range_normalized(text, query, 0..text.len(), ignore_case)
@@ -235,15 +248,56 @@ impl SearchCursor<'static> {
     }
 }
 
-impl SearchCursor<'_> {
+impl<'q> SearchCursor<'q> {
+    /// Test candidates against the clipped text fragment containing the final source unit.
+    /// The candidate can start before the fragment. A stored break is a separate LF fragment.
+    pub fn with_candidate_test(
+        mut self,
+        mut test: impl FnMut(Range<usize>, &[u16], usize) -> bool + Send + Sync + 'q,
+    ) -> Self {
+        let text = self.text.clone();
+        let window = self.range.clone();
+        let mut cached = 0..0;
+        let mut buffer = Vec::new();
+        self.test = Some(Box::new(move |hit| {
+            let last = hit.range.end - 1;
+            if !cached.contains(&last) {
+                let line = text.line_at(last).expect("valid candidate end");
+                cached = if last == line.range.end {
+                    last..last + 1
+                } else {
+                    line.range.start.max(window.start)..line.range.end.min(window.end)
+                };
+                buffer = text
+                    .slice_units(cached.clone(), &[10])
+                    .expect("valid fragment");
+            }
+            test(hit.range.clone(), &buffer, cached.start)
+        }));
+        self
+    }
+
+    /// Continue the scan without dropping prefixes shared with the preceding match.
+    pub fn next_overlapping(&mut self) -> Option<SearchMatch> {
+        self.scan(ScanMode::FirstOverlapping, |_| true)
+    }
+
     fn next_normalized(&mut self, accept: impl FnMut(&SearchMatch) -> bool) -> Option<SearchMatch> {
-        self.normalized.as_mut()?.scan(
+        self.scan(ScanMode::First, accept)
+    }
+
+    fn scan(
+        &mut self,
+        mode: ScanMode,
+        mut accept: impl FnMut(&SearchMatch) -> bool,
+    ) -> Option<SearchMatch> {
+        self.normalized.scan(
             &mut self.units,
             &mut self.pos,
             &self.query,
             &self.fallback,
-            ScanMode::First,
-            accept,
+            mode,
+            |hit| self.test.as_mut().is_none_or(|test| test(hit)) && accept(hit),
         )
     }
 }
@@ -252,34 +306,7 @@ impl Iterator for SearchCursor<'_> {
     type Item = SearchMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.normalized.is_some() {
-            return self.next_normalized(|_| true);
-        }
-        if self.query.is_empty() {
-            return None;
-        }
-        let mut matched = 0;
-        while let Some(unit) = self.units.next() {
-            self.pos += 1;
-            matched = advance(&self.query, &self.fallback, matched, unit);
-            if matched == self.query.len() {
-                let start = self.pos - matched;
-                // Starts are exact even at a low half. The reference consumes
-                // the whole code point at the end. A pair can span storage
-                // leaves, but not a stored break (which the iterator emits as LF).
-                let ends_inside_pair = matches!(unit, 0xd800..=0xdbff)
-                    && self
-                        .units
-                        .next_if(|&next| matches!(next, 0xdc00..=0xdfff))
-                        .is_some();
-                self.pos += usize::from(ends_inside_pair);
-                return Some(SearchMatch {
-                    range: start..self.pos,
-                    precise: !ends_inside_pair,
-                });
-            }
-        }
-        None
+        self.next_normalized(|_| true)
     }
 }
 

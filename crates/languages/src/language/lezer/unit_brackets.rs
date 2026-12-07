@@ -122,7 +122,7 @@ pub(in crate::language) fn unit_bracket_provider() -> Extension {
                 Some(UnitSyntax::Wast(syntax)) => Some(syntax as Arc<dyn BracketSyntax>),
                 Some(UnitSyntax::Xml(syntax)) => Some(syntax as Arc<dyn BracketSyntax>),
                 Some(UnitSyntax::Yaml(syntax)) => Some(syntax as Arc<dyn BracketSyntax>),
-                Some(UnitSyntax::Template(syntax)) if syntax.has_html_services() => {
+                Some(UnitSyntax::Template(syntax)) if syntax.has_base_services() => {
                     Some(syntax as Arc<dyn BracketSyntax>)
                 }
                 // JSON has its own provider. Bare templates use the plain scan.

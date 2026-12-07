@@ -97,6 +97,8 @@ try {
     script('typescript specializers and JSX', ['interf', 'ace P {n: num', 'ber}; const e = <', 'b>{tr', 'ue}</b>;'], {dialect: 'ts jsx'});
     expr('adjacent ranges', ['tr', 'ue'], {gap: ''});
     script('empty selection', []);
+    script('recovered call after a gap larger than a tree buffer', ['let v = <X/>;', 'call(v;'],
+        {dialect: 'jsx', gap: '!'.repeat(1024), valid: false});
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

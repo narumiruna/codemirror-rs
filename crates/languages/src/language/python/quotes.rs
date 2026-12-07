@@ -81,12 +81,13 @@ mod tests {
     }
 
     #[test]
-    fn python_quote_syntax_does_not_expose_unparsed_text() {
+    fn python_quote_syntax_resolves_the_recovered_format_string() {
         let doc = PythonDocument::parse(Text::new("\"ok\"\r\nf\"{ }\""));
         let syntax = doc.quote_syntax_in(0);
         assert!(doc.is_recovered());
         let string = syntax.resolve(1, None).unwrap();
         assert_eq!(syntax.range(string), 0..4);
-        assert_eq!(syntax.resolve(8, None), None);
+        // At the opening brace the neutral-side lookup stays in FormatString.
+        assert_eq!(syntax.range(syntax.resolve(8, None).unwrap()), 6..12);
     }
 }

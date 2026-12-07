@@ -3,16 +3,43 @@
 use std::sync::{Arc, LazyLock};
 
 use codemirror_state::{
-    Assoc, ConfigurationError,
+    ConfigurationError,
     utf16::{
-        EditorState, Extension, Facet, SelectionRange, StateEffect, StateEffectType, StateField,
-        StateFieldOptions,
+        EditorState, Extension, Facet, SelectionRange, StateEffect, StateField, StateFieldOptions,
     },
 };
+use codemirror_view::view::utf16::EditorView;
+pub use codemirror_view::view::utf16::{
+    SCROLL_INTO_VIEW as MATCH_REVEAL, ScrollTarget as MatchReveal,
+};
 
-use crate::view::ScrollStrategy;
+/// The starting state and, for mounted commands, the actual requesting view.
+pub trait SearchTarget {
+    fn state(&self) -> &EditorState;
+    fn view(&self) -> Option<&EditorView>;
+}
 
-type MatchScroll = Arc<dyn Fn(SelectionRange, &EditorState) -> StateEffect + Send + Sync>;
+impl SearchTarget for EditorState {
+    fn state(&self) -> &EditorState {
+        self
+    }
+
+    fn view(&self) -> Option<&EditorView> {
+        None
+    }
+}
+
+impl SearchTarget for EditorView {
+    fn state(&self) -> &EditorState {
+        self.state()
+    }
+
+    fn view(&self) -> Option<&EditorView> {
+        Some(self)
+    }
+}
+
+type MatchScroll = Arc<dyn Fn(SelectionRange, &dyn SearchTarget) -> StateEffect + Send + Sync>;
 type ScrollConfig = Result<Option<MatchScroll>, ConfigurationError>;
 
 static MATCH_SCROLL: LazyLock<Facet<MatchScroll, ScrollConfig>> = LazyLock::new(|| {
@@ -34,65 +61,33 @@ static MATCH_CONFIG: LazyLock<StateField<Option<MatchScroll>>> = LazyLock::new(|
     )
 });
 
-/// Override the reveal request for Find Next, Find Previous, and Replace Next,
-/// for both literal and regex queries. This does not install query state.
-/// Distinct callbacks conflict even at different precedences. Clone the
-/// returned extension to install the same callback in more than one group.
+/// Override the reveal request for Find Next, Find Previous, and Replace Next.
+/// Distinct callbacks conflict. Reuse the extension to share a callback.
+/// This also installs query state.
 ///
-/// The callback runs once if the command selects a match. It receives the
-/// proposed selection in post-edit UTF-16 units and the starting state. Its
-/// effect follows the announcements and goes through normal transaction
-/// filtering and mapping. Return [`MATCH_REVEAL`] for a custom scroll target,
-/// or another effect. An override suppresses the default selection reveal
-/// even if a transaction filter later drops the effect.
+/// The callback runs once per selected match, before transaction filters. The
+/// range uses post-edit units. `target.view()` borrows the requesting view,
+/// or returns `None` for a headless command. Its state is the starting state.
+/// The returned effect replaces the default reveal and follows announcements.
+/// [`MATCH_REVEAL`] is the view's scroll effect, not a separate host protocol.
 pub fn scroll_to_match(
-    effect: impl Fn(SelectionRange, &EditorState) -> StateEffect + Send + Sync + 'static,
+    effect: impl Fn(SelectionRange, &dyn SearchTarget) -> StateEffect + Send + Sync + 'static,
 ) -> Extension {
-    Extension::group([MATCH_SCROLL.of(Arc::new(effect)), (&*MATCH_CONFIG).into()])
+    Extension::group([
+        MATCH_SCROLL.of(Arc::new(effect)),
+        (&*MATCH_CONFIG).into(),
+        super::query_state::installation(),
+    ])
 }
 
-pub(super) fn effect(state: &EditorState, range: SelectionRange) -> Option<StateEffect> {
-    let callback = state
+pub(super) fn effect(target: &dyn SearchTarget, range: SelectionRange) -> StateEffect {
+    let config = target
+        .state()
         .field(&MATCH_CONFIG)
-        .expect("valid match scroll config")?;
-    Some(callback.as_ref().as_ref()?(range, state))
-}
-
-/// Ask the host to reveal a UTF-16 range after accepting the transaction.
-/// Margins use the host's layout units.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MatchReveal {
-    pub range: SelectionRange,
-    pub x: ScrollStrategy,
-    pub y: ScrollStrategy,
-    pub x_margin: f64,
-    pub y_margin: f64,
-}
-
-impl MatchReveal {
-    /// Reveal a range only if necessary, with a margin of five on each axis.
-    pub fn new(range: SelectionRange) -> Self {
-        Self {
-            range,
-            x: ScrollStrategy::Nearest,
-            y: ScrollStrategy::Nearest,
-            x_margin: 5.0,
-            y_margin: 5.0,
-        }
+        .expect("valid match scroll config");
+    if let Some(callback) = config.as_deref().and_then(Option::as_ref) {
+        callback(range, target)
+    } else {
+        MATCH_REVEAL.of(MatchReveal::new(range))
     }
 }
-
-/// A range reveal effect for lossless Search. Map the range through edits
-/// with before association for carets. Empty changes keep the target as is.
-pub static MATCH_REVEAL: LazyLock<StateEffectType<MatchReveal>> = LazyLock::new(|| {
-    StateEffectType::with_mapping(|target: &MatchReveal, changes| {
-        Some(if changes.is_empty() {
-            *target
-        } else {
-            MatchReveal {
-                range: target.range.map(changes, Assoc::Before).ok()?,
-                ..*target
-            }
-        })
-    })
-});

@@ -416,51 +416,6 @@ fn check_queries(
     }
 }
 
-fn native_unfinished_interpolation(row: &Value) -> Value {
-    // At this exact malformed EOF, upstream exposes the unterminated string
-    // tail as HTML on the left, and offers tag completions on the right.
-    // Native recovery has no HTML overlay and offers expression completions
-    // from the same word on both sides. Use the independently pinned stock
-    // template expression result to check the complete native option list.
-    assert_eq!(row["source"], "{{ \"<em");
-    assert_eq!(row["regions"], json!({"html": [[3, 7]], "children": []}));
-    assert_eq!(array(&row["queries"]).len(), 1);
-    let query = &row["queries"][0];
-    assert_eq!(query["at"], 7);
-    assert_eq!(
-        query["paths"],
-        json!(["Template/Document/Element/OpenTag/TagName", "Template"])
-    );
-    let left = &query["sides"][0];
-    let right = &query["sides"][1];
-    assert_eq!(left["facet"], "html");
-    assert_eq!(right["facet"], row["key"]);
-    for explicit in 0..2 {
-        let html = &left["results"][explicit][0];
-        let tags = &right["results"][explicit][0];
-        assert_eq!(html["from"], 5);
-        assert_eq!(html["count"], 112);
-        assert_eq!(tags["from"], 5);
-        assert_eq!(tags["count"], if row["key"] == "jinja" { 32 } else { 28 });
-    }
-
-    let stock = rows()
-        .find(|other| other["key"] == row["key"] && other["name"] == "stock template sources")
-        .unwrap();
-    let variable = &stock["queries"][1];
-    assert_eq!(variable["at"], 16);
-    let mut template = right.clone();
-    template["results"] = variable["sides"][0]["results"].clone();
-    for explicit in 0..2 {
-        let expression = &mut template["results"][explicit][0];
-        assert_eq!(expression["from"], 14);
-        expression["from"] = json!(5);
-    }
-    let mut native = row.clone();
-    native["queries"][0]["sides"] = json!([template, template]);
-    native
-}
-
 fn start(source: &str, extension: Extension, capture: &Value) -> EditorState {
     let keys = array(&capture["cssKeys"]).iter().map(text);
     EditorState::with_extensions(
@@ -627,21 +582,8 @@ fn stock_jinja_liquid_replay_catalog_data() {
                     json!(root(active.syntax())),
                     json!([row["active"], row["root"]])
                 );
-                if name == "unfinished interpolation versus closed" {
-                    // Do not infer an editable HTML route from text which the
-                    // native recovery keeps inside the unfinished template.
-                    assert!(regions(active.syntax()).is_null());
-                    check_queries(
-                        &state,
-                        &native_unfinished_interpolation(&row),
-                        &ids,
-                        triggers,
-                        providers,
-                    );
-                } else {
-                    check_regions(active.syntax(), &row);
-                    check_queries(&state, &row, &ids, triggers, providers);
-                }
+                check_regions(active.syntax(), &row);
+                check_queries(&state, &row, &ids, triggers, providers);
             } else {
                 assert_eq!(name, "detached");
                 assert!(row["active"].is_null());
@@ -842,19 +784,10 @@ fn stock_jinja_liquid_replay_headless_input() {
         .unwrap();
         assert_eq!(builds, byte(&row["built"]), "{label}: default builds");
         let mut expected = row["batches"].clone();
-        match name {
-            "greater-than: source name may span protected gap"
-            | "greater-than: upstream recovery in missing interpolation" => {
-                let omitted = expected[0].as_array_mut().unwrap().pop().unwrap();
-                assert_eq!(omitted["event"], "input.complete", "{label}");
-                let insert = if name.contains("protected gap") {
-                    "</d{{ a }}iv>"
-                } else {
-                    "</em>"
-                };
-                assert_eq!(omitted["edits"][0][2], insert, "{label}");
-            }
-            _ => {}
+        if name == "greater-than: source name may span protected gap" {
+            let omitted = expected[0].as_array_mut().unwrap().pop().unwrap();
+            assert_eq!(omitted["event"], "input.complete", "{label}");
+            assert_eq!(omitted["edits"][0][2], "</d{{ a }}iv>", "{label}");
         }
         assert_eq!(
             json!(*observed.lock().unwrap()),

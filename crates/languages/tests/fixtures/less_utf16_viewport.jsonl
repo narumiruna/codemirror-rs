@@ -9,4 +9,5 @@
 {"step":"idle viewport","prefix":[4200,4201],"done":false,"nodes":[5901,"e9d50ecd09d36727"],"fold":null,"indent":null,"bracket":[8565,8566],"completions":[[[61,["@early"]],[61,["@early"]]],[null,null]],"sources":1}
 {"step":"idle EOF","prefix":[8566,8566],"done":true,"nodes":[12082,"28d51648e7259f67"],"fold":[8533,8565],"indent":2,"bracket":[8565,8566],"completions":[[[61,["@early","@late"]],[61,["@early","@late"]]],[[8543,["@early","@late"]],[8543,["@early","@late"]]]],"sources":1}
 {"step":"fragments","cold":[1082,1083],"warm":[7665,7666],"shared":true}
+{"step":"published prefix fork","prefix":[309,310],"nodes":[341,"51accf4481c562a1"]}
 {"step":"strict","lines":[[47,42,55357,56832,13,99,111,110,116,101,110,116,10,110,101,120,116],[115,116,111,114,101,100,42,47],[97,32,123,32,120,58,49,112,120,59,32,121,58,48,32,125]],"badAt":38,"offset":38,"nodes":[18,"2506602336bbd3e1"],"recovered":[19,"838e1c817ea8cc84"],"probe":["alternate"],"sources":0}

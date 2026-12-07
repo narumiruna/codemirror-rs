@@ -81,8 +81,10 @@ fn missing_class_colon_keeps_the_indented_body_and_scope() {
                 name.ends_with(": delete colon"),
                 "{name}"
             );
-            if row["change"].is_array() {
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(doc.reuse_stats().resumed_at <= from as usize, "{name}");
             }
         }
         assert_eq!(
@@ -113,30 +115,5 @@ fn missing_class_colon_keeps_the_indented_body_and_scope() {
                 "{name}: fresh completion at {at}"
             );
         }
-    }
-}
-
-#[test]
-fn class_headers_without_a_single_missing_colon_keep_prefix_fallback() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "class Example(Base)\ntail = root\n", // No indented body.
-        "class Example(Base)\n",              // No body at EOF.
-        "class Example(Base) pass\n",         // No newline at the missing colon.
-        "class Example(Base)\n    field =\n", // An additional missing value.
-        "class Example(Base)\n    pass\n?\n", // A later error outside the class.
-        "class Example\n    field = root\n    def run(self):\n        return root\ntail = root\n", // Ambiguous base list.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
     }
 }

@@ -94,19 +94,19 @@ fn a_stray_closer_inside_a_closed_group_matches_pinned_services() {
         assert_eq!(edited.reuse_stats(), Default::default(), "{name}");
         assert!(!original.is_recovered(), "{name}");
         assert!(!repaired.is_recovered(), "{name}");
-        assert_eq!(repaired.reuse_stats(), Default::default(), "{name}");
+        assert!(repaired.reuse_stats().resumed_at <= at, "{name}");
     }
 }
 
 #[test]
-fn group_closer_recovery_keeps_the_byte_cap_and_single_error_gate() {
+fn group_closer_recovery_uses_real_delimiters_regardless_of_padding() {
     let source = "SELECT [(u.i] + 2) + 3]\nFROM users u;";
     let padded = format!("{source}{}", " ".repeat(16 * 1024 - source.len()));
     for (source, error_count) in [
         (padded.clone(), 1),
-        (padded + " ", 3),
-        ("SELECT [(u.i]] + 2) + 3]\nFROM users u;".into(), 4),
-        ("SELECT (u.i] \n".into(), 2),
+        (padded + " ", 1),
+        ("SELECT [(u.i]] + 2) + 3]\nFROM users u;".into(), 2),
+        ("SELECT (u.i] \n".into(), 1),
     ] {
         let len = source.len();
         let doc = SqlDocument::parse(Text::new(source));
@@ -116,11 +116,8 @@ fn group_closer_recovery_keeps_the_byte_cap_and_single_error_gate() {
             .filter(|node| node.kind() == SqlNodeKind::Error)
             .collect();
         assert_eq!(errors.len(), error_count, "input length {len}");
-        if error_count == 1 {
-            assert_eq!(errors[0].parent().unwrap().kind(), SqlNodeKind::Parens);
-            assert_eq!(errors[0].range(), 12..13);
-        } else {
-            assert!(errors.iter().any(|node| node.range().is_empty()));
-        }
+        assert_eq!(errors[0].parent().unwrap().kind(), SqlNodeKind::Parens);
+        let first_closer = doc.text().as_str().find(']').unwrap();
+        assert_eq!(errors[0].range(), first_closer..first_closer + 1);
     }
 }

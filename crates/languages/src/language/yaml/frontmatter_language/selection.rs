@@ -37,7 +37,11 @@ pub fn select_yaml_frontmatter_parent_syntax(
     let Some(doc) = snapshot.as_deref().and_then(Option::as_ref) else {
         return Ok(None);
     };
-    let Some(Ok(tree)) = doc.wrapper.get().filter(|_| doc.text() == state.text()) else {
+    let Some(tree) = doc
+        .wrapper_tree()
+        .ok()
+        .filter(|_| doc.text() == state.text())
+    else {
         return Ok(None);
     };
     let raw = state.text().as_str();
@@ -90,10 +94,10 @@ fn resolve(
     // starts one byte later and cannot be queried in the gap.
     let matches_mount = |mount: Range<usize>| {
         contains(&mount)
-            && (mount == raw
-                || raw.start + 1 == mount.start
-                    && raw.end == mount.end
-                    && splits_crlf(doc.text().as_str(), raw.start))
+            && (raw.start == mount.start
+                || raw.start + 1 == mount.start && splits_crlf(doc.text().as_str(), raw.start))
+            && (raw.end == mount.end
+                || node.name() == "Body" && doc.pending.is_some() && mount.end < raw.end)
     };
     let child = match node.name() {
         "FrontmatterContent" => doc.frontmatter().and_then(|front| {

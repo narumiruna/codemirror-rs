@@ -691,8 +691,6 @@ fn rejects_invalid_selections_and_state_documents() {
         json!({"ranges": [{"anchor": 0, "head": 0}], "main": 1}),
         json!({"ranges": [{"anchor": 0}], "main": 0}),
         json!({"ranges": [{"anchor": 0, "head": 1.5}], "main": 0}),
-        json!({"ranges": [{"anchor": 1, "head": 1}, {"anchor": 0, "head": 0}], "main": 1}),
-        json!({"ranges": [{"anchor": 3, "head": 0}, {"anchor": 2, "head": 2}], "main": 1}),
     ] {
         assert!(
             matches!(
@@ -701,6 +699,13 @@ fn rejects_invalid_selections_and_state_documents() {
             ),
             "{bad}"
         );
+    }
+    for wire in [
+        json!({"ranges": [{"anchor": 1, "head": 1}, {"anchor": 0, "head": 0}], "main": 1}),
+        json!({"ranges": [{"anchor": 3, "head": 0}, {"anchor": 2, "head": 2}], "main": 1}),
+    ] {
+        let selection = EditorSelection::from_json(&wire).unwrap();
+        assert_eq!(selection.to_json(), wire);
     }
     for head in [1, 7] {
         let bad = json!({"doc": "é🦊", "selection": {"ranges": [{"anchor": 2, "head": head}], "main": 0}});

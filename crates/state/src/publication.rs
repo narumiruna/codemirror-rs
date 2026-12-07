@@ -1,6 +1,6 @@
 use std::{any::Any, fmt, sync::Arc};
 
-use crate::{ChangeDesc, EditError, EditorState, StateContext};
+use crate::{ChangeDesc, EditError, EditorState, StateContext, StateEffect};
 
 /// An immutable extension result published without a text transaction.
 ///
@@ -8,6 +8,14 @@ use crate::{ChangeDesc, EditError, EditorState, StateContext};
 /// publication decides whether it still belongs to the active extension.
 pub trait StatePublication: Any + fmt::Debug + Send + Sync {
     fn retain(&self, start: &StateContext<'_>, next: &StateContext<'_>) -> bool;
+
+    /// Adopt this result in a typed field with a filtered, syntax-only update.
+    /// The update must keep this effect without adding other effects, edits,
+    /// selection changes, or a scroll request. A bootstrap does not send it.
+    /// `None` keeps the private, unfiltered field refresh.
+    fn field_effect(&self) -> Option<StateEffect> {
+        None
+    }
 }
 
 impl EditorState {
@@ -38,7 +46,7 @@ impl EditorState {
         &mut self,
         publication: P,
     ) -> Result<ChangeDesc, EditError> {
-        let changes = self.refresh_publication_fields()?;
+        let changes = self.refresh_publication_fields(publication.field_effect())?;
         self.seed_publication(publication);
         Ok(changes)
     }

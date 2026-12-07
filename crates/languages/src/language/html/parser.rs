@@ -223,11 +223,25 @@ impl<'a> Parser<'a> {
                 self.leaf(tag, Error, self.pos..self.pos);
                 break (void, false);
             } else {
-                let end = self.nodes[*self.nodes[tag].children.last().unwrap()]
-                    .range
-                    .end;
+                let last = &self.nodes[*self.nodes[tag].children.last().unwrap()];
+                let end = last.range.end;
+                // An unterminated quoted value already has its own error. At
+                // EOF Lezer adds a missing tag end, not another Element error.
+                let open_quote = self.pos == self.source.len()
+                    && last.kind == Attribute
+                    && last
+                        .children
+                        .last()
+                        .map(|id| &self.nodes[*id])
+                        .is_some_and(|value| {
+                            value.kind == AttributeValue
+                                && value
+                                    .children
+                                    .last()
+                                    .is_some_and(|id| self.nodes[*id].kind == Error)
+                        });
                 self.leaf(tag, Error, end..end);
-                break (void, true);
+                break (void, !open_quote);
             }
         };
         self.nodes[tag].range.end = self.nodes[*self.nodes[tag].children.last().unwrap()]

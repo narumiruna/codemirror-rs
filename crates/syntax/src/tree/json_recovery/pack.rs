@@ -33,6 +33,7 @@ pub(super) struct Record {
 pub(super) enum Kind {
     Tree(u16),
     Target,
+    Reused(u16),
     Buffer,
     Packed(u16),
 }
@@ -67,7 +68,7 @@ impl Part {
 
     pub(super) fn term(&self) -> Option<u16> {
         match self.kind {
-            Kind::Tree(term) | Kind::Packed(term) => Some(term),
+            Kind::Tree(term) | Kind::Packed(term) | Kind::Reused(term) => Some(term),
             Kind::Target => Some(OBJECT),
             Kind::Buffer => None,
         }
@@ -221,7 +222,7 @@ impl Packing {
         records: Vec<Record>,
         len: usize,
         target: usize,
-        reused: &[usize],
+        reused: &[(usize, u16)],
         work: &Work,
     ) -> Option<Self> {
         let mut builder = Pack {
@@ -251,7 +252,7 @@ struct Pack<'a> {
     pos: usize,
     records: &'a [Record],
     target: usize,
-    reused: &'a [usize],
+    reused: &'a [(usize, u16)],
     work: &'a Work,
 }
 
@@ -263,7 +264,7 @@ impl Pack<'_> {
         let r = &self.records[self.pos - 1];
         if r.size == REUSE {
             self.pos -= 1;
-            return Part::new(Kind::Target, r.span.clone(), Vec::new(), self.work);
+            return Part::new(Kind::Reused(r.term), r.span.clone(), Vec::new(), self.work);
         }
         if r.span.len() <= BUFFER
             && let Some(start) = self.find_buffer(floor, in_repeat)?
@@ -275,7 +276,7 @@ impl Pack<'_> {
             }
             return Part::new(Kind::Buffer, span, children, self.work);
         }
-        let kind = if self.pos - 1 == self.target {
+        let kind = if self.pos - 1 == self.target && r.term == OBJECT {
             Kind::Target
         } else {
             Kind::Tree(r.term)
@@ -372,7 +373,7 @@ impl Pack<'_> {
                 if self
                     .reused
                     .iter()
-                    .any(|&index| (start..at - 1).contains(&index))
+                    .any(|&(index, _)| (start..at - 1).contains(&index))
                 {
                     break;
                 }

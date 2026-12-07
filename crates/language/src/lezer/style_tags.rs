@@ -246,6 +246,12 @@ pub trait StyledNode<'a>: Copy {
         None
     }
 
+    /// The part of this host node masked by the overlay. A nested parser
+    /// can receive less input than this span when its parent has gaps.
+    fn overlay_range(self, overlay: Self) -> Range<usize> {
+        overlay.range()
+    }
+
     fn range(self) -> Range<usize>;
     fn name(self) -> &'a str;
     fn node_type(self) -> Option<&'a NodeType>;
@@ -289,7 +295,7 @@ impl<'a, Node: StyledNode<'a>> Frame<Node> {
         loop {
             let child = self.node.child(*index);
             let limit = if let Some(overlay) = self.overlay {
-                let cover = overlay.range();
+                let cover = self.node.overlay_range(overlay);
                 if self.range.start >= cover.start
                     || child.is_none_or(|node| node.range().start >= cover.start)
                 {
@@ -369,7 +375,7 @@ impl ConfiguredHighlights {
             .then(|| node.overlay())
             .flatten()
             .filter(|overlay| {
-                let cover = overlay.range();
+                let cover = node.overlay_range(*overlay);
                 cover.start < cover.end && cover.start < range.end && range.start < cover.end
             });
         Frame {

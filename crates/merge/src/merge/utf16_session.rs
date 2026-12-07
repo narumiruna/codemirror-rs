@@ -7,8 +7,9 @@ use codemirror_state::{
 use codemirror_view::view::utf16::TransactionStep;
 
 use super::{
-    CollapseConfig, DiffConfig, Side, Utf16Chunk, revert_controls::Utf16RevertControls,
-    utf16_collapse::CollapsedRanges, utf16_navigation::move_by_chunk,
+    CollapseConfig, DiffConfig, Side, Utf16Chunk, Utf16DiffPolicy, Utf16MergePanePaint,
+    revert_controls::Utf16RevertControls, utf16_collapse::CollapsedRanges,
+    utf16_navigation::move_by_chunk,
 };
 
 /// A revert of one chunk into one side of an exact session snapshot.
@@ -26,26 +27,83 @@ pub struct Utf16MergeRevert {
 /// not install fields or plugins in either state, or supply rendering or layout.
 #[derive(Debug)]
 pub struct Utf16MergeSession {
-    states: [EditorState; 2],
-    chunks: Vec<Utf16Chunk>,
-    config: DiffConfig,
-    collapsed: [CollapsedRanges; 2],
+    pub(super) states: [EditorState; 2],
+    pub(super) chunks: Arc<[Utf16Chunk]>,
+    policy: Utf16DiffPolicy,
+    declared_gaps: bool,
+    pub(super) paint: [PanePaintOptions; 2],
+    pub(super) collapsed: [CollapsedRanges; 2],
     snapshot: Arc<()>,
     pub(super) revert_controls: Utf16RevertControls,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PanePaintOptions {
+    pub highlight: bool,
+    pub gutter: bool,
+}
+impl Default for PanePaintOptions {
+    fn default() -> Self {
+        Self {
+            highlight: true,
+            gutter: true,
+        }
+    }
 }
 
 impl Utf16MergeSession {
     /// Start with fresh chunks and no collapsed ranges.
     pub fn new(a: EditorState, b: EditorState, config: DiffConfig) -> Self {
-        let chunks = Utf16Chunk::build_with_config(a.text(), b.text(), config);
+        Self::with_diff_policy(a, b, config.into()).expect("built-in lossless diff")
+    }
+
+    pub fn with_diff_policy(
+        a: EditorState,
+        b: EditorState,
+        policy: Utf16DiffPolicy,
+    ) -> Result<Self, EditError> {
+        let chunks = Utf16Chunk::build_with_policy(a.text(), b.text(), &policy)?;
+        Ok(Self::from_chunks(a, b, policy, chunks.into()))
+    }
+
+    pub(super) fn from_chunks(
+        a: EditorState,
+        b: EditorState,
+        policy: Utf16DiffPolicy,
+        chunks: Arc<[Utf16Chunk]>,
+    ) -> Self {
         Self {
             states: [a, b],
             chunks,
-            config,
+            declared_gaps: policy.diff_override.is_some(),
+            policy,
+            paint: Default::default(),
             collapsed: Default::default(),
             snapshot: Arc::new(()),
             revert_controls: Utf16RevertControls::default(),
         }
+    }
+
+    /// Replace the diff settings for future edit windows, without rebuilding chunks.
+    pub fn reconfigure_diff(&mut self, policy: Utf16DiffPolicy) {
+        self.policy = policy;
+    }
+
+    /// Set only supplied flags. This does not rebuild chunks or controls.
+    pub fn reconfigure_paint(&mut self, highlight: Option<bool>, gutter: Option<bool>) {
+        for options in &mut self.paint {
+            options.highlight = highlight.unwrap_or(options.highlight);
+            options.gutter = gutter.unwrap_or(options.gutter);
+        }
+    }
+
+    pub fn pane_paint(
+        &self,
+        side: Side,
+        viewport: Range<usize>,
+    ) -> Result<Utf16MergePanePaint, EditError> {
+        let options = self.paint[usize::from(side == Side::B)];
+        self.plan_pane_paint(side, viewport, options.highlight, options.gutter)
     }
 
     /// Start with unchanged lines collapsed in both panes. Drop ranges
@@ -58,11 +116,14 @@ impl Utf16MergeSession {
         collapse: CollapseConfig,
     ) -> Self {
         let mut session = Self::new(a, b, config);
-        session.reconfigure_collapse(Some(collapse));
-        for (side, ranges) in [Side::A, Side::B].into_iter().zip(&mut session.collapsed) {
-            ranges.prune(&session.chunks, side);
-        }
+        session.initialize_collapse(collapse);
         session
+    }
+    pub(super) fn initialize_collapse(&mut self, collapse: CollapseConfig) {
+        self.reconfigure_collapse(Some(collapse));
+        for (side, ranges) in [Side::A, Side::B].into_iter().zip(&mut self.collapsed) {
+            ranges.prune(&self.chunks, side);
+        }
     }
 
     /// The current state of this side. Clone the state to retain this snapshot.
@@ -106,6 +167,13 @@ impl Utf16MergeSession {
         if !self.collapsed[i].expand(unit_start) {
             return false;
         }
+        if let Some(at) = self.peer_anchor(side, unit_start) {
+            self.collapsed[1 - i].expand(at);
+        }
+        true
+    }
+
+    pub(super) fn peer_anchor(&self, side: Side, unit_start: usize) -> Option<usize> {
         let prior = self
             .chunks
             .partition_point(|chunk| chunk.range(side).start < unit_start);
@@ -113,15 +181,11 @@ impl Utf16MergeSession {
             let chunk = &self.chunks[j];
             (chunk.range(side).end, chunk.range(side.other()).end)
         });
-        let peer_start = if unit_start >= ours {
+        if unit_start >= ours {
             peer.checked_add(unit_start - ours)
         } else {
             peer.checked_sub(ours - unit_start)
-        };
-        if let Some(peer_start) = peer_start {
-            self.collapsed[1 - i].expand(peer_start);
         }
-        true
     }
 
     /// Plan a move to the next changed chunk on this side, wrapping at the end.
@@ -165,7 +229,7 @@ impl Utf16MergeSession {
         let start = self.state(side);
         let mut target = start;
         let mut changes = ChangeSet::of(start.text().len(), [])?;
-        let mut collapsed = self.collapsed[i].clone();
+        let mut collapsed = self.collapsed.clone();
         for step in steps {
             if !target.same_snapshot(step.start()) {
                 return Err(EditError::MismatchedSnapshot);
@@ -173,30 +237,47 @@ impl Utf16MergeSession {
             changes = changes.compose(step.changes())?;
             // A step can map a range to a point. The next step then tracks
             // that point differently, even if both edits cancel in the diff.
-            collapsed.map(step.changes())?;
+            collapsed[i].map(step.changes())?;
+            for at in step
+                .transaction()
+                .effects
+                .iter()
+                .filter_map(|e| e.get(super::uncollapse_unchanged_utf16()))
+            {
+                collapsed[i].expand(*at);
+            }
             target = &step.transaction().state;
         }
         if target.same_snapshot(start) {
             return Ok(());
         }
-        let target = target.clone();
+        let mut chunks = self.chunks.clone();
+        let mut declared_gaps = self.declared_gaps;
         if !changes.is_empty() {
             let mut docs = self.states.each_ref().map(EditorState::text);
             docs[i] = target.text();
-            self.chunks = Utf16Chunk::update(
+            chunks = Utf16Chunk::update_docs(
                 &self.chunks,
-                docs[0],
-                docs[1],
+                docs,
                 side,
                 start.text(),
                 &changes,
-                self.config,
-            )?;
-            collapsed.prune(&self.chunks, side);
-            self.collapsed[1 - i].prune(&self.chunks, side.other());
+                &self.policy,
+                if self.declared_gaps || self.policy.diff_override.is_some() {
+                    super::utf16_chunk::GapCheck::Declared
+                } else {
+                    super::utf16_chunk::GapCheck::Exact
+                },
+            )?
+            .into();
+            declared_gaps |= self.policy.diff_override.is_some();
+            collapsed[i].prune(&chunks, side);
+            collapsed[1 - i].prune(&chunks, side.other());
         }
-        self.collapsed[i] = collapsed;
-        self.states[i] = target;
+        self.states[i] = target.clone();
+        self.chunks = chunks;
+        self.collapsed = collapsed;
+        self.declared_gaps = declared_gaps;
         self.snapshot = Arc::new(());
         Ok(())
     }

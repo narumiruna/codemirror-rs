@@ -6,7 +6,9 @@ use super::{
     LegacyMode, StringStream, ascii_word, eat_str, js_space, python_factory::LegacyPythonConfig,
     remaining,
 };
-use crate::legacy_modes::js_line_terminator;
+use crate::legacy_modes::{
+    LegacyPattern, LegacyPythonPatterns, js_line_terminator, lexer_patterns::suffix,
+};
 
 pub(super) const AUTOCOMPLETE: &[&str] = &[
     "as",
@@ -157,7 +159,66 @@ static NUMBERS: LazyLock<[Regex; 7]> = LazyLock::new(|| {
     ]
     .map(|pattern| Regex::new(pattern).unwrap())
 });
-static DEFAULT_CONFIG: LazyLock<LegacyPythonConfig> = LazyLock::new(LegacyPythonConfig::default);
+#[derive(Clone, Debug)]
+pub(super) struct Config {
+    options: LegacyPythonConfig,
+    pub(super) patterns: Option<LegacyPythonPatterns>,
+    keywords: Option<WordPattern>,
+    builtins: Option<WordPattern>,
+}
+
+use codemirror_stream_parser::utf16::{RegExp as WordPattern, RegExpError};
+
+impl std::ops::Deref for Config {
+    type Target = LegacyPythonConfig;
+    fn deref(&self) -> &Self::Target {
+        &self.options
+    }
+}
+
+impl Config {
+    pub(super) fn new(options: LegacyPythonConfig) -> Result<Self, RegExpError> {
+        let compile = |common: &[&str], extra: &[String], version: &[&str]| {
+            if extra.is_empty() {
+                return Ok(None);
+            }
+            let words = common
+                .iter()
+                .copied()
+                .chain(extra.iter().map(String::as_str))
+                .chain(version.iter().copied())
+                .collect::<Vec<_>>();
+            WordPattern::new(&format!(r"^(({}))\b", words.join(")|(")), "").map(Some)
+        };
+        let keywords = compile(
+            &AUTOCOMPLETE[..COMMON_KEYWORD_COUNT],
+            &options.extra_keywords,
+            if options.python3() {
+                PY3_KEYWORDS
+            } else {
+                PY2_KEYWORDS
+            },
+        )?;
+        let builtins = compile(
+            &AUTOCOMPLETE[COMMON_KEYWORD_COUNT..COMMON_BUILTIN_END],
+            &options.extra_builtins,
+            if options.python3() {
+                PY3_BUILTINS
+            } else {
+                PY2_BUILTINS
+            },
+        )?;
+        Ok(Self {
+            options,
+            patterns: None,
+            keywords,
+            builtins,
+        })
+    }
+}
+
+static DEFAULT_CONFIG: LazyLock<Config> =
+    LazyLock::new(|| Config::new(Default::default()).unwrap());
 static PY2_PREFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i-u:^(?:[rubf]|ur|br)?(?:'{3}|"{3}|['"]))"#).unwrap());
 static PY3_PREFIX: LazyLock<Regex> =
@@ -232,11 +293,7 @@ impl State {
         self.top().offset != offset
     }
 
-    fn base(
-        &mut self,
-        stream: &mut StringStream<'_>,
-        config: &LegacyPythonConfig,
-    ) -> Option<&'static str> {
+    fn base(&mut self, stream: &mut StringStream<'_>, config: &Config) -> Option<&'static str> {
         if stream.sol() && self.last != Some("\\") {
             let indent = stream.indentation();
             self.indent = indent;
@@ -267,7 +324,7 @@ impl State {
     fn base_inner(
         &mut self,
         stream: &mut StringStream<'_>,
-        config: &LegacyPythonConfig,
+        config: &Config,
         format: bool,
     ) -> Option<&'static str> {
         if stream.eat_space() {
@@ -303,47 +360,80 @@ impl State {
             self.frames.push(Frame::String { quote, format });
             return self.string(stream, config, quote, format);
         }
-        if [
-            config.single_operators.as_ref(),
-            config.double_operators.as_ref(),
-            config.double_delimiters.as_ref(),
-            config.triple_delimiters.as_ref(),
-            Some(config.operators.as_ref().unwrap_or(&OPERATOR)),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|pattern| matches_nonempty(stream, pattern, true))
+        let p = config.patterns.as_ref();
+        for (js, native) in [
+            (
+                p.and_then(|p| p.single_operators.as_ref()),
+                config.single_operators.as_ref(),
+            ),
+            (
+                p.and_then(|p| p.double_operators.as_ref()),
+                config.double_operators.as_ref(),
+            ),
+            (
+                p.and_then(|p| p.double_delimiters.as_ref()),
+                config.double_delimiters.as_ref(),
+            ),
+            (
+                p.and_then(|p| p.triple_delimiters.as_ref()),
+                config.triple_delimiters.as_ref(),
+            ),
+            (
+                p.and_then(|p| p.operators.as_ref()),
+                config.operators.as_ref(),
+            ),
+        ] {
+            if lexer_match(stream, js, native, true) == Some(true) {
+                return Some("operator");
+            }
+        }
+        if p.is_none_or(|p| p.operators.is_none())
+            && config.operators.is_none()
+            && stream.match_regex(&OPERATOR, true).is_some()
         {
             return Some("operator");
         }
-        let punctuation = match config
-            .delimiters
-            .as_ref()
-            .or(config.single_delimiters.as_ref())
-        {
-            Some(pattern) => matches_nonempty(stream, pattern, true),
-            None => stream.eat_if(|ch| "()[]{}@,:`=;.\\".contains(ch)).is_some(),
-        };
+        let punctuation = lexer_match(
+            stream,
+            p.and_then(|p| p.delimiters.as_ref()),
+            config.delimiters.as_ref(),
+            true,
+        )
+        .or_else(|| {
+            lexer_match(
+                stream,
+                p.and_then(|p| p.single_delimiters.as_ref()),
+                config.single_delimiters.as_ref(),
+                true,
+            )
+        })
+        .unwrap_or_else(|| stream.eat_if(|ch| "()[]{}@,:`=;.\\".contains(ch)).is_some());
         if punctuation {
             return Some("punctuation");
         }
         if self.last == Some(".") && identifier(stream, config, true) {
             return Some("property");
         }
-        if eat_word(stream, &AUTOCOMPLETE[..COMMON_KEYWORD_COUNT])
-            || (self.mode == LegacyMode::Cython && eat_word(stream, CYTHON_KEYWORDS))
-            || eat_word(stream, &config.extra_keywords)
-            || eat_word(stream, keywords)
-            || eat_word(stream, &["and", "or", "not", "is"])
+        if match &config.keywords {
+            Some(pattern) => eat_pattern(stream, pattern),
+            None => {
+                eat_word(stream, &AUTOCOMPLETE[..COMMON_KEYWORD_COUNT])
+                    || (self.mode == LegacyMode::Cython && eat_word(stream, CYTHON_KEYWORDS))
+                    || eat_word(stream, keywords)
+            }
+        } || eat_word(stream, &["and", "or", "not", "is"])
         {
             return Some("keyword");
         }
-        if eat_word(
-            stream,
-            &AUTOCOMPLETE[COMMON_KEYWORD_COUNT..COMMON_BUILTIN_END],
-        ) || eat_word(stream, &config.extra_builtins)
-            || eat_word(stream, version_builtins)
-        {
+        if match &config.builtins {
+            Some(pattern) => eat_pattern(stream, pattern),
+            None => {
+                eat_word(
+                    stream,
+                    &AUTOCOMPLETE[COMMON_KEYWORD_COUNT..COMMON_BUILTIN_END],
+                ) || eat_word(stream, version_builtins)
+            }
+        } {
             return Some("builtin");
         }
         if eat_word(stream, &["self", "cls"]) {
@@ -363,7 +453,7 @@ impl State {
     fn string(
         &mut self,
         stream: &mut StringStream<'_>,
-        config: &LegacyPythonConfig,
+        config: &Config,
         quote: &'static str,
         format: bool,
     ) -> Option<&'static str> {
@@ -407,7 +497,7 @@ impl State {
     fn expression(
         &mut self,
         stream: &mut StringStream<'_>,
-        config: &LegacyPythonConfig,
+        config: &Config,
         depth: usize,
     ) -> Option<&'static str> {
         let style = self.base_inner(stream, config, true);
@@ -424,11 +514,7 @@ impl State {
         style
     }
 
-    fn lex(
-        &mut self,
-        stream: &mut StringStream<'_>,
-        config: &LegacyPythonConfig,
-    ) -> Option<&'static str> {
+    fn lex(&mut self, stream: &mut StringStream<'_>, config: &Config) -> Option<&'static str> {
         if stream.sol() {
             self.beginning = true;
             self.dedent = false;
@@ -502,7 +588,7 @@ impl State {
     pub(super) fn token_with_config(
         &mut self,
         stream: &mut StringStream<'_>,
-        config: &LegacyPythonConfig,
+        config: &Config,
     ) -> Option<&'static str> {
         let add_err = std::mem::take(&mut self.error_token);
         let style = self.lex(stream, config);
@@ -526,7 +612,7 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         match self.frames.last() {
             Some(Frame::String { .. }) => return None,
             Some(Frame::Expression(_)) => return Some(0),
@@ -542,9 +628,9 @@ impl State {
                     .any(|prefix| text_after.starts_with(prefix))
         };
         Some(if let Some(align) = scope.align {
-            align.saturating_sub(usize::from(closing))
+            align as i128 - i128::from(closing)
         } else {
-            scope.offset.saturating_sub(if closing { unit } else { 0 })
+            scope.offset as i128 - if closing { unit as i128 } else { 0 }
         })
     }
 }
@@ -602,6 +688,34 @@ fn number(stream: &mut StringStream<'_>) -> bool {
     integer
 }
 
+// Configured word regexps always run on original units. An empty match is a
+// real match: read_token applies the stock progress check.
+fn eat_pattern(stream: &mut StringStream<'_>, pattern: &WordPattern) -> bool {
+    let start = stream.unit_position();
+    let line = stream.encoded_line();
+    let m = match pattern.clone().try_exec(&line.units()[start..]) {
+        Ok(Some(m)) if m.index() == 0 => m,
+        Err(_) => return true,
+        _ => return false,
+    };
+    let matched = m.get(0).unwrap();
+    let end = if stream.has_unit_scalars() {
+        line.byte(start + matched.len())
+    } else {
+        // Other factory overrides still see the original Rust string. Only
+        // the ECMAScript word matcher needs a unit cursor. Never round an
+        // unrepresentable match to the next byte position.
+        let Some(bytes) = char::decode_utf16(matched.iter().copied())
+            .try_fold(0, |n, c| Some(n + c.ok()?.len_utf8()))
+        else {
+            return true;
+        };
+        stream.pos() + bytes
+    };
+    stream.set_pos(end).unwrap();
+    true
+}
+
 fn eat_word(stream: &mut StringStream<'_>, words: &[impl AsRef<str>]) -> bool {
     words.iter().any(|word| {
         let word = word.as_ref();
@@ -614,14 +728,53 @@ fn eat_word(stream: &mut StringStream<'_>, words: &[impl AsRef<str>]) -> bool {
 }
 
 fn matches_nonempty(stream: &mut StringStream<'_>, pattern: &Regex, consume: bool) -> bool {
+    if stream.has_unit_scalars() && remaining(stream).chars().any(|c| c.len_utf16() == 2) {
+        let start = stream.unit_position();
+        let line = stream.encoded_line();
+        let Ok(scalar) = String::from_utf16(&line.units()[start..]) else {
+            return false;
+        };
+        let Some(m) = pattern
+            .find(&scalar)
+            .filter(|m| m.start() == 0 && !m.is_empty())
+        else {
+            return false;
+        };
+        if consume {
+            stream
+                .set_pos(line.byte(start + m.as_str().encode_utf16().count()))
+                .unwrap();
+        }
+        return true;
+    }
     stream
         .match_regex(pattern, consume)
         .is_some_and(|matched| !matched[0].is_empty())
 }
 
-fn identifier(stream: &mut StringStream<'_>, config: &LegacyPythonConfig, consume: bool) -> bool {
-    if let Some(pattern) = &config.identifiers {
-        return matches_nonempty(stream, pattern, consume);
+fn lexer_match(
+    stream: &mut StringStream<'_>,
+    js: Option<&LegacyPattern>,
+    native: Option<&Regex>,
+    consume: bool,
+) -> Option<bool> {
+    match js {
+        Some(re) => Some(suffix(stream, re, consume)),
+        None => native.map(|re| matches_nonempty(stream, re, consume)),
+    }
+}
+
+fn identifier(stream: &mut StringStream<'_>, config: &Config, consume: bool) -> bool {
+    if let Some(found) = lexer_match(
+        stream,
+        config
+            .patterns
+            .as_ref()
+            .and_then(|p| p.identifiers.as_ref()),
+        config.identifiers.as_ref(),
+        consume,
+    ) {
+        return found;
     }
     let unicode = |ch| config.python3() && ch >= '\u{00A1}';
     if !stream

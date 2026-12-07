@@ -489,7 +489,7 @@ fn angular_services_use_exact_units_and_retained_state() {
         .unwrap()
         .state;
     assert_eq!(probe(&edited, 20, Assoc::Before), vec!['J']);
-    assert_eq!(probe(&edited, 20, Assoc::After), vec![]);
+    assert!(probe(&edited, 20, Assoc::After).is_empty());
     let mut plan = TransactionPlan::new(ChangeSet::of(edited.text().len(), []).unwrap());
     plan.effects
         .push(slot.reconfigure(html.with_stock_mounts().utf16_extension()));

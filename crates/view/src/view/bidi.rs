@@ -8,7 +8,10 @@ mod traversal;
 mod unit_isolates;
 
 pub use traversal::move_by_char_utf16;
-pub use unit_isolates::{UNIT_BIDI_ISOLATED_RANGES, line_bidi_spans_utf16, line_isolates_utf16};
+pub use unit_isolates::{
+    UNIT_BIDI_ISOLATED_RANGES, bidi_spans_from_marks_utf16, line_bidi_spans_utf16,
+    line_isolates_utf16,
+};
 
 use std::{
     ops::Range,

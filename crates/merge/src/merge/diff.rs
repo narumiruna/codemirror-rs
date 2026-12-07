@@ -10,11 +10,17 @@ use crate::{Text, line_projection::NormalizedInput};
 
 #[path = "presentable.rs"]
 mod presentable;
+pub(super) use presentable::word;
+pub(super) mod raw;
+mod seeds;
 #[cfg(test)]
 mod timeout_tests;
 mod units;
 
-pub use units::{Utf16Diff, Utf16DiffChange, diff_utf16, presentable_diff_utf16};
+pub use units::{
+    Utf16Diff, Utf16DiffChange, Utf16DiffOverride, Utf16DiffPolicy, diff_utf16,
+    presentable_diff_utf16,
+};
 
 /// A matching pair of changed ranges in UTF-8 bytes. An insertion has an empty
 /// range in A, and a deletion has an empty range in B. A trimmed split can be
@@ -35,9 +41,7 @@ pub struct Diff {
 }
 
 /// Limits for the native diff. Search uses UTF-16 coordinates for upstream
-/// alignment. The output ranges use the same encoding as the input. When the
-/// timeout is disabled, a capped probe can align nearby revisions before the
-/// seed search.
+/// alignment. The output ranges use the same encoding as the input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiffConfig {
     /// Search limit in UTF-16 units per unmatched region before using
@@ -81,6 +85,11 @@ impl<'a> DiffMode<'a> {
 }
 
 impl DiffConfig {
+    /// The pin's fallback when a diff call receives no scanLimit.
+    pub const STANDALONE: Self = Self {
+        scan_limit: 1_000_000_000,
+    };
+
     pub fn diff(self, a: &str, b: &str) -> Diff {
         self.diff_with_timeout(a, b, Duration::ZERO)
     }
@@ -91,8 +100,7 @@ impl DiffConfig {
 
     /// Compute a diff with an optional elapsed time limit. Zero disables it.
     /// The main search checks the limit periodically and can use a coarser diff
-    /// after it expires. A nonzero limit skips the untimed shortcut for large
-    /// nearby revisions. This does not set a maximum run time.
+    /// after it expires. This does not set a maximum run time.
     pub fn diff_with_timeout(self, a: &str, b: &str, timeout: Duration) -> Diff {
         self.compute(DiffMode::Raw(a, b), timeout, &Instant::now)
     }
@@ -103,13 +111,9 @@ impl DiffConfig {
     }
 
     pub(super) fn presentable_chunk_diff(self, a: &Text, b: &Text, timeout: Duration) -> Diff {
-        const MAX_PROJECTED_BYTES: usize = 512;
         let deadline = Deadline::new(timeout, &Instant::now);
         let (raw_a, raw_b) = (a.as_str(), b.as_str());
-        if a.len().max(b.len()) <= MAX_PROJECTED_BYTES
-            && raw_a != raw_b
-            && (raw_a.contains("\r\n") || raw_b.contains("\r\n"))
-        {
+        if raw_a != raw_b && (raw_a.contains("\r\n") || raw_b.contains("\r\n")) {
             let [a, b] = [a, b].map(|text| NormalizedInput::for_text(text, false));
             if a.text.len() < raw_a.len() || b.text.len() < raw_b.len() {
                 let mut diff = self
@@ -154,17 +158,8 @@ impl DiffConfig {
         display: bool,
         deadline: Option<&Deadline<'_>>,
     ) -> Diff {
-        let depth = self.scan_limit / 2;
-        let mut budget = Budget(
-            (a.len() + b.len())
-                .saturating_mul(16)
-                .saturating_add(depth.min(1024).pow(2) * 4),
-        );
-        let mut result = find_diff(a, b, depth, &mut budget, deadline);
-        normalize(&mut result.changes, a, b);
+        let mut result = self.normalized_inputs(a, b, deadline);
         if I::SPLIT_PAIRS && !valid_changes(&result.changes, a.symbols(), b.symbols()) {
-            // Some malformed UTF-16 inputs do not yield an ordered edit
-            // script in the pin. Never pass those edits to presentation.
             let mut change = DiffChange {
                 a: 0..a.len(),
                 b: 0..b.len(),
@@ -178,6 +173,33 @@ impl DiffConfig {
         }
         result
     }
+
+    fn normalized_inputs<I: Input>(self, a: &I, b: &I, deadline: Option<&Deadline<'_>>) -> Diff {
+        let depth = self.scan_limit / 2;
+        let mut budget = Budget::Limited(
+            (a.len() + b.len())
+                .saturating_mul(16)
+                .saturating_add(depth.min(1024).pow(2) * 4),
+        );
+        normalized_search(a, b, depth, &mut budget, deadline)
+    }
+}
+
+fn normalized_search<I: Input>(
+    a: &I,
+    b: &I,
+    depth: usize,
+    budget: &mut Budget,
+    deadline: Option<&Deadline<'_>>,
+) -> Diff {
+    let mut result = find_diff(a, b, depth, budget, deadline);
+    let passes = if matches!(budget, Budget::Stock) {
+        usize::MAX
+    } else {
+        8
+    };
+    normalize(&mut result.changes, a, b, passes);
+    result
 }
 
 fn equal_gaps(a: &str, b: &str, changes: &[DiffChange]) -> bool {
@@ -467,12 +489,20 @@ impl<'a> Deadline<'a> {
     }
 }
 
-struct Budget(usize);
+enum Budget {
+    // The stock runtime limits search depth and checks a deadline. It has no
+    // independent work/seed allowance. Checked native entry points retain both.
+    Stock,
+    Limited(usize),
+}
 
 impl Budget {
     fn spend(&mut self, amount: usize) -> bool {
-        let permitted = amount <= self.0;
-        self.0 = self.0.saturating_sub(amount);
+        let Self::Limited(remaining) = self else {
+            return true;
+        };
+        let permitted = amount <= *remaining;
+        *remaining = remaining.saturating_sub(amount);
         permitted
     }
 }
@@ -615,35 +645,6 @@ fn find_diff<I: Input>(
                     .min(b.scan_size(&change.b, len_b))
             };
             let over_size_limit = smaller_units > size_limit && scan_size() > size_limit;
-            if deadline.is_none() && !over_size_limit && smaller_units > LARGE_WINDOW {
-                // In a large window, a short probe keeps nearby edits together
-                // instead of anchoring to a distant copy of a repeated seed.
-                // A timed diff must try seeds and check its deadline before
-                // using Myers, rather than split this region with the probe.
-                let limit = (len_a + len_b).saturating_mul(4).min(budget.0 / 2);
-                let mut probe = Budget(limit);
-                let split = snake(
-                    &a.symbols()[change.a.clone()],
-                    &b.symbols()[change.b.clone()],
-                    &mut frontiers,
-                    depth.min(16),
-                    &mut probe,
-                    None,
-                );
-                budget.spend(limit - probe.0);
-                if let Search::Split(x, y) = split
-                    && let Some(split) = split_pair(
-                        a,
-                        a.utf16_at(change.a.start + x),
-                        &change.a,
-                        b,
-                        b.utf16_at(change.b.start + y),
-                        &change.b,
-                    )
-                {
-                    return Some(split);
-                }
-            }
             if let Some(anchor) = find_match(a, b, &change, MatchMode::Half, budget) {
                 return Some(anchor);
             }
@@ -682,6 +683,12 @@ fn find_diff<I: Input>(
                     result.precise = false;
                     const MIN_SEED: usize = 50;
                     let scan_size = scan_size();
+                    // Only entering crudeMatch changes the pin's shared flag.
+                    // The direct replacement for a very large span does not.
+                    if I::SPLIT_PAIRS && !(over_size_limit && scan_size > depth.saturating_mul(64))
+                    {
+                        units::LAST_PRECISE.set(false);
+                    }
                     if (over_size_limit && scan_size > depth.saturating_mul(64))
                         || scan_size / 6 < MIN_SEED
                     {
@@ -690,7 +697,7 @@ fn find_diff<I: Input>(
                     // Keep seed matching in the original string coordinates.
                     // Only eligibility for the coarse search uses logical size.
                     let mut size = smaller_units / 6;
-                    while size >= MIN_SEED && budget.0 > 0 {
+                    while size >= MIN_SEED && !matches!(budget, Budget::Limited(0)) {
                         if let Some(shared) =
                             find_match(a, b, &change, MatchMode::Coarse(size), budget)
                         {
@@ -768,8 +775,6 @@ fn contained_anchor<I: Input>(
     }
 }
 
-const LARGE_WINDOW: usize = 512;
-
 fn contained<I: Input>(
     long: &I,
     outer: &Range<usize>,
@@ -815,11 +820,14 @@ fn find_match<I: Input>(
     };
     // Repeated seeds can match at many positions. Limit their work here so
     // the general search still has budget if the seeds do not help.
-    let mut allowance = Budget(
-        (outer.len() + inner.len())
-            .saturating_mul(4)
-            .min(budget.0 / 2),
-    );
+    let mut allowance = match *budget {
+        Budget::Stock => Budget::Stock,
+        Budget::Limited(remaining) => Budget::Limited(
+            (outer.len() + inner.len())
+                .saturating_mul(4)
+                .min(remaining / 2),
+        ),
+    };
     let mut spend = |cost| allowance.spend(cost) && budget.spend(cost);
     let mut best = None;
     let mut best_len = 0;
@@ -840,6 +848,17 @@ fn find_match<I: Input>(
         }
         cursor = long.utf16_at(end);
         let range = start..end;
+        // Repeated long seeds can have many overlapping hits. Compute all
+        // extensions in linear time rather than selecting a partial best hit.
+        if size >= 64 && spend(outer.len().saturating_add(inner.len())) {
+            if let Some((x, y, len, units)) = seeds::best(long, outer, short, inner, range)
+                && units > best_len
+            {
+                best_len = units;
+                best = Some(if swap { (y, x, len) } else { (x, y, len) });
+            }
+            continue;
+        }
         let seed_bytes = long.search_bytes(range.clone());
         let mut from = inner.start;
         while from + range.len() <= inner.end {
@@ -917,7 +936,11 @@ fn snake<T: Eq>(
         return Search::Limit;
     }
     let max = (a.len() + b.len()).div_ceil(2) - 1;
-    let depth = depth.min(max).min(budget.0.isqrt());
+    let depth = match *budget {
+        Budget::Stock => depth,
+        Budget::Limited(n) => depth.min(n.isqrt()),
+    }
+    .min(max);
     let [forward, backward] = frontiers;
     for frontier in [&mut *forward, &mut *backward] {
         frontier.reset(depth);
@@ -933,7 +956,7 @@ fn snake<T: Eq>(
         if let Some((x, y)) = result {
             return Search::Split(x, y);
         }
-        if budget.0 == 0 {
+        if matches!(budget, Budget::Limited(0)) {
             return Search::Limit;
         }
     }
@@ -1049,9 +1072,8 @@ fn merge_adjacent(changes: &mut Vec<DiffChange>, join: impl Fn(&DiffChange, &Dif
     changes.truncate(keep);
 }
 
-fn normalize<I: Input>(changes: &mut Vec<DiffChange>, a: &I, b: &I) {
-    // Bound repeated shifts on large groups of adjacent changes.
-    for _ in 0..8 {
+fn normalize<I: Input>(changes: &mut Vec<DiffChange>, a: &I, b: &I, passes: usize) {
+    for _ in 0..passes {
         merge_adjacent(changes, touching);
         let mut moved = false;
         for i in 0..changes.len() {

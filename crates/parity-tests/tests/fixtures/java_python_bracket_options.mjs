@@ -35,6 +35,8 @@ const cases = [
     ['java', 'explicit defaults', javaDefaults, explicit],
     ['java', 'empty brackets and zero limit use defaults', javaDefaults, zero],
     ['java', 'missing call and class closers do not match a literal', 'class C ¦{ void f() { log¦(¦"¦)"', custom],
+    ['python', 'unexpected closer and later list',
+        'first = (1)\r\nbroken = ]\r\nlater = [2] # «😀»\r\n'.replace(/\r\n|[^]/gu, '¦$&') + '¦', {brackets: '«»'}],
     ['python', 'marked lists and parentheses ignore custom pairs and limit', 'x = ¦[call¦(\r\n"[😀]"¦),\r\n¦]', custom],
     ['python', 'unmarked f-string opener is excluded, but marked closers and nested opener remain', 'x = f"😀¦{value:¦{width¦}}¦"', custom],
     ['python', 'both f-string openers match by name with braces enabled', 'x = f"😀¦{value:¦{width¦}}¦"', {brackets: '{}', maxScanDistance: 1}],
@@ -145,7 +147,9 @@ try {
                 assert.deepEqual(terms, [[19, 'ArithOp'], [13, 'ArithOp']]);
                 break;
         }
-        console.log(JSON.stringify({mode, name, source, options, checks}));
+        let recovered = false;
+        tree.iterate({enter(node) { if (node.type.isError) recovered = true; }});
+        console.log(JSON.stringify({mode, name, source, options, checks, ...(recovered ? {recovered} : {})}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

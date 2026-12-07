@@ -20,6 +20,7 @@ pub struct ContextTracker<C> {
     start: C,
     shift: Option<Box<Update<C>>>,
     reduce: Option<Box<Update<C>>>,
+    reuse: Option<Box<Update<C>>>,
     reduce_reads_start: bool,
     recovery_state_dedup: bool,
     token_cache_ignores_context: bool,
@@ -32,6 +33,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             start,
             shift: None,
             reduce: None,
+            reuse: None,
             reduce_reads_start: false,
             recovery_state_dedup: false,
             token_cache_ignores_context: false,
@@ -51,6 +53,20 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
         + 'static,
     ) -> Self {
         self.shift = Some(Box::new(update));
+        self
+    }
+
+    /// Update a non-strict context after shifting a retained Tree. The cursor
+    /// starts at the Tree's new position, not its original position.
+    #[doc(hidden)]
+    pub fn with_reuse(
+        mut self,
+        update: impl Fn(&C, u16, &StackView<'_>, &mut TokenInput<'_>) -> Result<Option<C>, ParseError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.reuse = Some(Box::new(update));
         self
     }
 
@@ -117,6 +133,7 @@ impl<C: Eq + Send + Sync + 'static> ContextTracker<C> {
             start: Context::new(self.start),
             shift: self.shift.map(erase_update),
             reduce: self.reduce.map(erase_update),
+            reuse: self.reuse.map(erase_update),
             reduce_reads_start: self.reduce_reads_start,
             recovery_state_dedup: self.recovery_state_dedup,
             token_cache_ignores_context: self.token_cache_ignores_context,
@@ -145,6 +162,7 @@ pub(super) struct ErasedTracker {
     pub(super) start: Context,
     pub(super) shift: Option<Box<ContextUpdate>>,
     pub(super) reduce: Option<Box<ContextUpdate>>,
+    pub(super) reuse: Option<Box<ContextUpdate>>,
     pub(super) reduce_reads_start: bool,
     pub(super) recovery_state_dedup: bool,
     pub(super) token_cache_ignores_context: bool,

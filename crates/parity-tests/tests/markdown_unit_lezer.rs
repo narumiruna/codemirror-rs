@@ -283,6 +283,15 @@ fn replays_pinned_lossless_lezer_code_mounts() {
                 ..Default::default()
             }])
             .unwrap();
+        if let Some(offset) = row["error"].as_u64() {
+            assert!(
+                matches!(candidate.state(), Err(codemirror_rs::EditError::Configuration(
+                codemirror_rs::ConfigurationError::StrictSyntax(codemirror_rs::language::lezer::ParseError::UnexpectedToken { offset: got, .. })
+            )) if got == offset as usize)
+            );
+            check(&state, &parsers, &prior);
+            continue;
+        }
         let snapshot = markdown_syntax_utf16(candidate.state().unwrap())
             .unwrap()
             .unwrap();

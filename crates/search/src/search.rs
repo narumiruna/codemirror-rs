@@ -37,6 +37,7 @@
 
 mod actions;
 mod commands;
+mod config;
 mod filter;
 mod goto_line;
 mod highlight;
@@ -44,6 +45,7 @@ mod literal;
 mod panel;
 mod query_state;
 mod regexp;
+mod request;
 mod selection;
 pub mod utf16;
 
@@ -58,22 +60,31 @@ pub use actions::{SearchAction, SearchActionResult, search_keymap};
 pub use codemirror_state::word_characters;
 pub use commands::{
     find_next, find_previous, match_announcement, replace_all, replace_next,
-    replacement_announcement, replacements_announcement, scroll_to_match,
+    replacement_announcement, replacements_announcement,
 };
-pub use goto_line::{goto_line, goto_line_transaction};
+pub use config::SearchConfig;
+pub use goto_line::{
+    GotoLineDialog, OpenGotoLine, goto_line, goto_line_transaction, open_goto_line,
+};
 pub use highlight::highlight_search_matches;
 pub use literal::SearchCursor;
-pub use panel::{SearchPanel, search_panel_factory};
+pub use panel::{
+    SearchPanel, get_search_panel, mounted_search_panel_placement, search_panel_factory,
+    search_panel_view_factory,
+};
 pub use query_state::{
-    SearchPanelInput, close_search_panel, extension, get_search_query, open_search_panel,
-    search_panel_id, search_panel_open, search_panel_placement, set_search_query,
+    SearchPanelInput, close_search_panel, extension, extension_with_config, get_search_query,
+    open_search_panel, search_panel_id, search_panel_open, search_panel_placement,
+    set_search_query,
 };
 pub use regexp::RegExpCursor;
+pub use request::{SearchTarget, SearchView, scroll_to_match};
 pub use selection::{
     HighlightSelectionOptions, SCROLL_TO_OCCURRENCE, SelectionMatchConfig,
     highlight_selection_matches, select_matches, select_next_occurrence, select_selection_matches,
     selection_match_decorations, selection_match_extension, selection_match_options,
 };
+pub use utf16::{RegExpExec, RegExpGroups};
 
 use filter::{MatchFilter, MatchTest};
 use literal::LiteralPattern;
@@ -84,6 +95,7 @@ pub enum SearchError {
     InvalidRange,
     EmptyQuery,
     InvalidRegExp(String),
+    RegExpExecution(String),
 }
 
 impl fmt::Display for SearchError {
@@ -91,6 +103,7 @@ impl fmt::Display for SearchError {
         match self {
             Self::InvalidRange => f.write_str("search range is not a valid UTF-8 byte range"),
             Self::EmptyQuery => f.write_str("search query is empty"),
+            Self::RegExpExecution(reason) => f.write_str(reason),
             Self::InvalidRegExp(reason) => write!(f, "invalid or unsupported regex: {reason}"),
         }
     }
@@ -172,13 +185,13 @@ enum SearchLines {
 
 impl SearchLines {
     fn for_scan(text: &Text, range: &Range<usize>, state: Option<&EditorState>) -> Self {
-        let Some(state) = state else { return Self::Raw };
         if text.splits_raw_crlf(range.start) || text.splits_raw_crlf(range.end) {
             return Self::Raw;
         }
         if text.has_explicit_lines() {
             return Self::Stored;
         }
+        let Some(state) = state else { return Self::Raw };
         let context = state.context();
         if uses_default_editor_lines(&context).expect("valid line projection") {
             Self::Default
@@ -247,8 +260,8 @@ impl Pattern {
 /// regexes use the stored line bounds and omit each line terminator.
 /// Raw text uses the configured editor line projection, if any. The query
 /// string is not converted. Matches and captures use original bytes.
-/// Text-only cursors and scans with an endpoint inside a raw CRLF ending
-/// keep native handling.
+/// Text-only cursors use stored lines when present. Raw documents without a
+/// state and scans with an endpoint inside a raw CRLF keep native handling.
 pub struct StateSearch<'a> {
     query: &'a SearchQuery,
     state: &'a EditorState,
@@ -308,6 +321,18 @@ impl<'a> Iterator for SearchMatches<'a> {
 
 impl FusedIterator for SearchMatches<'_> {}
 
+impl<'a> SearchMatches<'a> {
+    /// Return a match or the execution error that terminated the scan.
+    pub fn try_next(&mut self) -> Result<Option<SearchMatch<'a>>, SearchError> {
+        match self {
+            Self::Literal(cursor) => Ok(cursor.next()),
+            Self::RegExp(cursor) => cursor
+                .try_next()
+                .map_err(|err| SearchError::RegExpExecution(err.to_string())),
+        }
+    }
+}
+
 impl SearchQuery {
     pub fn new(query: &str, options: SearchOptions) -> Result<Self, SearchError> {
         let query = Self::from_input(query, options);
@@ -317,9 +342,7 @@ impl SearchQuery {
 
     /// Keep the input even if it is empty or the native regex engine rejects it.
     pub fn from_input(query: &str, options: SearchOptions) -> Self {
-        let pattern = if query.is_empty() {
-            Err(SearchError::EmptyQuery)
-        } else if options.regexp {
+        let pattern = if options.regexp {
             RegExpPattern::new(query, !options.case_sensitive).map(Pattern::RegExp)
         } else {
             let unquoted = unquote(query, options.literal);
@@ -346,7 +369,7 @@ impl SearchQuery {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.pattern.is_ok()
+        !self.search.is_empty() && self.pattern.is_ok()
     }
 
     /// Store the replacement input with this query. Text-level replacement
@@ -375,6 +398,8 @@ impl SearchQuery {
         StateSearch { query: self, state }
     }
 
+    /// Open the query cursor independently of command validity. An empty
+    /// literal has no hits; an empty regex can return zero-width hits.
     pub fn cursor<'a>(
         &self,
         text: &'a Text,
@@ -390,7 +415,12 @@ impl SearchQuery {
         state: Option<&EditorState>,
     ) -> Result<SearchMatches<'a>, SearchError> {
         check_range(text, &range)?;
-        Ok(self.cursor_in(text, range, self.pattern()?, state))
+        Ok(self.cursor_in(
+            text,
+            range,
+            self.pattern.as_ref().map_err(Clone::clone)?,
+            state,
+        ))
     }
 
     /// Find the first match after the selection, then wrap to the start.
@@ -414,7 +444,7 @@ impl SearchQuery {
         let pattern = self.pattern()?;
         let mut found = self
             .cursor_in(text, selection.end..text.len(), pattern, state)
-            .next();
+            .try_next()?;
         if found.is_none() {
             let end = match pattern {
                 Pattern::Literal(pattern) => {
@@ -430,7 +460,7 @@ impl SearchQuery {
                 }
                 Pattern::RegExp(_) => selection.start,
             };
-            found = self.cursor_in(text, 0..end, pattern, state).next();
+            found = self.cursor_in(text, 0..end, pattern, state).try_next()?;
         }
         Ok(self.exclude_selection(found, selection))
     }
@@ -440,10 +470,9 @@ impl SearchQuery {
     /// chunk boundary in UTF-16 units. It does not return the same match as
     /// the selection. Linewise regex search starts after a scalar split by a
     /// reverse chunk boundary but can still inspect preceding text on the line.
-    /// Multiline patterns that fit the bounded matcher see the low surrogate
+    /// Multiline patterns see the low surrogate
     /// at the start of the window, but scan from the next scalar boundary.
-    /// Matches with captures that split a scalar are skipped. Other multiline
-    /// patterns keep the complete scalar.
+    /// Matches with endpoints or captures that split a scalar are skipped.
     pub fn find_previous<'a>(
         &self,
         text: &'a Text,
@@ -460,7 +489,7 @@ impl SearchQuery {
     ) -> Result<Option<SearchMatch<'a>>, SearchError> {
         check_range(text, &selection)?;
         let pattern = self.pattern()?;
-        let mut found = self.last(text, 0..selection.start, pattern, state);
+        let mut found = self.last(text, 0..selection.start, pattern, state)?;
         if found.is_none() {
             let start = match pattern {
                 Pattern::Literal(pattern) => {
@@ -470,7 +499,7 @@ impl SearchQuery {
                 }
                 Pattern::RegExp(_) => selection.end,
             };
-            found = self.last(text, start..text.len(), pattern, state);
+            found = self.last(text, start..text.len(), pattern, state)?;
         }
         Ok(self.exclude_selection(found, selection))
     }
@@ -504,7 +533,7 @@ impl SearchQuery {
 
     /// Build non-overlapping replacements against the original text.
     /// Leave partial matches of normalized scalars unchanged. An invalid query
-    /// makes no changes. The caller enforces edit permissions.
+    /// or a regex execution error makes no changes. The caller enforces edit permissions.
     pub fn replace_all(&self, text: &Text, template: &str) -> Result<ChangeSet, EditError> {
         self.replace_all_with(text, template, None)
             .map(|(changes, _)| changes)
@@ -522,20 +551,27 @@ impl SearchQuery {
         let template = unquote(template, self.options.literal);
         let range = 0..text.len();
         let projection = pattern.capture_projection(text, &range, state);
-        // Adjacent deletions can merge, and empty insertions can disappear.
-        let mut count = 0;
-        let replacements = self
-            .cursor_in(text, range, pattern, state)
-            .filter(|result| result.precise)
-            .inspect(|_| count += 1)
-            .map(|result| {
-                let replacement = self.expand_template(&result, &template, projection);
-                (result.range, replacement)
-            });
+        let mut cursor = self.cursor_in(text, range, pattern, state);
+        let mut replacements = Vec::new();
+        loop {
+            match cursor.try_next() {
+                Ok(Some(hit)) if hit.precise => {
+                    let replacement = self.expand_template(&hit, &template, projection);
+                    replacements.push((hit.range, replacement));
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                // The edit-only API treats a failed query as a no-op. Never
+                // commit earlier replacements from an incomplete scan.
+                Err(_) => return Ok((ChangeSet::default(), 0)),
+            }
+        }
+        let count = replacements.len();
         let changes = match state {
             Some(state) => state.changes(replacements),
             None => ChangeSet::new(
                 replacements
+                    .into_iter()
                     .map(|(range, insert)| Change::new(range, insert))
                     .collect(),
             ),
@@ -557,6 +593,9 @@ impl SearchQuery {
     }
 
     fn pattern(&self) -> Result<&Pattern, SearchError> {
+        if self.search.is_empty() {
+            return Err(SearchError::EmptyQuery);
+        }
         self.pattern.as_ref().map_err(Clone::clone)
     }
 
@@ -566,6 +605,17 @@ impl SearchQuery {
         range: Range<usize>,
         pattern: &Pattern,
         state: Option<&EditorState>,
+    ) -> SearchMatches<'a> {
+        self.cursor_in_window(text, range, pattern, state, [false; 2])
+    }
+
+    fn cursor_in_window<'a>(
+        &self,
+        text: &'a Text,
+        range: Range<usize>,
+        pattern: &Pattern,
+        state: Option<&EditorState>,
+        split: [bool; 2],
     ) -> SearchMatches<'a> {
         let filter =
             MatchFilter::for_query(self.options.whole_word, self.test.as_ref(), text, state);
@@ -584,6 +634,10 @@ impl SearchQuery {
                 regexp.clone(),
                 filter,
                 lines,
+                split,
+                state
+                    .filter(|_| matches!(lines, SearchLines::Default))
+                    .and_then(crate::line_projection::command_line_projection),
             )),
         }
     }
@@ -594,7 +648,7 @@ impl SearchQuery {
         range: Range<usize>,
         pattern: &Pattern,
         state: Option<&EditorState>,
-    ) -> Option<SearchMatch<'a>> {
+    ) -> Result<Option<SearchMatch<'a>>, SearchError> {
         const CHUNK: usize = 10_000;
         let lines = SearchLines::for_scan(text, &range, state);
         // Carry the extra unit from a split surrogate pair to avoid shifting
@@ -619,7 +673,7 @@ impl SearchQuery {
                     };
                     let found = std::iter::from_fn(|| cursor.next_overlapping()).last();
                     if found.is_some() || start == range.start {
-                        return found;
+                        return Ok(found);
                     }
                     end = retreat(end, CHUNK);
                 }
@@ -633,16 +687,18 @@ impl SearchQuery {
                     // Keep the original cut for both the guard and the next window.
                     let skip_split = extra != 0 && !regexp.is_multiline();
                     let scan_start = if skip_split { start + 4 } else { start };
-                    let mut cursor = self.cursor_in(text, scan_start..range.end, pattern, state);
-                    let clipped = if extra != 0
-                        && !skip_split
-                        && let SearchMatches::RegExp(cursor) = &mut cursor
-                    {
-                        cursor.start_at_low_surrogate(self.search(), !self.options.case_sensitive)
-                    } else {
-                        skip_split
-                    };
-                    let found = cursor.last();
+                    let mut cursor = self.cursor_in_window(
+                        text,
+                        scan_start..range.end,
+                        pattern,
+                        state,
+                        [extra != 0 && !skip_split, false],
+                    );
+                    let clipped = extra != 0;
+                    let mut found = None;
+                    while let Some(hit) = cursor.try_next()? {
+                        found = Some(hit);
+                    }
                     // Rescan a wider window if a match may be clipped at its start.
                     if (start == range.start && !clipped)
                         || found.as_ref().is_some_and(|matched| {
@@ -652,7 +708,7 @@ impl SearchQuery {
                             bytes < prefix.len() || overhang != 0
                         })
                     {
-                        return found;
+                        return Ok(found);
                     }
                 }
             }

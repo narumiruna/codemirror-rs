@@ -1,3 +1,5 @@
+use crate::language::lezer::PrefixBudget;
+use codemirror_syntax::session::PhysicalFragments;
 use std::sync::Arc;
 
 use crate::{
@@ -17,16 +19,21 @@ mod scheduler;
 pub use clock::{XmlUnitClockScheduler, XmlUnitIdleClock};
 pub use scheduler::{XmlUnitIdleStep, XmlUnitIdleWork, XmlUnitScheduler};
 
-const INIT_TARGET: usize = 3_000;
+// The round adapter has no clock. Timed attachments use Timed::initial instead.
+const ROUND_INIT_TARGET: usize = 3_000;
 
 pub(super) fn initial_prefix(
     active: &ActiveXml,
     text: &Text,
 ) -> Result<Option<Arc<XmlUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        XmlUnitMode::StockViewport { .. } => {
-            parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
-        }
+        XmlUnitMode::StockViewport(PrefixBudget::Rounds(_)) => parse_prefix(
+            active,
+            text,
+            text.len().min(ROUND_INIT_TARGET),
+            ROUND_INIT_TARGET + 1,
+            &PhysicalFragments::default(),
+        ),
         _ => Ok(None),
     }
 }
@@ -34,10 +41,12 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveXml,
     text: &Text,
+    target: usize,
+    mapped: &PhysicalFragments,
 ) -> Result<Option<Arc<XmlUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        XmlUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
+        XmlUnitMode::StockViewport(PrefixBudget::Rounds(edit_rounds)) => {
+            parse_prefix(active, text, target, edit_rounds, mapped)
         }
         _ => Ok(None),
     }
@@ -48,10 +57,12 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
+    mapped: &PhysicalFragments,
 ) -> Result<Option<Arc<XmlUnitSyntax>>, ConfigurationError> {
-    let output = active
-        .language
-        .parse_job_utf16(text.to_units())
+    let mut job = active.language.parse_job_utf16(text.to_units());
+    job.track_fragments();
+    job.use_physical(mapped);
+    let output = job
         .advance_prefix(target, rounds)
         .map_err(ConfigurationError::StrictSyntax)?;
     Ok(output.map(|output| {
@@ -80,10 +91,16 @@ pub struct XmlUnitViewport {
     binding: Option<Binding>,
 }
 
+fn tracks_fragments(mode: &XmlUnitMode) -> bool {
+    matches!(mode, XmlUnitMode::StockViewport(_))
+}
+
 struct Binding {
     revision: Arc<Revision>,
     job: XmlUnitParseJob,
+    fragments: PhysicalFragments,
     ready: Option<Arc<XmlUnitSyntax>>,
+    restart_stage: bool,
     error: Option<ParseError>,
 }
 
@@ -97,6 +114,9 @@ impl XmlUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -124,6 +144,12 @@ impl XmlUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<XmlUnitSyntax>>), XmlUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|v| v.timed.clone())
+        {
+            return cx.ensure(upto, rounds).map_err(XmlUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -153,7 +179,8 @@ impl XmlUnitViewport {
             let retained = self.binding.take().and_then(|mut live| {
                 let changes = revision.changes_from(&live.revision)?;
                 let (first, _) = changes.changed_ranges().next()?;
-                (live.error.is_none()
+                (!tracks_fragments(&value.active.mode)
+                    && live.error.is_none()
                     && live
                         .job
                         .rebind_unread_tail(state.text().to_units(), first.start))
@@ -162,12 +189,19 @@ impl XmlUnitViewport {
             self.binding = Some(Binding {
                 revision: revision.clone(),
                 job: retained.unwrap_or_else(|| {
-                    value
+                    let mut job = value
                         .active
                         .language
-                        .parse_job_utf16(state.text().to_units())
+                        .parse_job_utf16(state.text().to_units());
+                    if tracks_fragments(&value.active.mode) {
+                        job.track_fragments();
+                        job.use_physical(&value.physical);
+                    }
+                    job
                 }),
+                fragments: value.physical.clone(),
                 ready: None,
+                restart_stage: false,
                 error: None,
             });
         }
@@ -183,6 +217,19 @@ impl XmlUnitViewport {
         }
         if let Some(error) = live.error {
             return Err(XmlUnitViewportError::Parse(error));
+        }
+        if std::mem::take(&mut live.restart_stage)
+            && let Some(s) = live.ready.as_ref()
+            && s.tree.raw().has_fragment_objects()
+        {
+            let mut job = value
+                .active
+                .language
+                .parse_job_utf16(state.text().to_units());
+            job.track_fragments();
+            if job.use_physical(&live.fragments) {
+                live.job = job;
+            }
         }
         let covered = live
             .ready
@@ -208,7 +255,9 @@ impl XmlUnitViewport {
                 out.complete,
             ))
         });
-        if syntax.is_some() {
+        if let Some(s) = &syntax {
+            live.fragments = live.fragments.add_tree(s.tree.raw());
+            live.restart_stage = tracks_fragments(&value.active.mode);
             live.ready.clone_from(&syntax);
         }
         Ok((step.rounds, syntax))
@@ -221,13 +270,21 @@ impl XmlUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        if let (Some(cx), Some(revision)) = (&value.timed, &value.revision) {
+            return cx.plan(
+                &PUBLISH,
+                revision,
+                value.syntax.as_ref(),
+                XmlUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
         let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
-        let Some(value) = attachment(state)? else {
             return Ok(None);
         };
         Publication::plan(

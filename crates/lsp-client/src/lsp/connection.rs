@@ -79,6 +79,14 @@ impl<E> DocumentConnection<E> {
         }
     }
 
+    pub(super) fn take_ready(&mut self) -> Vec<E> {
+        if matches!(self.phase, Phase::Ready(_)) {
+            std::mem::take(&mut self.queued)
+        } else {
+            Vec::new()
+        }
+    }
+
     #[cfg(unix)]
     pub(super) fn take_queued(&mut self) -> Vec<E> {
         std::mem::take(&mut self.queued)

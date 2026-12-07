@@ -240,8 +240,7 @@ fn assert_node_properties(expected: &Value) {
 
 // Generate input with `java_pinned_grammar.mjs <archive-root> --audit`, set
 // JAVA_AUDIT_FIXTURE to that path and run this ignored test with --nocapture.
-// This measures the current bounded recovery and GLR frontier, not a contract
-// that these inputs must remain different from the pinned parser.
+// Check every editor observation and each ambiguous valid pruned parse.
 #[test]
 #[ignore = "requires the pinned Java residual corpus from --audit"]
 fn measure_pinned_java_residuals() {
@@ -322,6 +321,11 @@ fn measure_pinned_java_residuals() {
     println!("Differences are ordered {SNAPSHOT_KEYS:?}");
     for ((top, group), count) in counts {
         println!("{top:12} {group:18} {count:?}");
+        assert_eq!(count.exact, count.cases, "{top} {group}: editor output");
+        assert_eq!(
+            count.pruned, count.pruned_tree_exact,
+            "{top} {group}: pruned output"
+        );
     }
 }
 

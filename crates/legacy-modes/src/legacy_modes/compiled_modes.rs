@@ -90,11 +90,11 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         match &self.0 {
             Scan::Elm(_) => None,
-            Scan::Swift(state) => Some(state.indent(text_after, unit)),
-            Scan::D(state) => state.indent(text_after, unit),
+            Scan::Swift(state) => Some(state.indent(text_after, unit) as i128),
+            Scan::D(state) => state.indent(text_after, unit).map(|n| n as i128),
             Scan::Crystal(state) => Some(state.indent(text_after, unit)),
         }
     }

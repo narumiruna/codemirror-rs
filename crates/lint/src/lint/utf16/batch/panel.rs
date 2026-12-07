@@ -4,18 +4,27 @@ use std::{
     collections::HashSet,
     ops::Range,
     sync::{Arc, LazyLock},
+    time::Instant,
 };
 
 use codemirror_state::{
     EditError,
-    utf16::{EditorState, Extension, RangeSet, StateEffectType, StateFieldReader, TransactionPlan},
+    utf16::{
+        EditorState, Extension, PHRASES, RangeSet, StateEffectType, StateFieldReader,
+        TransactionPlan,
+    },
 };
 use codemirror_view::view::utf16::{
     EditorView, ViewUpdate,
     panels::{Panel, PanelFactory, PanelId, PanelPlacement, SHOW_PANEL, get_panel},
 };
 
-use crate::lint::markers;
+use crate::lint::{LintPanelPresentation, LintPanelRowId, markers};
+
+mod keys;
+pub use keys::{
+    PanelKeyAction, lint_panel_action_keys, lint_panel_key_action, lint_panel_legacy_key_action,
+};
 
 use super::{
     BATCH, BatchState, Diagnostic, DiagnosticMarker,
@@ -23,11 +32,8 @@ use super::{
     plan, select,
 };
 
-static LINT_PANEL: LazyLock<PanelFactory> = LazyLock::new(|| {
-    PanelFactory::new(PanelPlacement::Bottom, |state| StockLintPanel {
-        rows: rows(&mounted_batch(state).markers),
-    })
-});
+static LINT_PANEL: LazyLock<PanelFactory> =
+    LazyLock::new(|| PanelFactory::new(PanelPlacement::Bottom, StockLintPanel::new));
 
 pub(super) fn provide(field: StateFieldReader<BatchState>) -> Extension {
     SHOW_PANEL.from_field(field, |batch| batch.panel_open.then(|| LINT_PANEL.clone()))
@@ -47,9 +53,38 @@ pub fn get_lint_panel(view: &EditorView) -> Option<&StockLintPanel> {
 /// The stock Diagnostics panel registered in a lossless view.
 pub struct StockLintPanel {
     rows: Vec<Arc<Diagnostic>>,
+    data: LintPanelPresentation<Diagnostic, Vec<u16>>,
+}
+
+fn phrase(state: &EditorState, name: &str) -> Vec<u16> {
+    state.phrase(&name.encode_utf16().collect::<Vec<_>>(), &[])
 }
 
 impl StockLintPanel {
+    fn new(state: &EditorState) -> Self {
+        let batch = mounted_batch(state);
+        let mut panel = Self {
+            rows: rows(&batch.markers),
+            data: LintPanelPresentation::new(phrase(state, "Diagnostics"), phrase(state, "close")),
+        };
+        panel.sync(state, &batch);
+        panel
+    }
+
+    fn sync(&mut self, state: &EditorState, batch: &BatchState) {
+        self.data.sync(
+            &self.rows,
+            batch.selected.as_ref().map(|s| &s.diagnostic),
+            || phrase(state, "No diagnostics"),
+        );
+    }
+
+    /// Localized listbox labels, retained option IDs, active descendant and
+    /// list reveal request. Labels and the empty message preserve exact units.
+    pub fn presentation(&self) -> &LintPanelPresentation<Diagnostic, Vec<u16>> {
+        &self.data
+    }
+
     /// One row per diagnostic identity in stored marker layer order, after
     /// marker filtering. An empty slice represents "No diagnostics". Payloads
     /// keep their original offsets; use [`lint_panel_selection`] for the
@@ -59,11 +94,65 @@ impl StockLintPanel {
     }
 }
 
+/// Button events for one rendered panel row. Keep this binding when the same
+/// row moves; discard it when the host removes the row.
+#[derive(Debug)]
+pub struct PanelRowButtons {
+    row: LintPanelRowId,
+    events: super::action::ButtonEvents,
+}
+
+impl PanelRowButtons {
+    /// Bind events to the option in [`StockLintPanel::presentation`]. Reopening
+    /// the panel gives the same diagnostic a new option and fresh buttons.
+    pub fn new(row: LintPanelRowId) -> Self {
+        Self {
+            row,
+            events: Default::default(),
+        }
+    }
+
+    /// Handle press or click only while this row is mounted. The host prevents
+    /// the default button event before calling, even for a duplicate click.
+    pub fn run_action(
+        &mut self,
+        host: &mut dyn super::ActionHost,
+        button: usize,
+        now: Instant,
+    ) -> Result<bool, EditError> {
+        let Some(diagnostic) = get_lint_panel(host.view())
+            .and_then(|p| p.data.diagnostic(self.row))
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        self.events.run(host, &[diagnostic], 0, button, now)
+    }
+}
+
 impl Panel for StockLintPanel {
     fn update(&mut self, update: &ViewUpdate) {
-        let batch = mounted_batch(update.state());
-        if !Arc::ptr_eq(&batch.markers, &mounted_batch(update.start_state()).markers) {
+        let state = update.state();
+        let start = update.start_state();
+        if !Arc::ptr_eq(
+            &start.facet(&PHRASES).expect("phrase maps"),
+            &state.facet(&PHRASES).expect("phrase maps"),
+        ) {
+            *self = Self::new(state);
+            return;
+        }
+        let batch = mounted_batch(state);
+        let old = mounted_batch(start);
+        if Arc::ptr_eq(&batch, &old) {
+            self.data.reveal = None;
+            return;
+        }
+        if Arc::ptr_eq(&batch.markers, &old.markers) {
+            self.data
+                .sync_selection(batch.selected.as_ref().map(|s| &s.diagnostic));
+        } else {
             self.rows = rows(&batch.markers);
+            self.sync(state, &batch);
         }
     }
 }

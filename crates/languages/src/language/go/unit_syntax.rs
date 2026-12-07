@@ -1,9 +1,12 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
+use crate::language::lezer::{
+    LrParseOutput, LrUnitParseJob, PrefixBudget,
+    timed::{Timed, TimedLanguage},
+};
 use codemirror_commands::utf16::CommentTokens;
 
 use crate::{
@@ -26,7 +29,7 @@ use crate::{
     utf16::{EditorState, Extension, Facet, StateContext, StateEffectType, StateField, Text},
 };
 
-use super::{BLOCK_COMMENT, CLOSE_BRACKETS, LINE_COMMENT};
+use super::{BLOCK_COMMENT, CLOSE_BRACKETS, LINE_COMMENT, job::GoBodyFragments};
 
 const KIND: NativeLanguage = NativeLanguage::Go;
 
@@ -36,11 +39,11 @@ pub use viewport::{
     GoUnitViewport, GoUnitViewportError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum GoUnitMode {
     Direct,
     ColdViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(super::super::lezer::PrefixBudget),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -56,22 +59,69 @@ static ACTIVE: LazyLock<Facet<ActiveGo, Option<ActiveGo>>> = LazyLock::new(|| {
 static PUBLISH: LazyLock<StateEffectType<Publication<GoUnitSyntax>>> =
     LazyLock::new(Publication::effect_type);
 
+impl TimedLanguage for GoLanguage {
+    type Syntax = GoUnitSyntax;
+    type Job = LrUnitParseJob;
+
+    fn job(&self, units: Vec<u16>) -> LrUnitParseJob {
+        self.parse_job_utf16(units).0
+    }
+
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        GoUnitSyntax::from_tree(
+            self.clone(),
+            text,
+            out.tree,
+            out.parsed_to,
+            out.complete,
+            GoBodyFragments::default(),
+        )
+    }
+}
+
 struct Attachment {
+    timed: Option<Arc<Timed<GoLanguage>>>,
     active: ActiveGo,
     syntax: Option<Arc<GoUnitSyntax>>,
     revision: Option<Arc<Revision>>,
+    // Used only if no tree could be published for this revision.
+    seed: GoBodyFragments,
 }
 
 impl Attachment {
-    fn new(active: ActiveGo, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+    fn new(
+        active: ActiveGo,
+        text: &Text,
+        seed: &GoBodyFragments,
+    ) -> Result<Arc<Self>, ConfigurationError> {
+        if let GoUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                active,
+                syntax: timed.ready(),
+                timed: Some(timed),
+                revision: Some(Arc::new(Revision::new(true))),
+                seed: GoBodyFragments::default(),
+            }));
+        }
         let (syntax, revision) = match active.mode {
             GoUnitMode::Direct => {
-                let tree = active
-                    .language
-                    .parse_utf16(&text.to_units())
-                    .map_err(ConfigurationError::StrictSyntax)?;
-                let syntax =
-                    GoUnitSyntax::from_tree(active.language.clone(), text, tree, text.len(), true);
+                let mut job = active.language.parse_job_utf16(text.to_units());
+                job.track_bodies(seed);
+                let tree = job
+                    .advance(text.len(), usize::MAX)
+                    .map_err(ConfigurationError::StrictSyntax)?
+                    .output
+                    .expect("Go EOF tree")
+                    .tree;
+                let syntax = GoUnitSyntax::from_tree(
+                    active.language.clone(),
+                    text,
+                    tree,
+                    text.len(),
+                    true,
+                    job.body_fragments(),
+                );
                 (Some(Arc::new(syntax)), None)
             }
             _ => (
@@ -80,10 +130,16 @@ impl Attachment {
             ),
         };
         Ok(Arc::new(Self {
+            timed: None,
             active,
             syntax,
             revision,
+            seed: GoBodyFragments::default(),
         }))
+    }
+
+    fn fragments(&self) -> &GoBodyFragments {
+        self.syntax.as_deref().map_or(&self.seed, |s| &s.fragments)
     }
 }
 
@@ -91,7 +147,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
     StateField::new(
         |state| {
             active(state)?
-                .map(|active| Attachment::new(active, state.text()))
+                .map(|active| Attachment::new(active, state.text(), &GoBodyFragments::default()))
                 .transpose()
         },
         |previous: &Option<Arc<Attachment>>, update| {
@@ -103,16 +159,57 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 .as_ref()
                 .filter(|previous| previous.active == active)
             else {
-                return Attachment::new(active, state.text()).map(Some);
+                return Attachment::new(active, state.text(), &GoBodyFragments::default())
+                    .map(Some);
             };
+            if let (Some(cx), Some(revision), GoUnitMode::StockViewport(budget)) =
+                (&previous.timed, &previous.revision, &active.mode)
+            {
+                return Ok(Some(
+                    match cx.update(
+                        revision,
+                        previous.syntax.as_ref(),
+                        update,
+                        &PUBLISH,
+                        budget,
+                        GoUnitSyntax::coverage,
+                    )? {
+                        Some(next) => Arc::new(Attachment {
+                            syntax: next.syntax,
+                            revision: Some(next.revision),
+                            timed: Some(next.context),
+                            seed: GoBodyFragments::default(),
+                            active,
+                        }),
+                        None => previous.clone(),
+                    },
+                ));
+            }
             if !update.changes().is_empty() {
+                let seed = previous
+                    .fragments()
+                    .apply_changes(state.text().len(), update.changes().gaps());
                 return match &previous.revision {
-                    Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
-                        active,
-                        revision: Some(revision.changed(update.changes())),
-                    }))),
-                    None => Attachment::new(active, state.text()).map(Some),
+                    Some(revision) => {
+                        let target = revision.edit_target(
+                            update.changes(),
+                            previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                        );
+                        let syntax = viewport::edit_prefix(&active, state.text(), target, &seed)?;
+                        let seed = if syntax.is_none() {
+                            seed
+                        } else {
+                            GoBodyFragments::default()
+                        };
+                        Ok(Some(Arc::new(Attachment {
+                            timed: None,
+                            syntax,
+                            active,
+                            revision: Some(revision.changed(update.changes())),
+                            seed,
+                        })))
+                    }
+                    None => Attachment::new(active, state.text(), &seed).map(Some),
                 };
             }
             if let Some(revision) = &previous.revision
@@ -125,9 +222,11 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 )
             {
                 return Ok(Some(Arc::new(Attachment {
+                    timed: None,
                     active,
                     syntax: Some(syntax.clone()),
                     revision: Some(revision.clone()),
+                    seed: GoBodyFragments::default(),
                 })));
             }
             Ok(Some(previous.clone()))
@@ -172,11 +271,20 @@ pub(crate) fn install_go_utf16(
                 .map(|snapshot| snapshot as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveGo {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(GoUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveGo { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(GoUnitSyntax::tree),
+            input(mode),
+            input(GoUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),
@@ -223,6 +331,7 @@ pub struct GoUnitSyntax {
     tree: SyntaxTree,
     parsed_to: usize,
     complete: bool,
+    fragments: GoBodyFragments,
 }
 
 impl GoUnitSyntax {
@@ -232,6 +341,7 @@ impl GoUnitSyntax {
         tree: SyntaxTree,
         parsed_to: usize,
         complete: bool,
+        fragments: GoBodyFragments,
     ) -> Self {
         Self {
             language,
@@ -239,6 +349,7 @@ impl GoUnitSyntax {
             tree,
             parsed_to,
             complete,
+            fragments,
         }
     }
 

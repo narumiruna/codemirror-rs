@@ -46,8 +46,46 @@ pub(super) fn notify_listeners(update: &ViewUpdate<'_>) {
     }
 }
 
-type Factory<A, P> = dyn Fn(&EditorState, &A) -> Result<P, ViewException> + Send + Sync;
-type Create = dyn Fn(&EditorState) -> Result<Box<dyn BoundPlugin>, ViewException> + Send + Sync;
+/// A weak binding to one editor's host. It is not part of editor state.
+/// A control can keep this binding and queue work on the host from a later
+/// callback, without borrowing the view or keeping the host alive.
+#[derive(Clone, Debug, Default)]
+pub struct ViewHost(Option<std::sync::Weak<dyn Any + Send + Sync>>);
+
+impl ViewHost {
+    pub fn bind<T: Any + Send + Sync>(host: &Arc<T>) -> Self {
+        let erased: Arc<dyn Any + Send + Sync> = host.clone();
+        Self(Some(Arc::downgrade(&erased)))
+    }
+
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.0.as_ref()?.upgrade()?.downcast().ok()
+    }
+}
+
+/// Accepted state and host properties of the view constructing a plugin.
+#[derive(Clone, Copy)]
+pub struct PluginContext<'a> {
+    pub state: &'a EditorState,
+    pub viewport: &'a super::Viewport,
+    pub focused: bool,
+    pub host: &'a ViewHost,
+}
+
+impl<'a> PluginContext<'a> {
+    pub fn from_update(update: &ViewUpdate<'a>, host: &'a ViewHost) -> Self {
+        Self {
+            state: update.state,
+            viewport: update.viewport,
+            focused: update.focused,
+            host,
+        }
+    }
+}
+
+type Factory<A, P> = dyn Fn(PluginContext<'_>, &A) -> Result<P, ViewException> + Send + Sync;
+type Create =
+    dyn Fn(PluginContext<'_>) -> Result<Box<dyn BoundPlugin>, ViewException> + Send + Sync;
 
 trait BoundPlugin {
     fn value(&self) -> &dyn Any;
@@ -110,6 +148,13 @@ impl<A, P> Clone for ViewPluginType<A, P> {
 impl<A: Send + Sync + 'static, P: ViewPlugin + 'static> ViewPluginType<A, P> {
     pub fn define(
         create: impl Fn(&EditorState, &A) -> Result<P, ViewException> + Send + Sync + 'static,
+    ) -> Self {
+        Self::define_with_context(move |context, arg| create(context.state, arg))
+    }
+
+    /// Bind the constructor to the view's accepted snapshot, viewport, and focus.
+    pub fn define_with_context(
+        create: impl Fn(PluginContext<'_>, &A) -> Result<P, ViewException> + Send + Sync + 'static,
     ) -> Self {
         Self {
             identity: Arc::new(()),
@@ -281,7 +326,8 @@ impl ConfiguredPlugins {
         plugin.value().downcast_ref()
     }
 
-    pub(super) fn refresh(&mut self, state: &EditorState, update: Option<&ViewUpdate<'_>>) {
+    pub(super) fn refresh(&mut self, context: PluginContext<'_>, update: Option<&ViewUpdate<'_>>) {
+        let state = context.state;
         let specs = state
             .context()
             .facet(&PLUGINS)
@@ -312,7 +358,7 @@ impl ConfiguredPlugins {
             match &mut entry.instance {
                 Instance::New => {
                     entry.instance = match &entry.spec.source {
-                        SpecSource::Plugin(create) => match create(state) {
+                        SpecSource::Plugin(create) => match create(context) {
                             Ok(plugin) => Instance::Live(plugin),
                             Err(error) => {
                                 log_exception(

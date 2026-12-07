@@ -7,12 +7,13 @@ use super::{
     tree::{Roots, TreeBuilder},
 };
 
+mod frames;
 mod glr;
 pub(super) mod incremental;
 
 use incremental::{LrReuse, Step};
 
-pub use glr::session;
+pub use glr::{session, sql};
 pub use incremental::{ReuseStats, TreeFragment};
 
 #[derive(Clone, Debug)]
@@ -72,6 +73,7 @@ impl Work {
     }
 }
 
+const LR_WORK_PER_BYTE: usize = 128;
 const REDUCTION_GOTO_SLOTS: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -85,13 +87,10 @@ struct ReductionGoto {
 pub(super) struct ReductionGotos(Box<[Option<ReductionGoto>]>);
 
 impl ReductionGotos {
-    pub(super) fn new(go_profile: bool) -> Self {
-        // Go has more live state/term pairs in one round than the stock cache holds.
-        let slots = if go_profile {
-            128
-        } else {
-            REDUCTION_GOTO_SLOTS
-        };
+    pub(super) fn new(wide: bool) -> Self {
+        // Go forks and Java recovery trials revisit more distinct (state, term)
+        // pairs than the small cache holds. Misses still pay for the table walk.
+        let slots = if wide { 128 } else { REDUCTION_GOTO_SLOTS };
         Self(vec![None; slots].into_boxed_slice())
     }
 }
@@ -99,13 +98,20 @@ impl ReductionGotos {
 #[derive(Clone, Copy)]
 struct Frame {
     state: u16,
+    // Hash of LR states strictly below this frame. Replacing the state at
+    // the base of a reduction does not invalidate the surviving prefix.
+    // A collision still requires exact branch comparison.
+    prefix_hash: u32,
     start: usize,
     output_base: Roots,
 }
 
 #[derive(Clone)]
 struct Stack {
-    frames: Vec<Frame>,
+    // One-based index in the parse-local GLR tape. Zero is the ordinary prefix.
+    tape_head: usize,
+    marker_tail: crate::tree::marker_tail::MarkerTail,
+    frames: frames::Frames,
     trial_frames: Option<TrialFrames>,
     roots: Roots,
     pos: usize,
@@ -114,7 +120,7 @@ struct Stack {
     context: Option<Context>,
 }
 
-// Until a JSON force trial ends, the original prefix below `start` is
+// Until an in-place force trial ends, the original prefix below `start` is
 // untouched. The journal holds the original suffix in reverse order.
 #[derive(Clone)]
 struct TrialFrames {
@@ -171,7 +177,8 @@ impl StackView<'_> {
             let action = if let Some(action) = state.default_reduce {
                 Some(action)
             } else {
-                tables.probe_action(state, term, || self.work.spend(pos, 1))?
+                self.parser
+                    .probe_action(current, state, term, pos, self.work)?
             };
             let Some(action) = action else {
                 return Ok(false);
@@ -216,7 +223,10 @@ impl Parser {
     /// Parse the complete input. Uses strict gotos and returns an error rather
     /// than splitting the stack, recovering, or returning a partial tree.
     pub fn parse(&self, source: &str) -> Result<SyntaxTree, ParseError> {
-        let work = self.work_budget(source, 128);
+        if self.buffer_length() != crate::tree::cold::BUFFER {
+            return self.parse_packed_deterministic(source);
+        }
+        let work = self.work_budget(source, LR_WORK_PER_BYTE);
         let mut tree = TreeBuilder::default();
         let tokens = TokenCache::new(source, self, false);
         let (roots, end) = self.run_lr::<false>(tokens, Stack::new(self), &mut tree, work, None)?;
@@ -233,6 +243,10 @@ impl Parser {
     ) -> Result<(Roots, usize), ParseError> {
         let mut idle = self.progress_budget(stack.frames.len());
         let mut steps_at_position = 0;
+        let mut tape = reuse
+            .as_ref()
+            .filter(|r| r.packed.is_some())
+            .map(|r| glr::OrdinaryTape::new(r.sql_layout, &work));
         if let Some(reuse) = &reuse {
             tokens.reads = Some(Cell::new(reuse.history.last_reads()));
         }
@@ -248,6 +262,7 @@ impl Parser {
                         && let Some(closing_depth) =
                             structural.graft(&mut stack, tree, reads, &work, None)?
                     {
+                        structural.record_packed_graft(&mut tape, &work)?;
                         // The proof ends one default reduction after the last
                         // consuming shift. Restore its exact progress budget.
                         idle = self.progress_budget(closing_depth);
@@ -269,6 +284,22 @@ impl Parser {
                 if at_depth_limit {
                     stack.check_depth(action)?;
                 }
+                if let Some(tape) = &mut tape {
+                    tape.action(
+                        &stack,
+                        state,
+                        (
+                            action,
+                            crate::tokenize::Token {
+                                term: self.eof,
+                                end: start,
+                            },
+                        ),
+                        self,
+                        &tokens,
+                        &work,
+                    )?;
+                }
                 stack.reduce(self, state, action, &work, tree, &mut tokens)?;
                 action
             } else {
@@ -278,13 +309,16 @@ impl Parser {
                     return Err(ParseError::LimitExceeded { offset: start });
                 }
                 let view = stack.view(self, &work);
-                let main = if let Some(suffix) = reuse.as_mut().and_then(|r| r.suffix.as_mut()) {
+                let scan = if let Some(suffix) = reuse.as_mut().and_then(|r| r.suffix.as_mut()) {
                     suffix.actions(&mut tokens, &view, state, &mut actions)?
                 } else {
-                    tokens
-                        .actions(&view, state, ActionLimit::Deterministic, &mut actions)?
-                        .main
+                    tokens.actions(&view, state, ActionLimit::Deterministic, &mut actions)?
                 };
+                if let Some(tape) = &mut tape
+                    && scan.lookahead != 0
+                {
+                    tape.observe(scan.lookahead, start, &work)?;
+                }
                 if let Some(&candidate) = actions.first() {
                     if at_depth_limit {
                         stack.check_action_depth(self, candidate, &work)?;
@@ -299,12 +333,16 @@ impl Parser {
                             Some((self, candidate)),
                         )?
                     {
+                        structural.record_packed_graft(&mut tape, &work)?;
                         if let Some(prior) = prior_reads {
                             ReadExtent::observe(tokens.reads.as_ref(), prior.end, prior.eof);
                         }
                         idle = self.progress_budget(depth);
                         idle.spend(stack.pos, 1)?;
                         continue;
+                    }
+                    if let Some(tape) = &mut tape {
+                        tape.action(&stack, state, candidate, self, &tokens, &work)?;
                     }
                     token_term = Some(candidate.1.term);
                     stack.apply(self, state, candidate, &work, tree, &mut tokens)?;
@@ -317,12 +355,22 @@ impl Parser {
                         if let Some(structural) = reuse.structural {
                             structural.finish(tree, reuse.history);
                         }
+                        if let (Some(tape), Some(output)) = (tape, reuse.packed) {
+                            *output =
+                                tape.finish(self, start, &tokens, tree, &work, reuse.sql_layout)?;
+                            if let Some(packed) = output {
+                                reuse.history.map_packed_proofs(packed, &work);
+                            }
+                        }
                     }
                     return Ok((stack.roots, start));
                 } else {
-                    return Err(stack.unexpected_token(main.map(|token| token.term)));
+                    return Err(stack.unexpected_token(scan.main.map(|token| token.term)));
                 }
             };
+            if let Some(structural) = reuse.as_mut().and_then(|r| r.structural.as_mut()) {
+                structural.check_lezer_reduction(&stack, action.kind(), self)?;
+            }
             if let Some(prior_reads) = prior_reads {
                 let structural = reuse.as_mut().unwrap().structural.as_mut().unwrap();
                 structural.finish_step(
@@ -381,6 +429,27 @@ impl Parser {
         Work::new(256 + (self.tables.state_count() + depth).saturating_mul(8))
     }
 
+    fn probe_action(
+        &self,
+        id: u16,
+        state: State,
+        term: u16,
+        pos: usize,
+        work: &Work,
+    ) -> Result<Option<Action>, ParseError> {
+        if let Some(index) = &self.transitions {
+            use crate::grammar::compact::Actions;
+            work.spend(pos, 1)?;
+            return Ok(match index.actions(id, term) {
+                Actions::Missing => None,
+                Actions::Single(first) | Actions::Split(first) => {
+                    (first.raw() != 0).then_some(first)
+                }
+            });
+        }
+        self.tables.probe_action(state, term, || work.spend(pos, 1))
+    }
+
     fn strict_goto(
         &self,
         source: u16,
@@ -388,6 +457,10 @@ impl Parser {
         pos: usize,
         work: &Work,
     ) -> Result<Option<u16>, ParseError> {
+        if let Some(index) = &self.transitions {
+            work.spend(pos, 1)?;
+            return Ok(index.goto(source, term));
+        }
         self.tables
             .lookup_goto(source, term, false, |words| work.spend(pos, words))
     }
@@ -400,6 +473,9 @@ impl Parser {
         work: &Work,
         tokens: &mut TokenCache<'_>,
     ) -> Result<Option<u16>, ParseError> {
+        if self.transitions.is_some() {
+            return self.strict_goto(source, term, pos, work);
+        }
         let Some(cache) = tokens.reduction_gotos.as_mut() else {
             return self.strict_goto(source, term, pos, work);
         };
@@ -429,11 +505,14 @@ impl Parser {
 impl Stack {
     fn new(parser: &Parser) -> Self {
         Self {
-            frames: vec![Frame {
+            tape_head: 0,
+            marker_tail: Default::default(),
+            frames: frames::Frames::new(Frame {
                 state: parser.top_rule[0],
+                prefix_hash: 0,
                 start: 0,
                 output_base: Roots::default(),
-            }],
+            }),
             trial_frames: None,
             roots: Roots::default(),
             pos: 0,
@@ -462,12 +541,25 @@ impl Stack {
         self.frames.last().expect("stack has a start state").state
     }
 
+    fn push_action(&mut self, state: u16, start: usize, work: &Work) -> Result<(), ParseError> {
+        let frame = self.pushed_frame(state, start);
+        self.frames.prepare_push(work, self.pos)?;
+        self.frames.push(frame);
+        Ok(())
+    }
+
     fn push(&mut self, state: u16, start: usize) {
-        self.frames.push(Frame {
+        self.frames.push(self.pushed_frame(state, start));
+    }
+
+    fn pushed_frame(&self, state: u16, start: usize) -> Frame {
+        let top = self.frames.last().expect("start frame");
+        Frame {
             state,
+            prefix_hash: top.prefix_hash.wrapping_mul(16777619) ^ u32::from(top.state),
             start,
             output_base: self.roots,
-        });
+        }
     }
 
     fn apply(
@@ -482,11 +574,16 @@ impl Stack {
         let start = tokens.lexical_start(self.pos);
         match action.kind() {
             ActionKind::Reduce { .. } => {
-                return self.reduce(parser, state, action, work, tree, tokens);
+                let before = parser
+                    .context_tracker
+                    .as_ref()
+                    .and_then(|tracker| tracker.reduce.as_ref())
+                    .and_then(|_| self.indent_hash(parser, tree));
+                self.reduce(parser, state, action, work, tree, tokens)?;
+                return self.store_context_change(before, parser, tree, work);
             }
             ActionKind::Goto(target) => {
-                self.push(target, self.pos);
-                return Ok(());
+                return self.push_action(target, self.pos, work);
             }
             ActionKind::Shift(target) => {
                 let skipped = parser
@@ -497,29 +594,20 @@ impl Stack {
                 if !skipped && (token.end > start || token.term < parser.eof) {
                     self.reduce_pos = token.end;
                 }
-                self.push(
+                self.push_action(
                     target,
                     if skipped {
                         start
                     } else {
                         start.min(self.reduce_pos)
                     },
-                );
+                    work,
+                )?;
                 self.pos = token.end;
             }
             ActionKind::Skip => self.pos = token.end,
         }
-        self.update_context(
-            parser,
-            parser
-                .context_tracker
-                .as_ref()
-                .and_then(|t| t.shift.as_deref()),
-            token.term,
-            start,
-            work,
-            tokens,
-        )?;
+        self.shift_tracked_context(parser, token.term, start, work, tree, tokens)?;
         if usize::from(token.term) < parser.names.len() {
             tree.leaf(&mut self.roots, token.term, start..token.end);
         }
@@ -560,7 +648,7 @@ impl Stack {
             if named {
                 self.reduce_pos = self.pos;
             }
-            self.push(target, self.reduce_pos);
+            self.push_action(target, self.reduce_pos, work)?;
             if named {
                 tree.leaf(&mut self.roots, term, self.pos..self.pos);
             }
@@ -585,16 +673,14 @@ impl Stack {
         if let Some(journal) = &mut self.trial_frames
             && changed < journal.start
         {
-            let frames = &self.frames[changed..journal.start];
             // Pay for saving and restoring before changing any original frame.
-            work.spend(self.pos, 2 * frames.len())?;
-            journal.saved.extend(frames.iter().rev().copied());
+            work.spend(self.pos, 2 * (journal.start - changed))?;
+            journal
+                .saved
+                .extend((changed..journal.start).rev().map(|i| self.frames[i]));
             journal.start = changed;
         }
-        if let Some(target) = target {
-            self.frames[base].state = target;
-        }
-        self.frames.truncate(base + 1);
+        self.frames.reduce_to(base, target, work, self.pos)?;
         // Recovery keeps recorded repeat groups until it has placed all
         // error markers. Other non-node reductions leave the roots unchanged.
         if named || (repeat && tree.records_repeats()) {
@@ -619,6 +705,67 @@ impl Stack {
             )?;
         }
         self.update_context(parser, update, term, start, work, tokens)
+    }
+
+    fn indent_hash(&self, parser: &Parser, tree: &TreeBuilder) -> Option<i64> {
+        tree.indent.as_ref()?;
+        Some(parser.context_tracker.as_ref()?.cold_hash.as_ref()?(
+            self.context.as_ref()?,
+        ))
+    }
+
+    fn close_fragment_markers(&self, parser: &Parser, tree: &mut TreeBuilder) {
+        if tree.track_local_markers {
+            tree.last_local_marker = self.marker_tail.kind(tree, self.roots);
+        }
+        if let Some(hash) = self.indent_hash(parser, tree) {
+            tree.indent.as_mut().unwrap().close = Some((self.reduce_pos, hash));
+        }
+    }
+
+    fn shift_tracked_context(
+        &mut self,
+        parser: &Parser,
+        term: u16,
+        start: usize,
+        work: &Work,
+        tree: &mut TreeBuilder,
+        tokens: &mut TokenCache<'_>,
+    ) -> Result<(), ParseError> {
+        let before = self.indent_hash(parser, tree);
+        self.update_context(
+            parser,
+            parser
+                .context_tracker
+                .as_ref()
+                .and_then(|t| t.shift.as_deref()),
+            term,
+            start,
+            work,
+            tokens,
+        )?;
+        self.store_context_change(before, parser, tree, work)
+    }
+
+    fn store_context_change(
+        &mut self,
+        before: Option<i64>,
+        parser: &Parser,
+        tree: &mut TreeBuilder,
+        work: &Work,
+    ) -> Result<(), ParseError> {
+        if let Some(old) = before {
+            let new = self.indent_hash(parser, tree).unwrap();
+            tree.indent_marker(
+                &mut self.roots,
+                self.reduce_pos,
+                old,
+                new,
+                &mut self.marker_tail,
+                work,
+            )?;
+        }
+        Ok(())
     }
 
     fn update_context(

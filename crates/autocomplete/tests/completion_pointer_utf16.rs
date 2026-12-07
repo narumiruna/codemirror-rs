@@ -228,9 +228,7 @@ fn pointer_uses_the_ranked_source_and_the_retained_item() {
         );
 
         let current = view.state().clone();
-        // The pinned pointer listener does not check readOnly. Native picks do,
-        // as in the byte session and the raw UTF-16 ready session.
-        if edit == "-" || name == "read-only" {
+        if edit == "-" {
             assert!(
                 session
                     .accept_pointer_with_action(&current, &row, &[], |_| panic!(
@@ -247,9 +245,7 @@ fn pointer_uses_the_ranked_source_and_the_retained_item() {
                 TYPED,
                 "{name}"
             );
-            if name != "read-only" {
-                assert_eq!(units(TYPED), doc);
-            }
+            assert_eq!(units(TYPED), doc);
             continue;
         }
 

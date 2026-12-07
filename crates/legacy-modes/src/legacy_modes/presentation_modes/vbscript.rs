@@ -130,15 +130,19 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let text = text_after.trim_matches(js_space);
         let outdent = CLOSING
             .iter()
             .chain(MIDDLE)
             .chain([&"end"])
             .any(|keyword| word_prefix(text, keyword));
-        let steps = self.indent.saturating_sub(isize::from(outdent));
-        usize::try_from(steps).unwrap_or(0).saturating_mul(unit)
+        let steps = if outdent {
+            self.indent.saturating_sub(1)
+        } else {
+            self.indent.max(0)
+        };
+        steps as i128 * unit as i128
     }
 }
 

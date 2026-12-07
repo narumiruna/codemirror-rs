@@ -1,5 +1,6 @@
 // node crates/languages/tests/fixtures/sass_utf16_viewport.mjs <local npm archives>
 import assert from 'node:assert/strict';
+import {stoppedTree} from './stylesheet_cutoff.mjs';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -149,6 +150,9 @@ try {
         const priorChildren = new Set(buffers(syntaxTree(full)));
         const shared = [...buffers(syntaxTree(view.state))].some(child => priorChildren.has(child));
         output('fragments', {cold: prefix(coldEdit), warm: prefix(view.state), shared});
+        const cutoff = indented ? 355 : 333;
+        const stopped = stoppedTree(parser, view.state.doc.toString(), cutoff);
+        output('published prefix fork', {prefix: [cutoff, stopped.length], nodes: fingerprint(stopped)});
         view.worker.destroy();
         // Compare against a fresh parse of the same final source, not the reused fragment tree.
         output('tail EOF', {nodes: fingerprint(parser.parse(coldEdit.doc.toString()))});

@@ -118,6 +118,20 @@ impl JavascriptLanguage {
         JavascriptUnitParseJob::new(source, self.options, self.rows.clone(), self.strict)
     }
 
+    pub(in crate::language) fn mixed_grammar(
+        &self,
+        top: JavascriptTop,
+        source_len: usize,
+    ) -> Result<crate::language::template_mixed::Grammar, ParseError> {
+        let parser = codemirror_syntax::javascript::checked_unit_parser(
+            self.options.typescript,
+            self.options.jsx,
+            top == JavascriptTop::SingleExpression,
+            source_len,
+        )?;
+        Ok((parser, self.rows.clone(), self.kind(), self.strict))
+    }
+
     pub(in crate::language) fn parse_top_utf16(
         &self,
         top: JavascriptTop,
@@ -140,14 +154,27 @@ impl JavascriptLanguage {
         .map(|tree| tree.with_node_types(self.kind().highlight_id(), self.rows.clone()))
     }
 
-    pub(in crate::language) fn parse_top_utf16_ranges(
+    /// Parse the selected document ranges with this handle's typed rows.
+    /// Node positions are relative to the first range. Errors use document offsets.
+    pub fn parse_top_utf16_ranges(
         &self,
         top: JavascriptTop,
         source: &[u16],
         ranges: &[Range<usize>],
     ) -> Result<SyntaxTree, ParseError> {
-        parse_raw_utf16_ranges(top, self.options, source, ranges, self.strict)
-            .map(|tree| tree.with_node_types(self.kind().highlight_id(), self.rows.clone()))
+        let tree = if self.options.jsx {
+            codemirror_syntax::javascript::parse_jsx_utf16_ranges_with_layout(
+                self.options.typescript,
+                top == JavascriptTop::SingleExpression,
+                source,
+                ranges,
+                self.strict,
+            )
+            .map(SyntaxTree::from_raw)
+        } else {
+            parse_raw_utf16_ranges(top, self.options, source, ranges, self.strict)
+        }?;
+        Ok(tree.with_node_types(self.kind().highlight_id(), self.rows.clone()))
     }
 
     /// The stock data facet, shared by all dialects and configurations.
@@ -205,8 +232,7 @@ impl JavascriptLanguage {
             .get(unit_rows::SCRIPT)
             .and_then(NodeType::data_facet);
         Extension::group([
-            unit_language::register(self.kind(), root_data),
-            ACTIVE.of(self.clone()),
+            unit_language::register(self.kind(), root_data, ACTIVE.of(self.clone())),
             self.metadata.clone(),
             FOLDS.clone(),
             INDENTATION.clone(),

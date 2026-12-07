@@ -2,39 +2,28 @@
 //! Lezer grammar. See `docs/licenses/codemirror-lang-sql.txt`.
 //!
 //! The parser uses the published grammar tables and a native dialect tokenizer.
-//! It can reuse a verified strict LR prefix after an edit. On inputs up to
-//! 16 KiB, Lezer can recover one unexpected semicolon or closing delimiter
-//! in a closed group, or one stray closing delimiter in a qualified name.
-//! In a qualified name, it can skip one opening delimiter between a dot
-//! and the next identifier, or one unrecognized character between a dot
-//! and an adjacent identifier on either side or after the last identifier in
-//! the path. It can also keep a path such as
-//! `..users` together if the tree has just one missing name between the two
-//! leading dots. The same retry accepts a verified deletion after one earlier
-//! missing name at a dot before `FROM` or `*`. For example,
-//! `SELECT u. FROM app. _ users u;` can still offer columns from `app.users`
-//! at `u.`. Inputs that fail these checks use native recovery, which closes
-//! open groups before a semicolon.
-//! Byte documents use original UTF-8 ranges. Fold endpoints inside a
-//! surrogate pair move back to the start of that scalar. For exact UTF-16
+//! It can reuse a verified strict LR prefix after an edit. On malformed input
+//! it uses the dialect grammar's recovery tree, including errors inside
+//! qualified names and groups. If recovery fails, a linear scanner supplies the tree.
+//! Byte documents use original UTF-8 ranges. A fold with an endpoint
+//! inside a surrogate pair is not representable as a byte range. For exact UTF-16
 //! input with LF-only line comments, use [`SqlLanguage::parse_raw_utf16`].
 //! The module supplies keyword and schema completion sources, an opt-in native
-//! schema registration, and optional bidirectional isolation marks. It does not
-//! allow arbitrary parser properties.
+//! schema registration, and optional bidirectional isolation marks. Exact-unit
+//! parsers and attachments can override typed node properties.
 
 use std::{
     ops::Range,
     sync::{Arc, OnceLock},
 };
 
+use codemirror_syntax::sql::SqlFragments;
+
 use crate::{Assoc, ChangeSet, EditError, EditorSelection, SelectionRange, Text};
 
 use super::{
     HighlightSpan, IndentContext, IndentOptions, StreamSettings,
-    lezer::{
-        ExternalOptions, ExternalTokenizer, GrammarSpec, ParseError, Parser, ReuseStats,
-        SyntaxNode, SyntaxTree, Tokenizer, TreeFragment,
-    },
+    lezer::{GrammarSpec, ParseError, Parser, ReuseStats, SyntaxNode, SyntaxTree, Tokenizer},
     line_projection::NormalizedInput,
 };
 
@@ -42,23 +31,32 @@ mod bidi;
 mod completion;
 mod dialect;
 mod highlight;
+mod parser_config;
+pub use parser_config::{SqlContextTracker, SqlTokenizer};
 mod recovery;
 mod tables;
 mod tokenizer;
 mod unit_syntax;
 
 pub(crate) use unit_syntax::stock_data as stock_unit_data;
-pub(super) use unit_syntax::unit_syntax_field;
-pub use unit_syntax::{SqlUnitSyntax, sql_syntax_utf16};
+pub use unit_syntax::{
+    SqlDonorSelection, SqlIdleClock, SqlParseWorker, SqlParserConfig, SqlRangeParseOutput,
+    SqlUnitParseJob, SqlUnitParseOutput, SqlUnitSyntax, sql_parse_clock_utf16,
+    sql_parse_worker_utf16, sql_syntax_utf16,
+};
+pub(super) use unit_syntax::{SqlOwnedJob, unit_syntax_field};
 
 pub use bidi::{SqlBidiIsolate, SqlBidiIsolateOptions};
 pub use completion::{
     NativeSqlSchemaExtension, SqlKeywordCompletionSource, SqlNamespace, SqlSchemaCompletionSource,
-    SqlSchemaConfig, SqlSchemaOption, keyword_completion_source, keyword_completion_source_utf16,
+    SqlSchemaConfig, SqlSchemaOption, SqlUnitSchemaConfig, keyword_completion_source,
+    keyword_completion_source_units_with, keyword_completion_source_utf16,
     keyword_completion_source_with_utf16, keyword_completion_support_utf16,
-    schema_completion_source, schema_completion_source_utf16, schema_completion_support_utf16,
+    schema_completion_source, schema_completion_source_items_utf16, schema_completion_source_utf16,
+    schema_completion_support_utf16, try_keyword_completion_source_with_utf16,
+    try_schema_completion_source,
 };
-pub use dialect::{SqlDialect, SqlDialectSpec, SqlWord};
+pub use dialect::{SqlDialect, SqlDialectSpec, SqlUnitDialectSpec, SqlWord};
 
 /// The language name and default language data shared by all dialects.
 pub const NAME: &str = "sql";
@@ -117,15 +115,18 @@ impl SqlNodeKind {
 /// A parser configured for one SQL dialect. Use [`SqlDialect::language`] for
 /// a bundled dialect or [`Self::define`] for a custom one.
 #[derive(Clone, Debug)]
-pub struct SqlLanguage(Arc<Language>);
+pub struct SqlLanguage(Arc<Language>, Option<Arc<unit_syntax::Services>>);
 
 #[derive(Debug)]
 struct Language {
     raw_parser: Parser,
     lf_parser: OnceLock<Parser>,
     config: Arc<dialect::LexConfig>,
-    case_insensitive_identifiers: bool,
+    flags: SqlDialectSpec<'static>,
     dialect: Option<SqlDialect>,
+    strings: [Vec<u16>; 6],
+    scalar_strings: OnceLock<Option<[String; 6]>>,
+    scalar_words: OnceLock<Option<Vec<SqlWord>>>,
     unit_services: OnceLock<unit_syntax::Services>,
 }
 
@@ -135,24 +136,115 @@ impl SqlLanguage {
     }
 
     fn new(spec: SqlDialectSpec<'_>, dialect: Option<SqlDialect>) -> Self {
-        let config = Arc::new(dialect::LexConfig::new(spec));
-        Self(Arc::new(Language {
-            raw_parser: sql_parser(Arc::clone(&config), true),
-            lf_parser: OnceLock::new(),
-            config,
-            case_insensitive_identifiers: spec.case_insensitive_identifiers,
-            dialect,
-            unit_services: OnceLock::new(),
-        }))
+        let strings = spec.strings().map(|s| s.encode_utf16().collect());
+        Self::from_units(spec.with_strings([""; 6]), strings, dialect)
     }
 
-    /// The deduplicated word table in upstream keyword completion order.
-    pub fn words(&self) -> &[SqlWord] {
+    /// Define a dialect without decoding JavaScript strings.
+    pub fn define_units(spec: SqlUnitDialectSpec<'_>) -> Self {
+        Self::from_units(
+            spec.with_strings([""; 6]),
+            spec.strings().map(<[u16]>::to_vec),
+            None,
+        )
+    }
+
+    fn from_units(
+        flags: SqlDialectSpec<'static>,
+        strings: [Vec<u16>; 6],
+        dialect: Option<SqlDialect>,
+    ) -> Self {
+        let config = Arc::new(dialect::LexConfig::new(
+            flags.with_strings(strings.each_ref().map(Vec::as_slice)),
+        ));
+        Self(
+            Arc::new(Language {
+                raw_parser: sql_parser(&SqlTokenizer::stock(config.clone()), true, None, None),
+                lf_parser: OnceLock::new(),
+                config,
+                flags,
+                strings,
+                dialect,
+                scalar_strings: OnceLock::new(),
+                scalar_words: OnceLock::new(),
+                unit_services: OnceLock::new(),
+            }),
+            None,
+        )
+    }
+
+    /// The original six strings, before defaults or word-table overrides.
+    pub fn unit_spec(&self) -> SqlUnitDialectSpec<'_> {
+        self.0
+            .flags
+            .with_strings(self.0.strings.each_ref().map(Vec::as_slice))
+    }
+
+    /// Return the scalar spec only if every string is representable.
+    pub fn try_spec(&self) -> Option<SqlDialectSpec<'_>> {
+        if let Some(dialect) = self.0.dialect {
+            return Some(dialect.spec());
+        }
+        let strings = self
+            .0
+            .scalar_strings
+            .get_or_init(|| {
+                let [a, b, c, d, e, f] = self
+                    .0
+                    .strings
+                    .each_ref()
+                    .map(|s| String::from_utf16(s).ok());
+                Some([a?, b?, c?, d?, e?, f?])
+            })
+            .as_ref()?;
+        Some(
+            self.0
+                .flags
+                .with_strings(strings.each_ref().map(String::as_str)),
+        )
+    }
+
+    /// Scalar convenience for dialects defined with `define`.
+    /// Panics for non-scalar strings. Use `try_spec` or `unit_spec` with unit input.
+    pub fn spec(&self) -> SqlDialectSpec<'_> {
+        self.try_spec().expect("non-scalar SQL spec: use unit_spec")
+    }
+
+    pub fn unit_words(&self) -> &[SqlWord<Vec<u16>>] {
         &self.0.config.words
     }
 
+    /// Return the byte completion table only if all labels are representable.
+    pub fn try_words(&self) -> Option<&[SqlWord]> {
+        self.0
+            .scalar_words
+            .get_or_init(|| {
+                self.unit_words()
+                    .iter()
+                    .map(|w| {
+                        Some(SqlWord {
+                            label: String::from_utf16(&w.label).ok()?,
+                            kind: w.kind,
+                        })
+                    })
+                    .collect()
+            })
+            .as_deref()
+    }
+
+    /// Scalar word labels. Panics for non-scalar labels; use `try_words` for unit input.
+    pub fn words(&self) -> &[SqlWord] {
+        self.try_words()
+            .expect("non-scalar SQL labels: use unit_words")
+    }
+
+    /// Whether both handles use the same parser configuration and node types.
+    pub fn same_configuration(&self, other: &Self) -> bool {
+        std::ptr::eq(self.unit_services(), other.unit_services())
+    }
+
     pub fn case_insensitive_identifiers(&self) -> bool {
-        self.0.case_insensitive_identifiers
+        self.0.flags.case_insensitive_identifiers
     }
 
     pub fn parse(&self, text: Text) -> SqlDocument {
@@ -163,27 +255,32 @@ impl SqlLanguage {
     /// count units, including unpaired surrogates. Line breaks are not
     /// normalized, and only LF ends a line comment before EOF.
     ///
-    /// The tree has no configured editor properties or checkpoints. Strict
+    /// The tree retains the configured node properties but has no editor checkpoints. Strict
     /// mode skips recovery. Permissive mode uses bounded grammar recovery,
     /// not the byte document's fallback. The native runtime can reach a
     /// limit or recover differently from Lezer. Use [`Self::utf16_extension`]
     /// to attach this parser and typed services to a lossless editor.
     pub fn parse_raw_utf16(&self, source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
-        self.lf_parser()
-            .raw()
-            .parse_lr_utf16(source, strict)
-            .map(SyntaxTree::from_raw)
+        self.parse_utf16(source, strict)
     }
 
     fn lf_parser(&self) -> &Parser {
-        self.0
-            .lf_parser
-            .get_or_init(|| sql_parser(Arc::clone(&self.0.config), false))
+        if let Some(p) = self.1.as_ref().and_then(|s| s.parsers.as_ref()) {
+            &p.1
+        } else {
+            self.0.lf_parser.get_or_init(|| {
+                sql_parser(
+                    &SqlTokenizer::stock(self.0.config.clone()),
+                    false,
+                    None,
+                    None,
+                )
+            })
+        }
     }
 
-    /// Apply edits and parse with this dialect. Reuse the previous strict
-    /// prefix if the parser and unchanged bytes match. GLR and recovered
-    /// documents reparse from the start.
+    /// Apply edits using verified LR prefixes and closed SQL subtrees in
+    /// unchanged gaps. A grammar switch or scanner fallback starts fresh.
     pub fn reparse(
         &self,
         previous: &SqlDocument,
@@ -191,17 +288,23 @@ impl SqlLanguage {
     ) -> Result<SqlDocument, EditError> {
         let mut text = previous.text.clone();
         changes.apply_to(&mut text)?;
-        let end = changes
-            .changes()
-            .next()
-            .map_or(text.len(), |(range, _)| range.start);
-        Ok(self.parse_with_fragment(text, previous.strict.as_deref().map(|tree| (tree, end))))
+        let desc = changes.desc(previous.text.len())?;
+        Ok(self.parse_with_fragment(text, Some((previous, &desc))))
     }
 
-    fn parse_with_fragment(&self, text: Text, prefix: Option<(&SyntaxTree, usize)>) -> SqlDocument {
+    fn parse_with_fragment(
+        &self,
+        text: Text,
+        previous: Option<(&SqlDocument, &crate::ChangeDesc)>,
+    ) -> SqlDocument {
+        let previous = previous
+            .filter(|(old, _)| std::ptr::eq(self.unit_services(), old.language.unit_services()));
         let raw = !text.has_explicit_lines();
         let parser = if raw {
-            &self.0.raw_parser
+            self.1
+                .as_ref()
+                .and_then(|s| s.parsers.as_ref())
+                .map_or(&self.0.raw_parser, |p| &p.0)
         } else {
             self.lf_parser()
         };
@@ -211,35 +314,62 @@ impl SqlLanguage {
             .as_ref()
             .map_or_else(|| text.as_str(), |input| input.text.as_ref());
         let original_byte = |at| input.as_ref().map_or(at, |input| input.original_byte(at));
-        let fragment = prefix.map(|(tree, end)| {
-            // The parser checks both identity and the projected prefix bytes.
-            let end = input
-                .as_ref()
-                .map_or(end, |input| input.normalized_byte(end));
-            TreeFragment {
-                tree,
-                old_range: 0..end,
-                new_range: 0..end,
+        let mut gaps = Vec::new();
+        let mut history = None;
+        if let Some((prev, changes)) = previous
+            && let Some(tree) = prev.tree.as_ref()
+        {
+            let old = prev
+                .text
+                .has_explicit_lines()
+                .then(|| NormalizedInput::for_text(&prev.text, false));
+            let map = |input: &Option<NormalizedInput<'_>>, at| {
+                input.as_ref().map_or(at, |i| i.normalized_byte(at))
+            };
+            for (before, after) in changes.gaps() {
+                let slice = &text.as_str()[after.clone()];
+                let left = usize::from(!raw && after.start > 0 && slice.starts_with('\n'));
+                let right = usize::from(!raw && after.end < text.len() && slice.ends_with('\r'));
+                if slice.len() <= left + right {
+                    continue;
+                }
+                let old_range = map(&old, before.start + left)..map(&old, before.end - right);
+                let new_range = map(&input, after.start + left)..map(&input, after.end - right);
+                gaps.push((old_range, new_range));
             }
-        });
-        let parsed = parser
-            .parse_incremental(source, fragment)
-            .map(|tree| (tree, true))
-            .or_else(|error| match error {
-                ParseError::Ambiguous { .. } => parser.parse_glr(source).map(|tree| (tree, false)),
-                _ => Err(error),
-            });
-        let (mut nodes, error, strict) = match parsed {
-            Ok((tree, strict)) => (
-                import_tree(tree.root()),
-                None,
-                strict.then(|| Box::new(tree)),
-            ),
+            history = Some((tree.raw(), &prev.fragments));
+        }
+        let mut wrapped = None;
+        let parsed = if self.has_wrappers() || self.custom_hooks() {
+            self.wrapped_bytes(
+                source,
+                previous.and_then(|(old, _)| old.wrapped.as_deref()),
+                &gaps,
+            )
+            .map(|(out, seed)| {
+                wrapped = Some(Box::new(seed));
+                (out, None)
+            })
+        } else {
+            parser.raw().parse_sql_bytes(source, history, &gaps)
+        };
+        let (mut nodes, error, tree, fragments, reused_subtrees) = match parsed {
+            Ok((output, error)) => {
+                let tree = SyntaxTree::from_raw(output.tree);
+                (
+                    import_tree(tree.root()),
+                    error.map(|e| e.map_offset(original_byte)),
+                    Some(Box::new(tree)),
+                    output.fragments,
+                    output.reused,
+                )
+            }
             Err(error) => (
-                recovery::bounded_retry(parser, source, text.len(), error)
-                    .unwrap_or_else(|| recovery::parse(source, &self.0.config, raw)),
+                recovery::parse(source, &self.0.config, raw),
                 Some(error.map_offset(original_byte)),
                 None,
+                SqlFragments::default(),
+                0,
             ),
         };
         if source.len() != text.len() {
@@ -247,30 +377,60 @@ impl SqlLanguage {
                 node.range = original_byte(node.range.start)..original_byte(node.range.end);
             }
         }
-        let mut reuse = strict
+        let mut reuse = tree
             .as_deref()
             .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats);
         reuse.resumed_at = original_byte(reuse.resumed_at);
         let highlights = highlight::collect(&nodes);
         let isolate_ranges = bidi::isolate_ranges(&nodes);
         SqlDocument {
+            language: self.clone(),
             text,
             nodes,
             highlights,
             isolate_ranges,
             error,
-            strict,
+            tree,
+            fragments,
+            reused_subtrees,
             reuse,
+            wrapped,
         }
     }
 }
 
-fn sql_parser(config: Arc<dialect::LexConfig>, comment_breaks_on_cr: bool) -> Parser {
-    let tokens =
-        ExternalTokenizer::new_deterministic(ExternalOptions::default(), move |input, _| {
-            tokenizer::external(input, &config, comment_breaks_on_cr)
-        });
-    Parser::deserialize_with_hooks(
+// One byte-service step publishes the complete document. Use the service's
+// composed change map, not viewport/dirty ranges, for fragment coordinates.
+impl codemirror_language::ParseJob for SqlLanguage {
+    type Tree = Arc<SqlDocument>;
+    type Error = std::convert::Infallible;
+
+    fn advance(
+        &mut self,
+        request: codemirror_language::ParseRequest<'_, Self::Tree>,
+    ) -> Result<codemirror_language::ParseStep<Self::Tree>, Self::Error> {
+        let previous = request
+            .previous
+            .zip(request.changes_since_previous)
+            .map(|(old, desc)| (old.tree().as_ref(), desc));
+        let doc = self.parse_with_fragment(request.text.clone(), previous);
+        Ok(codemirror_language::ParseStep::publish(
+            Arc::new(doc),
+            request.text.len(),
+        ))
+    }
+
+    fn restart(&mut self) {}
+}
+
+fn sql_parser(
+    scanner: &SqlTokenizer,
+    comment_breaks_on_cr: bool,
+    buffer_length: Option<usize>,
+    tracker: Option<&SqlContextTracker>,
+) -> Parser {
+    let tokens = scanner.scanner(comment_breaks_on_cr);
+    let parser = codemirror_syntax::Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: tables::TABLES,
             node_names: tables::NODE_NAMES,
@@ -283,6 +443,18 @@ fn sql_parser(config: Arc<dialect::LexConfig>, comment_breaks_on_cr: bool) -> Pa
         &[],
     )
     .expect("valid pinned SQL grammar tables")
+    .with_compact_transitions()
+    .with_pruned_recovery();
+    let parser = if let Some(t) = tracker {
+        t.apply(parser)
+    } else {
+        parser
+    };
+    Parser::from_raw(if let Some(len) = buffer_length {
+        parser.with_buffer_length(len)
+    } else {
+        parser
+    })
 }
 
 #[derive(Debug)]
@@ -362,13 +534,17 @@ impl<'a> SqlNode<'a> {
 /// One SQL document and its native syntax tree.
 #[derive(Debug)]
 pub struct SqlDocument {
+    language: SqlLanguage,
     text: Text,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
     isolate_ranges: Vec<Range<usize>>,
     error: Option<ParseError>,
-    strict: Option<Box<SyntaxTree>>,
+    tree: Option<Box<SyntaxTree>>,
+    fragments: SqlFragments,
+    reused_subtrees: usize,
     reuse: ReuseStats,
+    wrapped: Option<Box<unit_syntax::wrapped::ByteSeed>>,
 }
 
 impl SqlDocument {
@@ -383,6 +559,16 @@ impl SqlDocument {
 
     pub fn reuse_stats(&self) -> ReuseStats {
         self.reuse
+    }
+
+    /// Number of standalone SQL reductions consumed without rescanning them.
+    pub fn reused_subtrees(&self) -> usize {
+        self.reused_subtrees
+    }
+
+    /// The LR result before projection to original byte positions. Absent for scanner fallback.
+    pub fn parser_tree(&self) -> Option<&SyntaxTree> {
+        self.tree.as_deref()
     }
 
     /// The strict parse error that caused local recovery, if any.
@@ -512,12 +698,12 @@ impl SqlDocument {
                 SqlNodeKind::Statement => {
                     let line = self.text.line_at(span.start)?;
                     let first = self.text.slice(span.start..line.range.end)?;
-                    span.start + statement_fold_offset(first, lone_cr_breaks)..span.end
+                    span.start + statement_fold_offset(first, lone_cr_breaks)?..span.end
                 }
                 SqlNodeKind::BlockComment if span.len() >= 4 => {
                     let comment = self.text.slice(span.clone())?;
                     // Even for an unclosed comment, upstream subtracts two units.
-                    span.start + 2..span.start + before_utf16_suffix(comment, 2)
+                    span.start + 2..span.start + before_utf16_suffix(comment, 2)?
                 }
                 _ => continue,
             };
@@ -613,24 +799,24 @@ fn incomplete_at_end(mut node: SqlNode<'_>, position: usize) -> bool {
     false
 }
 
-fn statement_fold_offset(source: &str, lone_cr_breaks: bool) -> usize {
-    let mut count = 100;
+fn statement_fold_offset(source: &str, lone_cr_breaks: bool) -> Option<usize> {
+    let mut count = 100usize;
     for (byte, ch) in source.char_indices() {
         // Text already excludes LF and CRLF, but leaves lone CR in the line.
-        if (lone_cr_breaks && ch == '\r') || count < ch.len_utf16() {
-            return byte;
+        if (lone_cr_breaks && ch == '\r') || count == 0 {
+            return Some(byte);
         }
-        count -= ch.len_utf16();
+        count = count.checked_sub(ch.len_utf16())?;
     }
-    source.len()
+    Some(source.len())
 }
 
-fn before_utf16_suffix(source: &str, mut count: usize) -> usize {
+fn before_utf16_suffix(source: &str, mut count: usize) -> Option<usize> {
     for (byte, ch) in source.char_indices().rev() {
-        count = count.saturating_sub(ch.len_utf16());
+        count = count.checked_sub(ch.len_utf16())?;
         if count == 0 {
-            return byte;
+            return Some(byte);
         }
     }
-    0
+    None
 }

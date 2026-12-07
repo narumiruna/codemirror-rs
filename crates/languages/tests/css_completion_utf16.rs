@@ -155,6 +155,11 @@ fn stock_css_queries_match_pinned_utf16_results() {
             ext
         };
         let state = state(&text(&lines), ext);
+        // The generator uses forceParsing to publish EOF before querying.
+        let state = codemirror_languages::language::css::CssUnitViewport::default()
+            .force(&state, state.text().len(), usize::MAX)
+            .unwrap()
+            .map_or(state, |tr| tr.state);
         let pos = row["pos"].as_u64().unwrap() as usize;
         let sources = completion_sources_at(&state, pos).unwrap();
         let [source] = sources.as_slice() else {

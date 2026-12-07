@@ -26,7 +26,7 @@ impl<'a, M: StreamParser> IndentReplay<'a, M> {
         position: usize,
         options: IndentOptions<'_>,
         checkpoint: impl FnOnce(usize) -> (usize, Option<&'a M::State>),
-    ) -> Result<Option<usize>, TokenizeError> {
+    ) -> Result<Option<i128>, TokenizeError> {
         let Some(context) = IndentContext::new(self.text, position, self.settings, options) else {
             return Ok(None);
         };
@@ -92,10 +92,14 @@ impl<'a, M: StreamParser> IndentReplay<'a, M> {
         }
         let text = indent_text(line.text);
         Ok(match &self.language.indent {
-            Some(indent) => indent(mode, &state, text, &context),
-            None => mode.indent(&state, text, self.settings.indent_unit),
+            Some(indent) => indent(mode, &state, text, &context).map(|n| n as i128),
+            None => mode.indent_signed(&state, text, self.settings.indent_unit),
         })
     }
+}
+
+pub(super) fn applied_column(raw: i128) -> usize {
+    raw.clamp(0, usize::MAX as i128) as usize
 }
 
 fn indent_distance_exceeds(text: &Text, start: usize, end: usize, mut limit: usize) -> bool {

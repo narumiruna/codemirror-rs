@@ -7,5 +7,8 @@
 {"name":"quoted partial close tag","host":"markdown","before":{"source":"é😀 Markdown\r\n\r\n> ```other\r\n> <root>\r\n> </roo\r\n> ```","at":48,"results":[{"from":45,"to":48,"options":[["root>","type",0]]},{"from":45,"to":48,"options":[["root>","type",0]]}]},"edit":null,"after":null}
 {"name":"unclosed named fence at EOF","host":"markdown","before":{"source":"é😀 Markdown\r\n\r\n```mx\r\n<root/>","at":33,"results":[null,{"from":33,"to":null,"options":[["<root","type",0]]}]},"edit":null,"after":null}
 {"name":"unclosed quoted fence before host text","host":"markdown","before":{"source":"é😀 Markdown\r\n\r\n> ```other\r\n> <root/>\r\nOutside","at":40,"results":[null,{"from":40,"to":null,"options":[["<root","type",0]]}]},"edit":null,"after":null}
+{"name":"unclosed fence in a continuing list","host":"markdown","before":{"source":"é😀 Markdown\r\n\r\n- ```mx\r\n  <root/>\r\n- next","at":37,"results":[null,null]},"edit":null,"after":null}
+{"name":"unclosed fence at the end of a list","host":"markdown","before":{"source":"é😀 Markdown\r\n\r\n- ```mx\r\n  <root/>","at":37,"results":[null,{"from":37,"to":null,"options":[["<root","type",0]]}]},"edit":null,"after":null}
+{"name":"indented XML in a continuing quote","host":"markdown","before":{"source":"é😀 Markdown\r\n\r\n>     <root/>\r\n>\r\n> next","at":32,"results":[null,null]},"edit":null,"after":null}
 {"name":"standalone XML at EOF","host":"xml","before":{"source":"<root id=\"鳥😀\"/>","at":20,"results":[null,{"from":20,"to":null,"options":[["<root","type",0]]}]},"edit":null,"after":null}
 {"name":"XML front matter body at EOF","host":"frontmatter","before":{"source":"---\r\ntitle: 鳥😀\r\n---\r\n<root/>","at":33,"results":[null,{"from":33,"to":null,"options":[["<root","type",0]]}]},"edit":null,"after":null}

@@ -1,11 +1,22 @@
-use std::{fmt, iter::FusedIterator, ops::Range, sync::Arc};
+use std::{
+    fmt,
+    iter::FusedIterator,
+    ops::Range,
+    sync::{Arc, LazyLock, Mutex},
+};
 
-use crate::EditError;
+use crate::{
+    EditError,
+    text::layout::{Layout, Span},
+};
 
 const LEAF_UNITS: usize = 1024;
 // A contiguous UTF-16 output must fit the byte limit of a Vec allocation.
 const MAX_UNITS: usize = isize::MAX as usize / size_of::<u16>();
 const LF: u16 = b'\n' as u16;
+
+mod width;
+use width::FlatWidth;
 
 type Link = Option<Arc<Node>>;
 
@@ -14,8 +25,15 @@ type Link = Option<Arc<Node>>;
 ///
 /// Stored line breaks each occupy one unit. CR and LF within a line are content,
 /// not stored breaks. An empty document has one empty line.
-#[derive(Clone, Default)]
-pub struct Text(Link);
+#[derive(Clone)]
+pub struct Text(Link, Layout<Text, Mutex<FlatWidth>>);
+
+impl Default for Text {
+    fn default() -> Self {
+        static EMPTY: LazyLock<Text> = LazyLock::new(|| Text(None, Layout::default()));
+        EMPTY.clone()
+    }
+}
 
 /// One logical line in the original document's UTF-16 coordinates.
 /// `text` shares the line's content without its stored ending.
@@ -42,11 +60,34 @@ impl Text {
         for line in rest {
             len = checked_len(checked_len(len, 1)?, line.len())?;
         }
+        if len == 0 {
+            return Ok(Self::default());
+        }
         let mut units = lines
             .iter()
             .flat_map(|line| std::iter::once(None).chain(line.iter().copied().map(Some)))
             .skip(1);
-        Ok(Self((len != 0).then(|| build(&mut units, len))))
+        Ok(Self(
+            Some(build(&mut units, len)),
+            Layout::from_lines(lines.len()),
+        ))
+    }
+
+    // The numeric adapter has already validated each child's geometry. Join
+    // the checked ropes with an indexed break, retaining the logical tree.
+    pub(super) fn from_children(children: Vec<Self>) -> Result<Self, EditError> {
+        let mut parts = children.into_iter();
+        let first = parts.next().ok_or(EditError::InvalidRange)?;
+        let mut length = first.len();
+        let mut layouts = vec![first.1];
+        let mut rope = first.0;
+        let separator = Self::from_lines(&[&[], &[]])?;
+        for part in parts {
+            length = checked_len(checked_len(length, 1)?, part.len())?;
+            layouts.push(part.1);
+            rope = concat(concat(rope, separator.0.clone()), part.0);
+        }
+        Ok(Self(rope, Layout::from_children(layouts)))
     }
 
     /// Return the number of code units, including stored breaks.
@@ -61,6 +102,49 @@ impl Text {
     /// Count logical lines, including the empty final line after a break.
     pub fn line_count(&self) -> usize {
         1 + self.0.as_ref().map_or(0, |node| node.breaks)
+    }
+
+    /// Direct children of the logical line tree, or `None` for a leaf.
+    /// Stored breaks between children do not belong to either child.
+    /// For line counts above `i32::MAX`, balancing uses native counts instead
+    /// of JavaScript's signed 32-bit shifts.
+    pub fn children(&self) -> Option<&[Self]> {
+        self.1.children(|lines, layout| {
+            let start = self.line_start(lines.start);
+            let end = self.line_end(lines.end - 1);
+            Self(self.slice_rope(start..end), layout)
+        })
+    }
+
+    /// Whether both values refer to the same logical text node.
+    pub fn same_node(&self, other: &Self) -> bool {
+        self.1.same_node(&other.1)
+    }
+
+    fn line_start(&self, line: usize) -> usize {
+        if line == 0 {
+            0
+        } else {
+            self.0.as_ref().unwrap().break_at(line - 1).unwrap() + 1
+        }
+    }
+
+    fn line_end(&self, line: usize) -> usize {
+        self.0
+            .as_ref()
+            .and_then(|node| node.break_at(line))
+            .unwrap_or(self.len())
+    }
+
+    fn line_span(&self, range: &Range<usize>) -> Span {
+        let line = |at| self.0.as_ref().map_or(0, |node| node.breaks_before(at));
+        let first = line(range.start);
+        let last = line(range.end);
+        Span {
+            lines: first..last + 1,
+            cut_start: range.start != self.line_start(first),
+            cut_end: range.end != self.line_end(last),
+        }
     }
 
     /// Get a one-based line, or `None` if that number is out of range.
@@ -180,11 +264,18 @@ impl Text {
     /// Return [`EditError::InvalidRange`] for a reversed or out-of-bounds range.
     pub fn slice(&self, range: Range<usize>) -> Result<Self, EditError> {
         self.check_range(&range)?;
+        let layout = self.1.slice(self.line_span(&range));
+        Ok(Self(self.slice_rope(range), layout))
+    }
+
+    fn slice_rope(&self, range: Range<usize>) -> Link {
         if range.is_empty() {
-            return Ok(Self::default());
+            return None;
         }
         let (_, tail) = split_packed(&self.0, range.start);
-        Ok(Self(split_packed(&tail, range.len()).0))
+        let (mut piece, _) = split_packed(&tail, range.len());
+        self.retain_slice_width(&mut piece, range);
+        piece
     }
 
     /// Slice with CodeMirror's signed range clipping. Clamp the start to the
@@ -198,8 +289,7 @@ impl Text {
     /// Concatenate two documents without adding a stored break.
     /// Return [`EditError::LengthOverflow`] if the result is too long.
     pub fn append(&self, other: &Self) -> Result<Self, EditError> {
-        checked_len(self.len(), other.len())?;
-        Ok(Self(concat(self.0.clone(), other.0.clone())))
+        self.replace(self.len()..self.len(), other)
     }
 
     /// Replace a checked range, preserving unchanged content and stored breaks.
@@ -207,12 +297,20 @@ impl Text {
     pub fn replace(&self, range: Range<usize>, insert: &Self) -> Result<Self, EditError> {
         self.check_range(&range)?;
         checked_len(self.len() - range.len(), insert.len())?;
-        if range.is_empty() && insert.is_empty() {
-            return Ok(self.clone());
+        let layout = self
+            .1
+            .replace(self.line_span(&range), &insert.1, insert.is_empty());
+        // An empty replace inside a wide-backed line can join two short,
+        // compact slices. Preserve that operation even though no units change.
+        if range.is_empty() && insert.is_empty() && self.0.as_ref().is_none_or(|root| !root.wide) {
+            return Ok(Self(self.0.clone(), layout));
         }
-        let (prefix, tail) = split_packed(&self.0, range.start);
-        let (_, suffix) = split_packed(&tail, range.len());
-        Ok(Self(concat(concat(prefix, insert.0.clone()), suffix)))
+        let prefix = self.slice_rope(0..range.start);
+        let suffix = self.slice_rope(range.end..self.len());
+        Ok(Self(
+            concat(concat(prefix, insert.0.clone()), suffix),
+            layout,
+        ))
     }
 
     /// Replace with the same clipping as [`Self::slice_clipped`]. A reversed
@@ -350,6 +448,7 @@ struct Node {
     len: usize,
     breaks: usize,
     height: u8,
+    wide: bool,
     kind: Kind,
 }
 
@@ -359,6 +458,8 @@ enum Kind {
 }
 
 struct Leaf {
+    // Sparse offsets witnessing a retained wide line backing, not text units.
+    retained: Box<[u16]>,
     units: Box<[u16]>,
     // Offset of each stored break within the leaf. Its unit value is LF.
     breaks: Box<[u16]>,
@@ -385,11 +486,20 @@ impl Leaf {
         let boundary = self.breaks.partition_point(|&offset| offset < at_offset);
         let (left, right) = self.units.split_at(at);
         let (early, late) = self.breaks.split_at(boundary);
+        let mid = self.retained.partition_point(|&offset| offset < at_offset);
         (
-            Some(Node::leaf(left.into(), early.into())),
+            Some(Node::leaf(
+                left.into(),
+                early.into(),
+                self.retained[..mid].into(),
+            )),
             Some(Node::leaf(
                 right.into(),
                 late.iter().map(|&offset| offset - at_offset).collect(),
+                self.retained[mid..]
+                    .iter()
+                    .map(|&offset| offset - at_offset)
+                    .collect(),
             )),
         )
     }
@@ -404,19 +514,29 @@ impl Leaf {
                     .copied()
                     .chain(right.breaks.iter().map(|offset| offset + left as u16))
                     .collect(),
+                self.retained
+                    .iter()
+                    .copied()
+                    .chain(right.retained.iter().map(|offset| offset + left as u16))
+                    .collect(),
             )
         })
     }
 }
 
 impl Node {
-    fn leaf(units: Box<[u16]>, breaks: Box<[u16]>) -> Arc<Self> {
+    fn leaf(units: Box<[u16]>, breaks: Box<[u16]>, retained: Box<[u16]>) -> Arc<Self> {
         debug_assert!((1..=LEAF_UNITS).contains(&units.len()));
         Arc::new(Self {
             len: units.len(),
             breaks: breaks.len(),
             height: 1,
-            kind: Kind::Leaf(Leaf { units, breaks }),
+            wide: !retained.is_empty() || units.iter().any(|&u| u > 0xff),
+            kind: Kind::Leaf(Leaf {
+                units,
+                breaks,
+                retained,
+            }),
         })
     }
 
@@ -427,6 +547,7 @@ impl Node {
             len: left.len + right.len,
             breaks: left.breaks + right.breaks,
             height: left.height.max(right.height) + 1,
+            wide: left.wide || right.wide,
             kind: Kind::Branch(left, right),
         })
     }
@@ -480,7 +601,7 @@ fn build(units: &mut impl Iterator<Item = Option<u16>>, len: usize) -> Arc<Node>
                 LF
             }));
         }
-        Node::leaf(buffer.into(), breaks.into())
+        Node::leaf(buffer.into(), breaks.into(), Box::default())
     } else {
         // Split by leaf count; only the last leaf can be less than full.
         let middle = (len.div_ceil(LEAF_UNITS) / 2) * LEAF_UNITS;
@@ -619,6 +740,15 @@ mod tests {
                     assert_eq!(node.len, leaf.units.len());
                     assert_eq!(node.breaks, leaf.breaks.len());
                     assert_eq!(node.height, 1);
+                    assert_eq!(
+                        node.wide,
+                        !leaf.retained.is_empty() || leaf.units.iter().any(|&u| u > 0xff)
+                    );
+                    assert!(leaf.retained.windows(2).all(|p| p[0] < p[1]));
+                    assert!(
+                        leaf.retained.iter().all(|at| usize::from(*at) < node.len
+                            && leaf.breaks.binary_search(at).is_err())
+                    );
                     assert!((1..=LEAF_UNITS).contains(&node.len));
                     if let Some(len) = previous.replace(node.len) {
                         assert!(len + node.len > LEAF_UNITS);
@@ -633,6 +763,7 @@ mod tests {
                     assert_eq!(node.height, 1 + left.height.max(right.height));
                     assert_eq!(node.len, left.len + right.len);
                     assert_eq!(node.breaks, left.breaks + right.breaks);
+                    assert_eq!(node.wide, left.wide || right.wide);
                     check_node(left, previous);
                     check_node(right, previous);
                 }
@@ -698,6 +829,53 @@ mod tests {
         assert_eq!(units.next(), None);
         assert_eq!(units.next(), None);
         assert_eq!(low_half.collect::<Vec<_>>(), [0xde00]);
+    }
+
+    #[test]
+    fn flat_width_is_keyed_by_the_logical_node_not_the_backing_rope() {
+        let first = [65; 13];
+        let mut lines = vec![&[][..]; 65];
+        lines[0] = &first;
+        lines[1] = &[0xd800];
+        let parent = Text::from_lines(&lines).unwrap();
+        let child = &parent.children().unwrap()[0];
+        assert!(child.flattened_search_is_wide(0..15).unwrap());
+        let changed = parent.append(&Text::from_units(&[66]).unwrap()).unwrap();
+        let reused = &changed.children().unwrap()[0];
+        assert!(child.same_node(reused));
+        assert!(reused.flattened_search_is_wide(0..13).unwrap());
+        assert!(!parent.flattened_search_is_wide(0..13).unwrap());
+        assert!(!changed.flattened_search_is_wide(0..13).unwrap());
+    }
+
+    #[test]
+    fn width_history_does_not_retain_documents_or_removed_units() {
+        let mut units = vec![65; LEAF_UNITS * 2];
+        units.push(0xd800);
+        let original = Text::from_lines(&[&units]).unwrap();
+        let mut last_leaf = original.0.as_ref().unwrap();
+        while let Kind::Branch(_, right) = &last_leaf.kind {
+            last_leaf = right;
+        }
+        assert_eq!(last_leaf.len, 1);
+        let removed_leaf = Arc::downgrade(last_leaf);
+        let old_root = Arc::downgrade(original.0.as_ref().unwrap());
+        let old_layout_gone = original.1.drop_probe();
+        let end = original.len();
+        let cut = original.replace(end - 1..end, &Text::default()).unwrap();
+        drop(original);
+        assert!(old_layout_gone());
+        assert!(old_root.upgrade().is_none());
+        assert!(removed_leaf.upgrade().is_none());
+        assert!(cut.flattened_search_is_wide(0..cut.len()).unwrap());
+        let new_root = Arc::downgrade(cut.0.as_ref().unwrap());
+        let new_layout_gone = cut.1.drop_probe();
+        let last = cut.clone();
+        drop(cut);
+        assert!(!new_layout_gone());
+        drop(last);
+        assert!(new_layout_gone());
+        assert!(new_root.upgrade().is_none());
     }
 
     #[test]

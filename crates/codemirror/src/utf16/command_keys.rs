@@ -4,8 +4,8 @@
 //! History commands also need [`super::history::installed_history`]. This
 //! adapter does not route typed text or measure layout. Search and lint return
 //! UI requests for the host to carry out. F8 publishes a separate lint hover
-//! update when the accepted state has a hit. Completion uses a ready list and
-//! returns a host request for explicit starts; it does not run sources.
+//! update when the accepted state has a hit. Basic Setup routes completion
+//! through its view-owned source session unless the host supplies another one.
 
 use std::{error::Error, fmt, ops::Range, sync::Arc, time::Duration};
 
@@ -14,7 +14,9 @@ use crate::{
     autocomplete::AutocompleteCommand::DeleteBracketPair,
     commands::{
         Indentation,
-        bindings::{CommandId, TabFocusMode, toggle_tab_focus_mode},
+        bindings::{
+            CommandId, TabFocusMode, temporarily_set_tab_focus_mode, toggle_tab_focus_mode,
+        },
     },
     language::{
         lezer::{cursor_lr_syntax_utf16, select_lr_parent_syntax_utf16, select_lr_syntax_utf16},
@@ -44,13 +46,15 @@ use super::{
         EditorView, ViewUpdate,
         keymap::{
             KeyBinding, KeyDispatchError, KeyDispatcher, KeyEvent, KeyPlatform, KeyResult,
-            KeymapInputs,
+            KeymapInputs, NativeCommand,
         },
     },
 };
 
 mod completion;
+mod number;
 mod search;
+pub use number::NumberCommandKeyResult;
 
 pub use completion::{
     CompletionCommitSession, CompletionKeyContext, SourceCompletionKeyContext,
@@ -62,10 +66,14 @@ pub use completion::{
 /// must follow its trait's rules; checked planner errors are not declines.
 #[derive(Default)]
 pub struct CommandGeometry<'a> {
+    /// Full row heights visible in the installed completion popup, if mounted.
+    pub completion_visible_rows: Option<usize>,
     /// Base text direction at the main head, also used for secondary ranges.
     pub main_direction: Option<Direction>,
     /// Visual cluster walk for character and group commands.
     pub horizontal: Option<&'a mut dyn cmd::GroupGeometry>,
+    /// Visual walk with locale segmentation for explicit subword bindings.
+    pub subword: Option<&'a mut dyn cmd::SubwordGeometry>,
     pub vertical: Option<&'a mut dyn cmd::VerticalGeometry>,
     pub line_boundary: Option<&'a mut dyn cmd::LineBoundaryGeometry>,
     /// Optional override for Delete Line. On wrapped lines, return the
@@ -147,6 +155,9 @@ struct Accepted {
 #[derive(Debug, Default)]
 pub struct CommandKeyResult {
     pub key: KeyResult,
+    /// A commit-character pick made before this key was routed. Process it
+    /// before the command update and ordinary input for an unhandled key.
+    pub commit_update: Option<ViewUpdate>,
     /// The editor or history command that accepted the key, if any.
     pub command: Option<CommandId>,
     /// The non-editor Basic Setup command that accepted the key, if any.
@@ -201,15 +212,21 @@ impl Error for CommandKeyError {
 }
 
 /// Keep one dispatcher per view. It interleaves `CommandId` and
-/// [`SetupCommand`] groups in extension precedence order. An editor command
+/// [`SetupCommand`] and runnable [`NativeCommand`] groups in extension precedence order. An editor command
 /// has the same identity in either group. Other binding types are ignored.
 /// Pair deletion, Search, folds, lint, and ready completion require installed
 /// [`super::setup::basic_setup`]. Other non-editor commands decline. To
 /// override stock completion bindings, register a highest-precedence group
 /// before Basic Setup.
 pub struct CommandKeyDispatcher {
-    keys: KeyDispatcher<SetupCommand>,
+    keys: KeyDispatcher<RoutedCommand>,
     tab_focus: TabFocusMode,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum RoutedCommand {
+    Installed(SetupCommand),
+    Native(NativeCommand),
 }
 
 impl CommandKeyDispatcher {
@@ -236,8 +253,9 @@ impl CommandKeyDispatcher {
     /// plans use `now` (in milliseconds) for history grouping. Stamp your
     /// own transactions from the same clock if they should group with these.
     /// Use [`Self::dispatch_with_context`] to supply a completion session or
-    /// report Search field and panel focus. For commit keys, run
-    /// [`commit_completion_character`] before dispatch.
+    /// report Search field and panel focus. An installed source session checks
+    /// commit keys before dispatch. For a host-supplied session, call
+    /// [`commit_completion_character`] yourself.
     pub fn dispatch(
         &mut self,
         view: &mut EditorView,
@@ -297,15 +315,40 @@ impl CommandKeyDispatcher {
         mut context: CommandKeyContext<'a>,
         mut source_completion: Option<SourceCompletionKeyContext<'a>>,
     ) -> Result<CommandKeyResult, CommandKeyError> {
-        if scope == "editor" && self.tab_focus.bypass_key_bindings(event, now) {
-            return Ok(CommandKeyResult::default());
-        }
-        let start = view.state().clone();
         let mut result = CommandKeyResult::default();
+        if scope == "editor" && source_completion.is_none() && context.completion.is_none() {
+            result.commit_update = completion::commit_installed(
+                view,
+                event.name,
+                event.modifiers,
+                self.keys.platform(),
+                now,
+            )
+            .map_err(|error| CommandKeyError::Setup {
+                id: SetupCommand::Completion(
+                    crate::autocomplete::AutocompleteCommand::AcceptCompletion,
+                ),
+                error,
+            })?;
+        }
+        if scope == "editor" && self.tab_focus.bypass_key_bindings(event, now) {
+            return Ok(result);
+        }
+        let bindings_state = view.state().clone();
         let mut failure = None;
         result.key = self
             .keys
-            .dispatch(&start, scope, event, now, |&id| {
+            .dispatch(&bindings_state, scope, event, now, |command| {
+                let id = match command {
+                    RoutedCommand::Installed(id) => *id,
+                    RoutedCommand::Native(command) => return command.run(view),
+                };
+                // A preceding handler may dispatch and decline. The keymap stays
+                // fixed for the event; the next command reads the current state.
+                let start = view.state().clone();
+                if !start.same_snapshot(&bindings_state) {
+                    context.geometry = CommandGeometry::default();
+                }
                 let outcome = match id {
                     SetupCommand::Editor(id) => run(
                         id,
@@ -343,8 +386,15 @@ impl CommandKeyDispatcher {
                             } else {
                                 context.completion.as_mut().map(completion::KeyRoute::Ready)
                             };
-                            completion::run(command, &start, view, route, now)
-                                .map_err(|error| CommandKeyError::Setup { id, error })
+                            completion::run(
+                                command,
+                                &start,
+                                view,
+                                route,
+                                now,
+                                context.geometry.completion_visible_rows,
+                            )
+                            .map_err(|error| CommandKeyError::Setup { id, error })
                         }
                         _ => run_setup(id, &start, view, &mut context.geometry, now)
                             .map(|update| {
@@ -390,31 +440,47 @@ impl CommandKeyDispatcher {
     }
 }
 
-fn command_bindings(inputs: &KeymapInputs) -> Vec<KeyBinding<SetupCommand>> {
+fn command_bindings(inputs: &KeymapInputs) -> Vec<KeyBinding<RoutedCommand>> {
     let mut bindings = Vec::new();
     for group in inputs.iter() {
         if let Some(keys) = group.downcast_ref::<Vec<KeyBinding<CommandId>>>() {
-            bindings.extend(
-                keys.iter()
-                    .cloned()
-                    .map(|key| map_binding(key, SetupCommand::Editor)),
-            );
+            bindings.extend(keys.iter().cloned().map(|key| {
+                map_binding(key, |id| RoutedCommand::Installed(SetupCommand::Editor(id)))
+            }));
         } else if let Some(keys) = group
             .downcast_ref::<Vec<KeyBinding<crate::autocomplete::snippet::utf16::SnippetCommand>>>()
         {
-            bindings.extend(
-                keys.iter()
-                    .cloned()
-                    .map(|key| map_binding(key, SetupCommand::Snippet)),
-            );
+            bindings.extend(keys.iter().cloned().map(|key| {
+                map_binding(key, |id| {
+                    RoutedCommand::Installed(SetupCommand::Snippet(id))
+                })
+            }));
+        } else if let Some(keys) =
+            group.downcast_ref::<Vec<KeyBinding<crate::autocomplete::AutocompleteCommand>>>()
+        {
+            bindings.extend(keys.iter().cloned().map(|key| {
+                map_binding(key, |id| {
+                    RoutedCommand::Installed(SetupCommand::Completion(id))
+                })
+            }));
         } else if let Some(keys) = group.downcast_ref::<Vec<KeyBinding<MarkdownMarkupCommand>>>() {
+            bindings.extend(keys.iter().cloned().map(|key| {
+                map_binding(key, |id| {
+                    RoutedCommand::Installed(SetupCommand::Markdown(id))
+                })
+            }));
+        } else if let Some(keys) = group.downcast_ref::<Vec<KeyBinding<SetupCommand>>>() {
             bindings.extend(
                 keys.iter()
                     .cloned()
-                    .map(|key| map_binding(key, SetupCommand::Markdown)),
+                    .map(|key| map_binding(key, RoutedCommand::Installed)),
             );
-        } else if let Some(keys) = group.downcast_ref::<Vec<KeyBinding<SetupCommand>>>() {
-            bindings.extend(keys.iter().cloned());
+        } else if let Some(keys) = group.downcast_ref::<Vec<KeyBinding<NativeCommand>>>() {
+            bindings.extend(
+                keys.iter()
+                    .cloned()
+                    .map(|key| map_binding(key, RoutedCommand::Native)),
+            );
         }
     }
     bindings
@@ -558,6 +624,10 @@ fn run(
         Redo => history::redo(state)?,
         UndoSelection => history::undo_selection(state)?,
         RedoSelection => history::redo_selection(state)?,
+        TemporarilySetTabFocusMode => {
+            temporarily_set_tab_focus_mode(tab_focus, now);
+            return Ok(Some(None));
+        }
         ToggleTabFocusMode => {
             toggle_tab_focus_mode(tab_focus);
             return Ok(Some(None));
@@ -606,18 +676,62 @@ fn plan(
     }
 
     match id {
+        CursorCharForwardLogical => cmd::cursor_char_logical(state, Assoc::After),
+        CursorCharBackwardLogical => cmd::cursor_char_logical(state, Assoc::Before),
+        SelectCharForwardLogical => cmd::select_char_logical(state, Assoc::After),
+        SelectCharBackwardLogical => cmd::select_char_logical(state, Assoc::Before),
+        CursorGroupForwardWin => {
+            cmd::cursor_group_forward_win(state, need!(geometry.horizontal.as_deref_mut()))
+        }
+        SelectGroupForwardWin => {
+            cmd::select_group_forward_win(state, need!(geometry.horizontal.as_deref_mut()))
+        }
+        DeleteGroupForwardWin => {
+            cmd::delete_group_forward_win(state, need!(geometry.horizontal.as_deref_mut()))
+        }
+        CursorSubwordForward
+        | CursorSubwordBackward
+        | SelectSubwordForward
+        | SelectSubwordBackward => {
+            let geometry = need!(geometry.subword.as_deref_mut());
+            let direction = if matches!(id, CursorSubwordForward | SelectSubwordForward) {
+                Assoc::After
+            } else {
+                Assoc::Before
+            };
+            if matches!(id, CursorSubwordForward | CursorSubwordBackward) {
+                cmd::cursor_subword(state, direction, geometry)
+            } else {
+                cmd::select_subword(state, direction, geometry)
+            }
+        }
         CursorCharLeft | CursorCharRight | SelectCharLeft | SelectCharRight | CursorGroupLeft
-        | CursorGroupRight | SelectGroupLeft | SelectGroupRight => {
-            let right = matches!(
-                id,
-                CursorCharRight | SelectCharRight | CursorGroupRight | SelectGroupRight
-            );
-            let direction = need!(geometry.direction(right));
+        | CursorGroupRight | SelectGroupLeft | SelectGroupRight | CursorCharForward
+        | CursorCharBackward | SelectCharForward | SelectCharBackward | CursorGroupForward
+        | CursorGroupBackward | SelectGroupForward | SelectGroupBackward => {
+            let direction = match id {
+                CursorCharLeft | SelectCharLeft | CursorGroupLeft | SelectGroupLeft => {
+                    need!(geometry.direction(false))
+                }
+                CursorCharRight | SelectCharRight | CursorGroupRight | SelectGroupRight => {
+                    need!(geometry.direction(true))
+                }
+                CursorCharForward | SelectCharForward | CursorGroupForward | SelectGroupForward => {
+                    Assoc::After
+                }
+                _ => Assoc::Before,
+            };
             let horizontal = need!(geometry.horizontal.as_deref_mut());
             let command = match id {
-                CursorCharLeft | CursorCharRight => cmd::cursor_char,
-                SelectCharLeft | SelectCharRight => cmd::select_char,
-                CursorGroupLeft | CursorGroupRight => cmd::cursor_group,
+                CursorCharLeft | CursorCharRight | CursorCharForward | CursorCharBackward => {
+                    cmd::cursor_char
+                }
+                SelectCharLeft | SelectCharRight | SelectCharForward | SelectCharBackward => {
+                    cmd::select_char
+                }
+                CursorGroupLeft | CursorGroupRight | CursorGroupForward | CursorGroupBackward => {
+                    cmd::cursor_group
+                }
                 _ => cmd::select_group,
             };
             command(state, direction, horizontal)
@@ -645,6 +759,7 @@ fn plan(
         | SelectLineEnd
         | DeleteLineBoundaryBackward
         | DeleteLineBoundaryForward
+        | DeleteToLineStart
         | DeleteToLineEnd => {
             let direction = match id {
                 CursorLineBoundaryLeft | SelectLineBoundaryLeft => need!(geometry.direction(false)),
@@ -655,6 +770,7 @@ fn plan(
                 | SelectLineBoundaryBackward
                 | CursorLineStart
                 | SelectLineStart
+                | DeleteToLineStart
                 | DeleteLineBoundaryBackward => Assoc::Before,
                 _ => Assoc::After,
             };
@@ -662,7 +778,7 @@ fn plan(
             let command = match id {
                 CursorLineStart | CursorLineEnd => cmd::cursor_line_block_edge,
                 SelectLineStart | SelectLineEnd => cmd::select_line_block_edge,
-                DeleteToLineEnd => cmd::delete_line_block_edge,
+                DeleteToLineStart | DeleteToLineEnd => cmd::delete_line_block_edge,
                 DeleteLineBoundaryBackward | DeleteLineBoundaryForward => cmd::delete_line_boundary,
                 CursorLineBoundaryLeft
                 | CursorLineBoundaryRight
@@ -712,26 +828,49 @@ fn plan(
             None => select_lr_parent_syntax_utf16(state),
         },
         CursorMatchingBracket => cmd::cursor_matching_bracket(state),
+        SelectMatchingBracket => cmd::select_matching_bracket(state),
+        InsertNewline => cmd::insert_newline(state).map(Some),
+        InsertNewlineKeepIndent => cmd::insert_newline_keep_indent(state).map(Some),
+        InsertTab => cmd::insert_tab(state, Indentation::for_utf16_state(state)?),
+        DeleteTrailingWhitespace => cmd::delete_trailing_whitespace(state),
+        DeleteCharBackwardStrict => cmd::delete_char_backward_strict(state),
         IndentMore | IndentLess if state.read_only() => Ok(None),
         IndentMore => cmd::indent_more(state, Indentation::for_utf16_state(state)?),
         IndentLess => cmd::indent_less(state, Indentation::for_utf16_state(state)?),
-        ToggleComment => cmd::comment_with_language_data(
-            state,
-            cmd::CommentMode::Toggle,
-            cmd::CommentStyle::PreferLine,
-        ),
-        ToggleBlockComment => cmd::comment_with_language_data(
-            state,
-            cmd::CommentMode::Toggle,
-            cmd::CommentStyle::Block,
-        ),
+        ToggleComment
+        | ToggleBlockComment
+        | ToggleBlockCommentByLine
+        | ToggleLineComment
+        | BlockComment
+        | BlockUncomment
+        | LineComment
+        | LineUncomment => {
+            let mode = match id {
+                BlockComment | LineComment => cmd::CommentMode::Comment,
+                BlockUncomment | LineUncomment => cmd::CommentMode::Uncomment,
+                _ => cmd::CommentMode::Toggle,
+            };
+            let style = match id {
+                ToggleComment => cmd::CommentStyle::PreferLine,
+                ToggleBlockCommentByLine => cmd::CommentStyle::BlockByLine,
+                ToggleLineComment | LineComment | LineUncomment => cmd::CommentStyle::Line,
+                _ => cmd::CommentStyle::Block,
+            };
+            cmd::comment_with_language_data(state, mode, style)
+        }
         DeleteCharBackward => cmd::delete_char_backward(state),
         DeleteCharForward => cmd::delete_char_forward(state),
         DeleteGroupBackward => cmd::delete_group_backward(state),
         DeleteGroupForward => cmd::delete_group_forward(state),
         SplitLine => cmd::split_line(state),
         TransposeChars => cmd::transpose_chars(state),
-        Undo | Redo | UndoSelection | RedoSelection | ToggleTabFocusMode | IndentSelection => {
+        Undo
+        | Redo
+        | UndoSelection
+        | RedoSelection
+        | ToggleTabFocusMode
+        | TemporarilySetTabFocusMode
+        | IndentSelection => {
             unreachable!("handled before planning")
         }
     }

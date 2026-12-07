@@ -105,7 +105,7 @@ fn diagnostic(
     }
     diagnostic.source = Some(source);
     if let Some(fix) = finding.fix
-        && let Some(action) = fix_action(text, region, &diagnostic.range, fix)
+        && let Some(action) = fix_action(text, region, &(start..end), fix)
     {
         diagnostic.actions.push(action);
     }

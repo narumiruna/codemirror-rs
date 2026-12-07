@@ -354,7 +354,7 @@ fn hover_wire_refuses_invalid_documentation_and_shapes() {
     for (json, invalid) in [
         (r#"{"contents":null}"#, "Hover.contents"),
         (
-            r#"{"contents":["\ud800",{"kind":"html","value":"x"}]}"#,
+            r#"{"contents":["\ud800",{"kind":42,"value":"x"}]}"#,
             "MarkupContent.kind",
         ),
         (r#"{"contents":{"value":"x"}}"#, "MarkedString"),

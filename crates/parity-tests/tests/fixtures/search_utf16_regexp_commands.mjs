@@ -29,6 +29,23 @@ try {
     const high = '\ud83d', low = '\ude00', pair = high + low;
 
     for (const example of [
+        {name: 'Select Matches primes Find Previous on the next selection state', action: 'findPrevious',
+            input: ['ßssßxxxxxxxxx', 'Ω'], prime: '\\n', pattern: String.raw`(ßs+)\1|(?:\n)(?!)`, ignoreCase: true},
+        {name: 'Replace All expands a folded copy after deleting the final pair',
+            input: ['ßssßxxxxxxxxx' + pair], cut: [13, 15], pattern: String.raw`(ßs+)\1`, ignoreCase: true, replacement: '<$1>$&'},
+        {name: 'Replace All misses an equal independently built compact line',
+            input: ['ßssßxxxxxxxxx'], pattern: String.raw`(ßs+)\1`, ignoreCase: true, replacement: '<$1>$&'},
+        {name: 'VM Replace Next reuses wide multiline backing for the following window',
+            action: 'replaceNext', input: ['Ω#', 'ßssßxxxxxxxxx'], before: [[0, 2]],
+            pattern: String.raw`Ω#|(ßs+)\1|(?:\n)(?!)`, ignoreCase: true, replacement: '!'},
+        ...[12, 13].flatMap(cut => ['', '|(?:\\n)(?!)'].flatMap(suffix => [
+            {name: `VM reverse window width at ${cut} ${suffix}`, action: 'findPrevious',
+                input: ['ßssß' + 'x'.repeat(cut - 4) + '#Ω'], before: [[cut, cut]],
+                pattern: String.raw`(ßs+)\1|#` + suffix, ignoreCase: true},
+            {name: `VM replacement maps a wrapped copy at ${cut} ${suffix}`, action: 'replaceNext',
+                input: ['ßssß' + 'x'.repeat(cut - 4) + '#Ω'], before: [[cut, cut + 1]],
+                pattern: String.raw`(ßs+)\1|#` + suffix, ignoreCase: true, replacement: '!!'},
+        ])),
         {name: 'full and numbered captures keep lone and paired units', input: [high + 'X' + low + pair + high],
             before: [[4, 4], [6, 5]], main: 1, pattern: '(\\p{Surrogate})|(' + pair + ')',
             replacement: '[$&][$1][$2]' + '\ud800'},
@@ -108,9 +125,15 @@ try {
         if (readOnly) extensions.push(EditorState.readOnly.of(true));
         const contents = repeat ? ['x'.repeat(repeat)] : input.slice();
         contents[contents.length - 1] += 'x'.repeat(pad);
-        const doc = Text.of(contents);
+        let doc = Text.of(contents);
+        if (example.cut) doc = doc.replace(...example.cut, Text.empty);
         let state = EditorState.create({doc, extensions,
             selection: EditorSelection.create(before.map(([anchor, head]) => EditorSelection.range(anchor, head)), main)});
+        if (example.prime) {
+            state = state.update({effects: setSearchQuery.of(new SearchQuery({search: example.prime, regexp: true}))}).state;
+            assert.ok(selectMatches({state, dispatch(spec) { state = state.update(spec).state; }}));
+            assert.equal(state.doc, doc);
+        }
         const query = new SearchQuery({search: pattern, replace: replacement, regexp: true, caseSensitive: !ignoreCase, literal});
         assert.ok(query.valid, name);
         state = state.update({effects: setSearchQuery.of(query)}).state;
@@ -136,7 +159,7 @@ try {
             };
         }
         console.log(JSON.stringify({action, name, lines: input.map(units), repeat, pad, before, main, pattern: units(pattern),
-            replacement: units(replacement), literal, ignoreCase, separator: units(separator), multi, readOnly, result}));
+            replacement: units(replacement), literal, ignoreCase, separator: units(separator), multi, readOnly, cut: example.cut, prime: example.prime, result}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

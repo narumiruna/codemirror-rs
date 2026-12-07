@@ -36,7 +36,13 @@ pub fn log_exception(state: &EditorState, error: &ViewException) -> bool {
     true
 }
 
-pub(super) fn notify(update: &ViewUpdate) {
+pub(super) fn run_listeners<E>(
+    update: &ViewUpdate,
+    mut on_error: impl FnMut(ViewException) -> Result<(), E>,
+) -> Result<(), E> {
+    if update.view_reset() || update.is_empty() {
+        return Ok(());
+    }
     for listener in update
         .state()
         .facet(&UPDATE_LISTENERS)
@@ -44,7 +50,18 @@ pub(super) fn notify(update: &ViewUpdate) {
         .iter()
     {
         if let Err(error) = listener(update) {
-            log_exception(update.state(), &error.with_context("view update listener"));
+            on_error(error)?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn notify(update: &ViewUpdate, current_state: impl Fn() -> EditorState) {
+    let Ok(()) = run_listeners(update, |error| {
+        log_exception(
+            &current_state(),
+            &error.with_context("view update listener"),
+        );
+        Ok::<_, std::convert::Infallible>(())
+    });
 }

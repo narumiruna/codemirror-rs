@@ -1,0 +1,15 @@
+{"p":-1,"result":"RangeError","events":[]}
+{"p":0,"result":[0,4],"events":[[0,-1]]}
+{"p":0.25,"result":[0.25,4.25],"events":[[0.25,-1]]}
+{"p":1.25,"result":[0.25,4.25],"events":[[1.25,-1]]}
+{"p":2.75,"result":[0.75,4.75],"events":[[2.75,-1]]}
+{"p":3,"result":[0,4],"events":[[3,-1]]}
+{"p":4.5,"result":null,"events":[[4.5,-1]]}
+{"p":5.5,"result":[5.5,6.5],"events":[[5.5,-1]]}
+{"p":7,"result":null,"events":[[7,-1]]}
+{"p":8.25,"result":[8.25,10.25],"events":[[8.25,-1]]}
+{"p":9.5,"result":[8.5,9.5],"events":[[9.5,-1]]}
+{"p":11,"result":null,"events":[[11,-1]]}
+{"p":12,"result":null,"events":[[12,-1]]}
+{"p":15,"result":"RangeError","events":[]}
+{"p":20,"result":"RangeError","events":[]}

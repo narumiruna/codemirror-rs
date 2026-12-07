@@ -29,6 +29,13 @@ pub(super) fn units(raw: &RawValue, name: &'static str) -> Result<Vec<u16>, LspE
     read_json_string(raw.get()).map_err(|_| LspError::InvalidFormat(name))
 }
 
+/// The pin treats every markup kind string other than `plaintext` as Markdown.
+pub(super) fn is_plaintext(fields: &Object<'_>, name: &'static str) -> Result<bool, LspError> {
+    Ok(units(required(fields, "kind", name)?, name)?
+        .into_iter()
+        .eq("plaintext".encode_utf16()))
+}
+
 pub(super) fn range(raw: &RawValue) -> Result<Range, LspError> {
     let value: Value =
         serde_json::from_str(raw.get()).map_err(|_| LspError::InvalidFormat("Range"))?;

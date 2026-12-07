@@ -22,6 +22,70 @@ impl Interruption {
     }
 }
 
+/// Outside an ordered list, only `1.` or `1)` with content interrupts an
+/// open paragraph. Pulldown can close a quote or bullet item and start a new
+/// ordered list instead. Hide only the punctuation of verified adjacent items
+/// from the block tokenizer. Inline parsing still sees the original text.
+pub(super) fn lazy_markers(
+    source: &str,
+    parent: &Node,
+    contexts: &[Context],
+    edits: &mut Vec<(usize, BlockEdit)>,
+) {
+    if !parent.children.iter().any(|n| n.kind == OrderedList)
+        || contexts.iter().any(|c| matches!(c, Context::Item { marker, .. } if source.as_bytes()[*marker].is_ascii_digit())) { return; }
+    let mut previous = None;
+    for child in &parent.children {
+        if child.kind != OrderedList {
+            let mut leaf = child;
+            while matches!(leaf.kind, Blockquote | ListItem | BulletList) {
+                let Some(last) = leaf.children.last() else {
+                    break;
+                };
+                leaf = last;
+            }
+            previous = (leaf.kind == Paragraph).then_some(leaf.range.end);
+            continue;
+        }
+        for item in &child.children {
+            let Some(mark) = item.children.first().filter(|n| n.kind == ListMark) else {
+                previous = None;
+                break;
+            };
+            if previous.and_then(|end| end.checked_add(1))
+                != Some(line_start(source, mark.range.start))
+            {
+                previous = None;
+                break;
+            }
+            let digits = &source[mark.range.start..mark.range.end - 1];
+            if digits == "1"
+                && skip_indent(source, mark.range.end) < line_end(source, mark.range.end)
+            {
+                previous = None;
+                break;
+            }
+            edits.push((
+                mark.range.end - 1,
+                BlockEdit::Replace { len: 1, byte: b'x' },
+            ));
+            // Do not project markers after a blank gap, code, or a container
+            // newly opened by the contents of this item.
+            previous = match &item.children[1..] {
+                [] => Some(line_end(source, mark.range.end)),
+                [paragraph]
+                    if paragraph.kind == Paragraph
+                        && line_start(source, paragraph.range.start)
+                            == line_start(source, mark.range.start) =>
+                {
+                    Some(paragraph.range.end)
+                }
+                _ => None,
+            };
+        }
+    }
+}
+
 pub(super) fn interruptions(source: &str, root: &Node) -> Vec<Interruption> {
     let mut edits = Vec::new();
     collect(source, root, &mut Vec::new(), false, &mut edits);

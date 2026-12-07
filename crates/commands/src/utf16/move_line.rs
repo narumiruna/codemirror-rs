@@ -1,19 +1,16 @@
 use codemirror_state::{
-    EditError,
-    utf16::{
-        Change, ChangeSet, EditorSelection, EditorState, SelectionRange, Text, TransactionPlan,
-    },
+    EditError, Transaction,
+    utf16::{Change, ChangeSet, EditorState, Text, TransactionPlan, numeric},
 };
 
-use super::{
-    lines::{LineBlock, reparse_with_break, selected_blocks},
-    plan_with_selection,
-};
+use super::lines::{LineBlock, reparse_with_break, selected_blocks};
 
 /// Move each selected block of stored lines up one line. Group selections on
 /// the same or adjacent lines. A nonempty selection ending at a line start
 /// does not include that line. Drop blocked top ranges if another block moves.
-/// Keep the old primary index if it still exists, or use the last range.
+/// Pass the original primary index to selection creation even if a blocked
+/// range was dropped. A missing main stays visible to filters. A checked
+/// editor cannot adopt that proposal unless a filter repairs it.
 ///
 /// Reparse only the moved neighbor and its separator using the state's line
 /// policy. Shift the selected endpoints by the neighbor's original UTF-16
@@ -64,18 +61,18 @@ fn move_line(state: &EditorState, down: bool) -> Result<Option<TransactionPlan>,
         let insert = reparse_with_break(state, neighbor.range, down)?;
         changes.push(Change::new(remove, Text::default()));
         changes.push(Change::new(insert_at..insert_at, insert));
+        let distance = (width + 1) as f64;
         let shift = |pos: usize| {
             if down {
-                Ok((pos + width + 1).min(text.len()))
+                (pos as f64 + distance).min(text.len() as f64)
             } else {
-                pos.checked_sub(width + 1)
-                    .ok_or(EditError::InvalidSelection)
+                pos as f64 - distance
             }
         };
         for range in &original.ranges()[selections] {
-            ranges.push(SelectionRange::new(
-                shift(range.anchor())?,
-                shift(range.head())?,
+            ranges.push(numeric::SelectionRange::new(
+                shift(range.anchor()),
+                shift(range.head()),
             ));
         }
     }
@@ -83,15 +80,17 @@ fn move_line(state: &EditorState, down: bool) -> Result<Option<TransactionPlan>,
         return Ok(None);
     }
     let changes = ChangeSet::of(text.len(), changes)?;
-    if ranges.iter().any(|range| range.to() > changes.new_length()) {
+    if ranges
+        .iter()
+        .any(|range| range.to > changes.new_length() as f64)
+    {
         return Err(EditError::InvalidSelection);
     }
-    let main = original.main_index().min(ranges.len() - 1);
-    let selection = EditorSelection::new(ranges, main)?;
-    Ok(Some(plan_with_selection(
-        changes,
-        selection,
-        "move.line",
-        true,
-    )))
+    let selection = numeric::EditorSelection::create(ranges, original.main_index() as f64)?;
+    let mut plan = TransactionPlan::new(changes);
+    plan.set_numeric_selection(selection);
+    plan.scroll_into_view = true;
+    plan.annotations
+        .push(Transaction::user_event_annotation().of("move.line".into()));
+    Ok(Some(plan))
 }

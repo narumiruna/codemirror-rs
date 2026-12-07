@@ -104,14 +104,13 @@ fn documentation(raw: &RawValue) -> Result<Doc, LspError> {
         return units(raw, DOC).map(Doc::String);
     }
     let fields = object(raw, DOC)?;
-    let kind: String = serde_json::from_str(required(&fields, "kind", KIND)?.get())
-        .map_err(|_| LspError::InvalidFormat(KIND))?;
+    let plain = crate::lsp::wire::is_plaintext(&fields, KIND)?;
     let value = units(required(&fields, "value", DOC)?, DOC)?;
-    match kind.as_str() {
-        "plaintext" => Ok(Doc::PlainText(value)),
-        "markdown" => Ok(Doc::Markdown(value)),
-        _ => Err(LspError::InvalidFormat(KIND)),
-    }
+    Ok(if plain {
+        Doc::PlainText(value)
+    } else {
+        Doc::Markdown(value)
+    })
 }
 
 impl Utf16SignatureRequest {

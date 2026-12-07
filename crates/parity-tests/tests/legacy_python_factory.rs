@@ -256,7 +256,7 @@ fn native_overrides_require_progress_at_the_cursor() {
         identifiers: Some(Regex::new(r"[A-Z]+").unwrap()),
         operators: Some(Regex::new(r"^").unwrap()),
         delimiters: Some(Regex::new(r"^").unwrap()),
-        extra_keywords: vec![String::new(), "do+".into()],
+        extra_keywords: vec!["do+".into()],
         ..Default::default()
     });
     let tokens: Vec<_> = Tokenizer::new(&mode, "!X do+y", StreamSettings::default().tab_size, 2)
@@ -271,7 +271,8 @@ fn native_overrides_require_progress_at_the_cursor() {
             ("!", Some("error".into())),
             ("X", Some("variable".into())),
             (" ", None),
-            ("do+", Some("keyword".into())),
+            ("do", Some("keyword".into())),
+            ("+", Some("error".into())),
             ("y", Some("error".into())),
         ]
     );

@@ -425,9 +425,13 @@ fn move_line(
         changes.push(Change::new(remove, ""));
         changes.push(insert);
         let old_break_len = edit_text.break_after(lines.end).len();
-        let relocate = |pos: usize| {
-            if pos <= lines.end {
-                moved_start + (pos - lines.start)
+        let relocate = |pos: usize| -> Result<usize, EditError> {
+            if pos < lines.start {
+                moved_start
+                    .checked_sub(lines.start - pos)
+                    .ok_or(EditError::InvalidSelection)
+            } else if pos <= lines.end {
+                Ok(moved_start + (pos - lines.start))
             } else {
                 let offset = pos - lines.end;
                 let offset = if offset == old_break_len {
@@ -435,14 +439,15 @@ fn move_line(
                 } else {
                     offset.min(next_break_len)
                 };
-                moved_start + lines.len() + offset
+                Ok(moved_start + lines.len() + offset)
             }
         };
-        ranges.extend(
-            original.ranges()[block.selections]
-                .iter()
-                .map(|range| SelectionRange::new(relocate(range.anchor()), relocate(range.head()))),
-        );
+        for range in &original.ranges()[block.selections] {
+            ranges.push(SelectionRange::new(
+                relocate(range.anchor())?,
+                relocate(range.head())?,
+            ));
+        }
     }
     let changes = ChangeSet::new(changes)?;
     if changes.is_empty() || !edit_text.keeps_breaks(&changes) {
@@ -459,7 +464,9 @@ fn move_line(
             let relocate = |pos| {
                 let units = logical_utf16_len(text, 0..pos);
                 let target = match direction {
-                    Backward => units - shift,
+                    Backward => units
+                        .checked_sub(shift)
+                        .ok_or(EditError::InvalidSelection)?,
                     Forward => (units + shift).min(old_len),
                 };
                 byte_at_logical_utf16(&after, target)
@@ -472,10 +479,9 @@ fn move_line(
             }
         }
     }
-    // Keep the upstream primary index when it still exists. Unlike upstream,
-    // Rust selections always have a primary range.
-    let main = original.main_index().min(ranges.len() - 1);
-    let selection = EditorSelection::new(ranges, main)?;
+    // Byte transactions can carry only a checked primary range. Do not
+    // silently publish a different selection when there is no such range.
+    let selection = EditorSelection::new(ranges, original.main_index())?;
     Ok(Some(
         Transaction::new(changes)
             .with_selection(selection)
@@ -485,8 +491,8 @@ fn move_line(
 }
 
 /// Move selected line blocks up. If a block moves, drop selections in the block
-/// at the start of the document. Keep the primary index if it is still valid;
-/// otherwise, use the last remaining range. Return no edit if no block can move.
+/// at the start of the document. Keep the primary index. Return an error if
+/// it no longer exists, or no edit if no block can move.
 /// For structured text, parse the moved neighbor with the state's line separator.
 /// For raw text, keep the crossed separator bytes.
 pub fn move_line_up(state: &EditorState) -> CommandResult {

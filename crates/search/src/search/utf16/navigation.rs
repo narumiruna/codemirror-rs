@@ -1,34 +1,17 @@
 //! Unit-coordinate selection commands and their host reveal requests.
 
-use std::sync::LazyLock;
-
 use codemirror_state::{
-    Assoc, EditError, MapMode,
-    utf16::{
-        ChangeSet, EditorSelection, EditorState, SelectionRange, StateEffectType, TransactionPlan,
-    },
+    EditError,
+    utf16::{ChangeSet, EditorSelection, EditorState, SelectionRange, TransactionPlan},
 };
 
 use crate::view::ScrollStrategy;
 
 use super::SearchCursor;
 
-/// Reveal a unit position after accepting a Search command. The host measures
-/// and scrolls the viewport. The position maps with before association.
-pub static SEARCH_REVEAL: LazyLock<StateEffectType<SearchReveal>> = LazyLock::new(|| {
-    StateEffectType::with_mapping(|target: &SearchReveal, changes| {
-        Some(SearchReveal {
-            position: changes.map_pos(target.position, Assoc::Before, MapMode::Simple)?,
-            ..*target
-        })
-    })
-});
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SearchReveal {
-    pub position: usize,
-    pub vertical: ScrollStrategy,
-}
+pub use codemirror_view::view::utf16::{
+    SCROLL_INTO_VIEW as SEARCH_REVEAL, ScrollTarget as SearchReveal,
+};
 
 /// Expand empty ranges to words, or add the next occurrence of all selected
 /// text. For expansion, use the word at every head, including nonempty ranges.
@@ -87,18 +70,25 @@ pub fn select_next_occurrence(state: &EditorState) -> Result<Option<TransactionP
     Ok(Some(plan(
         state,
         next,
-        Some(SearchReveal {
-            position: hit.range.end,
-            vertical: ScrollStrategy::Nearest,
-        }),
+        Some(SearchReveal::at(hit.range.end)),
     )?))
 }
 
 /// Resolve a Go to line submission against the snapshot from when the host
 /// opened the dialog. See [`fn@super::super::goto_line`] for the input grammar.
 /// Columns count units, so the result can be inside a surrogate pair. The
-/// host can map the plan or discard it if the document changed while open.
+/// host uses [`goto_line_in`] if the document changes before submission.
 pub fn goto_line(opening: &EditorState, input: &str) -> Result<Option<TransactionPlan>, EditError> {
+    goto_line_in(opening, opening, input)
+}
+
+/// Resolve the opening position, then submit that exact unit offset to the
+/// current document. An invalid input or missing destination has no plan.
+pub fn goto_line_in(
+    opening: &EditorState,
+    current: &EditorState,
+    input: &str,
+) -> Result<Option<TransactionPlan>, EditError> {
     let text = opening.text();
     let origin = text
         .line_at(opening.selection().main().head())
@@ -111,12 +101,15 @@ pub fn goto_line(opening: &EditorState, input: &str) -> Result<Option<Transactio
     };
     let line = text.line(line).expect("clamped logical line");
     let position = line.range.start + column.min(line.range.len());
+    if position > current.text().len() {
+        return Ok(None);
+    }
     Ok(Some(plan(
-        opening,
+        current,
         EditorSelection::single(position, position),
         Some(SearchReveal {
-            position,
-            vertical: ScrollStrategy::Center,
+            y: ScrollStrategy::Center,
+            ..SearchReveal::at(position)
         }),
     )?))
 }

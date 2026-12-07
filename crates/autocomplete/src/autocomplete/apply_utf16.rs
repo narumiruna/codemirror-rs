@@ -17,6 +17,45 @@ use super::{
     snippet::Snippet,
 };
 
+type Apply = dyn for<'a> Fn(
+        &'a EditorState,
+        &PickedCompletion,
+        Range<usize>,
+    ) -> Result<Option<PreparedTransaction<'a>>, EditError>
+    + Send
+    + Sync;
+
+/// A trusted function-valued completion action. Its allocation is its identity
+/// during deduplication. The callback prepares its own transaction and annotations.
+#[derive(Clone)]
+pub struct CompletionApply(Arc<Apply>);
+
+impl CompletionApply {
+    pub fn new(
+        apply: impl for<'a> Fn(
+            &'a EditorState,
+            &PickedCompletion,
+            Range<usize>,
+        ) -> Result<Option<PreparedTransaction<'a>>, EditError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(apply))
+    }
+}
+impl PartialEq for CompletionApply {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for CompletionApply {}
+impl std::fmt::Debug for CompletionApply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CompletionApply")
+    }
+}
+
 /// The exact UTF-16 metadata from an accepted completion. This owns the
 /// pick so filters and transactions can read it after the source data is gone.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,8 +66,11 @@ pub struct PickedCompletion {
     pub detail: Option<Vec<u16>>,
     pub kind: Option<Vec<u16>>,
     pub info: Option<Vec<u16>>,
+    /// Interpret info as inert Markdown instead of plain text when rendering.
+    pub info_markdown: bool,
     /// The original `apply` string, including an explicit empty value.
     pub insert: Option<Vec<u16>>,
+    pub apply: Option<CompletionApply>,
     /// A native action for hosts that support snippet picks. It does not affect ranking.
     pub snippet: Option<Arc<Snippet>>,
     /// Raw UTF-16 commit keys. `None` inherits the result's keys; `Some`
@@ -48,7 +90,9 @@ impl From<&Completion<'_>> for PickedCompletion {
             detail: item.detail.map(<[u16]>::to_vec),
             kind: item.kind.map(<[u16]>::to_vec),
             info: item.info.map(<[u16]>::to_vec),
+            info_markdown: item.info_markdown,
             insert: item.insert.map(<[u16]>::to_vec),
+            apply: item.apply.cloned(),
             snippet: item.snippet.cloned(),
             commit_characters: item.commit_characters.map(<[Vec<u16>]>::to_vec),
             boost: item.boost,
@@ -69,7 +113,9 @@ impl PickedCompletion {
             detail: self.detail.as_deref(),
             kind: self.kind.as_deref(),
             info: self.info.as_deref(),
+            info_markdown: self.info_markdown,
             insert: self.insert.as_deref(),
+            apply: self.apply.as_ref(),
             snippet: self.snippet.as_ref(),
             commit_characters: self.commit_characters.as_deref(),
             boost: self.boost,
@@ -88,8 +134,8 @@ pub fn picked_completion() -> &'static AnnotationType<PickedCompletion> {
     &KEY
 }
 
-/// Prepare the stock string apply for an already eligible completion.
-/// A nonempty `insert` takes precedence over `label`. Like keyboard accept,
+/// Apply the row's callback, snippet, nonempty insertion, or label, in that
+/// order. A callback owns its annotations. Like keyboard accept,
 /// return `None` on a read-only state. The caller supplies the current source
 /// range and checks any session eligibility. No session is created or updated.
 /// The returned candidate is bound to `state` and has passed its filters.
@@ -98,7 +144,7 @@ pub fn apply_completion<'a>(
     source: Range<usize>,
     item: &Completion<'_>,
 ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
-    apply_picked_completion(state, source, &item.into())
+    apply_shared_completion(state, source, &Arc::new(item.into()))
 }
 
 /// Like [`apply_completion`], but preserve an owned option's original metadata
@@ -108,17 +154,41 @@ pub fn apply_picked_completion<'a>(
     source: Range<usize>,
     item: &PickedCompletion,
 ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+    apply_shared_completion(state, source, &Arc::new(item.clone()))
+}
+
+/// Apply a shared source option. Stock string and snippet actions attach the
+/// original allocation to the transaction. A custom action owns its annotations.
+pub fn apply_shared_completion<'a>(
+    state: &'a EditorState,
+    source: Range<usize>,
+    item: &Arc<PickedCompletion>,
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+    if state.read_only() {
+        return Ok(None);
+    }
     apply_completion_with_annotations(state, source, item, &[])
 }
 
 pub(super) fn apply_completion_with_annotations<'a>(
     state: &'a EditorState,
     source: Range<usize>,
-    item: &PickedCompletion,
+    item: &Arc<PickedCompletion>,
     annotations: &[Annotation],
 ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
-    if state.read_only() {
-        return Ok(None);
+    if let Some(apply) = &item.apply {
+        return (apply.0)(state, item, source);
+    }
+    if let Some(snippet) = &item.snippet {
+        let indent = codemirror_language::utf16::IndentContext::new(state, Default::default())?;
+        return super::snippet::utf16::apply_snippet_completion_with_annotations(
+            state,
+            snippet,
+            source,
+            &indent.indent_string(indent.unit()),
+            item,
+            annotations,
+        );
     }
     let insert = item
         .insert
@@ -126,7 +196,8 @@ pub(super) fn apply_completion_with_annotations<'a>(
         .filter(|text| !text.is_empty())
         .unwrap_or(&item.label);
     let mut plan = insert_completion_text(state, source, insert)?;
-    plan.annotations.push(picked_completion().of(item.clone()));
+    plan.annotations
+        .push(picked_completion().of_arc(item.clone()));
     plan.annotations.extend_from_slice(annotations);
     state.prepare_transaction(&[plan.as_spec()]).map(Some)
 }

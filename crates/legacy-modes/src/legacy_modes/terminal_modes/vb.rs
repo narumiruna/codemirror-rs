@@ -34,13 +34,13 @@ impl State {
         style
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let text = text_after.trim_matches(js_space);
         let depth = match keyword(leading_word(text)) {
             Some(Keyword::Close | Keyword::End | Keyword::Middle) => self.depth.saturating_sub(1),
-            _ => self.depth,
+            _ => self.depth.max(0),
         };
-        usize::try_from(depth).unwrap_or(0).saturating_mul(unit)
+        depth as i128 * unit as i128
     }
 
     fn scan(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {

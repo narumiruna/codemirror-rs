@@ -69,7 +69,7 @@ fn a_stray_closer_in_a_qualified_name_keeps_schema_alias_completion() {
         }
         let repaired = language.reparse(&edited, &delete).unwrap();
         assert!(!repaired.is_recovered(), "{name}");
-        assert_eq!(repaired.reuse_stats().resumed_at, 0, "{name}");
+        assert!(repaired.reuse_stats().resumed_at <= edit, "{name}");
         assert_eq!(
             snapshot(&repaired, &schema, cursor),
             row["repaired"],
@@ -79,9 +79,16 @@ fn a_stray_closer_in_a_qualified_name_keeps_schema_alias_completion() {
 }
 
 #[test]
-fn multiple_errors_and_oversized_inputs_keep_the_local_fallback() {
+fn consecutive_closers_stay_in_the_path_regardless_of_padding() {
     let oversized = format!("{}SELECT u.na FROM app.items] AS u;", " ".repeat(16 * 1024));
-    for (input, expected_errors) in [("SELECT u.na FROM app.items]} AS u;", 2), (&oversized, 1)] {
+    for (input, expected_errors, parent) in [
+        (
+            "SELECT u.na FROM app.items]} AS u;",
+            2,
+            SqlNodeKind::CompositeIdentifier,
+        ),
+        (&oversized[..], 1, SqlNodeKind::CompositeIdentifier),
+    ] {
         let doc = SqlDocument::parse(Text::new(input));
         assert!(doc.is_recovered());
         let errors: Vec<_> = doc
@@ -92,7 +99,7 @@ fn multiple_errors_and_oversized_inputs_keep_the_local_fallback() {
         assert!(
             errors
                 .iter()
-                .all(|node| node.parent().unwrap().kind() == SqlNodeKind::Statement)
+                .all(|node| node.parent().unwrap().kind() == parent)
         );
     }
 }

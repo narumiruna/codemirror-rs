@@ -8,7 +8,8 @@ use crate::{
     Assoc, EditError, EditorState, Extension, Facet, LINE_SEPARATOR, RangeTouch, StateContext,
     StateUpdate, Transaction,
     view::tooltips::{
-        HoverOptions, HoverSession, HoverSide, HoverTarget, HoverTooltip, Tooltip, hover_tooltip,
+        HoverOptions, HoverSession, HoverSide, HoverTarget, HoverTooltip, Tooltip, TooltipId,
+        hover_tooltip,
     },
 };
 
@@ -47,13 +48,23 @@ pub fn plan_lint_navigation_hover(
     session: &mut HoverSession,
     destination: Range<usize>,
 ) -> Result<Option<Transaction>, EditError> {
+    Ok(bind_lint_navigation_hover(state, session, destination)?.map(|(plan, _, _)| plan))
+}
+
+/// Plan a keyboard hover and capture its filtered rows in the same lookup.
+/// Retain the button binding only while the accepted tooltip ID is active.
+pub fn bind_lint_navigation_hover(
+    state: &EditorState,
+    session: &mut HoverSession,
+    destination: Range<usize>,
+) -> Result<Option<(Transaction, TooltipId, LintTooltipPlan)>, EditError> {
     if LINT_HOVER.active(state).is_none()
         || !state.text().is_char_boundary(destination.start)
         || !state.text().is_char_boundary(destination.end)
     {
         return Ok(None);
     }
-    let Some(result) = lint_tooltip_at(state, destination.start, Assoc::After)? else {
+    let Some(result) = plan_lint_tooltip_at(state, destination.start, Assoc::After)? else {
         return Ok(None);
     };
     let target = HoverTarget {
@@ -75,12 +86,13 @@ pub fn plan_lint_navigation_hover(
     else {
         return Ok(None);
     };
-    let mut tooltip = Tooltip::new(result.range.start);
+    let mut tooltip = Tooltip::new(result.tooltip.range.start);
     tooltip.above = true;
-    tooltip.end = Some(result.range.end);
+    tooltip.end = Some(result.tooltip.range.end);
+    let id = tooltip.id();
     Ok(session
         .complete(state, request, vec![tooltip])
-        .map(|effect| Transaction::default().with_effects([effect])))
+        .map(|effect| (Transaction::default().with_effects([effect]), id, result)))
 }
 
 pub(super) fn should_hide(update: &StateUpdate<'_>, range: Range<usize>) -> bool {
@@ -106,7 +118,7 @@ pub(super) fn should_hide(update: &StateUpdate<'_>, range: Range<usize>) -> bool
         .transaction()
         .effects()
         .iter()
-        .any(|effect| published_diagnostics(effect, update, None).is_some())
+        .any(|effect| published_diagnostics(effect, update).is_some())
     {
         return true;
     }

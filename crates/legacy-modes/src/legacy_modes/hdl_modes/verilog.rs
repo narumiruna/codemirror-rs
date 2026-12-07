@@ -125,8 +125,8 @@ impl State {
             }
             // On fallthrough, the upstream base scanner still sees the low
             // surrogate. Do not consume the scalar after it as part of this token.
-            consumed_astral =
-                stream.line()[start..stream.pos()].starts_with(|ch: char| ch.len_utf16() == 2);
+            consumed_astral = stream.line()[start..stream.pos()]
+                .starts_with(|ch: char| stream.unit_width(ch) == 2);
         }
         if !consumed_astral && stream.eat_space() {
             return None;

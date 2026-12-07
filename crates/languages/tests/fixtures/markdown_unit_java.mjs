@@ -147,8 +147,10 @@ try {
     assert.throws(() => host.language.parser.parse(broken.sliceString(0)), {
         name: 'SyntaxError', message: `No parse at ${invalidAt}`,
     });
-    // The pin throws; the native host omits only the strict mount. Get the
-    // two other mounts' trees from the permissive parse of the same document.
+    assert.throws(() => complete(edited.update({changes: {from: invalidAt, insert: '\ud800 '}}).state), {
+        name: 'SyntaxError', message: `No parse at ${invalidAt}`,
+    });
+    // The strict state remains unchanged. Parse the same edit with recovery.
     const recovered = capture(editor(broken, install(named)));
     assert.equal(recovered.overlays.length, 3);
     emit({name: 'strict failure', edit: [invalidAt, invalidAt, units('\ud800 ')], lines: recovered.lines});

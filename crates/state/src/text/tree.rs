@@ -7,24 +7,31 @@ const CHUNK_BYTES: usize = 1024;
 
 type Link = Option<Arc<Node>>;
 
+mod width;
+
 #[derive(Clone, Default)]
 pub(super) struct Tree(Link);
 
+#[derive(Clone)]
 struct Node {
     len: usize,
     breaks: usize,
     height: u8,
+    wide: bool,
     explicit_lines: bool,
     kind: Kind,
 }
 
+#[derive(Clone)]
 enum Kind {
     Leaf(Leaf),
     Branch(Arc<Node>, Arc<Node>),
 }
 
+#[derive(Clone)]
 struct Leaf {
     text: Box<str>,
+    retained: Box<[u16]>,
     breaks: Box<[LeafBreak]>,
     explicit_lines: bool,
 }
@@ -290,16 +297,6 @@ impl Tree {
         tail.split(len).0
     }
 
-    pub(super) fn replace(&self, range: Range<usize>, insert: &str) -> Self {
-        self.replace_tree(range, Self::from_str(insert, None))
-    }
-
-    pub(super) fn replace_tree(&self, range: Range<usize>, insert: Self) -> Self {
-        let (prefix, tail) = self.clone().split(range.start);
-        let (_, suffix) = tail.split(range.len());
-        prefix.concat(insert).concat(suffix)
-    }
-
     fn split(self, at: usize) -> (Self, Self) {
         if at == 0 {
             return (Self::default(), self);
@@ -335,7 +332,7 @@ impl Tree {
         }
     }
 
-    fn concat(self, other: Self) -> Self {
+    pub(super) fn concat(self, other: Self) -> Self {
         let Some(left) = self.0 else { return other };
         let Some(right) = other.0 else {
             return Self(Some(left));
@@ -396,14 +393,25 @@ impl Node {
     }
 
     fn leaf_with_breaks(text: String, breaks: Box<[LeafBreak]>, explicit_lines: bool) -> Arc<Self> {
+        Self::leaf_with_width(text, breaks, explicit_lines, Box::default())
+    }
+
+    fn leaf_with_width(
+        text: String,
+        breaks: Box<[LeafBreak]>,
+        explicit_lines: bool,
+        retained: Box<[u16]>,
+    ) -> Arc<Self> {
         debug_assert!(!text.is_empty() && text.len() <= CHUNK_BYTES);
         Arc::new(Self {
             len: text.len(),
             breaks: breaks.len(),
             height: 1,
+            wide: !retained.is_empty() || text.chars().any(|ch| ch > '\u{ff}'),
             explicit_lines,
             kind: Kind::Leaf(Leaf {
                 text: text.into_boxed_str(),
+                retained,
                 breaks,
                 explicit_lines,
             }),
@@ -416,6 +424,7 @@ impl Node {
             len: left.len + right.len,
             breaks: left.breaks + right.breaks,
             height: left.height.max(right.height) + 1,
+            wide: left.wide || right.wide,
             explicit_lines: left.explicit_lines || right.explicit_lines,
             kind: Kind::Branch(left, right),
         })
@@ -460,16 +469,19 @@ fn split(node: Arc<Node>, at: usize) -> (Link, Link) {
                     ..*ending
                 })
                 .collect();
+            let cut = leaf.retained.partition_point(|&p| usize::from(p) < at);
             (
-                Some(Node::leaf_with_breaks(
+                Some(Node::leaf_with_width(
                     left.to_owned(),
                     leaf.breaks[..boundary].into(),
                     node.explicit_lines,
+                    leaf.retained[..cut].into(),
                 )),
-                Some(Node::leaf_with_breaks(
+                Some(Node::leaf_with_width(
                     right.to_owned(),
                     later,
                     node.explicit_lines,
+                    leaf.retained[cut..].iter().map(|p| p - at as u16).collect(),
                 )),
             )
         }
@@ -510,7 +522,13 @@ fn merge_leaves(left: &Leaf, right: &Leaf) -> Link {
             }))
             .collect();
         let explicit_lines = left.explicit_lines || right.explicit_lines;
-        Node::leaf_with_breaks(text, breaks, explicit_lines)
+        let retained = left
+            .retained
+            .iter()
+            .copied()
+            .chain(right.retained.iter().map(|p| p + start as u16))
+            .collect();
+        Node::leaf_with_width(text, breaks, explicit_lines, retained)
     })
 }
 

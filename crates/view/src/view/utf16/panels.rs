@@ -9,7 +9,7 @@ use std::{
 
 use codemirror_state::utf16::{EditorState, Extension, Facet};
 
-use super::{EditorView, ViewException, ViewPlugin, ViewPluginType, ViewUpdate};
+use super::{EditorView, PluginContext, ViewException, ViewPlugin, ViewPluginType, ViewUpdate};
 
 mod dialogs;
 
@@ -37,15 +37,19 @@ pub trait Panel: Send + Sync + 'static {
 
 trait Instance: Panel {
     fn value(&self) -> &dyn Any;
+    fn value_mut(&mut self) -> &mut dyn Any;
 }
 
 impl<P: Panel> Instance for P {
     fn value(&self) -> &dyn Any {
         self
     }
+    fn value_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
-type Create = dyn Fn(&EditorState) -> (PanelPlacement, Box<dyn Instance>) + Send + Sync;
+type Create = dyn Fn(PluginContext<'_>) -> (PanelPlacement, Box<dyn Instance>) + Send + Sync;
 
 /// The identity, side, and constructor of a host-rendered panel. Clones
 /// retain the instance across changes to the registration order.
@@ -60,7 +64,7 @@ impl PanelFactory {
         placement: PanelPlacement,
         create: impl Fn(&EditorState) -> P + Send + Sync + 'static,
     ) -> Self {
-        Self::with_id(PanelId::new(), placement, create)
+        Self::with_context(placement, move |context| create(context.state))
     }
 
     fn with_id<P: Panel>(
@@ -70,7 +74,18 @@ impl PanelFactory {
     ) -> Self {
         Self {
             id,
-            create: Arc::new(move |state| (placement, Box::new(create(state)))),
+            create: Arc::new(move |context| (placement, Box::new(create(context.state)))),
+        }
+    }
+
+    /// Construct the panel with the accepted state and host properties of its owning view.
+    pub fn with_context<P: Panel>(
+        placement: PanelPlacement,
+        create: impl Fn(PluginContext<'_>) -> P + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id: PanelId::new(),
+            create: Arc::new(move |context| (placement, Box::new(create(context)))),
         }
     }
 
@@ -80,7 +95,7 @@ impl PanelFactory {
     pub fn select(select: impl Fn(&EditorState) -> Self + Send + Sync + 'static) -> Self {
         Self {
             id: PanelId::new(),
-            create: Arc::new(move |state| (select(state).create)(state)),
+            create: Arc::new(move |context| (select(context.state).create)(context)),
         }
     }
 
@@ -116,8 +131,11 @@ pub static SHOW_PANEL: LazyLock<Facet<Option<PanelFactory>, PanelInputs>> = Lazy
 
 static PANELS: LazyLock<ViewPluginType<(), Panels>> = LazyLock::new(|| {
     ViewPluginType::define(|context, &()| {
-        let mut panels = Panels::default();
-        panels.sync(context.state, None);
+        let mut panels = Panels {
+            host: context.host.clone(),
+            ..Default::default()
+        };
+        panels.sync(context, None);
         Ok(panels)
     })
 });
@@ -127,6 +145,20 @@ static PANEL_TRACKING: LazyLock<Extension> = LazyLock::new(|| PANELS.of(()));
 /// `None` if the panel is closed or if `P` is not its instance type.
 pub fn get_panel<'a, P: Panel>(view: &'a EditorView, factory: &PanelFactory) -> Option<&'a P> {
     get_panel_by_id(view, factory.id())
+}
+
+/// Borrow a mounted panel for a host control event. End the borrow before dispatch.
+pub fn get_panel_mut<'a, P: Panel>(
+    view: &'a mut EditorView,
+    factory: &PanelFactory,
+) -> Option<&'a mut P> {
+    view.plugin_mut(&PANELS)?
+        .entries
+        .iter_mut()
+        .find(|entry| entry.id == factory.id())?
+        .instance
+        .value_mut()
+        .downcast_mut()
 }
 
 fn get_panel_by_id<P: Panel>(view: &EditorView, id: PanelId) -> Option<&P> {
@@ -162,6 +194,7 @@ pub fn panel_groups(view: &EditorView) -> PanelGroups {
 
 #[derive(Default)]
 struct Panels {
+    host: super::super::ViewHost,
     entries: Vec<Entry>,
     initial_input: Option<Arc<PanelInputs>>,
 }
@@ -186,7 +219,8 @@ impl Entry {
 }
 
 impl Panels {
-    fn sync(&mut self, state: &EditorState, update: Option<&ViewUpdate>) {
+    fn sync(&mut self, context: PluginContext<'_>, update: Option<&ViewUpdate>) {
+        let state = context.state;
         let input = state.facet(&SHOW_PANEL).expect("typed panel facet");
         // The pinned tracker compares with its initial inputs, not the
         // inputs from the previous update.
@@ -216,7 +250,7 @@ impl Panels {
                 }
                 self.entries.push(entry);
             } else {
-                let (factory_side, instance) = (factory.create)(state);
+                let (factory_side, instance) = (factory.create)(context);
                 let placement = instance.placement(state).unwrap_or(factory_side);
                 fresh.push(self.entries.len());
                 self.entries.push(Entry {
@@ -244,7 +278,16 @@ impl Panels {
 
 impl ViewPlugin for Panels {
     fn update(&mut self, update: &ViewUpdate) -> Result<(), ViewException> {
-        self.sync(update.state(), Some(update));
+        let host = self.host.clone();
+        self.sync(
+            PluginContext {
+                state: update.state(),
+                viewport: update.viewport(),
+                focused: update.focused(),
+                host: &host,
+            },
+            Some(update),
+        );
         Ok(())
     }
 

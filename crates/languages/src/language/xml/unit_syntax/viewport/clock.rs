@@ -17,7 +17,7 @@ pub use crate::language::unit_language::viewport::clock::Clock as XmlUnitIdleClo
 /// After expiry, only a focused wake renews the pool. A blurred wake can use
 /// time that remains. A focused update that changes text or sets a selection
 /// adds 50 ms once. Detachment resets the pool.
-pub struct XmlUnitClockScheduler(ClockScheduler<XmlUnitViewport>);
+pub struct XmlUnitClockScheduler(pub(in crate::language) ClockScheduler<XmlUnitViewport>);
 
 impl XmlUnitClockScheduler {
     /// Bind to the accepted view and report initial work without parsing.
@@ -45,10 +45,11 @@ impl XmlUnitClockScheduler {
     /// remaining pool. Without an input check, use an additional idle deadline
     /// limit of the greater of 25 ms and the reported time less 5 ms.
     ///
-    /// If live work exhausts the pool, stage a cutoff behind the live frontier
-    /// only when it increases coverage. Keep the live job for the next wake.
-    /// Staging on exhaustion and dispatch do not debit the pool. A strict
-    /// staging error does not discard earlier coverage or end the live job.
+    /// In a timed attachment, exhaustion closes at the current parsed position
+    /// if it reaches the previous coverage. The next job starts from fragments.
+    /// If still behind coverage, keep the live job and dispatch the existing tree.
+    /// The deterministic adapter instead stages behind the live frontier.
+    /// Closure and dispatch do not debit the pool.
     pub fn run_idle(
         &mut self,
         view: &mut EditorView,
@@ -58,6 +59,14 @@ impl XmlUnitClockScheduler {
     ) -> Result<Option<XmlUnitIdleStep>, XmlUnitViewportError> {
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
+                if let Some(cx) = super::attachment(state)
+                    .map_err(EditError::from)?
+                    .and_then(|v| v.timed.clone())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(XmlUnitViewportError::Parse);
+                }
                 viewport
                     .ensure_with(state, target, |job, covered| {
                         let (mut step, used, exhausted) = slice.run(

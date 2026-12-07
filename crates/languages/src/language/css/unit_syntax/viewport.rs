@@ -25,7 +25,13 @@ pub(super) fn initial_prefix(
     language: &CssLanguage,
     text: &Text,
 ) -> Result<Option<Arc<CssUnitSyntax>>, ConfigurationError> {
-    parse_prefix(language, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
+    parse_prefix(
+        language,
+        text,
+        text.len().min(INIT_TARGET),
+        INIT_TARGET + 1,
+        None,
+    )
 }
 
 pub(super) fn parse_prefix(
@@ -33,9 +39,14 @@ pub(super) fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
+    previous: Option<(
+        &Arc<crate::language::lezer::session::UnitPrefix>,
+        &crate::utf16::ChangeDesc,
+    )>,
 ) -> Result<Option<Arc<CssUnitSyntax>>, ConfigurationError> {
-    let output = language
-        .viewport_job(text.to_units())
+    let mut job = language.viewport_job(text.to_units());
+    let seed = job.resume_published(previous);
+    let output = job
         .advance_prefix(target, rounds)
         .map_err(ConfigurationError::StrictSyntax)?;
     Ok(output.map(|output| {
@@ -45,6 +56,7 @@ pub(super) fn parse_prefix(
             output.tree,
             output.parsed_to,
             output.complete,
+            job.unit_prefix().or(seed),
         ))
     }))
 }
@@ -80,6 +92,9 @@ impl CssUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -100,14 +115,24 @@ impl CssUnitViewport {
     /// and staging are outside the live round budget; a round can scan a
     /// whole token. A live error is kept for this revision, but does not
     /// discard ready or published coverage. A cutoff error is not kept.
-    /// An adjacent edit can retain only live work before an unread tail.
-    /// Ready trees and completed jobs do not carry across edits.
+    /// An adjacent edit can retain a verified live frontier, or the first
+    /// eligible staged prefix of a completed job. Ready trees are not reused.
     pub fn ensure(
         &mut self,
         state: &EditorState,
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<CssUnitSyntax>>), CssUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .as_ref()
+            .and_then(|v| v.timed.as_ref())
+        {
+            if upto > state.text().len() {
+                return Ok((0, None));
+            }
+            return cx.ensure(upto, rounds).map_err(CssUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -137,16 +162,19 @@ impl CssUnitViewport {
             let retained = self.binding.take().and_then(|mut live| {
                 let changes = revision.changes_from(&live.revision)?;
                 let (first, _) = changes.changed_ranges().next()?;
-                (live.job.is_live()
-                    && live
-                        .job
-                        .rebind_unread_tail(state.text().to_units(), first.start))
-                .then_some(live.job)
+                live.job
+                    .rebind_unread_tail(state.text().to_units(), first.start)
+                    .then_some(live.job)
             });
             self.binding = Some(Binding {
                 revision: revision.clone(),
-                job: retained
-                    .unwrap_or_else(|| value.active.language.viewport_job(state.text().to_units())),
+                job: retained.unwrap_or_else(|| {
+                    value
+                        .active
+                        .language
+                        .viewport_job(state.text().to_units())
+                        .with_completed_prefix()
+                }),
                 ready: None,
                 error: None,
             });
@@ -184,6 +212,10 @@ impl CssUnitViewport {
                 out.tree,
                 out.parsed_to,
                 out.complete,
+                live.job
+                    .unit_prefix()
+                    .or_else(|| live.ready.as_ref().and_then(|s| s.prefix.clone()))
+                    .or_else(|| value.syntax.as_ref().and_then(|s| s.prefix.clone())),
             ))
         });
         if syntax.is_some() {
@@ -199,6 +231,19 @@ impl CssUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        if let Some(value) = attachment(state)?
+            && let Some(cx) = &value.timed
+            && let Some(syntax) = cx.ready()
+            && let Some(revision) = &value.revision
+        {
+            return Publication::plan(
+                &PUBLISH,
+                (revision, &syntax),
+                (Some(revision), value.syntax.as_ref()),
+                state.text().len(),
+                CssUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };

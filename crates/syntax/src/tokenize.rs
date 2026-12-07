@@ -258,14 +258,15 @@ impl ReadExtent {
     }
 }
 
+const WAST_STRING_BODY: usize = 50;
 const WAST_BLOCK_OPEN: usize = 282;
 const WAST_BLOCK_BODY: usize = 290;
 const WAST_BLOCK_SEMICOLON: usize = 308;
 const WAST_BLOCK_LOW_SURROGATE: usize = 337;
 
 #[derive(Clone, Copy)]
-struct WastBlockMiss {
-    // Native cursor positions after `(;` and before the rejected unit
+struct WastMiss {
+    // Native cursor positions after the opener and before the rejected unit
     // (or at EOF). For ranged input both positions are clipped past gaps.
     first_entry: usize,
     last_entry: usize,
@@ -274,13 +275,14 @@ struct WastBlockMiss {
     observed_end: usize, // UTF-16 lookahead in parser coordinates.
 }
 
-// One failed span per parser run. No entries survive a source rebind.
+// Keep one failed span per delimiter. No spans survive a source rebind.
 #[derive(Default)]
-struct WastBlockMemo {
-    miss: Option<WastBlockMiss>,
+struct WastMissMemo {
+    block: Option<WastMiss>,
+    string: Option<WastMiss>,
 }
 
-impl WastBlockMemo {
+impl WastMissMemo {
     fn matches(parser: &Parser) -> bool {
         let data = &parser.tables.token_data;
         let row = |at, accepts: &[[u16; 2]], edges: &[[u16; 3]]| {
@@ -340,15 +342,24 @@ impl WastBlockMemo {
     }
 }
 
+// State 171 of @lezer/xml accepts text in both quoted-attribute groups.
+// Remember only contiguous ASCII transitions that actually looped in this
+// row. A hit starts with its group's accepted token and resumes in the same
+// row before the first unproved unit. No term, delimiter or EOF is inferred.
+const XML_ATTRIBUTE_TEXT: usize = 171;
+
 pub(super) struct TokenCache<'a> {
     input: Input<'a>,
-    wast_block: Option<WastBlockMemo>,
+    wast_misses: Option<WastMissMemo>,
+    xml_attribute_run: Option<std::ops::Range<usize>>,
     slots: Vec<Option<Cached>>,
     pub(super) reduction_gotos: Option<ReductionGotos>,
     pub(super) reads: Option<Cell<ReadExtent>>,
     single_actions: SingleActionMemo,
     track_lookahead: bool,
     precise_dfa_reads: bool,
+    // Configured node identities for physical output made from this input.
+    pub(super) physical_node_types: Option<Arc<crate::tree::cold::wast::PhysicalRows>>,
 }
 
 impl<'a> TokenCache<'a> {
@@ -363,20 +374,26 @@ impl<'a> TokenCache<'a> {
     pub(super) fn with_source(source: Source<'a>, parser: &Parser, track_lookahead: bool) -> Self {
         Self {
             input: Input::new(source),
-            wast_block: None,
+            wast_misses: None,
+            xml_attribute_run: (track_lookahead
+                && parser.xml_recovery_profile
+                && Row::read(&parser.tables.token_data, XML_ATTRIBUTE_TEXT)
+                    .is_some_and(|row| row.accepts == [[7, 1], [44, 8], [46, 16]]))
+            .then_some(0..0),
             slots: (0..parser.tokenizers.len()).map(|_| None).collect(),
             reduction_gotos: None,
             reads: None,
             single_actions: SingleActionMemo::Disabled,
             track_lookahead,
             precise_dfa_reads: false,
+            physical_node_types: None,
         }
     }
 
-    pub(super) fn memoize_wast_block_misses(&mut self, parser: &Parser) {
+    pub(super) fn memoize_wast_misses(&mut self, parser: &Parser) {
         debug_assert!(self.track_lookahead);
-        if WastBlockMemo::matches(parser) {
-            self.wast_block = Some(WastBlockMemo::default());
+        if WastMissMemo::matches(parser) {
+            self.wast_misses = Some(WastMissMemo::default());
         }
     }
 
@@ -390,7 +407,9 @@ impl<'a> TokenCache<'a> {
     }
 
     pub(super) fn memoize_indexed_single_actions(&mut self) {
-        self.single_actions = SingleActionMemo::Indexed(Box::new([None; SINGLE_ACTION_SLOTS]));
+        if matches!(self.single_actions, SingleActionMemo::Disabled) {
+            self.single_actions = SingleActionMemo::Indexed(Box::new([None; SINGLE_ACTION_SLOTS]));
+        }
     }
 
     pub(super) fn input_source(&self) -> &Source<'a> {
@@ -402,17 +421,35 @@ impl<'a> TokenCache<'a> {
     }
 
     /// Copy cache entries after validating all input they observed.
-    pub(super) fn copy_for_input(&self, source: Source<'static>) -> TokenCache<'static> {
+    pub(super) fn copy_for_input<'b>(&self, source: Source<'b>) -> TokenCache<'b> {
         TokenCache {
             input: Input::new(source),
-            wast_block: None,
+            wast_misses: self.wast_misses.as_ref().map(|_| WastMissMemo::default()),
+            xml_attribute_run: self.xml_attribute_run.as_ref().map(|_| 0..0),
             slots: self.slots.clone(),
             reduction_gotos: self.reduction_gotos.clone(),
             reads: self.reads.clone(),
             single_actions: self.single_actions.clone(),
             track_lookahead: self.track_lookahead,
             precise_dfa_reads: self.precise_dfa_reads,
+            physical_node_types: self.physical_node_types.clone(),
         }
+    }
+
+    pub(super) fn restore_entries(&mut self, saved: &TokenCache<'_>) {
+        let mut restored = saved.copy_for_input(Source::Units(Cow::Borrowed(&[])));
+        std::mem::swap(&mut self.input, &mut restored.input);
+        *self = restored;
+    }
+
+    pub(super) fn needs_byte_projection(&self) -> bool {
+        matches!(self.input_source(), Source::Bytes(s) if s.len() != self.input.len())
+    }
+
+    pub(super) fn byte_offset(&self, unit: usize) -> usize {
+        self.input
+            .byte_end(unit)
+            .expect("byte tokenizer recorded a scalar boundary")
     }
 
     pub(super) fn utf16_offset(&self, byte: usize) -> usize {
@@ -422,8 +459,11 @@ impl<'a> TokenCache<'a> {
     // Call only after checking all observed input. Cached slots still refer
     // to the same bytes, but the UTF-16 index must include the new tail.
     pub(super) fn rebind_input(&mut self, source: Source<'a>) {
-        if let Some(memo) = &mut self.wast_block {
-            memo.miss = None;
+        if let Some(memo) = &mut self.wast_misses {
+            *memo = WastMissMemo::default();
+        }
+        if let Some(run) = &mut self.xml_attribute_run {
+            *run = 0..0;
         }
         self.input = Input::new(source);
         self.prepare_input();
@@ -508,6 +548,15 @@ impl<'a> TokenCache<'a> {
             }
         };
         let add = |term, end, found: &mut Vec<Candidate>, memo: &mut SingleActionMemo| {
+            if let Some(index) = &parser.transitions {
+                use crate::grammar::compact::Actions;
+                work.spend(start, 1)?;
+                match index.actions(stack.state(), term) {
+                    Actions::Missing => return Ok(()),
+                    Actions::Single(action) => return push(action, term, end, found),
+                    Actions::Split(_) => (),
+                }
+            }
             let key = (state.actions_offset, state.skip_offset, term);
             let slot = memo.slot(key);
             if let Some(entry) = &slot {
@@ -645,7 +694,10 @@ impl<'a> TokenCache<'a> {
                 &parser.tables.token_data,
                 1 << group,
                 &parser.precedence,
-                self.wast_block.as_mut(),
+                self.wast_misses.as_mut(),
+                self.xml_attribute_run
+                    .as_mut()
+                    .filter(|_| matches!(group, 3 | 4)),
             )?,
             Tokenizer::Local(group) => scan.local(group)?,
             Tokenizer::External(tokenizer) => self.read_external(parser, tokenizer, stack, work)?,
@@ -736,13 +788,27 @@ impl Parser {
         stack: &StackView<'_>,
         work: &Work,
     ) -> Result<(Token, Option<u16>), ParseError> {
+        if let Some(index) = &self.transitions {
+            work.spend(start, 1)?;
+            if !index.specializes(token.term) {
+                return Ok((token, None));
+            }
+        }
         for specializer in &self.specializers {
             work.spend(start, 1)?;
             if specializer.term != token.term {
                 continue;
             }
-            work.spend(start, token.end - start)?;
             let lexeme = source.lexical_start(start)..token.end;
+            // Specializers see the selected units, not the host bytes between
+            // ranges. Charge that length before copying a disjoint lexeme.
+            work.spend(
+                start,
+                match source {
+                    Source::Ranged(input) => input.selected_len(&lexeme),
+                    _ => lexeme.len(),
+                },
+            )?;
             let result = match source {
                 Source::Bytes(source) => specializer.get(&source[lexeme], stack)?,
                 Source::Units(source) => specializer.get_utf16(&source[lexeme]),
@@ -829,7 +895,7 @@ impl<'a> ScanUnits<'a> {
 
 impl Scan<'_> {
     fn local(&self, group: &LocalTokenGroup) -> Result<(Option<Token>, usize), ParseError> {
-        let scan = |at| self.dfa(at, &group.data, 1, &group.precedence, None);
+        let scan = |at| self.dfa(at, &group.data, 1, &group.precedence, None, None);
         let first = scan(self.start)?;
         let Some(term) = group.else_token.filter(|_| first.0.is_none()) else {
             return Ok(first);
@@ -872,7 +938,8 @@ impl Scan<'_> {
         data: &[u16],
         mask: u16,
         precedence: &[u16],
-        mut wast_block: Option<&mut WastBlockMemo>,
+        mut wast_misses: Option<&mut WastMissMemo>,
+        mut xml_run: Option<&mut std::ops::Range<usize>>,
     ) -> Result<(Option<Token>, usize), ParseError> {
         let source = self.input.source();
         let rank = |term| precedence.get(usize::from(term)).copied().unwrap_or(END);
@@ -882,7 +949,8 @@ impl Scan<'_> {
         let mut units = ScanUnits::new(source, end);
         let ranged = matches!(units, ScanUnits::Ranged { .. });
         let mut eof_steps = 0;
-        let mut first_entry = None;
+        let mut block_entry = None;
+        let mut string_entry = None;
         // InputStream.reset observes the first unit. Each successful advance
         // can observe one more, even if the target row is outside this group.
         let mut observed = if ranged { end - self.start + 1 } else { 1 };
@@ -913,6 +981,17 @@ impl Scan<'_> {
                     }
                 }
             }
+            if state == XML_ATTRIBUTE_TEXT
+                && let Some(run) = &xml_run
+                && run.contains(&end)
+                && token
+                    .is_some_and(|t| t.end == end && matches!((mask, t.term), (8, 44) | (16, 46)))
+            {
+                observed += run.end - end;
+                end = run.end;
+                units = ScanUnits::new(source, end);
+                continue;
+            }
             // Strict structural WAST proofs need only semantic reads. An
             // edge-less row cannot use the next unit (including EOF).
             if self.precise_dfa_reads && row.edges.is_empty() {
@@ -929,15 +1008,10 @@ impl Scan<'_> {
                 }
             }
             let Some(next) = row.edge(unit) else {
-                if let Some(first_entry) = first_entry
-                    && observed > LOOKAHEAD_MARGIN
-                    && matches!(
-                        state,
-                        WAST_BLOCK_BODY | WAST_BLOCK_SEMICOLON | WAST_BLOCK_LOW_SURROGATE
-                    )
-                    && let Some(memo) = &mut wast_block
+                if observed > LOOKAHEAD_MARGIN
+                    && let Some(memo) = &mut wast_misses
                 {
-                    memo.miss = Some(WastBlockMiss {
+                    let miss = |first_entry| WastMiss {
                         first_entry,
                         last_entry: before_read,
                         read: ReadExtent {
@@ -945,10 +1019,35 @@ impl Scan<'_> {
                             eof: unit.is_none(),
                         },
                         observed_end: self.input.utf16_offset(at) + observed,
-                    });
+                    };
+                    if let Some(entry) = block_entry
+                        && matches!(
+                            state,
+                            WAST_BLOCK_BODY | WAST_BLOCK_SEMICOLON | WAST_BLOCK_LOW_SURROGATE
+                        )
+                    {
+                        memo.block = Some(miss(entry));
+                    }
+                    if let Some(entry) = string_entry
+                        && token.is_none()
+                    {
+                        memo.string = Some(miss(entry));
+                    }
                 }
                 break;
             };
+            if state == XML_ATTRIBUTE_TEXT
+                && next == state
+                && let Some(run) = xml_run.as_deref_mut()
+                && unit.is_some_and(|unit| unit < 128)
+                && end == before_read + 1
+                && end < source.len()
+            {
+                if run.end != before_read {
+                    run.start = before_read;
+                }
+                run.end = end;
+            }
             if ranged {
                 if end < source.len() {
                     observed = end - self.start + 1;
@@ -956,23 +1055,35 @@ impl Scan<'_> {
             } else {
                 observed += usize::from(end < source.len() || !units.at_boundary());
             }
-            if state == WAST_BLOCK_OPEN
-                && next == WAST_BLOCK_BODY
-                && let Some(memo) = &wast_block
-            {
-                // The verified transition consumes `;` after `(`, including
-                // across a gap. A later opener inside the failed span leaves
-                // the old scan in the semicolon row and this scan in the body
-                // row at the same selected cursor. They differ only on `)`,
-                // which would have closed the old scan. Keep the accepted `(`.
-                if let Some(miss) = memo.miss
+            if let Some(memo) = &wast_misses {
+                let prior = if state == WAST_BLOCK_OPEN && next == WAST_BLOCK_BODY {
+                    // A later opener inside a failed comment leaves the old scan
+                    // in the semicolon row. Only ')' could distinguish it from
+                    // the body row; that unit would have closed the old comment.
+                    block_entry = Some(end);
+                    memo.block
+                } else if unit == Some(u16::from(b'"')) {
+                    if state == 0 && next == WAST_STRING_BODY {
+                        string_entry = Some(end);
+                        memo.string
+                    } else {
+                        // Each escaped quote must leave exactly the state a new
+                        // opening quote would enter at the same input position.
+                        if next != WAST_STRING_BODY {
+                            string_entry = None;
+                        }
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(miss) = prior
                     && (miss.first_entry..=miss.last_entry).contains(&end)
                 {
                     self.work.spend(self.start, 1)?;
                     ReadExtent::observe(self.reads, miss.read.end, miss.read.eof);
                     return Ok((token, miss.observed_end - self.input.utf16_offset(at)));
                 }
-                first_entry = Some(end);
             }
             state = next;
         }

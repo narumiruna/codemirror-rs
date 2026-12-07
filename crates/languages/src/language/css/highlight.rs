@@ -42,9 +42,7 @@ pub(super) fn collect(nodes: &[Node]) -> Vec<HighlightSpan<'static>> {
 }
 
 pub(super) fn stock_row_tags(name: &str) -> Option<&'static [HighlightTag]> {
-    // In the published selector string the comma is part of `SiblingOp,`.
-    // Do not carry the byte document's SiblingOp tag into the grammar rows.
-    if name.is_empty() || name == "SiblingOp" {
+    if name.is_empty() {
         None
     } else {
         tags(CssNodeKind::from_name(name))
@@ -104,7 +102,8 @@ fn tags(kind: CssNodeKind) -> Option<&'static [HighlightTag]> {
         Unit => 13,
         UniversalSelector | NestingSelector => 14,
         MatchOp | CompareOp => 15,
-        ChildOp | SiblingOp | LogicOp => 16,
+        // The pinned selector is `SiblingOp,`, not `SiblingOp`.
+        ChildOp | LogicOp => 16,
         BinOp => 17,
         Important => 18,
         Comment => 19,

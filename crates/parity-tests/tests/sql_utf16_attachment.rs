@@ -207,7 +207,10 @@ fn assert_snapshot(state: &EditorState, row: &Value, custom: &SqlLanguage) {
             let (language, strict) = sql(custom, name);
             let raw = language.parse_raw_utf16(&units, strict).unwrap();
             assert_eq!(rows(tree), rows(&raw));
-            assert!(raw.configured_node_types().is_none());
+            assert_eq!(
+                raw.root().node_type().unwrap().id(),
+                tree.root().node_type().unwrap().id()
+            );
             assert!(!tree.has_incremental_state());
             let types = tree.configured_node_types().unwrap();
             assert!(types.get(25).unwrap().is_top());

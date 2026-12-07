@@ -46,7 +46,12 @@ static INSTALLATION: LazyLock<StateField<Installation>> = LazyLock::new(|| {
 pub static SHOW_TOOLTIP: LazyLock<Facet<Option<Tooltip>, Vec<Option<Tooltip>>>> =
     LazyLock::new(|| {
         Facet::collect_with(|options| {
-            options.enables(|_| Extension::from(&*INSTALLATION));
+            options.enables(|_| {
+                Extension::group([
+                    Extension::from(&*INSTALLATION),
+                    crate::view::stock_paint::BasePaint::Tooltip.extension_utf16(),
+                ])
+            });
         })
     });
 

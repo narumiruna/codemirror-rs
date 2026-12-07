@@ -4,7 +4,6 @@ use codemirror_rs::{
     EditError, Precedence, Transaction,
     autocomplete::AutocompleteCommand::{DeleteBracketPair, StartCompletion},
     commands::bindings::CommandId::{self, CursorDocEnd, SimplifySelection},
-    lint::LintCommand,
     search::SearchAction::{self, *},
     setup::SetupCommand::{self, *},
     utf16::{
@@ -20,7 +19,7 @@ use codemirror_rs::{
         },
         setup::{basic_setup, minimal_setup},
         view::{
-            EditorView,
+            EditorView, ScrollStrategy,
             keymap::{
                 KeyBinding, KeyEvent, KeyModifiers, KeyPlatform, keymap_input, keymap_inputs,
             },
@@ -169,6 +168,15 @@ fn replay_pinned_search_keys() {
                 assert!(step.start().same_snapshot(&start));
                 assert!(update.state().same_snapshot(view.state()));
                 let tx = step.transaction();
+                if tx
+                    .annotation(Transaction::user_event_annotation())
+                    .map(String::as_str)
+                    == Some("select.search")
+                {
+                    let target = view.take_scroll_target().unwrap();
+                    assert_eq!(target.range, view.state().selection().main());
+                    assert_eq!(target.y, ScrollStrategy::Nearest);
+                }
                 assert_eq!(
                     tx.annotation(Transaction::time_annotation()),
                     Some(&(now.as_millis() as u64))
@@ -243,6 +251,11 @@ fn mixed_groups_keep_pinned_order_and_declines_fall_through() {
     let ids: Vec<_> = groups
         .iter()
         .map(|group| {
+            if let Some(keys) = group
+                .downcast_ref::<Vec<KeyBinding<codemirror_rs::autocomplete::AutocompleteCommand>>>()
+            {
+                return Completion(keys[0].run.unwrap());
+            }
             group
                 .downcast_ref::<Vec<KeyBinding<SetupCommand>>>()
                 .map_or_else(
@@ -263,12 +276,6 @@ fn mixed_groups_keep_pinned_order_and_declines_fall_through() {
             Completion(StartCompletion),
             Editor(CursorDocEnd),
             Completion(DeleteBracketPair),
-            Editor(CommandId::CursorSyntaxLeft),
-            Search(OpenSearchPanel),
-            Editor(CommandId::Undo),
-            Fold,
-            Completion(StartCompletion),
-            Lint(LintCommand::OpenPanel),
             Editor(CursorDocEnd)
         ]
     );

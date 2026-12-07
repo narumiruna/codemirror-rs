@@ -322,6 +322,7 @@ fn hover_treats_documentation_as_data_and_rejects_stale_or_inexact_ranges() {
         markdown,
         {"kind":"plaintext","value":"<literal>"},
         {"kind":"markdown","value":"# heading"},
+        {"kind":"html","value":"<script>"},
         {"language":"js","value":"<code>"}
     ]});
     let result = hover.resolve(&workspace, &response).unwrap().unwrap();
@@ -332,6 +333,7 @@ fn hover_treats_documentation_as_data_and_rejects_stale_or_inexact_ranges() {
             Documentation::Markdown(markdown.into()),
             Documentation::PlainText("<literal>".into()),
             Documentation::Markdown("# heading".into()),
+            Documentation::Markdown("<script>".into()),
             Documentation::Code {
                 language: "js".into(),
                 value: "<code>".into()
@@ -363,7 +365,7 @@ fn hover_treats_documentation_as_data_and_rejects_stale_or_inexact_ranges() {
         hover
             .resolve(
                 &workspace,
-                &json!({"contents":{"kind":"html","value":"<script>"}})
+                &json!({"contents":{"kind":42,"value":"<script>"}})
             )
             .is_err()
     );

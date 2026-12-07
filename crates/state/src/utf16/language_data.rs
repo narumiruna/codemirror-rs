@@ -17,9 +17,41 @@ pub type LanguageDataProvider =
 
 /// Fixed and computed language data providers in extension precedence order.
 /// The output is reused when the same callbacks occur in the same order.
-pub static LANGUAGE_DATA: LazyLock<
-    Facet<Arc<LanguageDataProvider>, Vec<Arc<LanguageDataProvider>>>,
-> = LazyLock::new(|| Facet::collect_by(Arc::ptr_eq));
+pub static LANGUAGE_DATA: LazyLock<Facet<LanguageDataSource, Vec<LanguageDataSource>>> =
+    LazyLock::new(|| Facet::collect_by(LanguageDataSource::same));
+
+pub type NumberLanguageDataProvider =
+    dyn Fn(&super::numeric::StateContext<'_>, f64, f64) -> Vec<Arc<LanguageData>> + Send + Sync;
+
+#[derive(Clone)]
+pub enum LanguageDataSource {
+    Checked(Arc<LanguageDataProvider>),
+    Number(Arc<NumberLanguageDataProvider>),
+}
+impl LanguageDataSource {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Checked(a), Self::Checked(b)) => Arc::ptr_eq(a, b),
+            (Self::Number(a), Self::Number(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+impl From<Arc<LanguageDataProvider>> for LanguageDataSource {
+    fn from(p: Arc<LanguageDataProvider>) -> Self {
+        Self::Checked(p)
+    }
+}
+
+/// Register a provider that receives the original Number offset and side, even on checked states.
+pub fn language_data_provider_number(
+    provider: impl Fn(&super::numeric::StateContext<'_>, f64, f64) -> Vec<Arc<LanguageData>>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    LANGUAGE_DATA.of(LanguageDataSource::Number(Arc::new(provider)))
+}
 
 fn side_for_assoc(assoc: Assoc) -> f64 {
     match assoc {
@@ -51,7 +83,7 @@ pub fn language_data_provider(
 pub fn language_data_provider_with_side(
     provider: impl Fn(&StateContext<'_>, usize, f64) -> Vec<Arc<LanguageData>> + Send + Sync + 'static,
 ) -> Extension {
-    LANGUAGE_DATA.of(Arc::new(provider))
+    LANGUAGE_DATA.of(LanguageDataSource::Checked(Arc::new(provider)))
 }
 
 fn collect_values<T: Clone>(
@@ -94,7 +126,10 @@ impl StateContext<'_> {
         Ok(self
             .facet(&LANGUAGE_DATA)?
             .iter()
-            .flat_map(|provider| provider(self, position, side))
+            .flat_map(|provider| match provider {
+                LanguageDataSource::Checked(f) => f(self, position, side),
+                LanguageDataSource::Number(f) => self.with_number(|s| f(s, position as f64, side)),
+            })
             .collect())
     }
 
@@ -148,7 +183,56 @@ impl StateContext<'_> {
     }
 }
 
+impl super::numeric::StateContext<'_> {
+    /// Exact Number query. A checked-only callback requires a representable state and offset.
+    pub fn language_data_objects(
+        &self,
+        position: f64,
+        side: f64,
+    ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
+        let mut records = Vec::new();
+        for provider in self.facet(&LANGUAGE_DATA)?.iter() {
+            records.extend(match provider {
+                LanguageDataSource::Number(f) => f(self, position, side),
+                LanguageDataSource::Checked(f) => {
+                    let at = super::numeric::index(position)
+                        .map_err(|_| ConfigurationError::InvalidFieldData)?;
+                    self.with_checked(|s| Ok(f(s, at, side)))?
+                }
+            });
+        }
+        Ok(records)
+    }
+    pub fn language_data_at<T: Any + Clone>(
+        &self,
+        name: &str,
+        position: f64,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.language_data_objects(position, side)
+            .map(|records| collect_values(records, |d| d.get(name)))
+    }
+    pub fn language_data_at_units<T: Any + Clone>(
+        &self,
+        name: &[u16],
+        position: f64,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.language_data_objects(position, side)
+            .map(|records| collect_values(records, |d| d.get_units(name)))
+    }
+}
+
 impl EditorState {
+    pub fn language_data_at_number<T: Any + Clone>(
+        &self,
+        name: &str,
+        position: f64,
+        side: f64,
+    ) -> Result<Vec<T>, ConfigurationError> {
+        self.context()
+            .with_number(|s| s.language_data_at(name, position, side))
+    }
     /// See [`StateContext::language_data_objects`].
     pub fn language_data_objects(
         &self,

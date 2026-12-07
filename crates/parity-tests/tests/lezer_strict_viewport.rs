@@ -199,11 +199,19 @@ fn strict_viewport_retains_publication_on_failure_and_restarts_on_changes() {
     let ticket = view.lezer_idle_work().unwrap();
     let old_state = view.state().clone();
 
-    assert!(view.ensure_lezer_syntax_tree(MIDDLE, 1).unwrap().is_none());
-    let stage = view
-        .ensure_lezer_syntax_tree(MIDDLE, 2048)
-        .unwrap()
-        .unwrap();
+    let stages: Vec<serde_json::Value> = include_str!("fixtures/lezer_strict_restart.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let rounds = |index: usize| stages[index]["rounds"].as_u64().unwrap() as usize;
+    // The pin charges the final stopAt closure as an advance. The native
+    // quota counts live rounds and reports closure work separately.
+    assert!(
+        view.ensure_lezer_syntax_tree(MIDDLE, rounds(1) - 2)
+            .unwrap()
+            .is_none()
+    );
+    let stage = view.ensure_lezer_syntax_tree(MIDDLE, 1).unwrap().unwrap();
     prefix(&stage, MIDDLE, &raw);
     assert!(view.lezer_syntax_tree_available(MIDDLE));
     assert!(!view.lezer_syntax_tree_available(MIDDLE + 1));
@@ -213,8 +221,14 @@ fn strict_viewport_retains_publication_on_failure_and_restarts_on_changes() {
         &stage,
         &view.lezer_syntax_tree(MIDDLE).unwrap()
     ));
-    let last = view.ensure_lezer_syntax_tree(CLOSE, 256).unwrap().unwrap();
+    assert!(
+        view.ensure_lezer_syntax_tree(CLOSE, rounds(2) - 2)
+            .unwrap()
+            .is_none()
+    );
+    let last = view.ensure_lezer_syntax_tree(CLOSE, 1).unwrap().unwrap();
     prefix(&last, CLOSE, &raw);
+    assert!(!view.force_lezer_parsing(TRAILING, rounds(3) - 1).unwrap());
     let LezerViewportError::Parse(error) = view.force_lezer_parsing(TRAILING, 1).unwrap_err()
     else {
         panic!("expected a strict parse error");

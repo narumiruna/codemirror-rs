@@ -79,16 +79,16 @@ fn alias_columns_and_tree_match_the_pin_at_a_dangling_qualifier() {
 }
 
 #[test]
-fn dangling_qualifier_retry_still_requires_one_eligible_deletion_and_the_byte_cap() {
+fn dangling_qualifiers_keep_recovered_paths_regardless_of_padding() {
     let source = "SELECT u. FROM app. _ users u;";
     let padded = format!("{source:width$}", width = 16 * 1024);
     for (source, uses_retry) in [
         (padded.clone(), true),
-        (padded + " ", false),
-        ("SELECT u. + 1 FROM app. _ users u;".into(), false),
-        ("SELECT u. ** FROM app. _ users u;".into(), false),
-        ("SELECT u. FROM app. _ _ users u;".into(), false),
-        ("SELECT u. FROM app. _ users u WHERE (x;".into(), false),
+        (padded + " ", true),
+        ("SELECT u. + 1 FROM app. _ users u;".into(), true),
+        ("SELECT u. ** FROM app. _ users u;".into(), true),
+        ("SELECT u. FROM app. _ _ users u;".into(), true),
+        ("SELECT u. FROM app. _ users u WHERE (x;".into(), true),
     ] {
         let at = source.find('_').unwrap();
         let doc = SqlDocument::parse(Text::new(&source));

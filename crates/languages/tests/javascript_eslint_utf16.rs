@@ -136,10 +136,13 @@ fn host_regions_report_exact_units_and_current_marker_actions() {
         for diagnostic in &diagnostics {
             let mut picks = Vec::new();
             for (index, action) in diagnostic.actions.iter().enumerate() {
-                let mut tooltip =
-                    plan_lint_tooltip_at(&marked, diagnostic.range.start, Assoc::After)
-                        .unwrap()
-                        .unwrap();
+                let mut tooltip = plan_lint_tooltip_at(
+                    &marked,
+                    diagnostic.unit_range().unwrap().start,
+                    Assoc::After,
+                )
+                .unwrap()
+                .unwrap();
                 let row = tooltip
                     .tooltip()
                     .diagnostics

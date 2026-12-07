@@ -164,6 +164,18 @@ impl Utf16LspClient {
         method: &str,
         params_json: Option<&str>,
     ) -> Result<Option<Utf16NotificationAction>, LspError> {
+        self.route_notification(config, method, params_json, || displayed.to_vec())
+    }
+
+    /// Look up displayed editors only if no earlier callback claimed a show
+    /// notification. Do not call host code while the workspace is locked.
+    pub(super) fn route_notification(
+        &self,
+        config: &mut Utf16NotificationConfig<'_>,
+        method: &str,
+        params_json: Option<&str>,
+        displayed: impl FnOnce() -> Vec<Utf16DocumentId>,
+    ) -> Result<Option<Utf16NotificationAction>, LspError> {
         if config
             .handlers
             .get_mut(method)
@@ -192,10 +204,15 @@ impl Utf16LspClient {
             }
         }
         if matches!(method, LOG_METHOD | SHOW_METHOD) {
+            let displayed = if method == SHOW_METHOD {
+                displayed()
+            } else {
+                Vec::new()
+            };
             return self.with_workspace(|workspace| {
                 server_window_message_utf16(
                     workspace,
-                    displayed,
+                    &displayed,
                     method,
                     params_json.unwrap_or("null"),
                 )

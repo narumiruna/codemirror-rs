@@ -28,6 +28,8 @@ use codemirror_state::{
 use codemirror_view::view::utf16::{EditorView, Viewport};
 use serde_json::{Value, json};
 
+include!("support/stylesheet_worker_prefix.rs");
+
 const EDIT_ROUNDS: NonZeroUsize = NonZeroUsize::new(130).unwrap();
 const ALL_ROUNDS: usize = 10_000;
 
@@ -166,6 +168,35 @@ fn compare(state: &EditorState, input: &Value, expected: &Value) {
     );
 }
 
+include!("support/stylesheet_clock.rs");
+
+#[test]
+fn timed_view_owned_publications() {
+    let rows = fixture();
+    let input = &rows[1];
+    replay_style_clock!(
+        less_language(),
+        document(input),
+        input["split"].as_u64().unwrap() as usize,
+        input["tailEdit"].as_u64().unwrap() as usize,
+        "teal",
+        less_completion_support(),
+        LessUnitClockScheduler,
+        LessUnitIdleClock,
+        |name: &str, s: &EditorState| {
+            let expected = match name {
+                "timeout" => &step(&rows, "initial timeout")["prefix"],
+                "cold" | "warm" => &step(&rows, "fragments")[name],
+                other => &step(&rows, other)["prefix"],
+            };
+            assert_eq!(json!(prefix(&syntax(s))), *expected, "{name}");
+            if !matches!(name, "cold" | "warm" | "timeout" | "unexpired edit") {
+                assert_eq!(fingerprint(syntax(s).tree()), step(&rows, name)["nodes"]);
+            }
+        }
+    );
+}
+
 #[test]
 fn pinned_bootstrap_edit_and_idle() {
     let rows = fixture();
@@ -268,9 +299,16 @@ fn pinned_bootstrap_edit_and_idle() {
     let warm = change(view.state(), tail..tail + 4, "teal")
         .apply(view.state())
         .unwrap();
-    assert_eq!(
-        prefix(&syntax(&warm.state)),
-        prefix(&syntax(accepted.state()))
+    let fork = syntax(&warm.state);
+    assert!(fork.parsed_to() > syntax(accepted.state()).parsed_to());
+    let stopped = step(&rows, "published prefix fork");
+    assert_eq!(json!(prefix(&fork)), stopped["prefix"]);
+    assert_eq!(fingerprint(fork.tree()), stopped["nodes"]);
+    replay_worker_prefix!(
+        LessUnitViewport,
+        accepted.state(),
+        &warm.state,
+        step(&rows, "idle EOF")["nodes"]
     );
     let pin = step(&rows, "fragments");
     assert_eq!(pin["shared"], true);

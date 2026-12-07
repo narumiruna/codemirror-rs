@@ -9,7 +9,7 @@ import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules
 assert.equal(process.argv.length, 3, 'provide a directory of pinned npm archives');
 const scratch = mkdtempSync(join(tmpdir(), 'rust-large-struct-recovery.'));
 try {
-    const {load} = pinnedModules(resolve(process.argv[2]), scratch);
+    const {load} = pinnedModules(resolve(process.argv[2]), scratch, {offline: true});
     const {rustLanguage} = await load('@codemirror/lang-rust');
     const {EditorState} = await load('@codemirror/state');
     const {foldable, forceParsing, getIndentation, syntaxTree} = await load('@codemirror/language');
@@ -39,6 +39,8 @@ try {
         ['just over the checkpoint limit, early error', 16 * 1024 + 1, false, item],
         ['just over the checkpoint limit, late error', 16 * 1024 + 1, true, item],
         ['at the 128 KiB repair limit, early error', 128 * 1024, false, item],
+        ['above the old repair limit, early error', 128 * 1024 + 1, false, item],
+        ['above the old repair limit, late error', 240 * 1024, true, item],
         ['at the 128 KiB repair limit, late error after an ambiguous if', 128 * 1024, true,
             'fn pick() { if left && right { 1 } else { 0 } }\r\n' + item],
     ]) {

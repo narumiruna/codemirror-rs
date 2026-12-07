@@ -28,7 +28,22 @@ fn check_bundled(name: &str) {
     let mode =
         LegacyMode::from_export(&format!("@codemirror/legacy-modes/mode/{name}"), name).unwrap();
     for case in cases(name) {
-        check(&mode, &case);
+        check_bytes(&mode, &case);
+        let source = case["source"].as_str().unwrap();
+        let units = source.encode_utf16().collect::<Vec<_>>();
+        let doc = mode
+            .parse_utf16(
+                codemirror_state::utf16::Text::from_units(&units).unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+        let raw = doc
+            .raw_tokens()
+            .unwrap()
+            .into_iter()
+            .map(|t| json!([t.range.start, t.range.end, t.style]))
+            .collect::<Vec<_>>();
+        assert_eq!(json!(raw), case["tokens"]);
     }
 }
 
@@ -87,7 +102,27 @@ fn factory_applies_unicode_flag_to_matching_and_dedent_lookahead() {
     )
     .unwrap();
     for case in cases("factory") {
-        check(&mode, &case);
+        check_bytes(&mode, &case);
+        let units = case["source"]
+            .as_str()
+            .unwrap()
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let mut stream =
+            codemirror_stream_parser::utf16::StringStream::new(&units, 4.try_into().unwrap(), 2);
+        let mut state = mode.start_state(2);
+        let mut tokens = Vec::new();
+        while !stream.eol() {
+            stream.start_token();
+            let style = mode.token_utf16(&mut stream, &mut state);
+            assert!(stream.pos > stream.start);
+            tokens.push(json!([stream.start, stream.pos, style]));
+        }
+        assert_eq!(json!(tokens), case["tokens"]);
+        assert_eq!(
+            json!(["😀z", "éz", ")"].map(|s| mode.indent(&state, s, 2))),
+            case["indents"]
+        );
     }
 }
 
@@ -98,17 +133,25 @@ fn cases(name: &str) -> impl Iterator<Item = Value> {
         .filter(move |case| case["name"] == name)
 }
 
-fn check(mode: &impl StreamParser, case: &Value) {
+fn check_bytes(mode: &impl StreamParser, case: &Value) {
     let source = case["source"].as_str().unwrap();
     let mut tokenizer = Tokenizer::new(mode, source, NonZeroUsize::new(4).unwrap(), 2);
     let tokens = tokenizer
         .by_ref()
-        .map(|token| {
-            let token = token.unwrap();
-            json!([token.range.start, token.range.end, token.style])
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(json!(tokens), case["tokens"], "tokens for {source:?}");
+        .map(|token| token.map(|t| json!([t.range.start, t.range.end, t.style])))
+        .collect::<Result<Vec<_>, _>>();
+    if case["byteTokens"].is_null() {
+        assert!(matches!(
+            tokens,
+            Err(codemirror_stream_parser::TokenizeError::NoProgress { .. })
+        ));
+        return;
+    }
+    assert_eq!(
+        json!(tokens.unwrap()),
+        case["byteTokens"],
+        "tokens for {source:?}"
+    );
     let indents = ["😀z", "éz", ")"].map(|after| mode.indent(tokenizer.state(), after, 2));
     assert_eq!(json!(indents), case["indents"], "indents after {source:?}");
 }

@@ -36,7 +36,7 @@ pub(super) fn commit_key<M: Clone>(
     };
     let state = view.state();
     if chars.next().is_some()
-        || state.read_only()
+        || state.read_only() != session.state().read_only()
         || !*state.context().facet(&COMMIT_CHARACTERS)?
         || session.state().text() != state.text()
         || !session.state().selection().eq_with_assoc(state.selection())

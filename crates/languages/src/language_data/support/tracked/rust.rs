@@ -8,7 +8,7 @@ use crate::{
     Assoc, ConfigurationError, EditorState, Extension, Text,
     language::{
         LanguageData, StreamSettings,
-        lezer::{NodePropSource, NodeType, ParseError, SyntaxTree},
+        lezer::{NodePropSource, NodeType, ParseError, PrefixBudget, PrefixClock, SyntaxTree},
         rust::{NAME, RustParseJob, RustUnitMode, RustUnitParseJob, install_rust_utf16},
         unit_language,
     },
@@ -102,26 +102,62 @@ impl RustLanguage {
 
     /// Install whole-document lossless viewport syntax. Installation targets
     /// at most 3,000 UTF-16 units in 3,001 live rounds. Each edited candidate
-    /// starts a cold pass with `edit_rounds` live rounds. A token can extend
+    /// maps the last published fragments and runs up to `edit_rounds` live
+    /// rounds against the new document. A token can extend
     /// past the covered position. A strict syntax error reached during this
     /// live pass rejects creation or the edit. Staging failures, work limits,
     /// and errors found later by the worker do not.
     ///
     /// This uses native round quotas, not CodeMirror's 20 ms state budget.
-    /// It does not reuse mapped fragments from published trees. Drive idle
-    /// work with [`crate::language::rust::RustUnitClockScheduler`].
+    /// Only unchanged physical records that fit the fragment boundaries,
+    /// lookahead and live grammar transition can be reused. Drive idle work
+    /// with [`crate::language::rust::RustUnitClockScheduler`].
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_rust_utf16(
-            self.clone(),
-            self.1.clone(),
-            RustUnitMode::StockViewport { edit_rounds },
+        self.viewport_with_budget(PrefixBudget::Rounds(edit_rounds.get()))
+    }
+
+    /// Run the stock creation and edit budget with the supplied monotonic clock.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        self.viewport_with_budget(PrefixBudget::Timed(PrefixClock::new(now_ms)))
+    }
+
+    pub(crate) fn viewport_with_budget(&self, budget: PrefixBudget) -> utf16::Extension {
+        crate::language::rust::RustUnitClockScheduler::view_worker().with_syntax(
+            install_rust_utf16(
+                self.clone(),
+                self.1.clone(),
+                RustUnitMode::StockViewport(budget),
+            ),
         )
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.0.is_strict()
     }
 
     /// Start an owned job with this handle's rows and strictness. Input and
     /// positions use exact UTF-16 units; line endings do not change.
     pub fn parse_job_utf16(&self, source: Vec<u16>) -> RustUnitParseJob {
-        self.0.rust_unit_parse_job(source)
+        RustUnitParseJob::configured(source, self.0.rust_job_rows(), self.0.is_strict())
+    }
+
+    /// Start an owned job over the same selection as [`Self::parse_utf16_ranges`].
+    /// Cutoffs and trees count from the first range. Errors use absolute
+    /// positions. This job can resume across stages, but not across edits.
+    pub fn parse_job_utf16_ranges(
+        &self,
+        source: Vec<u16>,
+        ranges: &[Range<usize>],
+    ) -> Result<RustUnitParseJob, ParseError> {
+        RustUnitParseJob::configured_ranges(
+            source,
+            ranges,
+            self.0.rust_job_rows(),
+            self.0.is_strict(),
+        )
     }
 
     /// Start an editor-line parse job with the configured rows and strictness.

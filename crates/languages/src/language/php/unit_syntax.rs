@@ -14,60 +14,18 @@ use crate::{
             LanguageFacet, NodeType, SyntaxTree, UnitNode, fold_unit_node, unit_bracket_provider,
             unit_indent, unit_quote_provider,
         },
-        unit_language,
+        template_mixed::attachment::{self, Config, Snapshot, Stage},
         utf16::{
             FoldSyntax, IndentContext, IndentSyntax, fold_syntax_provider, indent_syntax_provider,
         },
     },
-    language_data::NativeLanguage,
-    utf16::{EditorState, Extension, Facet, StateContext, StateField, Text},
+    utf16::{EditorState, Extension, StateContext, Text},
 };
 
 use super::{
     BLOCK_COMMENT, LINE_COMMENT, PhpLanguage, PhpUnitHtml, STRING_PREFIXES, WORD_CHARS,
     unit_rows::trim_space,
 };
-
-const KIND: NativeLanguage = NativeLanguage::Php;
-
-static ACTIVE: LazyLock<Facet<PhpLanguage, Option<PhpLanguage>>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&PhpLanguage]| inputs.first().map(|value| (**value).clone()))
-});
-
-static SYNTAX: LazyLock<StateField<Option<Arc<PhpUnitSyntax>>>> = LazyLock::new(|| {
-    StateField::new(
-        |state| {
-            active(state)?
-                .map(|language| PhpUnitSyntax::parse(language, state.text()))
-                .transpose()
-        },
-        |previous: &Option<Arc<PhpUnitSyntax>>, update| {
-            let state = update.state();
-            let Some(language) = active(state)? else {
-                return Ok(None);
-            };
-            if update.changes().is_empty()
-                && let Some(previous) = previous
-                && previous.language.same_configuration(&language)
-            {
-                return Ok(Some(previous.clone()));
-            }
-            PhpUnitSyntax::parse(language, state.text()).map(Some)
-        },
-    )
-});
-
-fn active(state: &StateContext<'_>) -> Result<Option<PhpLanguage>, ConfigurationError> {
-    if unit_language::is_active(state, KIND)? {
-        Ok(state.facet(&ACTIVE)?.as_ref().clone())
-    } else {
-        Ok(None)
-    }
-}
-
-pub(in crate::language) fn unit_syntax_field() -> Extension {
-    (&*SYNTAX).into()
-}
 
 pub(super) fn install(
     language: PhpLanguage,
@@ -89,8 +47,11 @@ pub(super) fn install(
         })
     });
     Extension::group([
-        unit_language::register(KIND, root_data),
-        ACTIVE.of(language),
+        attachment::register(
+            Config::Php(language.clone()),
+            language.is_stock_template(),
+            root_data,
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),
@@ -139,7 +100,7 @@ fn indent_on_input(prefix: &[u16]) -> bool {
     .any(|trigger| prefix.iter().copied().eq(trigger.encode_utf16()))
 }
 
-/// Synchronous PHP syntax for one lossless editor snapshot.
+/// Published PHP syntax for one lossless editor snapshot.
 /// Ranges count UTF-16 units, with one LF per stored break.
 pub struct PhpUnitSyntax {
     language: PhpLanguage,
@@ -149,13 +110,31 @@ pub struct PhpUnitSyntax {
 }
 
 impl PhpUnitSyntax {
-    fn parse(language: PhpLanguage, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+    pub(in crate::language) fn from_stage(
+        language: PhpLanguage,
+        text: &Text,
+        stage: Stage,
+    ) -> Arc<Self> {
+        let (tree, overlay) = stage.outer(text);
+        Arc::new(Self {
+            language,
+            tree,
+            text: text.clone(),
+            html: overlay,
+        })
+    }
+
+    pub(in crate::language) fn parse(
+        language: PhpLanguage,
+        text: &Text,
+        previous: Option<(&PhpUnitHtml, &crate::utf16::ChangeDesc)>,
+    ) -> Result<Arc<Self>, ConfigurationError> {
         let units = text.to_units();
         let tree = language
             .parse_utf16(&units)
             .map_err(ConfigurationError::StrictSyntax)?;
-        let html = if let Some(base) = language.html_base() {
-            PhpUnitHtml::parse(&tree, text, &units, base)
+        let html = if let Some(base) = language.base() {
+            PhpUnitHtml::parse(&tree, text, &units, base, false, previous)
                 .map_err(ConfigurationError::StrictSyntax)?
         } else {
             None
@@ -184,6 +163,18 @@ impl PhpUnitSyntax {
 
     /// The HTML overlay, if enabled and the template has nonempty text ranges.
     pub fn html(&self) -> Option<&PhpUnitHtml> {
+        self.base_overlay().filter(|_| {
+            matches!(
+                self.language.base(),
+                Some(crate::language::template_html_overlay::TemplateBase::Html(
+                    _
+                ))
+            )
+        })
+    }
+
+    /// The configured base tree, including non-HTML parsers.
+    pub fn base_overlay(&self) -> Option<&crate::language::TemplateBaseOverlay> {
         self.html.as_ref()
     }
 
@@ -193,10 +184,10 @@ impl PhpUnitSyntax {
         side: Assoc,
     ) -> Option<&LanguageFacet> {
         match self
-            .html()
+            .base_overlay()
             .filter(|html| html.contains(position, Some(side)))
         {
-            Some(html) => html.0.data_facet_at(position, side),
+            Some(html) => html.syntax.data_facet_at(position, side),
             None => self.tree.root().node_type().and_then(NodeType::data_facet),
         }
     }
@@ -208,7 +199,7 @@ impl PhpUnitSyntax {
         side: Option<Assoc>,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
         SparseHtml::template_data_at(
-            self.html().map(|html| &html.0),
+            self.base_overlay().map(|base| &base.syntax),
             self.tree.root(),
             state,
             position,
@@ -219,7 +210,13 @@ impl PhpUnitSyntax {
 
 impl FoldSyntax for PhpUnitSyntax {
     fn foldable(&self, state: &EditorState, line: Range<usize>) -> Option<Range<usize>> {
-        fold_unit_node(UnitNode::php(self), state, line, true, self.text.len())
+        fold_unit_node(
+            UnitNode::php(self),
+            state,
+            line,
+            self.tree.root().range().end == self.text.len(),
+            self.text.len(),
+        )
     }
 }
 
@@ -233,7 +230,7 @@ impl IndentSyntax for PhpUnitSyntax {
     }
 }
 
-/// Read the synchronous snapshot if PHP is the active unit language. Does not parse.
+/// Read the published snapshot if PHP is the active unit language. Does not parse.
 pub fn php_syntax_utf16(
     state: &EditorState,
 ) -> Result<Option<Arc<PhpUnitSyntax>>, ConfigurationError> {
@@ -243,7 +240,8 @@ pub fn php_syntax_utf16(
 pub(in crate::language) fn syntax_in_context(
     state: &StateContext<'_>,
 ) -> Result<Option<Arc<PhpUnitSyntax>>, ConfigurationError> {
-    Ok(state
-        .field(&SYNTAX)?
-        .and_then(|value| value.as_ref().clone()))
+    Ok(match attachment::snapshot(state)? {
+        Some(Snapshot::Php(syntax)) => Some(syntax),
+        _ => None,
+    })
 }

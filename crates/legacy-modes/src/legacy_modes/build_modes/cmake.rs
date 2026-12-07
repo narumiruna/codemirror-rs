@@ -1,106 +1,157 @@
-use super::{super::js_space, word};
-use crate::stream_parser::StringStream;
+use crate::{
+    legacy_modes::{js_space, unit_input::coalesce},
+    stream_parser::StringStream,
+};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
-    quote: Option<char>,
-    pending: Option<(usize, Option<&'static str>)>,
+    quote: Option<u16>,
+    blocked: bool,
 }
 
 impl State {
     pub(super) fn token(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {
-        if let Some((bytes, style)) = self.pending.take() {
-            stream.set_pos(stream.pos() + bytes).unwrap();
+        if self.blocked {
+            return None;
+        }
+        let tail = &stream.line()[stream.pos()..];
+        if stream.has_unit_scalars() {
+            let mut input = Cursor {
+                units: tail
+                    .chars()
+                    .map(crate::legacy_modes::unit_document::line::decode),
+                pos: 0,
+            };
+            let style = self.step(&mut input);
+            let end = tail
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([tail.len()])
+                .nth(input.pos)
+                .unwrap();
+            stream.set_pos(stream.pos() + end).unwrap();
             return style;
         }
-        if stream.eat_space() {
+        let mut input = Cursor {
+            units: tail.encode_utf16(),
+            pos: 0,
+        };
+        let Some((bytes, style)) = coalesce(
+            tail,
+            |_| true,
+            |start| {
+                let style = self.step(&mut input);
+                (input.pos - start, style)
+            },
+        ) else {
+            // read_token reports NoProgress rather than publishing a false boundary.
+            self.blocked = true;
             return None;
-        }
-
-        let pos = stream.pos();
-        let ch = stream.next()?;
-        if ch == '$' {
-            return Some(variable(stream));
-        }
-        if self.quote.is_some() {
-            stream.set_pos(pos).unwrap();
-            return Some(self.string(stream));
-        }
-
-        let tail = &stream.line()[stream.pos()..];
-        let definition = definition_length(tail);
-        if ch.len_utf16() == 2 {
-            // Upstream consumes the leading surrogate as a plain token. The
-            // trailing surrogate can then join a command or an unstyled word.
-            // Keep the whole scalar in the first token and queue any suffix.
-            let (bytes, style) = match definition {
-                Some(bytes) => (bytes, Some("def")),
-                None => (
-                    tail.find(|ch| !word(ch) && ch != '-').unwrap_or(tail.len()),
-                    None,
-                ),
-            };
-            self.pending = (bytes != 0).then_some((bytes, style));
-            return None;
-        }
-        if let Some(bytes) = definition {
-            stream.set_pos(stream.pos() + bytes).unwrap();
-            return Some("def");
-        }
-
-        match ch {
-            '#' => {
-                stream.skip_to_end();
-                Some("comment")
-            }
-            '\'' | '"' => {
-                self.quote = Some(ch);
-                Some(self.string(stream))
-            }
-            '(' | ')' => Some("bracket"),
-            ch if ch.is_ascii_digit() => Some("number"),
-            _ => {
-                stream.eat_while(|ch| word(ch) || ch == '-');
-                None
-            }
-        }
+        };
+        stream.set_pos(stream.pos() + bytes).unwrap();
+        style
     }
 
-    fn string(&mut self, stream: &mut StringStream<'_>) -> &'static str {
-        let quote = self.quote.unwrap();
+    fn step(
+        &mut self,
+        input: &mut Cursor<impl Iterator<Item = u16> + Clone>,
+    ) -> Option<&'static str> {
+        if input.skip(space) {
+            return None;
+        }
+        // Variables take precedence even in a continued quoted string.
+        if input.eat(b'$') {
+            let mut rest = input.clone();
+            rest.eat(b'{');
+            return if rest.skip(word) {
+                rest.eat(b'}');
+                *input = rest;
+                Some("variableName.special")
+            } else {
+                Some("variable")
+            };
+        }
+        if self.quote.is_none() {
+            let first = input.next()?;
+            // The command regexp starts *after* the first unit. The '(' is
+            // lookahead; the optional space before it belongs to the name.
+            let mut name = input.clone();
+            name.skip(space);
+            if name.skip(word) {
+                name.eat(b' ');
+                if name.peek() == Some(u16::from(b'(')) {
+                    *input = name;
+                    return Some("def");
+                }
+            }
+            match u8::try_from(first).ok() {
+                Some(b'#') => {
+                    input.pos += input.units.by_ref().count();
+                    return Some("comment");
+                }
+                Some(b'(' | b')') => return Some("bracket"),
+                Some(b'0'..=b'9') => return Some("number"),
+                Some(b'\'' | b'"') => self.quote = Some(first),
+                _ => {
+                    input.skip(|u| word(u) || u == u16::from(b'-'));
+                    return None;
+                }
+            }
+        }
         let mut previous = None;
-        while let Some(ch) = stream.next() {
-            if ch == quote {
+        while let Some(unit) = input.peek() {
+            if self.quote == Some(u16::from(b'"'))
+                && unit == u16::from(b'$')
+                && previous != Some(u16::from(b'\\'))
+            {
+                break;
+            }
+            input.next();
+            if self.quote == Some(unit) {
                 self.quote = None;
                 break;
             }
-            if ch == '$' && previous != Some('\\') && quote == '"' {
-                stream.back_up(1).unwrap();
-                break;
-            }
-            previous = Some(ch);
+            previous = Some(unit);
         }
-        "string"
+        Some("string")
     }
 }
 
-// The upstream command pattern starts after the first code unit.
-fn definition_length(tail: &str) -> Option<usize> {
-    let name = tail.trim_start_matches(js_space);
-    let end = name.find(|ch| !word(ch))?;
-    let suffix = &name[end..];
-    (end > 0 && (suffix.starts_with('(') || suffix.starts_with(" (")))
-        .then(|| tail.len() - name.len() + end + usize::from(suffix.starts_with(' ')))
+// Look ahead in units without allocating or encoding the unread end of a long line.
+#[derive(Clone)]
+struct Cursor<I> {
+    units: I,
+    pos: usize,
 }
 
-fn variable(stream: &mut StringStream<'_>) -> &'static str {
-    let start = stream.pos();
-    stream.eat('{');
-    if stream.eat_while(word) {
-        stream.eat('}');
-        "variableName.special"
-    } else {
-        stream.set_pos(start).unwrap();
-        "variable"
+impl<I: Iterator<Item = u16> + Clone> Cursor<I> {
+    fn peek(&self) -> Option<u16> {
+        self.units.clone().next()
     }
+    fn next(&mut self) -> Option<u16> {
+        let u = self.units.next()?;
+        self.pos += 1;
+        Some(u)
+    }
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.peek() != Some(u16::from(byte)) {
+            return false;
+        }
+        self.next();
+        true
+    }
+    fn skip(&mut self, test: impl Fn(u16) -> bool) -> bool {
+        let start = self.pos;
+        while self.peek().is_some_and(&test) {
+            self.next();
+        }
+        self.pos != start
+    }
+}
+
+fn word(u: u16) -> bool {
+    u8::try_from(u).is_ok_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+fn space(u: u16) -> bool {
+    char::from_u32(u32::from(u)).is_some_and(js_space)
 }

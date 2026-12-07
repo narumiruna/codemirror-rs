@@ -3,14 +3,14 @@ use std::sync::Arc;
 use crate::{
     ConfigurationError, EditError,
     language::{
-        lezer::ParseError,
+        lezer::{ParseError, PrefixBudget},
         unit_language::viewport::{Publication, Revision},
     },
     utf16::{EditorState, Text, Transaction, TransactionPlan},
 };
 
 use super::super::{RustParseStep, RustUnitParseJob};
-use super::{ActiveRust, PUBLISH, RustUnitMode, RustUnitSyntax, attachment};
+use super::{ActiveRust, PUBLISH, PhysicalFragments, RustUnitMode, RustUnitSyntax, attachment};
 
 mod clock;
 pub use clock::{RustUnitClockScheduler, RustUnitIdleClock, RustUnitIdleStep, RustUnitIdleWork};
@@ -22,9 +22,13 @@ pub(super) fn initial_prefix(
     text: &Text,
 ) -> Result<Option<Arc<RustUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        RustUnitMode::StockViewport { .. } => {
-            parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
-        }
+        RustUnitMode::StockViewport(PrefixBudget::Rounds(_)) => parse_prefix(
+            active,
+            text,
+            text.len().min(INIT_TARGET),
+            INIT_TARGET + 1,
+            &PhysicalFragments::default(),
+        ),
         _ => Ok(None),
     }
 }
@@ -32,10 +36,12 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveRust,
     text: &Text,
+    target: usize,
+    fragments: &PhysicalFragments,
 ) -> Result<Option<Arc<RustUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        RustUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
+        RustUnitMode::StockViewport(PrefixBudget::Rounds(rounds)) => {
+            parse_prefix(active, text, target, rounds, fragments)
         }
         _ => Ok(None),
     }
@@ -46,10 +52,11 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
+    fragments: &PhysicalFragments,
 ) -> Result<Option<Arc<RustUnitSyntax>>, ConfigurationError> {
-    let output = active
-        .language
-        .parse_job_utf16(text.to_units())
+    let mut job = active.language.parse_job_utf16(text.to_units());
+    job.track_fragments(fragments);
+    let output = job
         .advance_prefix(target, rounds)
         .map_err(ConfigurationError::StrictSyntax)?;
     Ok(output.map(|out| {
@@ -81,6 +88,8 @@ pub struct RustUnitViewport {
 struct Binding {
     revision: Arc<Revision>,
     job: RustUnitParseJob,
+    fragments: PhysicalFragments,
+    restart_stage: bool,
     ready: Option<Arc<RustUnitSyntax>>,
     error: Option<ParseError>,
 }
@@ -95,6 +104,9 @@ impl RustUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -125,6 +137,14 @@ impl RustUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<RustUnitSyntax>>), RustUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|v| v.timed.clone())
+        {
+            return cx
+                .ensure(upto, rounds)
+                .map_err(RustUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -154,7 +174,8 @@ impl RustUnitViewport {
             let retained = self.binding.take().and_then(|mut live| {
                 let changes = revision.changes_from(&live.revision)?;
                 let (first, _) = changes.changed_ranges().next()?;
-                (live.job.is_live()
+                (value.fragments.is_empty()
+                    && live.job.is_live()
                     && live
                         .job
                         .rebind_unread_tail(state.text().to_units(), first.start))
@@ -163,11 +184,17 @@ impl RustUnitViewport {
             self.binding = Some(Binding {
                 revision: revision.clone(),
                 job: retained.unwrap_or_else(|| {
-                    value
+                    let mut job = value
                         .active
                         .language
-                        .parse_job_utf16(state.text().to_units())
+                        .parse_job_utf16(state.text().to_units());
+                    if matches!(value.active.mode, RustUnitMode::StockViewport(_)) {
+                        job.track_fragments(&value.fragments);
+                    }
+                    job
                 }),
+                fragments: value.fragments.clone(),
+                restart_stage: false,
                 ready: None,
                 error: None,
             });
@@ -184,6 +211,15 @@ impl RustUnitViewport {
         }
         if let Some(error) = live.error {
             return Err(RustUnitViewportError::Parse(error));
+        }
+        if std::mem::take(&mut live.restart_stage) && !live.fragments.is_empty() {
+            let mut job = value
+                .active
+                .language
+                .parse_job_utf16(state.text().to_units());
+            if job.track_fragments(&live.fragments) {
+                live.job = job;
+            }
         }
         let covered = live
             .ready
@@ -209,7 +245,11 @@ impl RustUnitViewport {
                 out.complete,
             ))
         });
-        if syntax.is_some() {
+        if let Some(s) = &syntax {
+            if matches!(value.active.mode, RustUnitMode::StockViewport(_)) {
+                live.fragments = live.fragments.add_tree(s.tree.raw());
+                live.restart_stage = true;
+            }
             live.ready.clone_from(&syntax);
         }
         Ok((step.rounds, syntax))
@@ -223,13 +263,21 @@ impl RustUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        if let (Some(cx), Some(rev)) = (&value.timed, &value.revision) {
+            return cx.plan(
+                &PUBLISH,
+                rev,
+                value.syntax.as_ref(),
+                RustUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
         let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
-        let Some(value) = attachment(state)? else {
             return Ok(None);
         };
         Publication::plan(

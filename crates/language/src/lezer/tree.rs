@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use codemirror_syntax as runtime;
 
@@ -11,18 +11,48 @@ use runtime::ReuseStats;
 struct Config {
     language: Option<LanguageId>,
     rows: NodeTypes,
+    fragments: Vec<FragmentRows>,
 }
+
+#[derive(Debug)]
+struct FragmentRows {
+    rows: NodeTypes,
+    records: Range<usize>,
+}
+
+/// A packed leaf without a grammar row. The pin stops named traversal here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownPackedType {
+    pub term: u16,
+    pub range: Range<usize>,
+}
+
+impl std::fmt::Display for UnknownPackedType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unknown packed grammar term {} at {:?}",
+            self.term, self.range
+        )
+    }
+}
+impl std::error::Error for UnknownPackedType {}
 
 /// An owned syntax tree. It does not borrow the parser or the input text.
 #[derive(Debug)]
 pub struct SyntaxTree {
     raw: runtime::SyntaxTree,
     config: Option<Config>,
+    values: runtime::NodeValues,
 }
 
 impl SyntaxTree {
     pub fn from_raw(raw: runtime::SyntaxTree) -> Self {
-        Self { raw, config: None }
+        Self {
+            raw,
+            config: None,
+            values: Default::default(),
+        }
     }
 
     pub fn raw(&self) -> &runtime::SyntaxTree {
@@ -66,8 +96,75 @@ impl SyntaxTree {
         self.config = Some(Config {
             language: Some(language.into()),
             rows,
+            fragments: Vec::new(),
         });
         self
+    }
+
+    /// Apply the property rows carried by verified physical fragments.
+    #[doc(hidden)]
+    pub fn with_physical_rows(mut self) -> Self {
+        let cfg = self.config.as_mut().expect("configured tree");
+        self.raw.visit_physical_rows::<NodeTypes>(|records, rows| {
+            if cfg.rows.same_set(rows) {
+                return;
+            }
+            if let Some(last) = cfg.fragments.last_mut()
+                && last.records.end == records.start
+                && last.rows.same_set(rows)
+            {
+                last.records.end = records.end;
+            } else {
+                cfg.fragments.push(FragmentRows {
+                    records,
+                    rows: rows.clone(),
+                });
+            }
+        });
+        self
+    }
+
+    /// Keep the node set of physical records imported from one other tree.
+    #[doc(hidden)]
+    pub fn with_fragment_rows(mut self, rows: NodeTypes, records: Vec<Range<usize>>) -> Self {
+        let cfg = self.config.as_mut().expect("configured tree");
+        cfg.fragments = records
+            .into_iter()
+            .map(|records| FragmentRows {
+                rows: rows.clone(),
+                records,
+            })
+            .collect();
+        self
+    }
+
+    /// Copy the effective node sets of an ordered run of shared arena records.
+    /// Imported records can themselves come from an older publication.
+    #[doc(hidden)]
+    pub fn copy_fragment_rows(&mut self, donor: &Self, old: Range<usize>, start: usize) {
+        let cfg = self.config.as_mut().expect("configured tree");
+        let src = donor.config.as_ref().expect("configured donor");
+        let mut push = |rows: &NodeTypes, a: usize, b: usize| {
+            if a < b && !cfg.rows.same_set(rows) {
+                let records = start + (a - old.start)..start + (b - old.start);
+                cfg.fragments.push(FragmentRows {
+                    records,
+                    rows: rows.clone(),
+                });
+            }
+        };
+        let mut at = old.start;
+        let i = src.fragments.partition_point(|r| r.records.end <= at);
+        for r in src.fragments[i..]
+            .iter()
+            .take_while(|r| r.records.start < old.end)
+        {
+            push(&src.rows, at, r.records.start);
+            let end = old.end.min(r.records.end);
+            push(&r.rows, at.max(r.records.start), end);
+            at = end;
+        }
+        push(&src.rows, at, old.end);
     }
 
     /// Attach grammar properties without assigning an editor language scope.
@@ -75,6 +172,7 @@ impl SyntaxTree {
         self.config = Some(Config {
             language: None,
             rows,
+            fragments: Vec::new(),
         });
         self
     }
@@ -111,6 +209,7 @@ impl SyntaxTree {
     }
 
     pub fn project_glr_ranges(&mut self, original_byte: impl Fn(usize) -> usize) -> usize {
+        self.values = Default::default();
         self.raw.project_glr_ranges(original_byte)
     }
 
@@ -120,21 +219,42 @@ impl SyntaxTree {
     ) {
         // YAML adjusts the raw tree before installing any editor services.
         assert!(self.config.is_none());
+        self.values = Default::default();
         self.raw.move_preceding_children(|previous, next| {
             let wrap = |raw| SyntaxNode {
                 raw,
-                config: &None,
+                owner: None,
                 origin: 0,
             };
             destination(wrap(previous), wrap(next)).map(|node| node.raw)
         });
     }
 
+    /// Visit named nodes in preorder. A flat tree buffer can contain a
+    /// lookahead word instead of a grammar term. Stop at that word and
+    /// identify it rather than treating it as a node or raising a panic.
+    pub fn try_visit<'a>(
+        &'a self,
+        mut enter: impl FnMut(SyntaxNode<'a>),
+    ) -> Result<(), UnknownPackedType> {
+        let fault = self.raw.packed_type_fault();
+        let mut pending = vec![self.root()];
+        for _ in 0..fault.as_ref().map_or(usize::MAX, |(n, _, _)| *n) {
+            let Some(node) = pending.pop() else { break };
+            enter(node);
+            pending.extend(node.children().rev());
+        }
+        match fault {
+            Some((_, term, range)) => Err(UnknownPackedType { term, range }),
+            None => Ok(()),
+        }
+    }
+
     /// The root covers the entire input, including skipped text.
     pub fn root(&self) -> SyntaxNode<'_> {
         SyntaxNode {
             raw: self.raw.root(),
-            config: &self.config,
+            owner: Some(self),
             origin: 0,
         }
     }
@@ -151,11 +271,22 @@ impl SyntaxTree {
 #[derive(Clone, Copy, Debug)]
 pub struct SyntaxNode<'a> {
     raw: runtime::SyntaxNode<'a>,
-    config: &'a Option<Config>,
+    owner: Option<&'a SyntaxTree>,
     origin: usize,
 }
 
 impl<'a> SyntaxNode<'a> {
+    /// Cache a placement-independent service value on its physical Tree or
+    /// packed row. Without physical storage, retain it on this publication.
+    /// Use a distinct type for each service. The value must not own the tree.
+    #[doc(hidden)]
+    pub fn cached<T: Send + Sync + 'static>(self, build: impl FnOnce() -> T) -> Arc<T> {
+        match self.owner {
+            Some(tree) => self.raw.cached(&tree.values, build),
+            None => Arc::new(build()), // An unpublished cursor during tree mutation.
+        }
+    }
+
     /// Test whether both nodes belong to the same syntax snapshot.
     pub fn same_tree(self, other: Self) -> bool {
         self.raw.same_tree(other.raw)
@@ -173,7 +304,13 @@ impl<'a> SyntaxNode<'a> {
 
     /// Return the grammar row if the parser attached metadata.
     pub fn node_type(self) -> Option<&'a NodeType> {
-        self.config.as_ref()?.rows.get(self.term())
+        let cfg = self.owner?.config.as_ref()?;
+        let id = self.raw.record_id();
+        let i = cfg.fragments.partition_point(|r| r.records.end <= id);
+        if let Some(r) = cfg.fragments.get(i).filter(|r| r.records.contains(&id)) {
+            return r.rows.get(self.term());
+        }
+        cfg.rows.get(self.term())
     }
 
     /// Read a node-type property by key identity.
@@ -216,6 +353,6 @@ impl<'a> SyntaxNode<'a> {
 
     /// The language identity configured for this tree.
     pub fn language_id(self) -> Option<LanguageId> {
-        self.config.as_ref()?.language
+        self.owner?.config.as_ref()?.language
     }
 }

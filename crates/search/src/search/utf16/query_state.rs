@@ -20,49 +20,11 @@ struct SearchState {
     panel_open: bool,
 }
 
-/// Optional defaults for a newly installed query field. Omitted options do
-/// not take part in merging. Conflicting explicit settings are an error.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SearchConfig {
-    pub case_sensitive: Option<bool>,
-    pub whole_word: Option<bool>,
-    pub regexp: Option<bool>,
-    pub literal: Option<bool>,
-}
-
-impl From<SearchOptions> for SearchConfig {
-    fn from(value: SearchOptions) -> Self {
-        Self {
-            case_sensitive: Some(value.case_sensitive),
-            whole_word: Some(value.whole_word),
-            regexp: Some(value.regexp),
-            literal: Some(value.literal),
-        }
-    }
-}
+pub use crate::search::SearchConfig;
 
 type Options = Result<SearchOptions, ConfigurationError>;
-static OPTIONS: LazyLock<Facet<SearchConfig, Options>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&SearchConfig]| {
-        let merge = |get: fn(&SearchConfig) -> Option<bool>| {
-            let mut values = inputs.iter().filter_map(|input| get(input));
-            let Some(first) = values.next() else {
-                return Ok(false);
-            };
-            if values.any(|value| value != first) {
-                Err(ConfigurationError::InvalidFieldData)
-            } else {
-                Ok(first)
-            }
-        };
-        Ok(SearchOptions {
-            case_sensitive: merge(|input| input.case_sensitive)?,
-            whole_word: merge(|input| input.whole_word)?,
-            literal: merge(|input| input.literal)?,
-            regexp: merge(|input| input.regexp)?,
-        })
-    })
-});
+static OPTIONS: LazyLock<Facet<SearchConfig, Options>> =
+    LazyLock::new(|| Facet::new(crate::search::config::options));
 pub(super) static SET_QUERY: LazyLock<StateEffectType<SearchQuery>> =
     LazyLock::new(StateEffectType::new);
 static TOGGLE_PANEL: LazyLock<StateEffectType<bool>> = LazyLock::new(StateEffectType::new);
@@ -98,7 +60,10 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
 });
 
 pub(super) fn installation() -> Extension {
-    (&*SEARCH_STATE).into()
+    Extension::group([
+        (&*SEARCH_STATE).into(),
+        codemirror_view::view::stock_paint::BasePaint::Find.extension_utf16(),
+    ])
 }
 
 /// Install the query field with partial defaults or a full `SearchOptions`.

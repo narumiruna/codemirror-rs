@@ -86,9 +86,6 @@ try {
         defaultCodeLanguage: stock}).language;
     const permissive = markdown({codeLanguages: word => word === 'cpp' ? named : null,
         defaultCodeLanguage: stock}).language;
-    // A strict Lezer inner error throws from the outer parser. Replay the
-    // expected omission by disabling only that mount in the reference editor.
-    const omit = markdown({codeLanguages: word => word === 'c' ? stock : null}).language;
     const tagNames = new Map(Object.entries(tags).filter(([, tag]) => typeof tag === 'object')
         .flatMap(([name, tag]) => [[tag, name], [tags.definition(tag), `${name}.definition`],
             [tags.standard(tag), `${name}.standard`], [tags.function(tag), `${name}.function`],
@@ -177,11 +174,13 @@ try {
     assert.throws(() => language.parser.parse(broken.toString()), {
         name: 'SyntaxError', message: `No parse at ${at}`,
     });
-    const omitted = capture(editor(broken, omit));
-    assert.equal(omitted.overlays.length, 1);
-    emit({name: 'strict omission', edit: [at, at, units('\ud800 ')], ...omitted});
+    assert.throws(() => complete(state.update({changes:{from:at,insert:'\ud800 '}}).state), {
+        name:'SyntaxError', message:`No parse at ${at}`,
+    });
+    emit({name: 'strict rejection', edit: [at, at, units('\ud800 ')], error:at, ...capture(state)});
     emit({name: 'permissive recovery', ...capture(editor(broken, permissive))});
-    emit({name: 'strict repair', edit: [at, at + 2, []], ...capture(state)});
+    const valid = edit(at, at + 6, 'return ');
+    emit({name: 'valid after rejection', edit: valid, ...capture(state)});
     emit({name: 'indented default', ...capture(editor(Text.of(['    int main() {}']), language))});
     assert.deepEqual(capture(editor(doc, language)), before);
 } finally {

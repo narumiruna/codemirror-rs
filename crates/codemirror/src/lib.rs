@@ -8,7 +8,7 @@ pub use codemirror_languages::language;
 pub use codemirror_legacy_modes::legacy_modes;
 pub use codemirror_lint::lint;
 pub use codemirror_lsp_client::lsp;
-pub use codemirror_merge::merge;
+pub mod merge;
 pub use codemirror_search::search;
 pub mod setup;
 pub mod theme_one_dark {

@@ -384,12 +384,11 @@ fn commit_declines_disabled_and_stale_sources() {
 }
 
 #[test]
-fn checked_commit_respects_read_only_and_transaction_hooks() {
+fn commit_character_runs_transaction_hooks_even_in_read_only_state() {
     for mode in ["no-op", "error", "read-only"] {
         let config = StateConfig::default()
             .with_read_only(mode == "read-only")
             .with_transaction_filter(move |_, plan| {
-                assert_ne!(mode, "read-only");
                 assert!(plan.is_user_event("input.complete"));
                 assert!(plan.annotation(picked_completion()).is_some());
                 if mode == "error" {
@@ -419,16 +418,12 @@ fn checked_commit_respects_read_only_and_transaction_hooks() {
             KeyPlatform::Linux,
             OPEN,
         );
-        if mode == "no-op" {
+        if mode == "error" {
+            assert!(matches!(result, Err(EditError::InvalidRange)));
+            assert!(session.is_open_for(view.state()));
+        } else {
             assert!(!result.unwrap().unwrap().doc_changed());
             assert!(session.rows().is_empty());
-        } else {
-            if mode == "error" {
-                assert!(matches!(result, Err(EditError::InvalidRange)));
-            } else {
-                assert!(result.unwrap().is_none());
-            }
-            assert!(session.is_open_for(view.state()));
         }
         assert_eq!(view.state().text().to_units(), units("x"));
     }

@@ -1,10 +1,9 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock, OnceLock},
 };
 
-use codemirror_syntax::TreeFragment;
+use codemirror_syntax::{TreeFragment, session::PhysicalFragments};
 
 use crate::{
     Assoc, ConfigurationError, EditError, LanguageData,
@@ -13,13 +12,16 @@ use crate::{
         HighlightSpan,
         fold::fold_on_line,
         lezer::{
-            CLOSED_BY, ConfiguredHighlights, NodeProp, NodeType, SyntaxTree,
-            select_unit_parent_in_tree, unit_quote_provider,
+            CLOSED_BY, ConfiguredHighlights, LrParseOutput, NodeProp, NodeType, PrefixBudget,
+            SyntaxTree, select_unit_parent_in_tree,
+            timed::{Timed, TimedLanguage},
+            unit_quote_provider,
         },
         unit_language::{self, viewport::Revision},
         utf16::{
-            BracketSyntax, FoldSyntax, IndentContext, IndentSyntax, bracket_syntax_provider,
-            fold_syntax_provider, indent_syntax_provider, is_indent_whitespace,
+            BracketSyntax, FoldSyntax, IndentContext, IndentSyntax,
+            bracket_syntax_provider_with_number, fold_syntax_provider, indent_syntax_provider,
+            is_indent_whitespace,
         },
     },
     language_data::{JsonLanguage, NativeLanguage},
@@ -95,11 +97,17 @@ impl<'a> JsonUnitNode<'a> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum JsonUnitMode {
     Direct,
     ColdViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(crate::language::lezer::PrefixBudget),
+}
+
+impl JsonUnitMode {
+    fn stock(&self) -> bool {
+        matches!(self, Self::StockViewport(_))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -112,11 +120,27 @@ static ACTIVE: LazyLock<Facet<ActiveJson, Option<ActiveJson>>> = LazyLock::new(|
     Facet::new(|inputs: &[&ActiveJson]| inputs.first().map(|value| (**value).clone()))
 });
 
+impl TimedLanguage for JsonLanguage {
+    type Syntax = JsonUnitSyntax;
+    type Job = super::JsonUnitParseJob;
+
+    fn job(&self, units: Vec<u16>) -> Self::Job {
+        self.unit_job(units)
+    }
+
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        JsonUnitSyntax::from_tree(self.clone(), text, out.tree, out.parsed_to, out.complete)
+    }
+}
+
 struct Attachment {
+    timed: Option<Arc<Timed<JsonLanguage>>>,
     active: ActiveJson,
     syntax: Option<Arc<JsonUnitSyntax>>,
     revision: Option<Arc<Revision>>,
-    fragment: Option<super::job::StagedFragment>,
+    fragments: PhysicalFragments,
+    // ParseContext can finish work without changing LanguageState.tree.
+    private: std::sync::Mutex<viewport::Progress>,
 }
 
 impl Attachment {
@@ -125,6 +149,17 @@ impl Attachment {
         text: &Text,
         revision: Option<(&JsonUnitSyntax, &ChangeDesc)>,
     ) -> Result<Arc<Self>, ConfigurationError> {
+        if let JsonUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                syntax: timed.ready(),
+                timed: Some(timed),
+                active,
+                revision: Some(Arc::new(Revision::new(true))),
+                fragments: PhysicalFragments::default(),
+                private: Default::default(),
+            }));
+        }
         let (syntax, revision) = match active.mode {
             JsonUnitMode::Direct => {
                 let syntax = JsonUnitSyntax::parse(active.language.clone(), text, revision)?;
@@ -136,10 +171,16 @@ impl Attachment {
             ),
         };
         Ok(Arc::new(Self {
+            timed: None,
             active,
+            private: Default::default(),
+            fragments: syntax
+                .as_ref()
+                .map_or_else(PhysicalFragments::default, |s| {
+                    PhysicalFragments::default().add_tree(s.tree.raw())
+                }),
             syntax,
             revision,
-            fragment: None,
         }))
     }
 }
@@ -199,11 +240,21 @@ pub(crate) fn install_json_utf16(
 ) -> Extension {
     static SERVICES: LazyLock<Extension> = LazyLock::new(|| {
         Extension::group([
-            bracket_syntax_provider(|state| {
-                json_syntax_utf16(state)
-                    .expect("resolved JSON unit syntax")
-                    .map(|snapshot| snapshot as Arc<dyn BracketSyntax>)
-            }),
+            bracket_syntax_provider_with_number(
+                |state| {
+                    json_syntax_utf16(state)
+                        .expect("resolved JSON unit syntax")
+                        .map(|snapshot| snapshot as Arc<dyn BracketSyntax>)
+                },
+                |state| {
+                    state
+                        .field(&SYNTAX.reader())?
+                        .as_ref()?
+                        .syntax
+                        .clone()
+                        .map(|s| s as Arc<dyn crate::language::utf16::NumberBracketSyntax>)
+                },
+            ),
             fold_syntax_provider(|state| {
                 json_syntax_utf16(state)
                     .expect("resolved JSON unit syntax")
@@ -217,11 +268,20 @@ pub(crate) fn install_json_utf16(
             unit_quote_provider(),
         ])
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveJson {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(NativeLanguage::Json, &SYNTAX, |value| {
-            value.syntax.as_deref().map(JsonUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveJson { language, mode }),
+        unit_language::register_published(
+            NativeLanguage::Json,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(JsonUnitSyntax::tree),
+            input(mode),
+            input(JsonUnitMode::Direct),
+        ),
         metadata,
         SERVICES.clone(),
     ])

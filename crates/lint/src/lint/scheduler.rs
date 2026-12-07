@@ -81,6 +81,26 @@ impl LintRun {
         self.finish_shared(diagnostics.into_iter().map(Arc::new).collect())
     }
 
+    /// Resolve a worker at dispatch time. A whole-document result installs
+    /// body lint again after provider removal, just like `setDiagnostics`.
+    /// A native restricted run must not restore a removed permission scope.
+    pub(super) fn finish_shared_for(
+        &self,
+        state: &EditorState,
+        diagnostics: Vec<Arc<Diagnostic>>,
+    ) -> Option<Transaction> {
+        if !self.text.same_node(state.text()) {
+            return None;
+        }
+        if matches!(self.scope, PublicationScope::Document) {
+            Some(super::set_shared_diagnostics_for(state, diagnostics))
+        } else {
+            document_version(state)
+                .filter(|v| Arc::ptr_eq(v, &self.version))
+                .map(|_| self.clone().finish_shared(diagnostics))
+        }
+    }
+
     pub(super) fn finish_shared(self, mut diagnostics: Vec<Arc<Diagnostic>>) -> Transaction {
         if !matches!(self.scope, PublicationScope::Document) {
             diagnostics.retain(|diagnostic| {

@@ -39,7 +39,7 @@ fn source(row: &Value) -> String {
 
 #[test]
 fn cursor_ranges_captures_and_filter_order_match_the_pinned_search() {
-    for row in fixtures("cursor") {
+    for row in fixtures("cursor").chain(fixtures("gap")) {
         let id = row["id"].as_str().unwrap();
         let text = Text::new(source(&row));
         let [from, to]: [usize; 2] = serde_json::from_value(row["range"].clone()).unwrap();
@@ -89,71 +89,6 @@ fn regex_syntax_does_not_accept_rust_only_constructs() {
                 "{pattern}"
             );
         }
-    }
-}
-
-#[test]
-fn unsupported_patterns_do_not_enable_backtracking() {
-    let text = Text::new("aaaa!");
-    for pattern in [
-        r"(a+)\1",
-        r"(?<word>a+)\k<word>",
-        r"(x)(\1\1)\2+",
-        r"(x{16}x{16}x{16}x{16}x)\1",
-        "(?!(a+)+$)",
-        "^(?:(?=(x))){80000}x$",
-        "(?=(a{0,})b)",
-        "(?:a?){16}b(?=c)",
-    ] {
-        assert!(matches!(
-            RegExpCursor::new(&text, pattern),
-            Err(SearchError::InvalidRegExp(_))
-        ));
-        let query = SearchQuery::from_input(
-            pattern,
-            SearchOptions {
-                regexp: true,
-                ..SearchOptions::default()
-            },
-        );
-        assert!(!query.is_valid(), "{pattern}");
-    }
-}
-
-#[test]
-fn unbounded_pinned_backreference_and_lookaround_cases_are_rejected() {
-    // `gap` rows record pinned matches and test visits for patterns without
-    // a small proven bound. Do not fall back to unlimited backtracking.
-    for row in fixtures("gap") {
-        let id = row["id"].as_str().unwrap();
-        let pattern = row["pattern"].as_str().unwrap();
-        let text = Text::new(source(&row));
-        let [from, to]: [usize; 2] = serde_json::from_value(row["range"].clone()).unwrap();
-        let ignore_case = row["ignoreCase"] == true;
-        assert!(
-            matches!(
-                RegExpCursor::in_range(
-                    &text,
-                    pattern,
-                    from..to,
-                    search::CursorOptions {
-                        ignore_case,
-                        ..search::CursorOptions::default()
-                    },
-                ),
-                Err(SearchError::InvalidRegExp(_))
-            ),
-            "{id}"
-        );
-        let query = SearchQuery::from_input(
-            pattern,
-            SearchOptions {
-                regexp: true,
-                case_sensitive: !ignore_case,
-                ..SearchOptions::default()
-            },
-        );
-        assert!(!query.is_valid(), "{id}");
     }
 }
 

@@ -8,5 +8,10 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+formatjs_intl_getcanonicallocales = "1.0.1"
+formatjs_intl_numberformat = { version = "0.3.3", features = ["compiled_data"] }
+num-bigint = "0.4"
+regress = { version = "=0.12.0", features = ["utf16"] }
 serde_json = { version = "1", features = ["raw_value"] }
+unicode-normalization = "0.1"
 unicode-segmentation = "1"

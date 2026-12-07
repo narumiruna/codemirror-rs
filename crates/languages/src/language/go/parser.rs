@@ -42,8 +42,19 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     .and_then(|parser| parser.with_dynamic_precedence(tables::DYNAMIC_PRECEDENCES))
     .expect("valid tables for the pinned Go grammar")
     .with_stock_go_context();
-    Parser::from_raw(parser).with_go_glr_profile()
+    Parser::from_raw(parser)
+        .with_go_glr_profile()
+        .with_packed_unit_output()
 });
+
+#[test]
+fn forked_range_and_completed_prefix_jobs_keep_packed_output() {
+    use super::super::lezer::{packed_job_tests, session::RecoveringSession};
+    packed_job_tests::verify(&PARSER, "go");
+    packed_job_tests::verify_completed_prefix("var v=f[T](0)\nvar before=1\nvar tail=1\n", |s| {
+        RecoveringSession::new_contextual(PARSER.raw(), s.to_owned(), false, true)
+    });
+}
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
     static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
@@ -111,13 +122,7 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    if strict {
-        return super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, true));
-    }
-    match parse_tree(source) {
-        Err(ParseError::UnexpectedToken { .. }) => PARSER.parse_recovering(source),
-        result => result,
-    }
+    super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, strict))
 }
 
 pub(crate) fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {

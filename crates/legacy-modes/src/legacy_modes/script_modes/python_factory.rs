@@ -3,6 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use regex::Regex;
 
 use super::{LegacyMode, data, python};
+use crate::legacy_modes::{LegacyPythonPatterns, unit_input::projected_byte_token};
 use crate::{
     language::StreamLanguage,
     stream_parser::{StreamParser, StringStream},
@@ -10,11 +11,11 @@ use crate::{
 
 /// Native options for [`mk_python`]. The default uses Python 3 syntax.
 ///
-/// The lexical overrides use Rust [`Regex`], not JavaScript regular expressions.
-/// Only nonempty matches at the cursor count. JavaScript-specific regex syntax,
-/// flags, and coercion are not supported. Extra words are literal, case-sensitive
-/// strings followed by an ASCII word boundary, not regex fragments. Empty words
-/// are ignored.
+/// The lexical overrides use Rust [`Regex`] on scalar text. A suffix containing
+/// a lone surrogate has no scalar string for a lexical override.
+/// Use [`LegacyPython::with_patterns`] for ECMAScript overrides on original units.
+/// Extra keywords and builtins are ECMAScript regexp fragments. The factory
+/// joins them with the stock words, in order, before adding a word boundary.
 #[derive(Clone, Debug, Default)]
 pub struct LegacyPythonConfig {
     /// Versions 1 and 2 select the Python 2 rules. `None`, zero, and versions
@@ -59,17 +60,31 @@ impl LegacyPythonConfig {
 /// Build a legacy Python stream parser from `@codemirror/legacy-modes/mode/python`.
 /// This is separate from the modern Python parser and from the concrete legacy
 /// mode lookup. Tokens use UTF-8 byte ranges. Aligned bracket indentation
-/// counts UTF-16 code units and expands tabs as upstream does. Indentation
-/// cannot be negative.
+/// counts UTF-16 code units and expands tabs as upstream does. Use
+/// `indent_signed` to read an unmatched root dedent. An invalid word regexp
+/// panics at construction; use [`try_mk_python`] for untrusted configurations.
 pub fn mk_python(config: LegacyPythonConfig) -> LegacyPython {
-    LegacyPython(Arc::new(config))
+    try_mk_python(config).expect("invalid Python word regexp")
+}
+
+/// Fallible form of [`mk_python`] for caller-supplied regexp fragments.
+pub fn try_mk_python(
+    config: LegacyPythonConfig,
+) -> Result<LegacyPython, codemirror_stream_parser::utf16::RegExpError> {
+    Ok(LegacyPython(Arc::new(python::Config::new(config)?)))
 }
 
 /// A configurable legacy Python stream parser.
 #[derive(Clone, Debug)]
-pub struct LegacyPython(Arc<LegacyPythonConfig>);
+pub struct LegacyPython(Arc<python::Config>);
 
 impl LegacyPython {
+    /// Replace the ECMAScript overrides. These take precedence over native regexes.
+    pub fn with_patterns(mut self, patterns: LegacyPythonPatterns) -> Self {
+        Arc::make_mut(&mut self.0).patterns = Some(patterns);
+        self
+    }
+
     /// Get a stream language with the default Python metadata. Custom word
     /// tables affect tokenization, not the language's autocomplete list.
     pub fn language(&self) -> StreamLanguage<Self> {
@@ -79,7 +94,10 @@ impl LegacyPython {
 
 /// A checkpoint in a configurable legacy Python stream.
 #[derive(Clone, Debug)]
-pub struct LegacyPythonState(python::State);
+pub struct LegacyPythonState {
+    lexer: python::State,
+    blocked: bool,
+}
 
 impl StreamParser for LegacyPython {
     type State = LegacyPythonState;
@@ -89,7 +107,10 @@ impl StreamParser for LegacyPython {
     }
 
     fn start_state(&self, _indent_unit: usize) -> Self::State {
-        LegacyPythonState(python::State::new(LegacyMode::Python))
+        LegacyPythonState {
+            lexer: python::State::new(LegacyMode::Python),
+            blocked: false,
+        }
     }
 
     fn token(
@@ -97,15 +118,36 @@ impl StreamParser for LegacyPython {
         stream: &mut StringStream<'_>,
         state: &mut Self::State,
     ) -> Option<Cow<'_, str>> {
+        if state.blocked {
+            return None;
+        }
+        let step =
+            |s: &mut StringStream<'_>| state.lexer.token_with_config(s, &self.0).map(Cow::Borrowed);
+        if self.0.patterns.is_some() && !stream.has_unit_scalars() {
+            return projected_byte_token(stream, step).unwrap_or_else(|| {
+                state.blocked = true;
+                None
+            });
+        }
         state
-            .0
+            .lexer
             .token_with_config(stream, &self.0)
             .map(Cow::Borrowed)
     }
 
     fn indent(&self, state: &Self::State, text_after: &str, indent_unit: usize) -> Option<usize> {
+        self.indent_signed(state, text_after, indent_unit)
+            .map(|n| n.clamp(0, usize::MAX as i128) as usize)
+    }
+
+    fn indent_signed(
+        &self,
+        state: &Self::State,
+        text_after: &str,
+        indent_unit: usize,
+    ) -> Option<i128> {
         state
-            .0
+            .lexer
             .indent(text_after, self.0.hanging_indent(indent_unit))
     }
 }

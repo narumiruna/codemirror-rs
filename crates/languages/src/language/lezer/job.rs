@@ -24,6 +24,9 @@ pub struct LrParseStep {
 #[derive(Debug)]
 pub struct LrParseOutput {
     pub tree: SyntaxTree,
+    /// Underlying normalized unit tree for a byte viewport that reuses
+    /// physical fragments. Its positions and lookahead distances count units.
+    pub fragment_tree_utf16: Option<Box<codemirror_syntax::SyntaxTree>>,
     /// The requested prefix coverage. A token can take the root past it.
     pub parsed_to: usize,
     /// True only after the live parse finishes at real EOF.
@@ -47,6 +50,21 @@ pub(crate) struct LrUnitParseJob {
     language: NativeLanguage,
     length: usize,
     cutoff: usize,
+}
+
+impl super::timed::TimedJob for LrUnitParseJob {
+    fn track(&mut self, fragments: &super::session::PhysicalFragments) {
+        self.session.track_fragment_objects();
+        self.session.use_physical_fragments(fragments);
+    }
+
+    fn position(&self) -> Option<usize> {
+        self.session.position()
+    }
+
+    fn advance(&mut self, target: usize, rounds: usize) -> Result<LrParseStep, ParseError> {
+        self.advance_viewport(target, rounds)
+    }
 }
 
 impl LrUnitParseJob {
@@ -73,6 +91,35 @@ impl LrUnitParseJob {
             length,
             cutoff: 0,
         }
+    }
+
+    pub(in crate::language) fn session(&mut self) -> &mut RecoveringSession {
+        &mut self.session
+    }
+
+    pub(crate) fn unit_prefix(&self) -> Option<std::sync::Arc<super::session::UnitPrefix>> {
+        self.session.unit_prefix().map(std::sync::Arc::new)
+    }
+
+    pub(in crate::language) fn use_unit_prefix(
+        &mut self,
+        prefix: &super::session::UnitPrefix,
+        unchanged: usize,
+    ) -> bool {
+        self.session.use_unit_prefix(prefix, unchanged)
+    }
+
+    pub(crate) fn resume_published(
+        &mut self,
+        previous: Option<(
+            &std::sync::Arc<super::session::UnitPrefix>,
+            &crate::utf16::ChangeDesc,
+        )>,
+    ) -> Option<std::sync::Arc<super::session::UnitPrefix>> {
+        let (prefix, changes) = previous?;
+        let (first, _) = changes.changed_ranges().next()?;
+        self.use_unit_prefix(prefix, first.start)
+            .then(|| prefix.clone())
     }
 
     pub(crate) fn with_completed_prefix(mut self) -> Self {
@@ -106,6 +153,14 @@ impl LrUnitParseJob {
         Ok(self.unit_step(cutoff, step))
     }
 
+    pub(in crate::language) fn stage_current(&mut self) -> Result<Option<SyntaxTree>, ParseError> {
+        let stage = self.session.stage_current()?;
+        Ok(self
+            .unit_step(self.session.position().unwrap_or(0), stage)
+            .output
+            .map(|o| o.tree))
+    }
+
     pub(crate) fn stage_exhausted(
         &mut self,
         step: &mut LrParseStep,
@@ -132,7 +187,32 @@ impl LrUnitParseJob {
         cutoff: usize,
         rounds: usize,
     ) -> Result<Option<LrParseOutput>, ParseError> {
-        match advance_unit_prefix(&mut self.session, cutoff, rounds) {
+        let advance = if self.language == NativeLanguage::Rust {
+            advance_until_stopping_token
+        } else {
+            advance_unit_prefix
+        };
+        let result = advance(&mut self.session, cutoff, rounds);
+        self.prefix_output(result)
+    }
+
+    pub(in crate::language) fn advance_budget(
+        &mut self,
+        cutoff: usize,
+        budget: &super::PrefixBudget,
+    ) -> Result<Option<LrParseOutput>, ParseError> {
+        if let super::PrefixBudget::Rounds(n) = budget {
+            return self.advance_prefix(cutoff, *n);
+        }
+        let result = budget.run(&mut self.session, cutoff);
+        self.prefix_output(result)
+    }
+
+    fn prefix_output(
+        &self,
+        result: Result<(usize, Advance), ParseError>,
+    ) -> Result<Option<LrParseOutput>, ParseError> {
+        match result {
             Ok((cutoff, step)) => Ok(self.unit_step(cutoff, step).output),
             // The live parser reports UnexpectedToken only without recovery.
             // A staged close can report it too, but leaves the frontier live.
@@ -151,6 +231,7 @@ impl LrUnitParseJob {
             }
             LrParseOutput {
                 tree: tree.with_node_types(self.language, self.rows.clone()),
+                fragment_tree_utf16: None,
                 parsed_to: if complete { self.length } else { cutoff },
                 complete,
                 language: self.language,
@@ -196,6 +277,27 @@ pub(in crate::language) fn advance_unit_prefix(
     Ok((cutoff, step))
 }
 
+pub(in crate::language) fn advance_until_stopping_token(
+    session: &mut RecoveringSession,
+    cutoff: usize,
+    rounds: usize,
+) -> Result<(usize, Advance), ParseError> {
+    // Reserve the final round for the token at the stopping position, as
+    // ParseContext.takeTree does after stopAt(parse.parsedPos). Subtracting
+    // one from the next frontier can put coverage in the middle of a token.
+    let step = session.advance(cutoff, rounds.saturating_sub(1))?;
+    if step.output.is_none()
+        && rounds != 0
+        && let Some(pos) = session.position()
+    {
+        let reached = pos.min(cutoff);
+        let mut staged = session.advance(reached, 1)?;
+        staged.rounds += step.rounds;
+        return Ok((reached, staged));
+    }
+    Ok((cutoff, step))
+}
+
 pub(in crate::language) fn rebind_normalized_tail(
     session: &mut RecoveringSession,
     old: &mut Text,
@@ -228,6 +330,8 @@ pub(in crate::language) fn rebind_normalized_tail(
 
 pub(crate) struct LrParseJob {
     text: Text,
+    go_input: Option<crate::language::go::ByteInput>,
+    physical: Option<super::byte_fragments::ByteFragments>,
     projection: Option<(EditorLinePolicy, NormalizedOffsets)>,
     session: RecoveringSession,
     startup_error: Option<ParseError>,
@@ -274,6 +378,30 @@ impl LrParseJob {
         })
     }
 
+    pub(in crate::language) fn new_physical(
+        text: Text,
+        language: NativeLanguage,
+        parser: &'static Parser,
+        node_types: NodeTypes,
+        strict: bool,
+        policy: EditorLinePolicy,
+    ) -> Self {
+        let (physical, session) =
+            super::byte_fragments::ByteFragments::new(language, parser, &text, strict, policy);
+        Self {
+            text,
+            go_input: None,
+            physical: Some(physical),
+            projection: None,
+            session,
+            startup_error: None,
+            node_types,
+            language,
+            cutoff: 0,
+            in_flight: false,
+        }
+    }
+
     pub(in crate::language) fn new_json(
         text: Text,
         parser: &'static Parser,
@@ -304,6 +432,24 @@ impl LrParseJob {
         lone_cr_breaks: Option<bool>,
         strict: bool,
     ) -> Self {
+        if language == NativeLanguage::Go
+            && let Some(policy) = lone_cr_breaks
+            && let Some((go_input, session)) =
+                crate::language::go::ByteInput::new(&text, policy, strict, None)
+        {
+            return Self {
+                text,
+                go_input: Some(go_input),
+                physical: None,
+                projection: None,
+                session,
+                startup_error: None,
+                node_types,
+                language,
+                cutoff: 0,
+                in_flight: false,
+            };
+        }
         Self::with_session(
             text,
             language,
@@ -328,6 +474,8 @@ impl LrParseJob {
     ) -> Self {
         Self {
             text,
+            go_input: None,
+            physical: None,
             projection: None,
             session: RecoveringSession::closed(),
             startup_error: Some(error),
@@ -356,6 +504,8 @@ impl LrParseJob {
         };
         Self {
             text,
+            go_input: None,
+            physical: None,
             projection,
             session: session(input),
             startup_error: None,
@@ -367,6 +517,24 @@ impl LrParseJob {
     }
 
     pub(crate) fn rebind_unread_editor_tail(&mut self, text: &Text, changes: &ChangeDesc) -> bool {
+        if let Some(physical) = &mut self.physical {
+            if !physical.rebind(&mut self.session, text, changes) {
+                return false;
+            }
+            self.text = text.clone();
+            self.in_flight = false;
+            self.cutoff = 0;
+            return true;
+        }
+        if let Some(go) = &mut self.go_input {
+            if !go.rebind(&mut self.session, text, changes) {
+                return false;
+            }
+            self.text = text.clone();
+            self.in_flight = false;
+            self.cutoff = 0;
+            return true;
+        }
         let Some((policy, offsets)) = &mut self.projection else {
             return false;
         };
@@ -385,20 +553,37 @@ impl LrParseJob {
         self
     }
 
+    pub(crate) fn can_rebind_complete(&self) -> bool {
+        self.completed_prefix().is_some()
+            || !self.session.go_body_fragments().is_empty()
+            || self
+                .physical
+                .as_ref()
+                .is_some_and(|p| !p.fragments.is_empty())
+    }
+
     fn offsets(&self) -> Option<&NormalizedOffsets> {
         self.projection.as_ref().map(|(_, offsets)| offsets)
     }
 
     pub(crate) fn completed_prefix(&self) -> Option<usize> {
-        Some(
+        Some(if let Some(p) = &self.physical {
+            p.geometry.byte(self.session.completed_prefix()?)
+        } else {
             self.offsets()?
-                .original_byte(self.session.completed_prefix()?),
-        )
+                .original_byte(self.session.completed_prefix()?)
+        })
     }
 
     pub(crate) fn cutoff_after(&self, start: usize, units: usize) -> Option<usize> {
-        let offsets = self.offsets()?;
         let start = self.adjusted_cutoff(start);
+        if let Some(p) = &self.physical {
+            return Some(p.geometry.cutoff(start, units));
+        }
+        if let Some(go) = &self.go_input {
+            return Some(go.cutoff_after(start, units));
+        }
+        let offsets = self.offsets()?;
         self.session
             .cutoff_after(offsets.normalized_byte(start), units)
             .map(|end| offsets.original_byte(end))
@@ -410,6 +595,12 @@ impl LrParseJob {
             return None;
         }
         let position = self.session.position()?;
+        if let Some(p) = &self.physical {
+            return Some(p.geometry.byte(position));
+        }
+        if let Some(go) = &self.go_input {
+            return Some(go.byte(position));
+        }
         Some(
             self.offsets()
                 .map_or(position, |offsets| offsets.original_byte(position)),
@@ -443,7 +634,9 @@ impl LrParseJob {
         while !self.text.is_char_boundary(cutoff) {
             cutoff += 1;
         }
-        if self.projection.is_some() && self.text.splits_raw_crlf(cutoff) {
+        if (self.projection.is_some() || self.go_input.is_some() || self.physical.is_some())
+            && self.text.splits_raw_crlf(cutoff)
+        {
             cutoff += 1;
         }
         cutoff
@@ -454,8 +647,49 @@ impl LrParseJob {
             return Err(error);
         }
         let offsets = self.projection.as_ref().map(|(_, offsets)| offsets);
-        let stop = offsets.map_or(cutoff, |offsets| offsets.normalized_byte(cutoff));
-        let original_byte = |at| offsets.map_or(at, |offsets| offsets.original_byte(at));
+        let go = self.go_input.as_ref();
+        if let Some(p) = &mut self.physical {
+            p.resume_stage(&mut self.session, &self.text);
+            let stop = p.geometry.unit(cutoff);
+            let step = self
+                .session
+                .advance(stop, rounds)
+                .map_err(|e| e.map_offset(|at| p.geometry.byte(at)))?;
+            if step.output.is_some() {
+                self.in_flight = false;
+            } else if step.rounds != 0 {
+                self.in_flight = true;
+            }
+            let mut output_work = step.output_work;
+            let output = step.output.map(|(mut original, complete)| {
+                p.record(&original, complete);
+                output_work += 2 * original.node_count();
+                let tree =
+                    SyntaxTree::from_raw(original.projected_byte_view(|at| p.geometry.byte(at)));
+                LrParseOutput {
+                    tree: tree.with_node_types(self.language, self.node_types.clone()),
+                    fragment_tree_utf16: Some(Box::new(original)),
+                    parsed_to: if complete { self.text.len() } else { cutoff },
+                    complete,
+                    language: self.language,
+                }
+            });
+            return Ok(LrParseStep {
+                rounds: step.rounds,
+                output_work,
+                output,
+            });
+        }
+        let stop = go.map_or_else(
+            || offsets.map_or(cutoff, |o| o.normalized_byte(cutoff)),
+            |g| g.unit(cutoff),
+        );
+        let original_byte = |at| {
+            go.map_or_else(
+                || offsets.map_or(at, |o| o.original_byte(at)),
+                |g| g.byte(at),
+            )
+        };
         let advance = self
             .session
             .advance(stop, rounds)
@@ -467,7 +701,10 @@ impl LrParseJob {
         }
         let mut output_work = advance.output_work;
         let output = advance.output.map(|(mut tree, complete)| {
-            let mapped_endpoints = if offsets.is_some() {
+            let mapped_endpoints = if go.is_some() {
+                tree.project_go_body_bytes(original_byte);
+                2 * tree.node_count()
+            } else if offsets.is_some() {
                 tree.project_glr_ranges(original_byte)
             } else {
                 0
@@ -482,6 +719,7 @@ impl LrParseJob {
             }
             LrParseOutput {
                 tree: tree.with_node_types(self.language, self.node_types.clone()),
+                fragment_tree_utf16: None,
                 parsed_to: if complete { self.text.len() } else { cutoff },
                 complete,
                 language: self.language,

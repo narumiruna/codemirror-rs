@@ -254,9 +254,18 @@ fn stock_bootstrap_uses_exact_units_and_published_services() {
         .state;
     let mut job = language.parse_job_utf16(one.text().to_units());
     let one = syntax(&one);
+    let pin = fixture("first stopping token");
     assert_eq!(prefix(&one), [13, 14]);
     assert!(!one.complete());
     let step = job.advance(13, 1).unwrap();
+    let mut stopped = language.parse_job_utf16(doc.to_units());
+    let cut = pin["prefix"][0].as_u64().unwrap() as usize;
+    let first = stopped.advance(cut, 1).unwrap().output.unwrap();
+    assert_eq!(
+        json!([first.parsed_to, first.tree.root().range().end]),
+        pin["prefix"]
+    );
+    assert_eq!(fingerprint(&first.tree), pin["nodes"]);
     assert_eq!(step.rounds, 1);
     assert_eq!(rows(one.tree()), rows(&step.output.unwrap().tree));
 }
@@ -364,6 +373,43 @@ fn filters_recompute_the_accepted_prefix_and_idle_retries_only_on_update() {
     expect_snapshot(view.state(), &input, "idle EOF");
     assert!(clock.idle_work().is_none());
     assert!(Arc::ptr_eq(&before, &syntax(&start)));
+}
+
+#[test]
+fn an_unserved_scroll_sets_the_mapped_edit_target_without_publishing() {
+    let input = fixture("input");
+    let pin = fixture("mapped edits");
+    let doc = document(&input);
+    let state = editor(
+        &doc,
+        decode!(input["headAt"]),
+        configured().stock_viewport_extension_utf16(NonZeroUsize::new(ALL_ROUNDS).unwrap()),
+    );
+    let retained = syntax(&state);
+    let late: usize = decode!(input["late"]);
+    let tail = change(late..late + 4, &[114, 101, 110, 97, 109, 101, 100]);
+    let edit = |state: &EditorState, ch| plan(state, [ch]).apply(state).unwrap().state;
+    assert_eq!(
+        snapshot(&edit(&state, tail.clone()), &input),
+        pin["initialEdit"]
+    );
+    let mut view = EditorView::new(state.clone());
+    let visible = decode!(input["viewport"]);
+    view.set_viewport(Viewport::new(&doc, 0..visible, []).unwrap())
+        .unwrap();
+    assert!(Arc::ptr_eq(&retained, &syntax(view.state())));
+    assert_eq!(
+        snapshot(&edit(view.state(), tail), &input),
+        pin["reportedEdit"]
+    );
+    assert_eq!(
+        snapshot(
+            &edit(view.state(), change(2200..2200, &[120, 121, 122])),
+            &input
+        ),
+        pin["shiftedEdit"]
+    );
+    assert!(Arc::ptr_eq(&retained, &syntax(&state)));
 }
 
 #[test]
@@ -533,6 +579,8 @@ fn live_rebind_checks_token_reads_and_the_failed_comment_eof() {
         (
             "late",
             change(late..late + 4, &[114, 101, 110, 97, 109, 101, 100]),
+            // The transaction stops at mapped coverage. Only the live worker
+            // can resume the 130 private rounds beyond that publication.
             130,
         ),
         ("seen", change(3001..3002, &[u16::from(b'x')]), 0),
@@ -551,6 +599,18 @@ fn live_rebind_checks_token_reads_and_the_failed_comment_eof() {
         assert_eq!(fingerprint(reused.unwrap().tree()), pin[key]);
         assert_eq!(fingerprint(fresh.unwrap().tree()), pin[key]);
     }
+
+    // Restoring a checkpoint must retain the failed-string scanner's
+    // specialization, but never reuse old misses from a different tail.
+    let mut lines = doc.to_lines();
+    lines.push([u16::from(b'"'), u16::from(b'\\')].repeat(2048));
+    let long = editor(&text(&lines), 0, extension.clone());
+    let mut worker = WastUnitViewport::default();
+    let (_, out) = worker.ensure(&long, long.text().len(), ALL_ROUNDS).unwrap();
+    assert_eq!(
+        fingerprint(out.unwrap().tree()),
+        fixture("resumed string miss")["eof"]
+    );
 
     let memo = fixture("memo");
     let failed: Vec<u16> = decode!(memo["units"]);
@@ -650,71 +710,58 @@ fn private_publication_cannot_cross_revision_mode_or_parser_changes() {
 }
 
 #[test]
-fn idle_rounds_keep_the_native_recovery_work_cap() {
-    // The raw and owned WAST unit replay hits this same cap and offset.
-    let doc = text(&["(@".repeat(2048).encode_utf16().collect()]);
-    let extension = wast_language().stock_viewport_extension_utf16(EDIT_ROUNDS);
-    let state = editor(&doc, 0, extension);
-    let mut view = view(state, doc.len());
-    let mut clock = WastUnitClockScheduler::new(&view).unwrap();
-    let before = wast_syntax_utf16(view.state()).unwrap();
-    let result = clock.run_idle(
-        &mut view,
-        &clock.idle_work().unwrap(),
-        ALL_ROUNDS,
-        WastUnitIdleClock {
-            now_ms: &mut || 4_000_000,
-            time_remaining_ms: None,
-            input_pending: None,
-        },
-    );
-    assert_eq!(
-        result,
-        Err(WastUnitViewportError::Parse(ParseError::LimitExceeded {
-            offset: 3339
-        }))
-    );
-    let after = wast_syntax_utf16(view.state()).unwrap();
-    assert_eq!(
-        before.as_ref().map(Arc::as_ptr),
-        after.as_ref().map(Arc::as_ptr)
-    );
-    assert_eq!(view.state().text(), &doc);
-    let repair = plan(view.state(), [change(0..doc.len(), &[40, 41])]);
-    let update = view.dispatch(&[repair.as_spec()]).unwrap();
-    clock.update(&update).unwrap();
-    assert!(syntax(view.state()).complete());
-    assert!(clock.idle_work().is_none());
-}
+fn idle_and_staged_recovery_publish_the_pinned_long_string_misses() {
+    for (label, head, repeats) in [
+        ("long string miss", String::new(), 2048),
+        (
+            "nested errors then string miss",
+            "(@".repeat(664) + " ",
+            1056,
+        ),
+    ] {
+        let pin = fixture(label);
+        let source = head + &"\"\\".repeat(repeats);
+        let units: Vec<_> = source.encode_utf16().collect();
+        let doc = text(std::slice::from_ref(&units));
+        let language = wast_language();
+        let mut job = language.parse_job_utf16(units.clone());
+        let stage = job.advance(3000, ALL_ROUNDS).unwrap().output.unwrap();
+        assert!(!stage.complete);
+        assert_eq!(fingerprint(&stage.tree), pin["at3000"], "{label}");
+        let end = job.advance(doc.len(), ALL_ROUNDS).unwrap().output.unwrap();
+        assert!(end.complete);
+        assert_eq!(fingerprint(&end.tree), pin["eof"], "{label}");
 
-#[test]
-fn stock_passes_accept_staging_and_live_work_limits_without_a_tree() {
-    let units: Vec<_> = "(@".repeat(1721).encode_utf16().collect();
-    let doc = text(std::slice::from_ref(&units));
-    let language = wast_language();
-    let mut job = language.parse_job_utf16(units.clone());
-    assert_eq!(
-        job.advance(3000, 3001).unwrap_err(),
-        ParseError::LimitExceeded { offset: 3001 }
-    );
-    // This failure came from staging at bootstrap. The live job can still
-    // run until it reaches its own limit.
-    assert_eq!(job.advance(doc.len(), 1).unwrap().rounds, 1);
-    assert!(matches!(
-        job.advance(doc.len(), ALL_ROUNDS),
-        Err(ParseError::LimitExceeded { .. })
-    ));
-
-    let extension = language.stock_viewport_extension_utf16(NonZeroUsize::new(ALL_ROUNDS).unwrap());
-    let installed = editor(&doc, 0, extension.clone());
-    assert!(wast_syntax_utf16(&installed).unwrap().is_none());
-    let start = editor(&text(&[vec![40, 41]]), 0, extension);
-    let edited = plan(&start, [change(0..start.text().len(), &units)])
-        .apply(&start)
-        .unwrap()
-        .state;
-    assert_eq!(edited.text(), &doc);
-    assert!(wast_syntax_utf16(&edited).unwrap().is_none());
+        let extension =
+            language.stock_viewport_extension_utf16(NonZeroUsize::new(ALL_ROUNDS).unwrap());
+        let original = editor(&text(&[vec![40, 41]]), 0, extension.clone());
+        let edited = plan(&original, [change(0..2, &units)])
+            .apply(&original)
+            .unwrap()
+            .state;
+        for (state, expected) in [(editor(&doc, 0, extension), "cold"), (edited, "edited")] {
+            assert_eq!(state.text(), &doc);
+            let before = syntax(&state);
+            assert_eq!(
+                fingerprint(before.tree()),
+                pin[expected],
+                "{label}: {expected}"
+            );
+            let mut view = view(state, doc.len());
+            let mut clock = WastUnitClockScheduler::new(&view).unwrap();
+            if !before.complete() {
+                assert!(wake(&mut clock, &mut view).published);
+            }
+            assert!(syntax(view.state()).complete());
+            assert_eq!(fingerprint(syntax(view.state()).tree()), pin["eof"]);
+            assert_eq!(fingerprint(before.tree()), pin[expected]);
+            assert!(clock.idle_work().is_none());
+            let repair = plan(view.state(), [change(0..doc.len(), &[40, 41])]);
+            let update = view.dispatch(&[repair.as_spec()]).unwrap();
+            clock.update(&update).unwrap();
+            assert!(syntax(view.state()).complete());
+        }
+    }
 }
 
 #[test]

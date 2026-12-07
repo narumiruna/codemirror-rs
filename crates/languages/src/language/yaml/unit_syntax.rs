@@ -34,10 +34,29 @@ pub use viewport::{
     YamlUnitScheduler, YamlUnitViewport, YamlUnitViewportError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+use crate::language::lezer::{
+    LrParseOutput, PrefixBudget,
+    timed::{Timed, TimedLanguage},
+};
+
+impl TimedLanguage for YamlLanguage {
+    type Syntax = YamlUnitSyntax;
+    type Job = super::YamlUnitParseJob;
+
+    fn job(&self, units: Vec<u16>) -> Self::Job {
+        self.physical_job(units)
+    }
+
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        YamlUnitSyntax::from_tree(self.clone(), text, out.tree, out.parsed_to, out.complete)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum YamlUnitMode {
     Direct,
     ColdViewport,
+    TimedViewport(PrefixBudget),
     StockViewport { edit_rounds: NonZeroUsize },
 }
 
@@ -55,6 +74,7 @@ static PUBLISH: LazyLock<StateEffectType<Publication<YamlUnitSyntax>>> =
     LazyLock::new(Publication::effect_type);
 
 struct Attachment {
+    timed: Option<Arc<Timed<YamlLanguage>>>,
     active: ActiveYaml,
     syntax: Option<Arc<YamlUnitSyntax>>,
     revision: Option<Arc<Revision>>,
@@ -62,6 +82,15 @@ struct Attachment {
 
 impl Attachment {
     fn new(active: ActiveYaml, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+        if let YamlUnitMode::TimedViewport(budget) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                syntax: timed.ready(),
+                active,
+                revision: Some(Arc::new(Revision::new(true))),
+                timed: Some(timed),
+            }));
+        }
         let (syntax, revision) = match active.mode {
             YamlUnitMode::Direct => {
                 let tree = active
@@ -83,6 +112,7 @@ impl Attachment {
             ),
         };
         Ok(Arc::new(Self {
+            timed: None,
             active,
             syntax,
             revision,
@@ -113,10 +143,39 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             let Some(previous) = previous.as_ref().filter(|old| old.active == active) else {
                 return Attachment::new(active, state.text()).map(Some);
             };
+            if let (Some(cx), Some(revision), YamlUnitMode::TimedViewport(budget)) =
+                (&previous.timed, &previous.revision, &active.mode)
+            {
+                let Some(next) = cx.update(
+                    revision,
+                    previous.syntax.as_ref(),
+                    update,
+                    &PUBLISH,
+                    budget,
+                    YamlUnitSyntax::coverage,
+                )?
+                else {
+                    return Ok(Some(previous.clone()));
+                };
+                return Ok(Some(Arc::new(Attachment {
+                    active,
+                    syntax: next.syntax,
+                    revision: Some(next.revision),
+                    timed: Some(next.context),
+                })));
+            }
             if !update.changes().is_empty() {
                 return match &previous.revision {
                     Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
+                        timed: None,
+                        syntax: viewport::edit_prefix(
+                            &active,
+                            state.text(),
+                            revision.edit_target(
+                                update.changes(),
+                                previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                            ),
+                        )?,
                         active,
                         revision: Some(revision.changed(update.changes())),
                     }))),
@@ -133,6 +192,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 )
             {
                 return Ok(Some(Arc::new(Attachment {
+                    timed: None,
                     active,
                     syntax: Some(syntax.clone()),
                     revision: Some(revision.clone()),
@@ -172,11 +232,20 @@ pub(crate) fn install_yaml_utf16(
                 .map(|syntax| syntax as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveYaml {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(YamlUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveYaml { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(YamlUnitSyntax::tree),
+            input(mode),
+            input(YamlUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),

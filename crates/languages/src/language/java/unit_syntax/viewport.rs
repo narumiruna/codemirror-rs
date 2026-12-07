@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::{
     ConfigurationError, EditError,
     language::{
-        lezer::ParseError,
+        lezer::{ParseError, PrefixBudget},
         unit_language::viewport::{Publication, Revision},
     },
     utf16::{EditorState, Text, Transaction, TransactionPlan},
@@ -22,7 +22,7 @@ pub(super) fn initial_prefix(
     text: &Text,
 ) -> Result<Option<Arc<JavaUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        JavaUnitMode::StockViewport { .. } => {
+        JavaUnitMode::StockViewport(PrefixBudget::Rounds(_)) => {
             parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
         }
         _ => Ok(None),
@@ -32,10 +32,11 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveJava,
     text: &Text,
+    target: usize,
 ) -> Result<Option<Arc<JavaUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        JavaUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
+        JavaUnitMode::StockViewport(PrefixBudget::Rounds(edit_rounds)) => {
+            parse_prefix(active, text, target, edit_rounds)
         }
         _ => Ok(None),
     }
@@ -95,6 +96,9 @@ impl JavaUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -125,6 +129,14 @@ impl JavaUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<JavaUnitSyntax>>), JavaUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|v| v.timed.clone())
+        {
+            return cx
+                .ensure(upto, rounds)
+                .map_err(JavaUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -223,13 +235,21 @@ impl JavaUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        if let (Some(cx), Some(revision)) = (&value.timed, &value.revision) {
+            return cx.plan(
+                &PUBLISH,
+                revision,
+                value.syntax.as_ref(),
+                JavaUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
         let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
-        let Some(value) = attachment(state)? else {
             return Ok(None);
         };
         Publication::plan(

@@ -61,7 +61,7 @@ mod completion;
 mod editor_commands;
 mod render;
 pub use bindings::{SetupCommand, basic_setup_keymap, minimal_setup_keymap};
-pub(crate) use bindings::{close_bracket_bindings, fold_bindings, map as map_binding};
+pub(crate) use bindings::{basic_setup_bindings, map as map_binding};
 pub use render::SetupDecorations;
 
 type SetupBindings = Vec<KeyBinding<SetupCommand>>;
@@ -555,7 +555,7 @@ fn dispatch<M: Clone>(
         )?,
         Markdown(command) => plan_catalog_markdown_markup(state, command)?,
         Snippet(_) => return Ok(false),
-        Search(action) => match action.run(state, context.search_panel_input) {
+        Search(action) => match action.run(view, context.search_panel_input) {
             SearchActionResult::Unhandled => None,
             SearchActionResult::Update(transaction) => {
                 if matches!(action, SearchAction::FindNext | SearchAction::FindPrevious)
@@ -595,7 +595,7 @@ fn dispatch<M: Clone>(
             }
             match command {
                 StartCompletion => return Ok(session.start_completion(now)),
-                CloseCompletion => return Ok(session.close_completion()),
+                CloseCompletion => return Ok(session.close_completion_at(now)),
                 NextCompletion | PreviousCompletion => {
                     return session.move_selection(
                         command == NextCompletion,

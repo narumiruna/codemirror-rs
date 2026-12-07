@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::LazyLock};
+use std::sync::LazyLock;
 
 use super::{
     super::{HighlightSpan, HighlightTag, TagModifier},
@@ -17,14 +17,21 @@ pub(super) fn collect(root: PhpNode<'_>) -> Vec<HighlightSpan<'static>> {
         Paint(usize, &'static [HighlightTag]),
     }
     let mut stack = vec![Event::Visit(root, 0)];
-    let mut cursor = 0;
+    let mut start = 0;
+    let mut active: &'static [HighlightTag] = &[];
     while let Some(event) = stack.pop() {
         let (node, inherited) = match event {
             Event::Visit(node, inherited) => (node, inherited),
-            Event::Paint(end, tags) => {
-                if cursor < end {
-                    push(&mut spans, cursor..end, tags);
-                    cursor = end;
+            Event::Paint(at, tags) => {
+                if tags != active {
+                    if start < at && !active.is_empty() {
+                        spans.push(HighlightSpan {
+                            range: start..at,
+                            tags: active,
+                        });
+                    }
+                    start = at;
+                    active = tags;
                 }
                 continue;
             }
@@ -39,31 +46,21 @@ pub(super) fn collect(root: PhpNode<'_>) -> Vec<HighlightSpan<'static>> {
             "NamespaceName" => inherited | NAMESPACE,
             _ => inherited,
         };
-        stack.push(Event::Paint(range.end, tags));
+        // Restore the parent's style at every child end, even if the
+        // next sibling starts there with the same style as the child.
         for child in node.children().rev() {
+            stack.push(Event::Paint(child.range().end, tags));
             stack.push(Event::Visit(child, child_tags));
-            stack.push(Event::Paint(child.range().start, tags));
         }
+        stack.push(Event::Paint(range.start, tags));
+    }
+    if start < root.range().end && !active.is_empty() {
+        spans.push(HighlightSpan {
+            range: start..root.range().end,
+            tags: active,
+        });
     }
     spans
-}
-
-fn push(
-    spans: &mut Vec<HighlightSpan<'static>>,
-    range: Range<usize>,
-    tags: &'static [HighlightTag],
-) {
-    if range.is_empty() || tags.is_empty() {
-        return;
-    }
-    if let Some(last) = spans.last_mut()
-        && last.range.end == range.start
-        && last.tags == tags
-    {
-        last.range.end = range.end;
-    } else {
-        spans.push(HighlightSpan { range, tags });
-    }
 }
 
 use TagModifier::{Definition, Function, Special};

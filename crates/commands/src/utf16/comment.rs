@@ -137,6 +137,10 @@ fn line_comment(
     let text = state.text();
     let mut lines = Vec::<LineComment>::new();
     for range in state.selection().ranges() {
+        // The line loop never queries a token when mapped endpoints cross.
+        if range.from() > range.to() {
+            continue;
+        }
         let first = text
             .line_at(range.from())
             .ok_or(EditError::InvalidSelection)?;
@@ -238,7 +242,7 @@ fn by_line_ranges(state: &EditorState) -> Result<Vec<Range<usize>>, EditError> {
             .line_at(range.from())
             .ok_or(EditError::InvalidSelection)?;
         let mut last = text
-            .line_at(range.to())
+            .line_at(range.to().max(first.range.start))
             .ok_or(EditError::InvalidSelection)?;
         if last.range.start > first.range.start && last.range.start == range.to() {
             last = text
@@ -325,15 +329,33 @@ fn find_block(
     open: &[u16],
     close: &[u16],
 ) -> Result<Option<[Range<i128>; 2]>, EditError> {
-    let (from, to) = (range.start, range.end);
-    let length = state.text().len();
-    let before = state.slice_doc(from.saturating_sub(SEARCH_MARGIN)..from)?;
-    let after = state.slice_doc(to..(to + SEARCH_MARGIN).min(length))?;
+    let length = state.text().len() as i128;
+    find_block_with(
+        range.start as i128,
+        range.end as i128,
+        open,
+        close,
+        |from, to| {
+            state.slice_doc(from.clamp(0, length) as usize..to.max(from).clamp(0, length) as usize)
+        },
+    )
+}
+
+pub(super) fn find_block_with(
+    from: i128,
+    to: i128,
+    open: &[u16],
+    close: &[u16],
+    mut slice: impl FnMut(i128, i128) -> Result<Vec<u16>, EditError>,
+) -> Result<Option<[Range<i128>; 2]>, EditError> {
+    let margin = SEARCH_MARGIN as i128;
+    let before = slice(from - margin, from)?;
+    let after = slice(to, to + margin)?;
     let lead = trailing_space(&before);
     let trail = leading_space(&after);
     if before[..before.len() - lead].ends_with(open) && after[trail..].starts_with(close) {
-        let left = from as i128 - lead as i128;
-        let right = to as i128 + trail as i128;
+        let left = from - lead as i128;
+        let right = to + trail as i128;
         return Ok(Some(removal(
             left,
             right,
@@ -343,25 +365,20 @@ fn find_block(
             close.len(),
         )));
     }
-    let start_text = state.slice_doc(
-        from..if range.len() <= SEARCH_MARGIN * 2 {
-            to
-        } else {
-            from + SEARCH_MARGIN
-        },
-    )?;
-    let end = if range.len() <= SEARCH_MARGIN * 2 {
+    let short = to - from <= margin * 2;
+    let start_text = slice(from, if short { to } else { from + margin })?;
+    let end = if short {
         None
     } else {
-        Some(state.slice_doc(to - SEARCH_MARGIN..to)?)
+        Some(slice(to - margin, to)?)
     };
     let end_text = end.as_deref().unwrap_or(&start_text);
     let lead = leading_space(&start_text);
     let trail = trailing_space(end_text);
     if start_text[lead..].starts_with(open) && end_text[..end_text.len() - trail].ends_with(close) {
-        let left = from as i128 + lead as i128 + open.len() as i128;
+        let left = from + lead as i128 + open.len() as i128;
         let end_at = end_text.len() - trail - close.len();
-        let right = to as i128 - trail as i128 - close.len() as i128;
+        let right = to - trail as i128 - close.len() as i128;
         let left_margin = start_text
             .get(lead + open.len())
             .is_some_and(|&u| is_indent_whitespace(u));

@@ -379,6 +379,66 @@ fn pinned_services_only_see_adopted_syntax() {
 }
 
 #[test]
+fn recovered_struct_services_follow_publication_and_unread_tail_rebind() {
+    let row = records("struct-services").next().unwrap();
+    let language = rust_language();
+    let initial = editor(&row, language.viewport_extension_utf16());
+    let brace = at(&row["brace"]);
+    let check = |state: &EditorState, key: &str| {
+        let nodes = rust_syntax_utf16(state)
+            .unwrap()
+            .map_or_else(|| json!([]), |s| rows(s.tree()));
+        let mut fields = Vec::new();
+        if let Some(paint) = unit_highlight_snapshot(state).unwrap() {
+            for styled in paint.highlights(0..state.text().len()).unwrap() {
+                if styled.tags.iter().any(|t| t.name() == "propertyName") {
+                    fields.push(span(styled.range));
+                }
+            }
+        }
+        let context = IndentContext::new(state, Default::default()).unwrap();
+        let indent = get_indentation(&context, state.text().line(3).unwrap().range.start).unwrap();
+        let fold = foldable(state, state.text().line(2).unwrap().range).map(span);
+        let bracket = match_brackets(state, brace, Assoc::After, BracketConfig::default())
+            .unwrap()
+            .map(|hit| (span(hit.start), hit.end.map(span), hit.matched));
+        assert_eq!(
+            json!({"nodes":nodes,"fields":fields,"indent":indent,"fold":fold,"bracket":bracket}),
+            row[key],
+            "{key}"
+        );
+    };
+    let stop = at(&row["stop"]);
+    let mut worker = RustUnitViewport::default();
+    assert!(worker.ensure(&initial, stop, 1024).unwrap().1.is_some());
+    check(&initial, "empty");
+    let prefix = force(&mut worker, &initial, stop);
+    check(&prefix, "prefix");
+    let tail = at(&row["tail"]);
+    let changes = replace(
+        &prefix,
+        tail..tail + 5,
+        &"renamed".encode_utf16().collect::<Vec<_>>(),
+    );
+    let edited = prefix.update(&changes, None).unwrap().state;
+    check(&edited, "empty");
+    let restaged = worker
+        .ensure(&edited, stop, 0)
+        .unwrap()
+        .1
+        .expect("retained frontier");
+    assert_eq!(rows(restaged.tree()), row["prefix"]["nodes"]);
+    let edited = force(&mut worker, &edited, edited.text().len());
+    check(&edited, "edited");
+    let changes = replace(&edited, brace..brace, &[u16::from(b'>')]);
+    let repaired = edited.update(&changes, None).unwrap().state;
+    let repaired = force(&mut worker, &repaired, repaired.text().len());
+    check(&repaired, "repaired");
+    check(&prefix, "prefix");
+    check(&edited, "edited");
+}
+
+#[test]
 fn unread_tail_rebind_never_carries_a_ready_tree_or_observed_units() {
     let row = records("viewport").next().unwrap();
     let language = rust_language();

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const [windowId] = process.argv.slice(2);
@@ -78,4 +79,41 @@ keys('clear-find');
 report('empty');
 keys('close-find');
 report('closed');
+// Use the editable node's controller relation, not a search for a popup by name.
+for (const [command, phase] of [['completion-ime','completion'], ['next-option','moved'],
+    ['preedit','preedit'], ['commit-e','commit'], ['commit-e','ordinary']]) {
+    keys(command);
+    const editor = fields().get('Editor');
+    const text = /^\('(.*)',\)$/.exec(call(editor,'Text.GetText',0,-1))[1];
+    const state = node => Number(/uint32 (\d+)/.exec(call(node,'Accessible.GetState'))[1]);
+    const focused = node => Boolean(state(node) & 1 << 12);
+    const relations = call(editor,'Accessible.GetRelationSet');
+    const open = phase !== 'ordinary';
+    const controls = /\(uint32 3, \[\('([^']+)', (?:objectpath )?'([^']+)'\)/.exec(relations);
+    assert.equal(Boolean(controls), open, `${phase}: ${relations}`);
+    let selected = '-';
+    if (controls) {
+        const list = controls.slice(1);
+        assert.equal(name(list), 'Completions');
+        assert.equal(call(list,'Accessible.GetRole'), '(uint32 98,)'); // ATSPI_ROLE_LIST_BOX
+        const rows = children(list);
+        assert.ok(rows.every(row => call(row,'Accessible.GetRole') === '(uint32 32,)')); // List item.
+        assert.deepEqual(rows.map(name), ['alpha', 'alpine']);
+        const selectedRows = rows.filter(row => state(row) & 1 << 23); // ATSPI_STATE_SELECTED
+        assert.equal(selectedRows.length, 1);
+        // AccessKit exposes the editor's active descendant as AT-SPI focus.
+        assert.ok(focused(selectedRows[0]), 'active option must have accessibility focus');
+        selected = name(selectedRows[0]);
+    } else {
+        assert.ok(focused(editor), 'focus must return to the accessible editor');
+    }
+    let composing = false;
+    if (phase === 'preedit' || phase === 'commit') {
+        const log = readFileSync('native-atspi.log', 'utf8');
+        const event = log.split('\n').findLast(line => line.startsWith(`event=${phase} `));
+        assert.ok(event?.includes(`text=${text} `), `${phase}: no matching platform text callback`);
+        composing = !event.endsWith(' mark=-');
+    }
+    console.log(`ax=${phase} text=${JSON.stringify(text)} focused=true controls=${open ? 'listbox' : '-'} selected=${selected} composing=${composing}`);
+}
 keys('quit');

@@ -2,12 +2,28 @@ use std::ops::Range;
 
 use codemirror_state::utf16::{ChangeDesc, Text};
 
-use super::{DiffConfig, Utf16Chunk, assemble, chunk_end, chunk_start, valid_diff};
+use super::{EditError, Utf16Chunk, Utf16DiffPolicy, assemble, chunk_end, chunk_start, valid_diff};
 
 const MARGIN: usize = 1_000;
 
-pub(super) fn valid_chunks(chunks: &[Utf16Chunk], [a, b]: [&Text; 2]) -> bool {
-    if !valid_diff(a, b, chunks.iter().flat_map(Utf16Chunk::absolute_changes)) {
+pub(super) fn valid_chunks(chunks: &[Utf16Chunk], [a, b]: [&Text; 2], check_gaps: bool) -> bool {
+    let mut changes = chunks.iter().flat_map(Utf16Chunk::absolute_changes);
+    let valid = if check_gaps {
+        valid_diff(a, b, changes)
+    } else {
+        let mut ends = [0, 0];
+        changes.all(|c| {
+            let valid = ends[0] <= c.a.start
+                && c.a.start <= c.a.end
+                && c.a.end <= a.len()
+                && ends[1] <= c.b.start
+                && c.b.start <= c.b.end
+                && c.b.end <= b.len();
+            ends = [c.a.end, c.b.end];
+            valid
+        })
+    };
+    if !valid {
         return false;
     }
     let mut ends = (0, 0);
@@ -36,8 +52,9 @@ pub(super) fn incremental(
     old_len: [usize; 2],
     side: usize,
     changes: &ChangeDesc,
-    config: DiffConfig,
-) -> Option<Vec<Utf16Chunk>> {
+    policy: &Utf16DiffPolicy,
+    clip_gaps: bool,
+) -> Option<Result<Vec<Utf16Chunk>, EditError>> {
     let windows = plan(chunks, old_len, side, changes)?;
     let (mut remaining, mut offset) = (chunks.iter().peekable(), 0);
     let mut result = Vec::new();
@@ -53,9 +70,17 @@ pub(super) fn incremental(
         from[side] = from[side].checked_add_signed(offset)?;
         offset += window.delta;
         to[side] = to[side].checked_add_signed(offset)?;
-        let a = window_units(docs[0], from[0]..to[0])?;
-        let b = window_units(docs[1], from[1]..to[1])?;
-        let mut diff = config.presentable_diff_utf16(&a, &b);
+        let a = window_units(docs[0], from[0]..to[0], clip_gaps)?;
+        let b = window_units(docs[1], from[1]..to[1], clip_gaps)?;
+        let mut diff = match policy.presentable_diff(&a, &b) {
+            Ok(diff) => diff,
+            Err(error) => return Some(Err(error)),
+        };
+        if !diff.changes.is_empty() && (from[0] > docs[0].len() || from[1] > docs[1].len()) {
+            // sliceString clips the input, but toChunks still uses the original
+            // offsets. JS lineAt would throw for this nonempty callback result.
+            return Some(Err(EditError::InvalidRange));
+        }
         for ch in &mut diff.changes {
             ch.a = ch.a.start + from[0]..ch.a.end + from[0];
             ch.b = ch.b.start + from[1]..ch.b.end + from[1];
@@ -71,7 +96,7 @@ pub(super) fn incremental(
     for chunk in remaining {
         result.push(shift(chunk, side, offset)?);
     }
-    Some(result)
+    Some(Ok(result))
 }
 
 fn shift(chunk: &Utf16Chunk, side: usize, offset: isize) -> Option<Utf16Chunk> {
@@ -90,11 +115,15 @@ fn shift(chunk: &Utf16Chunk, side: usize, offset: isize) -> Option<Utf16Chunk> {
     Some(chunk)
 }
 
-fn window_units(doc: &Text, range: Range<usize>) -> Option<Vec<u16>> {
-    // A chunk used as an end anchor can point at the virtual break at EOF.
-    (range.end <= doc.len() + 1).then_some(())?;
+fn window_units(doc: &Text, range: Range<usize>, clip_gaps: bool) -> Option<Vec<u16>> {
+    // An override can leave the two sides with unequal unreported gaps.
+    let from = if clip_gaps {
+        range.start.min(doc.len())
+    } else {
+        (range.end <= doc.len() + 1).then_some(range.start)?
+    };
     Some(
-        doc.iter_units(range.start..range.end.min(doc.len()))
+        doc.iter_units(from..range.end.min(doc.len()).max(from))
             .ok()?
             .collect(),
     )

@@ -6,10 +6,6 @@ use codemirror_autocomplete::autocomplete::utf16::{
 
 use crate::{
     EditError, LanguageData,
-    language::{
-        lezer::UnitNode, unit_language,
-        yaml::frontmatter_language::utf16::yaml_frontmatter_syntax_utf16,
-    },
     utf16::{EditorState, Extension},
 };
 
@@ -22,6 +18,43 @@ use super::{
 
 type Options = Arc<[Arc<PickedCompletion>]>;
 
+/// Lossless SQL configuration. Use `Vec<u16>` for namespace keys and generated
+/// column names, unit slices for defaults, and shared options for explicit items.
+/// In contrast, `SqlSchemaConfig` with its default type parameters takes strings.
+pub type SqlUnitSchemaConfig<'a> = SqlSchemaConfig<'a, Arc<PickedCompletion>, [u16]>;
+
+impl SqlUnitSchemaConfig<'_> {
+    /// Use the defining dialect's first delimiter unit and identifier case policy.
+    pub fn completion_source_for(self, language: &SqlLanguage) -> CompletionSource {
+        items_for(language, self, <[u16]>::to_vec)
+    }
+
+    /// Compile the schema without borrowing it. Do not decode or normalize names.
+    pub fn completion_source(self) -> CompletionSource {
+        source(
+            self,
+            <[u16]>::to_vec,
+            self.dialect.identifier_quotes.encode_utf16().next(),
+            self.dialect.case_insensitive_identifiers,
+            |item| item,
+        )
+    }
+}
+
+pub(in crate::language::sql) fn items_for<N: ?Sized + ToOwned>(
+    language: &SqlLanguage,
+    config: SqlSchemaConfig<'_, Arc<PickedCompletion>, N>,
+    units: fn(&N) -> Vec<u16>,
+) -> CompletionSource {
+    source(
+        config,
+        units,
+        language.unit_spec().identifier_quotes.first().copied(),
+        language.case_insensitive_identifiers(),
+        |item| item,
+    )
+}
+
 /// Compile an in-memory schema completion source.
 /// Generated quotes use the configured dialect's first delimiter unit.
 /// Schema keys and explicit items use Rust strings. Queries and aliases use
@@ -33,8 +66,25 @@ pub fn schema_completion_source_utf16(config: SqlSchemaConfig<'_>) -> Completion
     let dialect = config.dialect;
     source(
         config,
+        units,
         dialect.identifier_quotes.encode_utf16().next(),
         dialect.case_insensitive_identifiers,
+        convert,
+    )
+}
+
+/// Use native exact-unit completion objects, including function-valued apply actions.
+/// Unquoted queries retain their allocation. Quoted queries copy the option and
+/// remove its apply action, as in the stock schema source.
+pub fn schema_completion_source_items_utf16(
+    config: SqlSchemaConfig<'_, Arc<PickedCompletion>>,
+) -> CompletionSource {
+    source(
+        config,
+        units,
+        config.dialect.identifier_quotes.encode_utf16().next(),
+        config.dialect.case_insensitive_identifiers,
+        |item| item,
     )
 }
 
@@ -51,33 +101,47 @@ pub fn schema_completion_support_utf16(
     }
     let source = source(
         config,
+        units,
         language.0.config.identifier_quotes.first().copied(),
         language.case_insensitive_identifiers(),
+        convert,
     );
     language
         .utf16_data_facet()
         .of_utf16(LanguageData::default().with("autocomplete", source))
 }
 
-fn source(config: SqlSchemaConfig<'_>, quote: Option<u16>, ignore_case: bool) -> CompletionSource {
+fn source<I: Clone, N: ?Sized + ToOwned>(
+    config: SqlSchemaConfig<'_, I, N>,
+    name_units: fn(&N) -> Vec<u16>,
+    quote: Option<u16>,
+    ignore_case: bool,
+    explicit: impl Fn(I) -> Arc<PickedCompletion>,
+) -> CompletionSource {
     let quote = quote.unwrap_or(b'"' as u16);
-    let schema = compile_schema(config, |items| -> Options {
-        items
-            .into_iter()
-            .map(|item| Arc::new(option(item, quote, ignore_case)))
-            .collect()
-    });
+    let schema = compile_schema(
+        config,
+        name_units,
+        |o: &Arc<PickedCompletion>| o.label.clone(),
+        |item| match item {
+            SchemaItem::Name(label, kind) => {
+                let mut item = named(label, kind);
+                if needs_quotes(&item.label, ignore_case) {
+                    item.insert = Some(quoted(quote, closing_quote(quote), &item.label));
+                }
+                Arc::new(item)
+            }
+            SchemaItem::Explicit(item) => explicit(*item),
+        },
+    );
     Arc::new(move |state, position, explicit| {
         if !schema.is_enabled() || position > state.text().len() {
             return Ok(None);
         }
-        let context = if let Some(syntax) = unit_language::syntax(state)? {
-            UnitContext::at(state.text(), syntax.unit_root(), position)
-        } else if let Some(wrapper) = yaml_frontmatter_syntax_utf16(state)? {
-            UnitContext::at(state.text(), UnitNode::frontmatter(&wrapper), position)
-        } else {
-            Some(UnitContext::root(position))
-        };
+        let context = super::with_unit_root(state, position, |root| {
+            UnitContext::at(state.text(), root, position)
+        })?
+        .unwrap_or_else(|| Some(UnitContext::root(position)));
         let Some(context) = context.filter(|context| explicit || !context.empty) else {
             return Ok(None);
         };
@@ -97,15 +161,7 @@ fn complete(
     {
         parents = path;
     }
-    // Expand unit aliases before lookup. A lone surrogate is not U+FFFD.
-    let Ok(parents) = parents
-        .iter()
-        .map(|name| String::from_utf16(name))
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return Ok(None);
-    };
-    let Some((options, at_root)) = schema.options_for(&parents) else {
+    let Some((options, at_root)) = schema.options_for(parents) else {
         return Ok(None);
     };
     let aliases = if at_root { context.aliases } else { Vec::new() };
@@ -130,6 +186,8 @@ fn complete(
                     item.label = quoted(open, close, &item.label);
                 }
                 item.insert = None;
+                item.apply = None;
+                item.snippet = None;
                 Arc::new(item)
             })
             .collect()
@@ -172,7 +230,9 @@ fn named(label: Vec<u16>, kind: &str) -> PickedCompletion {
         detail: None,
         kind: Some(units(kind)),
         info: None,
+        info_markdown: false,
         insert: None,
+        apply: None,
         snippet: None,
         commit_characters: None,
         boost: None,
@@ -180,33 +240,26 @@ fn named(label: Vec<u16>, kind: &str) -> PickedCompletion {
     }
 }
 
-fn option(item: SchemaItem, quote: u16, ignore_case: bool) -> PickedCompletion {
-    match item {
-        SchemaItem::Name(label, kind) => {
-            let mut item = named(units(&label), kind);
-            if needs_quotes(&label, ignore_case) {
-                item.insert = Some(quoted(quote, closing_quote(quote), &item.label));
-            }
-            item
-        }
-        SchemaItem::Explicit(item) => PickedCompletion {
-            label: units(&item.label),
-            display_label: item.display_label.as_deref().map(units),
-            sort_text: item.sort_text.as_deref().map(units),
-            detail: item.detail.as_deref().map(units),
-            kind: item.kind.as_deref().map(units),
-            info: item.info.as_deref().map(units),
-            insert: item.insert.as_deref().map(units),
-            snippet: None,
-            commit_characters: item.commit_characters.map(|keys| {
-                keys.into_iter()
-                    .map(|key| key.encode_utf16(&mut [0; 2]).to_vec())
-                    .collect()
-            }),
-            boost: (item.boost != 0).then_some(item.boost),
-            section: item.section.map(|(name, rank)| (units(&name), rank)),
-        },
-    }
+fn convert(item: crate::autocomplete::session::CompletionItem) -> Arc<PickedCompletion> {
+    Arc::new(PickedCompletion {
+        label: units(&item.label),
+        display_label: item.display_label.as_deref().map(units),
+        sort_text: item.sort_text.as_deref().map(units),
+        detail: item.detail.as_deref().map(units),
+        kind: item.kind.as_deref().map(units),
+        info: item.info.as_deref().map(units),
+        info_markdown: false,
+        insert: item.insert.as_deref().map(units),
+        apply: None,
+        snippet: None,
+        commit_characters: item.commit_characters.map(|keys| {
+            keys.into_iter()
+                .map(|key| key.encode_utf16(&mut [0; 2]).to_vec())
+                .collect()
+        }),
+        boost: (item.boost != 0).then_some(item.boost),
+        section: item.section.map(|(name, rank)| (units(&name), rank)),
+    })
 }
 
 fn closing_quote(open: u16) -> u16 {

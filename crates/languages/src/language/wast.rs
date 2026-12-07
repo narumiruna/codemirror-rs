@@ -8,7 +8,7 @@
 //! runtime cannot finish. Error nodes can differ from upstream. This grammar
 //! describes expressions, not valid WebAssembly modules.
 //! Lossless trees from [`parse_raw_utf16`] or [`wast_syntax_utf16`] use UTF-16 offsets.
-//! For bounded install and edit prefixes, opt in with
+//! Use [`wast_extension_utf16`] for stock timed parsing. For deterministic round budgets use
 //! [`WastLanguage::stock_viewport_extension_utf16`](crate::language_data::WastLanguage::stock_viewport_extension_utf16)
 //! and drive idle work with [`WastUnitClockScheduler`].
 
@@ -54,8 +54,9 @@ pub use node_props::{
     OPENED_BY, SUBLANGUAGES, UNIT_SUBLANGUAGES, WastBracketHandle, WastFoldCallback, WastIsolation,
     WastNodeType, WastPropSource, WastSyntaxTreeExt,
 };
+pub(in crate::language) use parser::PARSER as MOUNT_PARSER;
 pub(crate) use parser::{
-    parse_incremental_utf16_with_node_types, parse_raw_utf16_with_node_types,
+    parse_incremental_utf16_with_node_types, parse_mount, parse_raw_utf16_with_node_types,
     parse_raw_with_node_types, parse_utf16_ranges_with_node_types,
 };
 pub use parser::{parse_raw, parse_raw_utf16};
@@ -70,6 +71,12 @@ pub use unit_syntax::{
     wast_syntax_utf16,
 };
 pub(crate) use unit_syntax::{WastUnitMode, install_wast_utf16, wast_data_at_utf16};
+
+/// Install the stock lossless WAST support. Initialization and edits use a
+/// 20 ms wall-clock budget. The installed worker resumes on host idle wakes.
+pub fn wast_extension_utf16() -> crate::utf16::Extension {
+    crate::language_data::wast_language().stock_extension_utf16()
+}
 
 /// Line comment marker from upstream language data.
 pub const LINE_COMMENT: &str = ";;";

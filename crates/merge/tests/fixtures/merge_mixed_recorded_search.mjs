@@ -7,7 +7,10 @@ import {join, resolve} from 'node:path';
 import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
 
 const head = 'header 🧭';
+const longHead = `${head} ${'x'.repeat(640)}`;
 const cases = [
+    ['long common header, changed blank line', `${longHead}\n\r\na\r\n\r\n`, `${longHead}\na\r\na\r\n`],
+    ['long common header, preserve unequal break', `${longHead}\nα\r\nkeep!`, `${longHead}\nα\nkeep!`, true],
     ['LF header, repeated CRLF lines', `${head}\n\r\na\r\n\r\n`, `${head}\na\r\na\r\n`],
     ['LF header, unterminated CRLF tail', `${head}\n\r\na\r\na`, `${head}\naa\r\na\r\n`],
     ['LF trailer after repeated CRLF lines', `${head}\r\n\r\na\r\n\r\nkeep!\n`, `${head}\r\na\r\na\r\nkeep!\n`],

@@ -32,6 +32,7 @@ enum Scope {
 pub(super) struct State {
     scan: Scan,
     scopes: Vec<Scope>,
+    pub(super) retain_stalls: bool,
 }
 
 impl State {
@@ -83,7 +84,11 @@ impl State {
             stream.next();
             Some("operator")
         } else {
-            stream.next();
+            // The byte adapter recovers. The unit host observes the upstream
+            // unchanged cursor and returns NoProgress after its bounded retry.
+            if !self.retain_stalls {
+                stream.next();
+            }
             Some("error")
         }
     }
@@ -139,14 +144,10 @@ impl State {
         "comment"
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         let closing = matches!(text_after, "]" | "];" | "}" | "};" | ");");
-        (self.scan == Scan::Base).then(|| {
-            self.scopes
-                .len()
-                .saturating_sub(usize::from(closing))
-                .saturating_mul(unit)
-        })
+        (self.scan == Scan::Base)
+            .then(|| (self.scopes.len() as i128 - i128::from(closing)) * unit as i128)
     }
 }
 

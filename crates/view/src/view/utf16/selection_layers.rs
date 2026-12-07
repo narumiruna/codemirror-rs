@@ -1,6 +1,6 @@
 //! Cursor and selection markers with host geometry in lossless UTF-16 units.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use codemirror_state::utf16::{EditorState, Extension, Facet, SelectionRange, StateField};
 
@@ -22,9 +22,12 @@ pub use super::rectangle::{
 static DRAW_OPTIONS: LazyLock<Facet<DrawSelectionOptions, DrawConfig>> =
     LazyLock::new(|| Facet::new(resolve_draw_config));
 static DRAW_CONFIG: LazyLock<StateField<DrawSelectionConfig>> = LazyLock::new(|| {
-    StateField::new(
-        |state| *state.facet(&DRAW_OPTIONS)?,
-        |_, update| *update.state().facet(&DRAW_OPTIONS)?,
+    // A filter can read fields before a command's proposed selection is
+    // adoptable. Drawing options do not depend on that geometry.
+    StateField::define_candidate_shared(
+        |state| (*state.facet(&DRAW_OPTIONS)?).map(Arc::new),
+        |_, update| (*update.state().facet(&DRAW_OPTIONS)?).map(Arc::new),
+        Default::default(),
     )
 });
 static LAYERS: LazyLock<Facet<LayerInput, Vec<LayerInput>>> = LazyLock::new(Facet::collect);

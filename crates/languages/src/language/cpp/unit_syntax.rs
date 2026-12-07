@@ -105,7 +105,14 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             if !update.changes().is_empty() {
                 return match &previous.revision {
                     Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
+                        syntax: viewport::edit_prefix(
+                            &active,
+                            state.text(),
+                            revision.edit_target(
+                                update.changes(),
+                                previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                            ),
+                        )?,
                         active,
                         revision: Some(revision.changed(update.changes())),
                     }))),
@@ -169,11 +176,20 @@ pub(crate) fn install_cpp_utf16(
                 .map(|syntax| syntax as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveCpp {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(CppUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveCpp { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(CppUnitSyntax::tree),
+            input(mode),
+            input(CppUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),

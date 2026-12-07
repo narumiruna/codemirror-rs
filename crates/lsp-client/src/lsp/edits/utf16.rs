@@ -49,7 +49,7 @@ pub fn formatting_request_utf16(
             "options": { "tabSize": options.tab_size, "insertSpaces": options.insert_spaces },
             "textDocument": { "uri": id.uri() },
         }),
-        snapshot: file.request_snapshot(),
+        snapshot: file.request_snapshot(id),
     })
 }
 

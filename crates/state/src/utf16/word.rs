@@ -1,5 +1,7 @@
 //! Positional word queries without converting the document to UTF-8.
 
+mod numeric;
+
 use std::{ops::Range, sync::Arc};
 
 use crate::{
@@ -45,35 +47,68 @@ impl CharCategorizer {
 }
 
 impl EditorState {
-    /// Use the first typed `wordChars` value (`Arc<[u16]>` or `Vec<u16>`)
-    /// from language data on the preceding side. If none is present, use the
-    /// first configured word-character fallback. Offsets past the end call
-    /// no providers.
+    /// Use the first unit or scalar string supplied as `wordChars`. Pass the
+    /// position unchanged to language data providers, even past the document
+    /// end. Within the document, also check configured fallbacks.
     pub fn char_categorizer(&self, position: usize) -> CharCategorizer {
-        let extra = if position <= self.text().len() {
-            let data = self
-                .language_data_objects(position, Assoc::Before)
-                .expect("typed language data providers");
-            data.iter()
-                .find_map(|record| {
-                    record.get::<Arc<[u16]>>("wordChars").cloned().or_else(|| {
-                        record
-                            .get::<Vec<u16>>("wordChars")
-                            .map(|units| Arc::from(units.as_slice()))
-                    })
-                })
-                .or_else(|| {
-                    self.config()
-                        .word_characters
-                        .iter()
-                        .find_map(|provider| (provider.0)(self, position))
-                })
-        } else {
-            None
-        };
+        let data = self
+            .language_data_objects_with_side(position, -1.0)
+            .expect("typed language data providers");
+        let extra = word_chars(&data).or_else(|| {
+            if position > self.text().len() {
+                return None;
+            }
+            self.config()
+                .word_characters
+                .iter()
+                .find_map(|provider| (provider.0)(self, position))
+        });
         CharCategorizer { extra }
     }
+}
 
+impl super::numeric::EditorState {
+    /// Read word rules at the original Number offset. A checked-only provider
+    /// must not see a fabricated selection or position.
+    pub fn char_categorizer(&self, position: f64) -> Result<CharCategorizer, crate::EditError> {
+        let context = self.context();
+        let extra = word_chars(&context.language_data_objects(position, -1.)?);
+        if extra.is_none()
+            && !context.config().word_characters.is_empty()
+            && position >= 0.
+            && position <= context.text().length()
+        {
+            let state = self.to_checked()?;
+            let position = super::numeric::index(position)?;
+            let extra = context
+                .config()
+                .word_characters
+                .iter()
+                .find_map(|p| (p.0)(state, position));
+            return Ok(CharCategorizer { extra });
+        }
+        Ok(CharCategorizer { extra })
+    }
+}
+
+fn word_chars(data: &[Arc<crate::LanguageData>]) -> Option<Arc<[u16]>> {
+    data.iter().find_map(|record| {
+        if let Some(units) = record.get::<Arc<[u16]>>("wordChars") {
+            return Some(units.clone());
+        }
+        if let Some(units) = record.get::<Vec<u16>>("wordChars") {
+            return Some(Arc::from(units.as_slice()));
+        }
+        let text = record
+            .get::<String>("wordChars")
+            .map(String::as_str)
+            .or_else(|| record.get::<Arc<str>>("wordChars").map(AsRef::as_ref))
+            .or_else(|| record.get::<&str>("wordChars").copied())?;
+        Some(text.encode_utf16().collect())
+    })
+}
+
+impl EditorState {
     /// Return the word around a UTF-16 position on its stored line. The
     /// result can end inside a surrogate pair, and it never crosses a
     /// stored break. Return `None` for an invalid offset or no word.

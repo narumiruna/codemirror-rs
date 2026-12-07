@@ -15,41 +15,39 @@ use super::super::{
 };
 
 #[test]
-fn projected_string_recovery_is_limited_to_one_otherwise_valid_string() {
+fn projected_string_recovery_accepts_multiple_errors_within_budget() {
     fn accepts(original: &str) -> bool {
         let lines = crate::language::line_projection::editor_lines(original).unwrap();
         let mode = super::lr::Mode::Sheet;
         let input = Input::new(lines.as_str(), false);
-        let error = super::lr::parse_incremental(&input, mode, None).unwrap_err();
-        super::split_string(original, Some(lines.as_str()), &input, mode, error).is_some()
+        super::lr::parse_incremental(&input, mode, None).is_ok()
     }
 
     let source = ".a { content: \"one\rtwo\"; color: red; }";
     assert!(accepts(source));
-    assert!(!accepts(&format!("{source} .b {{ color: ); }}")));
-    assert!(!accepts(&format!("{source} {source}")));
-    assert!(!accepts(&format!("{}{source}", " ".repeat(64 * 1024))));
+    assert!(accepts(&format!("{source} .b {{ color: ); }}")));
+    assert!(accepts(&format!("{source} {source}")));
+    assert!(accepts(&format!("{}{source}", " ".repeat(64 * 1024))));
 }
 
 #[test]
-fn stored_string_recovery_is_limited_to_one_otherwise_valid_string() {
+fn stored_string_recovery_accepts_multiple_errors_within_budget() {
     fn accepts(text: Text) -> bool {
         let mode = super::lr::Mode::Sheet;
         let input = Input::for_editor_lines(&text);
-        let error = super::lr::parse_incremental(&input, mode, None).unwrap_err();
-        super::split_string(text.as_str(), None, &input, mode, error).is_some()
+        super::lr::parse_incremental(&input, mode, None).is_ok()
     }
 
     let first = ".a { content: \"one\\\r";
     let second = "two\"; color: red; }";
     assert!(accepts(Text::from_lines(&[first, second])));
-    assert!(!accepts(Text::from_lines(&[
+    assert!(accepts(Text::from_lines(&[
         first,
         &format!("{second} .b {{ color: ); }}"),
     ])));
-    assert!(!accepts(Text::from_lines(&[first, second, first, second])));
-    assert!(!accepts(Text::from_lines(&[
-        &" ".repeat(super::MAX_SPLIT_STRING_BYTES),
+    assert!(accepts(Text::from_lines(&[first, second, first, second])));
+    assert!(accepts(Text::from_lines(&[
+        &" ".repeat(64 * 1024),
         first,
         second,
     ])));
@@ -241,7 +239,7 @@ fn terminal_empty_value_closer_edit_matches_pinned_css() {
 }
 
 #[test]
-fn terminal_empty_value_closer_does_not_override_other_recovery() {
+fn terminal_empty_value_closer_keeps_deleted_token_with_other_errors() {
     use CssNodeKind::{ArgList, Declaration, Error};
 
     for damaged in ["color: var( /*😀*/ ", "--tone /*😀*/ "] {
@@ -252,7 +250,10 @@ fn terminal_empty_value_closer_does_not_override_other_recovery() {
             .nodes()
             .find(|node| node.kind() == Error && node.range() == (at..at + 1))
             .unwrap();
-        assert_eq!(error.children().len(), 0, "{source}");
+        assert_eq!(
+            error.children().next().unwrap().kind(),
+            CssNodeKind::CloseBracket
+        );
         let declarations: Vec<_> = doc
             .nodes()
             .filter(|node| node.kind() == Declaration)

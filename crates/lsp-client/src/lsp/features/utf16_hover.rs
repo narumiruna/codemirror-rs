@@ -78,13 +78,11 @@ fn documentation(raw: &RawValue) -> Result<Utf16Documentation, LspError> {
     let fields = object(raw, CONTENTS)?;
     let value = units(required(&fields, "value", CONTENTS)?, CONTENTS)?;
     if fields.contains_key("kind") {
-        let kind: String = serde_json::from_str(required(&fields, "kind", KIND)?.get())
-            .map_err(|_| LspError::InvalidFormat(KIND))?;
-        match kind.as_str() {
-            "plaintext" => Ok(Utf16Documentation::PlainText(value)),
-            "markdown" => Ok(Utf16Documentation::Markdown(value)),
-            _ => Err(LspError::InvalidFormat(KIND)),
-        }
+        Ok(if crate::lsp::wire::is_plaintext(&fields, KIND)? {
+            Utf16Documentation::PlainText(value)
+        } else {
+            Utf16Documentation::Markdown(value)
+        })
     } else {
         let language = units(
             required(&fields, "language", "MarkedString")?,

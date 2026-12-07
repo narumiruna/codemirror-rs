@@ -15,14 +15,18 @@ try {
     assert.equal(pins.get('@lezer/lr').version, '1.4.13');
     assert.equal(pins.get('@lezer/common').version, '1.5.7');
     const language = lezerLanguage.configure({strict: true});
-    const mixed = markdown({codeLanguages: () => language}).language.parser;
-    function layout(tree, project = at => at) {
+    const support=markdown({codeLanguages: () => language});
+    const mixed = support.language.parser;
+    const {EditorState} = await load('@codemirror/state');
+    const {syntaxTree,ensureSyntaxTree,Language} = await load('@codemirror/language');
+    Date.now=()=>0;
+    function layout(tree, project = at => at, partial=false) {
         const rows = [];
         let level = 0, maxDepth = 0;
         tree.iterate({enter(node) {
-            assert(!node.type.isError);
+            assert(partial || !node.type.isError);
             maxDepth = Math.max(maxDepth, level);
-            rows.push([level++, node.type.id, node.name, project(node.from), project(node.to), false]);
+            rows.push([level++, node.type.id, node.name, project(node.from), project(node.to), node.type.isError]);
         }, leave() { level--; }});
         let hash = 0xcbf29ce484222325n;
         for (const byte of Buffer.from(JSON.stringify(rows))) {
@@ -43,7 +47,8 @@ try {
         assert.equal(tree.length, input.length);
         const lines = ['prefix', '', '> ```lezer', '> ' + input.slice(0, 1015),
             '> ' + input.slice(1015, -1002), '> ' + input.slice(-1002), '> ```'];
-        const outer = mixed.parse(lines.join('\n'));
+        const doc=lines.join('\n');
+        function mountLayout(outer,partial=false) {
         let ranged;
         outer.iterate({mode: IterMode.IgnoreMounts, enter(node) {
             if (node.name !== 'FencedCode') return;
@@ -51,15 +56,22 @@ try {
             const mount = node.tree.prop(NodeProp.mounted);
             ranged = {len: mount.tree.length,
                 ranges: mount.overlay.map(({from, to}) => [node.from + from, node.from + to]),
-                ...layout(mount.tree)};
+                ...layout(mount.tree,at=>at,partial)};
         }});
+        return ranged;
+        }
+        const ranged=mountLayout(mixed.parse(doc));
         assert.equal(ranged.ranges.length, 3);
+        const state=EditorState.create({doc,extensions:support});
+        const initial={...mountLayout(syntaxTree(state),true),coverage:state.field(Language.state).context.treeLen};
+        assert(ensureSyntaxTree(state,state.doc.length,Infinity));
+        const warm=mountLayout(syntaxTree(state.update({}).state));
         const byte = input.isWellFormed() ? layout(tree, at => {
             const prev = input.charCodeAt(at - 1), next = input.charCodeAt(at);
             assert(!(prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff), 'node splits scalar');
             return Buffer.byteLength(input.slice(0, at));
         }) : null;
-        console.log(JSON.stringify({depth, fill, extra, ...layout(tree), ranged, byte}));
+        console.log(JSON.stringify({depth, fill, extra, ...layout(tree), ranged, initial,warm,byte}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

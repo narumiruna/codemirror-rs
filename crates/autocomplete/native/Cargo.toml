@@ -1,0 +1,25 @@
+[package]
+name = "codemirror-native-autocomplete"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT AND Unicode-3.0"
+
+[workspace]
+
+[dependencies]
+accesskit = "=0.24.1"
+codemirror-native-view = { path = "../../view/native" }
+codemirror-rs = { path = "../../codemirror" }
+gpui = { package = "gpui-fast", version = "=0.1.13", default-features = false }
+
+[dev-dependencies]
+futures-channel = "=0.3.34"
+gpui-platform = { package = "gpui-fast-platform", version = "=0.1.13", default-features = false, features = ["x11"] }
+
+[[example]]
+name = "completion-list"
+path = "../../parity-tests/host-probes/x11/autocomplete/main.rs"
+
+[profile.dev]
+debug = 0

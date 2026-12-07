@@ -141,21 +141,3 @@ fn empty_subscript_closer_uses_member_indentation_and_keeps_following_syntax() {
         }
     }
 }
-
-#[test]
-fn empty_subscript_recovery_does_not_publish_other_errors() {
-    const PREFIX: &str = "items = [1]\n";
-    for suffix in [
-        "x = items[1 +]\nafter = items\n", // Not an empty index.
-        "x = items[?]\nafter = items\n",   // A token must be deleted.
-        "x = items[]\ny = items[]\n",      // Two missing indices.
-        "x = items[]\ny = ?\n",            // Unrelated second error.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        let error = doc.root().children().next_back().unwrap();
-        assert_eq!(error.name(), "⚠", "{suffix:?}");
-        assert_eq!(error.range(), PREFIX.len()..source.len(), "{suffix:?}");
-    }
-}

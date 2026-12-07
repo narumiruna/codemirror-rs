@@ -14,7 +14,7 @@ use codemirror_state::{
     },
 };
 
-use crate::lint::{Severity, markers};
+use crate::lint::{DiagnosticMessageRenderer, Severity, markers};
 
 mod action;
 mod config;
@@ -24,15 +24,19 @@ pub mod panel;
 pub mod providers;
 pub mod workers;
 
-pub use action::Action;
+pub use action::{Action, ActionButtonLabel, ActionHost};
+pub use config::MarkerFilter;
 
 /// A lint source payload. Offsets and the message count exact UTF-16 units.
 /// Mapping a marker does not change this payload or its identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
-    pub range: Range<usize>,
+    /// Raw source offsets. A point immediately before the document has no
+    /// sliceable range. Use `unit_range` before indexing a document.
+    pub range: Range<i128>,
     pub severity: Severity,
     pub message: Vec<u16>,
+    pub render_message: Option<DiagnosticMessageRenderer>,
     pub source: Option<Vec<u16>>,
     pub mark_class: Option<Vec<u16>>,
     pub actions: Vec<Action>,
@@ -40,14 +44,32 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn new(range: Range<usize>, severity: Severity, message: Vec<u16>) -> Self {
+        Self::raw(range.start as i128..range.end as i128, severity, message)
+    }
+
+    /// Keep a signed host point without substituting a document offset.
+    pub fn point(position: isize, severity: Severity, message: Vec<u16>) -> Self {
+        Self::raw(position as i128..position as i128, severity, message)
+    }
+
+    fn raw(range: Range<i128>, severity: Severity, message: Vec<u16>) -> Self {
         Self {
             range,
             severity,
             message,
+            render_message: None,
             source: None,
             mark_class: None,
             actions: Vec::new(),
         }
+    }
+
+    /// Return ordered, nonnegative endpoints. The caller must still check
+    /// document bounds before slicing.
+    pub fn unit_range(&self) -> Option<Range<usize>> {
+        let from = usize::try_from(self.range.start).ok()?;
+        let to = usize::try_from(self.range.end).ok()?;
+        (from <= to).then_some(from..to)
     }
 }
 
@@ -102,8 +124,15 @@ pub fn marker_filter(
     + Sync
     + 'static,
 ) -> Extension {
+    shared_marker_filter(Arc::new(filter))
+}
+
+/// Install an existing callback. Identical leading callbacks merge as one;
+/// after two different callbacks compose, later occurrences run in order.
+/// This does not deduplicate the source registrations or the effect payload.
+pub fn shared_marker_filter(filter: Arc<MarkerFilter>) -> Extension {
     Extension::group([
-        config::CONFIG.of(config::Input::MarkerFilter(Arc::new(filter))),
+        config::CONFIG.of(config::Input::MarkerFilter(filter)),
         extension(),
     ])
 }
@@ -126,6 +155,7 @@ fn publication<'a>(
 #[derive(Clone)]
 struct BatchState {
     markers: Arc<RangeSet<DiagnosticMarker>>,
+    before_start: Option<DiagnosticMarker>,
     selected: Option<panel::PanelSelection>,
     panel_open: bool,
 }
@@ -135,6 +165,7 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
         |_| {
             Ok(Arc::new(BatchState {
                 markers: Arc::new(RangeSet::empty()),
+                before_start: None,
                 selected: None,
                 panel_open: false,
             }))
@@ -142,20 +173,36 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
         |old, update| {
             let changes = update.changes();
             let mut result = None;
-            if !changes.is_empty() && !old.markers.is_empty() {
-                let markers = old
+            if !changes.is_empty() && (!old.markers.is_empty() || old.before_start.is_some()) {
+                let mut before_start = old.before_start.clone();
+                let mut markers = old
                     .markers
                     .map_desc(changes)
                     .map_err(|_| ConfigurationError::InvalidFieldData)?;
+                // A negative-only chunk is outside the changed ranges. Its
+                // base maps to zero when the first change starts at zero.
+                if changes
+                    .changed_ranges()
+                    .next()
+                    .is_some_and(|(r, _)| r.start == 0)
+                    && let Some(point) = before_start.take()
+                {
+                    let mut visible = RangeSetBuilder::new();
+                    visible.add(0, 0, point).expect("single point");
+                    markers = visible.finish();
+                }
                 let selected = old.selected.as_ref().and_then(|selected| {
                     let after = changes.map_pos(selected.anchor, Assoc::After, MapMode::Simple)?;
                     panel::find(&markers, Some(&selected.diagnostic), after)
                         .or_else(|| panel::find(&markers, None, after))
                 });
-                let panel_open =
-                    old.panel_open && (!markers.is_empty() || !config::auto_panel(update.state())?);
+                let panel_open = old.panel_open
+                    && (!markers.is_empty()
+                        || before_start.is_some()
+                        || !config::auto_panel(update.state())?);
                 result = Some(BatchState {
                     markers: Arc::new(markers),
+                    before_start,
                     selected,
                     panel_open,
                 });
@@ -163,12 +210,14 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
             for effect in &update.transaction().effects {
                 if let Some(diagnostics) = publication(effect, update)? {
                     let inputs = update.state().facet(&config::CONFIG)?;
-                    let mut filters = inputs.iter().filter_map(|input| match input {
-                        config::Input::MarkerFilter(filter) => Some(filter),
-                        _ => None,
-                    });
+                    let mut filters = crate::lint::providers::combine_callbacks(
+                        inputs.iter().filter_map(|input| match input {
+                            config::Input::MarkerFilter(filter) => Some(filter),
+                            _ => None,
+                        }),
+                    );
                     let text = update.state().text();
-                    let markers = if let Some(first) = filters.next() {
+                    let (markers, before_start) = if let Some(first) = filters.next() {
                         let filtered = filters.try_fold(
                             first(diagnostics.to_vec(), update.state())?,
                             |list, filter| filter(list, update.state()),
@@ -185,6 +234,7 @@ static BATCH: LazyLock<StateField<BatchState>> = LazyLock::new(|| {
                     let selected = panel::find(&markers, None, 0);
                     result = Some(BatchState {
                         markers: Arc::new(markers),
+                        before_start,
                         selected,
                         panel_open,
                     });
@@ -224,7 +274,10 @@ pub fn extension() -> Extension {
 /// Endpoints can split surrogate pairs. Body markers ignore starts past EOF.
 /// An installed gutter needs a valid line start lookup and rejects such starts.
 /// An end past EOF clips to the document, with an inclusive end at the clip.
-/// A reversed range that remains after filtering rejects the transaction.
+/// A `-1..-1` source point stays outside the document when published alone.
+/// The body counts it but does not iterate it. The gutter rejects it unless
+/// its filter removes it. Other negative or reversed ranges that remain
+/// after filtering reject the transaction.
 pub fn set_diagnostics(
     state: &EditorState,
     diagnostics: Vec<Arc<Diagnostic>>,
@@ -251,7 +304,9 @@ pub fn diagnostic_markers(
 /// Count marker segments rather than source payloads. Overlap can combine
 /// several diagnostics in one segment or split a diagnostic into several.
 pub fn diagnostic_count(state: &EditorState) -> Result<usize, EditError> {
-    Ok(state.field(&BATCH)?.map_or(0, |batch| batch.markers.len()))
+    Ok(state.field(&BATCH)?.map_or(0, |batch| {
+        batch.markers.len() + usize::from(batch.before_start.is_some())
+    }))
 }
 
 /// Visit diagnostic identities with their currently mapped ranges.
@@ -327,17 +382,27 @@ fn select(state: &EditorState, range: Range<usize>) -> Result<TransactionPlan, E
 fn build(
     text: &Text,
     diagnostics: &[Arc<Diagnostic>],
-) -> Result<RangeSet<DiagnosticMarker>, ConfigurationError> {
-    if diagnostics.iter().any(|d| d.range.start > d.range.end) {
+) -> Result<(RangeSet<DiagnosticMarker>, Option<DiagnosticMarker>), ConfigurationError> {
+    if diagnostics
+        .iter()
+        .any(|d| d.unit_range().is_none() && d.range != (-1..-1))
+    {
         return Err(ConfigurationError::InvalidFieldData);
     }
     let eof = text.len();
     let mut result = RangeSetBuilder::new();
+    let negative: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.range.start == -1)
+        .cloned()
+        .collect();
+    let mut before_start =
+        (!negative.is_empty()).then(|| DiagnosticMarker::point_at_source(negative));
     markers::split_diagnostics(
         eof,
-        diagnostics.iter(),
-        |d| d.range.start..d.range.end.min(eof),
-        |d| (d.range.end > eof).then_some(d.range.end),
+        diagnostics.iter().filter(|d| d.range.start >= 0),
+        |d| d.range.start as usize..(d.range.end as usize).min(eof),
+        |d| (d.range.end as usize > eof).then_some(d.range.end as usize),
         |range| {
             if range.len() >= 10 {
                 return false;
@@ -353,10 +418,15 @@ fn build(
             true
         },
         |from, to, marker| {
+            // RangeSetBuilder resets a negative chunk base at the first
+            // nonnegative marker. Both entries start at that marker's base.
+            if let Some(point) = before_start.take() {
+                result.add(from, from, point).expect("leading point");
+            }
             result
                 .add(from, to, marker)
                 .expect("ordered diagnostic marker");
         },
     );
-    Ok(result.finish())
+    Ok((result.finish(), before_start))
 }

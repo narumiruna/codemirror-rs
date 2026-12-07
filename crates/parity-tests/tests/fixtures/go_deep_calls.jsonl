@@ -1,0 +1,9 @@
+{"depth":64,"stem":"f[T](","arg":"0","split":166,"full":{"maxDepth":132,"nodes":647,"hash":"38e2a8228c2176b4"},"ranged":{"maxDepth":132,"nodes":647,"hash":"ed8c975d83b96768"},"buffers":[2802897877,2802897877]}
+{"depth":128,"stem":"f[T](","arg":"0","split":326,"full":{"maxDepth":260,"nodes":1287,"hash":"28ea32cf77d31809"},"ranged":{"maxDepth":260,"nodes":1287,"hash":"e4b8dfc8dcf32745"},"buffers":[2679300181,2679300181]}
+{"depth":256,"stem":"f[T](","arg":"0","split":646,"full":{"maxDepth":516,"nodes":2567,"hash":"482511b7b67ecdb6"},"ranged":{"maxDepth":516,"nodes":2567,"hash":"cd7f83e565c8f42a"},"buffers":[568594901,3022681671]}
+{"depth":512,"stem":"f[T](","arg":"0","split":1286,"full":{"maxDepth":1028,"nodes":5127,"hash":"f5edca3c118283e4"},"ranged":{"maxDepth":1028,"nodes":5127,"hash":"736d64ddeb8056ed"},"buffers":[3686510037,3686510037]}
+{"depth":1024,"stem":"f[T](","arg":"0","split":2566,"full":{"maxDepth":2052,"nodes":10247,"hash":"0155510c807b5ee2"},"ranged":{"maxDepth":2052,"nodes":10247,"hash":"e266370af231d318"},"buffers":[2348475861,2348475861]}
+{"depth":60,"stem":"f[T,U](","arg":"x","split":216,"full":{"maxDepth":124,"nodes":727,"hash":"546d566540f403ca"},"ranged":{"maxDepth":124,"nodes":727,"hash":"18233e80ccbfa25d"},"buffers":[1072549733,1072549733]}
+{"depth":4,"stem":"f[T](","arg":"x.","split":16,"full":{"maxDepth":12,"nodes":50,"hash":"c1a2cfb0ba6c29c1"},"ranged":{"maxDepth":12,"nodes":50,"hash":"8e154e088909d94e"},"buffers":[2560217226,2560217226],"offsets":[28,32]}
+{"depth":64,"stem":"f[T](","arg":"x.","split":166,"full":{"maxDepth":132,"nodes":650,"hash":"ae69cb2621a42906"},"ranged":{"maxDepth":132,"nodes":650,"hash":"3af3a03da166bb93"},"buffers":[2206581746,2206581746],"offsets":[328,332]}
+{"depth":256,"stem":"f[T](","arg":"x.","split":646,"full":{"maxDepth":516,"nodes":2570,"hash":"ccba4cfe8b66ad70"},"ranged":{"maxDepth":516,"nodes":2570,"hash":"cf06d133d50a0c9d"},"buffers":[480735624,1538088487],"offsets":[1288,1292]}

@@ -239,9 +239,8 @@ fn replay_schedule(stock: bool) {
             );
             let end = syntax.tree().root().range().end;
             let browser_end = serde_json::from_value::<usize>(row["treeEnd"].clone()).unwrap();
-            if step == "edited visible" {
-                // At the same cutoff, Chromium ends at 61036 with mapped
-                // fragments and at 49846 when started without those fragments.
+            if step == "edited visible" && !stock {
+                // The explicit cold adapter starts without mapped fragments.
                 assert_eq!((end, browser_end), (49846, 61036));
             } else {
                 assert_eq!(end, browser_end, "{step}");

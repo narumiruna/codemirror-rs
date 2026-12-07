@@ -1,0 +1,6 @@
+["go-typed",true,"var v=zz; var zzA,zzB=1,2",8,8,["1"],["zzA*","zzB"],[],["input.type:-:var v=zz; var zzA,zzB=1,2"],[]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["go-down",true,"var v=zz; var zzA,zzB=1,2",8,8,["1"],["zzA","zzB*"],[],[],["ArrowDown:true"]]
+pixels f1faff e2f2ff f5f5f5 1177cc
+["go-pick",true,"var v=zzB; var zzA,zzB=1,2",9,9,["1"],[],[],["input.complete:zzB=mounted-source:var v=zzB; var zzA,zzB=1,2"],[]]
+pixels f1faff e2f2ff ffffff ffffff

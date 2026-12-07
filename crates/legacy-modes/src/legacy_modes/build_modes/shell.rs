@@ -123,7 +123,7 @@ impl State {
                             self.frames.push(Scan::Heredoc(heredoc_delimiter(stream)));
                             return Some("string.special");
                         }
-                        ch if ch.len_utf16() == 2 => {
+                        ch if stream.unit_width(ch) == 2 => {
                             // Stock scans the high surrogate as plain text. The low
                             // surrogate starts a separate fallback word, which can
                             // be a definition but cannot be a keyword or number.

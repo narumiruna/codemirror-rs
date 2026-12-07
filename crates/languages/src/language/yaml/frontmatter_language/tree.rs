@@ -1,7 +1,7 @@
 //! Outer wrapper grammar from `@codemirror/lang-yaml` 6.1.3.
 //! See `docs/licenses/codemirror-lang-yaml.txt`.
 
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 use crate::{
     Text,
@@ -16,7 +16,14 @@ use crate::{
 
 const NAMES: &str = "⚠ Document Frontmatter DashLine FrontmatterContent Body";
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+static PARSER: LazyLock<Parser> = LazyLock::new(parser);
+static UNIT_PARSER: LazyLock<Parser> = LazyLock::new(|| {
+    parser()
+        .with_pruned_recovery()
+        .with_forward_unit_fragments()
+});
+
+fn parser() -> Parser {
     Parser::deserialize(GrammarSpec {
         tables: SerializedTables {
             version: 14,
@@ -33,9 +40,21 @@ static PARSER: LazyLock<Parser> = LazyLock::new(|| {
         token_prec: 67,
     })
     .expect("valid tables for the pinned YAML wrapper grammar")
-});
+}
 
-pub(super) fn parse_utf16(source: &[u16]) -> Result<SyntaxTree, ParseError> {
+pub(super) fn wrapper_session(
+    source: Vec<u16>,
+    ranges: &[Range<usize>],
+) -> Result<codemirror_syntax::session::RecoveringSession, ParseError> {
+    codemirror_syntax::session::RecoveringSession::new_lr_unit_ranges(
+        UNIT_PARSER.raw(),
+        source,
+        ranges,
+        false,
+    )
+}
+
+pub(super) fn wrapper_tree(raw: codemirror_syntax::SyntaxTree) -> SyntaxTree {
     static ROWS: LazyLock<NodeTypes> = LazyLock::new(|| {
         NodeTypes::new(NAMES, 2, 1, &[0], |_, _, _| ()).extend(&[style_tags([(
             "DashLine",
@@ -43,13 +62,24 @@ pub(super) fn parse_utf16(source: &[u16]) -> Result<SyntaxTree, ParseError> {
         )])
         .expect("stock front matter styles")])
     });
-    PARSER
-        .raw()
-        .parse_dfa_utf16(source, false)
-        .map(|tree| SyntaxTree::from_raw(tree).with_grammar_rows(ROWS.clone()))
+    SyntaxTree::from_raw(raw).with_grammar_rows(ROWS.clone())
 }
 
-pub(super) fn parse(source: &Text, explicit_lf: bool) -> Result<SyntaxTree, ParseError> {
+pub(super) fn parse_utf16_ranges(
+    source: &[u16],
+    ranges: &[Range<usize>],
+) -> Result<SyntaxTree, ParseError> {
+    UNIT_PARSER
+        .raw()
+        .parse_dfa_utf16_ranges(source, ranges, false)
+        .map(wrapper_tree)
+}
+
+pub(super) fn parse(
+    source: &Text,
+    explicit_lf: bool,
+    cutoff: Option<usize>,
+) -> Result<SyntaxTree, ParseError> {
     let input = if explicit_lf && !source.has_explicit_lines() {
         NormalizedInput {
             text: source.as_str().into(),
@@ -58,11 +88,23 @@ pub(super) fn parse(source: &Text, explicit_lf: bool) -> Result<SyntaxTree, Pars
     } else {
         NormalizedInput::for_text(source, true)
     };
-    let mut tree = match PARSER.parse(&input.text) {
-        Err(ParseError::Ambiguous { .. } | ParseError::UnexpectedToken { .. }) => {
-            PARSER.parse_recovering(&input.text)
+    let mut tree = if let Some(cutoff) = cutoff {
+        let stop = input.normalized_byte(cutoff);
+        let mut parser = codemirror_syntax::session::RecoveringSession::new_lezer(
+            PARSER.raw(),
+            input.text.to_string(),
+        );
+        parser.advance(stop, usize::MAX).map(|step| {
+            let (tree, _) = step.output.expect("fresh wrapper reached cutoff");
+            SyntaxTree::from_raw(tree)
+        })
+    } else {
+        match PARSER.parse(&input.text) {
+            Err(ParseError::Ambiguous { .. } | ParseError::UnexpectedToken { .. }) => {
+                PARSER.parse_recovering(&input.text)
+            }
+            result => result,
         }
-        result => result,
     }
     .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
     if input.text.len() != source.len() {

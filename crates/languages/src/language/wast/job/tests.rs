@@ -7,10 +7,151 @@ use crate::{
     Change, ChangeSet,
     language::{
         ParseJob, ParseRequest, ParseService, ParseStep,
-        line_projection::splits_crlf,
+        line_projection::{NormalizedInput, splits_crlf},
         wast::{WastDocument, parse_raw},
     },
 };
+
+use crate::language::physical_chain;
+
+#[test]
+fn disjoint_physical_chain() {
+    physical_chain::check("wast", PARSER.raw());
+}
+
+#[test]
+fn mapped_donor_without_a_safe_object_uses_one_cold_pass() {
+    let pin: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/wast_byte_rounds.json"
+    ))
+    .unwrap();
+    let doc = "(func $f)\n".repeat(1200);
+    let mut job = WastParseJob::viewport(
+        Text::new(&doc),
+        WastNodeTypes::stock(),
+        false,
+        WastLinePolicy::Default,
+    );
+    let before = job.advance(3000, usize::MAX).unwrap().output.unwrap();
+    let pending = pin["pending"].as_u64().unwrap() as usize;
+    assert!(job.advance(8000, pending).unwrap().output.is_none());
+    let target = job.in_flight_progress().unwrap() + 1;
+    let edit = ChangeSet::single(Change::new(0..0, ")")).unwrap();
+    let text = Text::new(format!("){doc}"));
+    assert!(job.rebind_tail(&text, &edit.desc(doc.len()).unwrap()));
+    let row = &pin["prepend"];
+    let rounds = row["rounds"].as_u64().unwrap() as usize;
+    assert!(job.advance(target, rounds - 1).unwrap().output.is_none());
+    let after = job.advance(target, 1).unwrap().output.unwrap();
+    assert_eq!(json!(after.tree.root().range().end), row["tree"]);
+    let before = before.fragment_tree_utf16.unwrap();
+    let after = after.fragment_tree_utf16.unwrap();
+    assert!(
+        after
+            .wast_objects()
+            .all(|n| before.wast_objects().all(|o| !n.same_object(&o)))
+    );
+}
+
+#[test]
+fn repair_reuses_only_reachable_objects_on_the_winning_branch() {
+    use codemirror_syntax::session::PhysicalFragments;
+    let pin: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/wast_byte_rounds.json"
+    ))
+    .unwrap();
+    let source = format!("){}", "(func $f)\n".repeat(12000));
+    let start = |source: &str| {
+        let mut job =
+            RecoveringSession::new_wast_units(PARSER.raw(), source.encode_utf16().collect(), false);
+        job.track_fragment_objects();
+        job
+    };
+    let initial = start(&source)
+        .advance(3000, usize::MAX)
+        .unwrap()
+        .output
+        .unwrap()
+        .0;
+    let fragments = PhysicalFragments::default().add_tree(&initial);
+    let changed = source[..3001].replace("$f", "$g") + &source[3001..];
+    for (name, input) in [("reset", &source), ("invalidated", &changed)] {
+        let mut job = start(input);
+        if name == "invalidated" {
+            let end = source.len();
+            let gaps = fragments.apply_changes(std::iter::once((3001..end, 3001..end)), end, end);
+            assert!(!job.use_physical_fragments(&gaps));
+        } else {
+            assert!(job.use_physical_fragments(&fragments));
+        }
+        let rounds = usize::try_from(pin[format!("{name}5000")].as_u64().unwrap()).unwrap();
+        assert!(job.advance(5000, rounds - 1).unwrap().output.is_none());
+        let (out, _) = job.advance(5000, 1).unwrap().output.unwrap();
+        for (tree, stop) in [(&initial, 3000), (&out, 5000)] {
+            let objects: Vec<_> = tree
+                .wast_objects()
+                .map(|o| {
+                    (
+                        o.depth(),
+                        o.term().map_or(-1, i32::from),
+                        o.range().start,
+                        o.range().end,
+                    )
+                })
+                .collect();
+            assert_eq!(json!(objects), pin[format!("{name}Objects{stop}")]);
+        }
+        let shared: Vec<_> = out
+            .wast_objects()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                initial
+                    .wast_objects()
+                    .position(|p| o.same_object(&p))
+                    .map(|j| [i, j])
+            })
+            .collect();
+        assert_eq!(json!(shared), pin[format!("{name}Shared5000")]);
+    }
+}
+
+#[test]
+fn physical_repeats_reject_forged_input_and_foreign_layouts() {
+    let source = "(func 0) ".repeat(700).encode_utf16().collect::<Vec<_>>();
+    let parse = |parser: &codemirror_syntax::Parser,
+                 units: Vec<u16>,
+                 fragments: &[codemirror_syntax::TreeFragment<'_>]| {
+        parser
+            .parse_incremental_wast_units(units, false, fragments)
+            .unwrap()
+    };
+    let parser = PARSER.raw();
+    let old = parse(parser, source.clone(), &[]);
+    assert!(old.wast_objects().any(|o| o.term() == Some(12)));
+    let mut changed = source.clone();
+    changed[6] = u16::from(b'9');
+    let foreign = super::super::tables::parser();
+    for (p, input, len) in [
+        (parser, changed, source.len()),
+        (foreign.raw(), source.clone(), source.len()),
+        (parser, source[..4050].to_vec(), 4050),
+    ] {
+        let next = parse(
+            p,
+            input,
+            &[codemirror_syntax::TreeFragment {
+                tree: &old,
+                old_range: 0..len,
+                new_range: 0..len,
+            }],
+        );
+        assert!(
+            next.wast_objects()
+                .all(|n| old.wast_objects().all(|o| !n.same_object(&o)))
+        );
+        assert!(!next.root().shares_record(old.root()));
+    }
+}
 
 #[test]
 fn tail_rebind_rejects_token_lookahead_and_reuses_unfinished_rounds() {
@@ -274,7 +415,9 @@ fn one_round_quota_keeps_the_virtual_astral_deletion_step() {
     let mut job = WastParseJob::new(Text::new("😀 (func $f)\n"));
     assert!(job.advance(0, 1).unwrap().output.is_none());
     let half = job.session.frontier().unwrap();
-    assert_eq!((half.0, half.1), (4, false));
+    // The unit parser consumed the first surrogate. That unit alone is
+    // not a valid byte publication. A zero-round call must not consume it again.
+    assert_eq!((half.0, half.1), (1, true));
     assert!(job.advance(0, 0).unwrap().output.is_none());
     assert_eq!(job.session.frontier(), Some(half));
     let output = stage(&mut job, 0, 1);
@@ -408,24 +551,24 @@ fn continuation_keeps_recovery_depth_and_does_not_commit_staged_output() {
 }
 
 #[test]
-fn recovery_keeps_fork_work_limits_and_projects_the_error_offset() {
-    // Failed `(@` expressions still incur ordinary recovery work.
-    let input = "(@".repeat(2048);
-    let limit = |offset| ParseError::LimitExceeded { offset };
-    assert_eq!(PARSER.parse_recovering(&input).unwrap_err(), limit(3339));
-    let mut job = WastParseJob::new(Text::new(&input));
-    assert_eq!(drive(&mut job, input.len(), 17).unwrap_err(), limit(3339));
-    assert!(job.advance(input.len(), 1).unwrap().output.is_none());
-
-    let normalized = format!("\n{input}");
-    let ParseError::LimitExceeded { offset } = PARSER.parse_recovering(&normalized).unwrap_err()
-    else {
-        panic!("expected the native recovery limit");
-    };
-    let raw = format!("\r\n{input}");
-    let mut projected = WastParseJob::new(Text::new(&raw));
-    assert_eq!(
-        drive(&mut projected, raw.len(), 17).unwrap_err(),
-        limit(offset + 1)
-    );
+fn string_misses_retain_the_eof_dependency_and_project_original_breaks() {
+    let input = "\n".to_owned() + &"\"\\".repeat(2048);
+    let raw = input.replacen('\n', "\r\n", 1);
+    let mut job = WastParseJob::new(Text::new(&raw));
+    assert!(job.advance(raw.len(), 4).unwrap().output.is_none());
+    let append = ChangeSet::single(Change::new(raw.len()..raw.len(), "x\"")).unwrap();
+    assert!(!job.rebind_tail(
+        &Text::new(format!("{raw}x\"")),
+        &append.desc(raw.len()).unwrap()
+    ));
+    let result = drive(&mut job, raw.len(), 17).unwrap();
+    assert!(result.complete);
+    let mapped = records(&result.tree, &raw);
+    let direct = parse_raw(&input, false).unwrap();
+    let project = |offset: usize| offset + usize::from(offset != 0);
+    let expected: Vec<_> = records(&direct, &input)
+        .into_iter()
+        .map(|(d, n, f, t)| (d, n, project(f), project(t)))
+        .collect();
+    assert_eq!(mapped, expected);
 }

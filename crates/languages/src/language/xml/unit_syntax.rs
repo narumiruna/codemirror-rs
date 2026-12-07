@@ -1,10 +1,10 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use codemirror_commands::utf16::CommentTokens;
+use codemirror_syntax::session::PhysicalFragments;
 
 use crate::{
     Assoc, ConfigurationError, LanguageData,
@@ -33,11 +33,11 @@ pub use viewport::{
 
 const KIND: NativeLanguage = NativeLanguage::Xml;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum XmlUnitMode {
     Direct,
     ColdViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(PrefixBudget),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -53,14 +53,42 @@ static ACTIVE: LazyLock<Facet<ActiveXml, Option<ActiveXml>>> = LazyLock::new(|| 
 static PUBLISH: LazyLock<StateEffectType<Publication<XmlUnitSyntax>>> =
     LazyLock::new(Publication::effect_type);
 
+use crate::language::lezer::{
+    LrParseOutput, LrUnitParseJob, PrefixBudget,
+    timed::{Timed, TimedLanguage},
+};
+
+impl TimedLanguage for XmlLanguage {
+    type Syntax = XmlUnitSyntax;
+    type Job = LrUnitParseJob;
+    fn job(&self, units: Vec<u16>) -> LrUnitParseJob {
+        self.parse_job_utf16(units).0
+    }
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        XmlUnitSyntax::from_tree(self.clone(), text, out.tree, out.parsed_to, out.complete)
+    }
+}
+
 struct Attachment {
+    timed: Option<Arc<Timed<XmlLanguage>>>,
     active: ActiveXml,
     syntax: Option<Arc<XmlUnitSyntax>>,
     revision: Option<Arc<Revision>>,
+    physical: PhysicalFragments,
 }
 
 impl Attachment {
     fn new(active: ActiveXml, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+        if let XmlUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                syntax: timed.ready(),
+                active,
+                revision: Some(Arc::new(Revision::new(true))),
+                physical: PhysicalFragments::default(),
+                timed: Some(timed),
+            }));
+        }
         let (syntax, revision) = match active.mode {
             XmlUnitMode::Direct => {
                 let tree = active
@@ -77,7 +105,13 @@ impl Attachment {
             ),
         };
         Ok(Arc::new(Self {
+            timed: None,
             active,
+            physical: syntax
+                .as_ref()
+                .map_or_else(PhysicalFragments::default, |s| {
+                    PhysicalFragments::default().add_tree(s.tree.raw())
+                }),
             syntax,
             revision,
         }))
@@ -107,13 +141,56 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             let Some(previous) = previous.as_ref().filter(|old| old.active == active) else {
                 return Attachment::new(active, state.text()).map(Some);
             };
+            if let (Some(cx), Some(revision), XmlUnitMode::StockViewport(budget)) =
+                (&previous.timed, &previous.revision, &active.mode)
+            {
+                let Some(next) = cx.update(
+                    revision,
+                    previous.syntax.as_ref(),
+                    update,
+                    &PUBLISH,
+                    budget,
+                    XmlUnitSyntax::coverage,
+                )?
+                else {
+                    return Ok(Some(previous.clone()));
+                };
+                return Ok(Some(Arc::new(Attachment {
+                    active,
+                    syntax: next.syntax,
+                    revision: Some(next.revision),
+                    timed: Some(next.context),
+                    physical: PhysicalFragments::default(),
+                })));
+            }
             if !update.changes().is_empty() {
                 return match &previous.revision {
-                    Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
-                        active,
-                        revision: Some(revision.changed(update.changes())),
-                    }))),
+                    Some(revision) => {
+                        let c = update.changes();
+                        let mapped =
+                            previous
+                                .physical
+                                .apply_changes(c.gaps(), c.length(), c.new_length());
+                        let syntax = viewport::edit_prefix(
+                            &active,
+                            state.text(),
+                            revision.edit_target(
+                                update.changes(),
+                                previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                            ),
+                            &mapped,
+                        )?;
+                        Ok(Some(Arc::new(Attachment {
+                            timed: None,
+                            active,
+                            physical: syntax
+                                .as_ref()
+                                .map(|s| mapped.add_tree(s.tree.raw()))
+                                .unwrap_or(mapped),
+                            syntax,
+                            revision: Some(revision.changed(update.changes())),
+                        })))
+                    }
                     None => Attachment::new(active, state.text()).map(Some),
                 };
             }
@@ -127,8 +204,10 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 )
             {
                 return Ok(Some(Arc::new(Attachment {
+                    timed: None,
                     active,
                     syntax: Some(syntax.clone()),
+                    physical: previous.physical.add_tree(syntax.tree.raw()),
                     revision: Some(revision.clone()),
                 })));
             }
@@ -166,11 +245,20 @@ pub(crate) fn install_xml_utf16(
                 .map(|snapshot| snapshot as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveXml {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(XmlUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveXml { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(XmlUnitSyntax::tree),
+            input(mode),
+            input(XmlUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),
@@ -231,7 +319,7 @@ impl XmlUnitSyntax {
         self.parsed_to
     }
 
-    /// Whether the parser finished at the document's EOF.
+    /// Whether the publication covers EOF, including a stopping token that reaches EOF.
     pub fn complete(&self) -> bool {
         self.complete
     }
@@ -302,11 +390,11 @@ pub fn xml_syntax_utf16(
     Ok(attachment(state)?.and_then(|value| value.syntax.clone()))
 }
 
-pub(super) fn viewport_xml_language(
+pub(super) fn manual_viewport_xml_language(
     state: &EditorState,
 ) -> Result<Option<XmlLanguage>, ConfigurationError> {
     Ok(attachment(state)?
-        .filter(|value| value.revision.is_some())
+        .filter(|value| value.active.mode == XmlUnitMode::ColdViewport)
         .map(|value| value.active.language.clone()))
 }
 

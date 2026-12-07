@@ -3,13 +3,17 @@ mod bidi_row;
 mod clipboard;
 mod collab_probe;
 mod completion_probe;
+mod deletion_probe;
 mod drag_probe;
 mod find;
+mod goto_probe;
 mod gutter_probe;
 mod highlights;
 mod layout;
+mod line_field;
 mod lint_probe;
 mod lsp_hover_probe;
+mod managed_probe;
 mod merge_probe;
 mod parent_probe;
 mod platform_text;
@@ -83,7 +87,21 @@ impl PaintProbe {
             cx.quit();
             return;
         }
-        if key.key == "f1" {
+        if self.marked.is_some() {
+            // The input method owns this key. Its text callback commits the mark.
+            return;
+        }
+        if key.key == "f9" && key.modifiers.control {
+            let (setup, completion) =
+                completion_probe::CompletionProbe::start(completion_probe::Scene::Composition);
+            self.setup = setup;
+            self.completion = Some(completion);
+            self.find = None;
+            self.layout = None;
+            self.visual_selection = None;
+            self.typing = true;
+            self.focus.focus(window, cx);
+        } else if key.key == "f1" {
             self.setup = editor("🦀 a", 6, Extension::default());
             self.layout = None;
             self.visual_selection = None;
@@ -100,7 +118,8 @@ impl PaintProbe {
             self.composing_scene = false;
             self.bidi_scene = true;
         } else if key.key == "f3" && self.bidi_scene {
-            let (setup, completion) = completion_probe::CompletionProbe::start(false);
+            let (setup, completion) =
+                completion_probe::CompletionProbe::start(completion_probe::Scene::Keyboard);
             self.setup = setup;
             self.layout = None;
             self.visual_selection = None;
@@ -108,7 +127,8 @@ impl PaintProbe {
             self.typing = true;
             self.completion = Some(completion);
         } else if key.key == "f4" && self.completion.is_some() {
-            let (setup, completion) = completion_probe::CompletionProbe::start(true);
+            let (setup, completion) =
+                completion_probe::CompletionProbe::start(completion_probe::Scene::Pointer);
             self.setup = setup;
             self.layout = None;
             self.visual_selection = None;
@@ -124,7 +144,7 @@ impl PaintProbe {
                 .unwrap()
                 .release(self.started.elapsed());
         } else if key.key == "f5" && self.completion.is_some() {
-            self.setup = lint_probe::LintProbe::start();
+            self.setup = lint_probe::LintProbe::start(false);
             self.completion = None;
             self.lint = Some(lint_probe::LintProbe::new(cx.focus_handle()));
             self.typing = false;
@@ -193,6 +213,8 @@ impl PaintProbe {
                 "down" => "ArrowDown",
                 "up" => "ArrowUp",
                 "home" => "Home",
+                "pagedown" => "PageDown",
+                "pageup" => "PageUp",
                 "escape" => "Escape",
                 "enter" => "Enter",
                 "right" => "ArrowRight",
@@ -300,6 +322,10 @@ impl PaintProbe {
         let status = if let Some(lint) = &self.lint {
             lint.status(self.setup.view().state(), &self.focus, window)
         } else if let Some(completion) = &self.completion {
+            assert!(
+                self.focus.is_focused(window),
+                "completion must retain editor focus"
+            );
             completion.status()
         } else if self.composing_scene {
             self.composition_status()
@@ -432,14 +458,19 @@ impl Render for PaintProbe {
         } else {
             Vec::new()
         };
-        let completion = self
-            .completion
-            .as_ref()
-            .and_then(|probe| probe.list(state, &mut layout, cx.entity().downgrade()));
+        let active_row = std::rc::Rc::new(std::cell::Cell::new(None));
+        let completion = self.completion.as_mut().and_then(|probe| {
+            probe.list(
+                state,
+                &mut layout,
+                cx.entity().downgrade(),
+                active_row.clone(),
+            )
+        });
         let lint_tip = self
             .lint
             .as_ref()
-            .and_then(|lint| lint.tooltip(state, &mut layout));
+            .and_then(|lint| lint.tooltip(state, &mut layout, cx.entity().downgrade()));
         let line = layout.line.clone();
         self.layout = Some(layout);
         let input = self
@@ -521,18 +552,37 @@ impl Render for PaintProbe {
         if let Some(bottom) = frame.bottom {
             tooltip = tooltip.child(border(bottom).bottom_0());
         }
+        let has_sources = self.completion.is_some();
+        let completion_open = completion.is_some();
+        let editable_text = accessibility::text(state);
         let mut editor = div()
             .size_full()
             .track_focus(&self.focus)
             .id("probe-editor")
             .role(Role::MultilineTextInput)
             .aria_label("Editor")
-            .a11y_synthetic_children(accessibility::text(state))
+            .a11y_synthetic_children(move |tree| {
+                if has_sources {
+                    tree.parent_node()
+                        .set_auto_complete(accesskit::AutoComplete::List);
+                }
+                // Before adding the text run the popup is the editor's only accessible child.
+                if completion_open && let Some(&list) = tree.parent_node().children().last() {
+                    tree.parent_node()
+                        .set_has_popup(accesskit::HasPopup::Listbox);
+                    tree.parent_node().push_controlled(list);
+                    if let Some(option) = active_row.get() {
+                        tree.parent_node().set_active_descendant(option);
+                    }
+                }
+                editable_text(tree);
+            })
             .on_a11y_action(
                 AccessibleAction::SetTextSelection,
                 accessibility::selection(cx.entity().downgrade()),
             )
-            .child(text);
+            .child(text)
+            .children(completion);
         if let Some(label) = placeholder_projection(state).unwrap().aria_placeholder {
             editor = editor.aria_placeholder(label.as_ref().to_owned());
         }
@@ -588,12 +638,11 @@ impl Render for PaintProbe {
                     .as_ref()
                     .and_then(|find| find.panel(state, window)),
             )
-            .children(completion)
             .children(lint_tip)
             .children(
                 self.lint
                     .as_ref()
-                    .and_then(|lint| lint.panel(state, cx.entity().downgrade())),
+                    .and_then(|lint| lint.panel(&self.setup, cx.entity().downgrade())),
             )
     }
 }
@@ -617,6 +666,7 @@ fn editor(source: &str, at: usize, extension: Extension) -> SetupEditor<()> {
 
 fn main() {
     let mode = std::env::args().nth(1);
+    let overlap = mode.as_deref() == Some("--lint-overlap");
     let a11y = mode.as_deref() == Some("--accessibility");
     let merge = mode.as_deref() == Some("--merge");
     let lsp = mode.as_deref() == Some("--lsp-hover");
@@ -630,6 +680,22 @@ fn main() {
         gpui::Application::new_inaccessible(gpui_platform::current_platform(false))
     };
     app.run(move |cx: &mut App| {
+        if mode.as_deref() == Some("--managed") {
+            cx.open_window(WindowOptions::default(), |win, cx| {
+                win.set_window_title("codemirror-rs managed LSP probe");
+                cx.new(|cx| managed_probe::ManagedProbe::new(win, cx))
+            })
+            .expect("open managed LSP window");
+            return;
+        }
+        if mode.as_deref() == Some("--goto") {
+            cx.open_window(WindowOptions::default(), |win, cx| {
+                win.set_window_title("codemirror-rs Go to Line probe");
+                cx.new(|cx| goto_probe::GotoProbe::new(win, cx))
+            })
+            .expect("open native Go to Line window");
+            return;
+        }
         if parent {
             cx.open_window(WindowOptions::default(), |win, cx| {
                 win.set_window_title("codemirror-rs parent syntax probe");
@@ -670,6 +736,14 @@ fn main() {
             .expect("open native LSP hover window");
             return;
         }
+        if mode.as_deref() == Some("--deletion") {
+            cx.open_window(WindowOptions::default(), |win, cx| {
+                win.set_window_title("codemirror-rs deletion probe");
+                cx.new(|cx| deletion_probe::DeletionProbe::new(win, cx))
+            })
+            .expect("open native deletion widget window");
+            return;
+        }
         if merge {
             cx.open_window(WindowOptions::default(), |win, cx| {
                 win.set_window_title("codemirror-rs merge probe");
@@ -684,7 +758,9 @@ fn main() {
                 let focus = cx.focus_handle();
                 focus.focus(win, cx);
                 let appearance = Compartment::new();
-                let setup = if a11y {
+                let setup = if overlap {
+                    lint_probe::LintProbe::start(true)
+                } else if a11y {
                     FindProbe::editor_with("🦀éb céd", 4..6, placeholder_extension("Type code"))
                 } else {
                     editor("aéb", 4, appearance.of(one_dark()))
@@ -699,7 +775,7 @@ fn main() {
                     visual_selection: None,
                     clipboard: None,
                     completion: None,
-                    lint: None,
+                    lint: overlap.then(|| lint_probe::LintProbe::new(cx.focus_handle())),
                     find: a11y.then(|| FindProbe::new(cx.focus_handle())),
                     typing: false,
                     composing_scene: false,

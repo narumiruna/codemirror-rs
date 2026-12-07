@@ -111,22 +111,31 @@ impl Utf16MergeSession {
         line_top: impl FnMut(Side, usize) -> Option<f64>,
     ) -> Option<[Option<Vec<MergeSpacer>>; 2]> {
         let lens = [Side::A, Side::B].map(|side| self.state(side).text().len());
-        for (len, pane) in lens.into_iter().zip(panes) {
-            if !valid_geometry(pane, |at| at <= len, Policy::Utf16) {
-                return None;
-            }
-        }
-        align(
-            panes,
-            lens,
-            self.chunks()
-                .iter()
-                .map(|chunk| [chunk.range(Side::A), chunk.range(Side::B)]),
-            line_top,
-            |from, to| to - from > 1000,
-            Policy::Utf16,
-        )
+        align_utf16(lens, self.chunks(), panes, line_top)
     }
+}
+
+pub(super) fn align_utf16(
+    lens: [usize; 2],
+    chunks: &[super::Utf16Chunk],
+    panes: [MergePaneGeometry<'_>; 2],
+    line_top: impl FnMut(Side, usize) -> Option<f64>,
+) -> Option<[Option<Vec<MergeSpacer>>; 2]> {
+    for (len, pane) in lens.into_iter().zip(panes) {
+        if !valid_geometry(pane, |at| at <= len, Policy::Utf16) {
+            return None;
+        }
+    }
+    align(
+        panes,
+        lens,
+        chunks
+            .iter()
+            .map(|chunk| [chunk.range(Side::A), chunk.range(Side::B)]),
+        line_top,
+        |from, to| to - from > 1000,
+        Policy::Utf16,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]

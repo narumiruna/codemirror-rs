@@ -37,6 +37,9 @@ use codemirror_rs::{
 };
 use serde_json::{Value, json};
 
+#[path = "fixtures/deep_glr.rs"]
+mod deep_glr;
+
 #[path = "cpp_language_handle/configured_services.rs"]
 mod configured_services;
 
@@ -172,9 +175,6 @@ fn raw_and_attached_parses_use_their_own_byte_coordinates() {
     let relaxed = inherited.configure(Some(false), None);
     let root = stock.node_types().find(|ty| ty.is_top()).unwrap();
     for row in fixture("parse") {
-        if row["name"] == "valid beyond native budget" {
-            continue;
-        }
         let source = row["source"].as_str().unwrap();
         for (handle, raw, editor) in [
             (stock, "raw", "editor"),
@@ -207,39 +207,36 @@ fn raw_and_attached_parses_use_their_own_byte_coordinates() {
 }
 
 #[test]
-fn strict_cpp_reports_native_pruned_glr_limits_without_recovery() {
-    // The pin accepts this source. The 17-repeat oracle in the preceding test
-    // also rules out the smaller shared EditorStrict budget.
-    let row = fixture("parse")
-        .find(|row| row["name"] == "valid beyond native budget")
-        .unwrap();
+fn deep_cpp_ambiguity_matches_the_pinned_rows() {
+    let row = deep_glr::fixture("cpp");
     let source = row["source"].as_str().unwrap();
-    assert_eq!(row["strictRaw"]["rows"], row["strictEditor"]["rows"]);
-    assert_eq!(row["strictRaw"]["rows"].as_array().unwrap().len(), 369);
-    let strict = cpp_language().configure(Some(true), None);
-    assert_eq!(
-        strict.parse(source).unwrap_err(),
-        ParseError::LimitExceeded { offset: 432 }
-    );
-    let source = &source.replace('\n', "\r\n");
-    let error = EditorState::with_extensions(source, strict.extension())
-        .err()
-        .unwrap();
-    assert_eq!(
-        error,
-        ConfigurationError::StrictSyntax(ParseError::LimitExceeded {
-            offset: source.len()
-        })
-    );
-    let state = EditorState::with_extensions(source, cpp_extension()).unwrap();
-    let doc = snapshot(&state);
-    let doc = cpp(&doc);
-    assert!(doc.is_recovered());
-    let error = doc.root().children().next().unwrap();
-    assert!(error.node_type().is_error());
-    assert_eq!(error.range(), 0..source.len());
-}
+    let units: Vec<_> = source.encode_utf16().collect();
+    for strict in [false, true] {
+        let handle = cpp_language().configure(Some(strict), None);
+        let rows = raw_rows;
+        for tree in [
+            handle.parse(source).unwrap(),
+            handle.parse_utf16(&units).unwrap(),
+        ] {
+            assert_eq!(rows(source, &tree), row["full"]);
+            assert_eq!(deep_glr::packed(&tree), row["packed"]["full"]);
+        }
+        let state = EditorState::with_extensions(source, handle.extension()).unwrap();
+        let snapshot = snapshot(&state);
+        assert!(!cpp(&snapshot).is_recovered());
+        assert_eq!(editor_rows(cpp(&snapshot)), row["full"]);
 
+        deep_glr::disjoint(
+            &row,
+            |input, ranges| handle.parse_utf16_ranges(input, ranges),
+            rows,
+        );
+        let mut job = handle.parse_job_utf16(units.clone());
+        deep_glr::staged(&row, strict, |stop, rounds| job.advance(stop, rounds), rows);
+        let mut job = handle.parse_job(codemirror_rs::Text::new(source));
+        deep_glr::staged(&row, strict, |stop, rounds| job.advance(stop, rounds), rows);
+    }
+}
 fn replace(range: Range<usize>, value: &str) -> Transaction {
     Transaction::new(ChangeSet::single(Change::new(range, value)).unwrap())
 }

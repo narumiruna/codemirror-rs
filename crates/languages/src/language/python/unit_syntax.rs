@@ -158,8 +158,7 @@ impl PythonLanguage {
         });
         let root_data = self.rows.get(unit_rows::TOP).and_then(NodeType::data_facet);
         Extension::group([
-            unit_language::register(KIND, root_data),
-            ACTIVE.of(self.clone()),
+            unit_language::register(KIND, root_data, ACTIVE.of(self.clone())),
             self.metadata.clone(),
             FOLDS.clone(),
             INDENTATION.clone(),

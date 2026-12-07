@@ -22,6 +22,7 @@ mod line_boundary;
 mod lines;
 mod motion_atoms;
 mod move_line;
+pub mod number;
 mod selection;
 mod subword;
 mod syntax_indent;
@@ -38,16 +39,18 @@ pub use delete::{
     delete_trailing_whitespace,
 };
 pub use group::{
-    GroupGeometry, bidi_group_geometry, cursor_group, cursor_group_forward_win,
-    cursor_group_forward_win_logical, cursor_group_logical, delete_group_forward_win, select_group,
-    select_group_forward_win, select_group_forward_win_logical, select_group_logical,
+    GroupGeometry, bidi_group_geometry, bidi_subword_geometry, cursor_group,
+    cursor_group_forward_win, cursor_group_forward_win_logical, cursor_group_logical,
+    delete_group_forward_win, number_bidi_geometry, select_group, select_group_forward_win,
+    select_group_forward_win_logical, select_group_logical,
 };
 pub use indent::{
     IndentSelection, indent_less, indent_more, indent_selection, indent_selection_with, insert_tab,
 };
 pub use line_boundary::{
     LineBoundaryGeometry, cursor_line_block_edge, cursor_line_boundary, delete_line_block_edge,
-    delete_line_boundary, select_line_block_edge, select_line_boundary,
+    delete_line_boundary, select_line_block_edge, select_line_boundary, wrapped_block_geometry,
+    wrapped_text_geometry,
 };
 pub use lines::{
     copy_line_down, copy_line_up, delete_line, delete_line_with, insert_newline,
@@ -68,11 +71,24 @@ pub use syntax_indent::{
 };
 pub use transpose::transpose_chars;
 pub use vertical::{
-    DeleteLineWrap, PAGE_SCROLL_INTO_VIEW, PageScrollGeometry, PageScrollTarget, PageViewport,
-    VerticalGeometry, add_cursor_above, add_cursor_below, cursor_line_down, cursor_line_up,
-    cursor_page_at_time, cursor_page_down, cursor_page_up, select_line_down, select_line_up,
+    DeleteLineWrap, MeasuredVerticalLayout, PAGE_SCROLL_INTO_VIEW, PageScrollGeometry,
+    PageScrollTarget, PageViewport, VerticalGeometry, add_cursor_above, add_cursor_below,
+    cursor_line_down, cursor_line_up, cursor_page_at_time, cursor_page_down, cursor_page_up,
+    measured_vertical_step, measured_vertical_step_in, select_line_down, select_line_up,
     select_page_down, select_page_up,
 };
+
+/// Install the Commands history extension: the immutable history field,
+/// grouping policy, and the view handler for historyUndo/historyRedo input.
+/// Key bindings are separate, as in the upstream package.
+pub fn history(
+    config: codemirror_history::utf16::InstalledHistoryConfig,
+) -> codemirror_state::utf16::Extension {
+    codemirror_state::utf16::Extension::group([
+        codemirror_history::utf16::installed_history(config),
+        codemirror_view::view::utf16::events::history_before_input(),
+    ])
+}
 
 /// Move each caret by one visual cluster or collapse a nonempty range to
 /// its boundary in `direction`. For left and right commands, derive the

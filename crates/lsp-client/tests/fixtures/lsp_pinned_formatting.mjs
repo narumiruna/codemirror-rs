@@ -22,7 +22,9 @@ try {
     const {indentUnit} = await load('@codemirror/language');
     const edit = (line, from, to, newText) => ({range: {start: {line, character: from}, end: {line, character: to}}, newText});
     const change = (from, to, insert) => ({from, to, insert});
-    for (const {name, lines, raw, updates, edits, sync = false, later, unitOnly = false} of [
+    for (const {name, lines, raw, updates, edits, sync = false, later, unitOnly = false, indent = '  ', advertised = true} of [
+        {name: 'two tabs without advertised capability', indent: '\t\t', advertised: false, unitOnly: true,
+            lines: ['abc😀def'], updates: [], edits: [edit(0, 5, 6, 'X')]},
         {name: 'identity', lines: ['abcdefg'], updates: [], edits: [edit(0, 2, 4, 'XY')]},
         {name: 'mapped-twice', lines: ['abcdefg'], updates: [change(0, 0, '!')], edits: [edit(0, 2, 4, 'XY')]},
         {name: 'mapped-twice-after-sync', lines: ['abcdefg'], updates: [change(0, 0, '!')], sync: true, edits: [edit(0, 2, 4, 'XY')]},
@@ -45,7 +47,7 @@ try {
         const formatRows = [];
         let receive, request, settled, formatDispatched = false;
         const view = {
-            state: EditorState.create({doc: raw ?? Text.of(lines), extensions: [raw ? [] : EditorState.lineSeparator.of('||'), indentUnit.of('  ')]}),
+            state: EditorState.create({doc: raw ?? Text.of(lines), extensions: [raw ? [] : EditorState.lineSeparator.of('||'), indentUnit.of(indent)]}),
             plugin(plugin) { return plugin === spec.value.plugin ? lsp : null; },
             dispatch(spec) {
                 const tr = this.state.update(spec);
@@ -66,7 +68,7 @@ try {
         try {
             await client.connect({subscribe(fn) { receive = fn; }, unsubscribe() {}, send(raw) {
                 const message = JSON.parse(raw);
-                if (message.method === 'initialize') queueMicrotask(() => reply(message.id, {capabilities: {textDocumentSync: 2, documentFormattingProvider: true}}));
+                if (message.method === 'initialize') queueMicrotask(() => reply(message.id, {capabilities: {textDocumentSync: 2, ...(advertised ? {documentFormattingProvider: true} : {})}}));
                 else if (message.method === 'textDocument/formatting') request = message;
             }}).initializing;
             assert(formatDocument(view));
@@ -84,6 +86,7 @@ try {
             }
             const output = {name, lines, raw, updates, edits, sync, params: request.params, rejected,
                 replyJSON: JSON.stringify(edits), formatRows, result: view.state.doc.toJSON().map(units)};
+            if (!advertised) Object.assign(output, {indent, advertised});
             if (unitOnly) Object.assign(output, {
                 lines: lines.map(units),
                 updates: updates.map(update => ({...update, insert: units(update.insert)})),

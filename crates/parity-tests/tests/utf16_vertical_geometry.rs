@@ -231,7 +231,15 @@ fn unit_vertical_commands_match_pinned_geometry_selection_history_and_page_align
                 .flat_map(|tr| &tr.effects)
                 .map(|effect| {
                     let target = effect.get(&PAGE_SCROLL_INTO_VIEW).unwrap();
-                    json!([target.head, "start", metric(target.y_margin), "nearest", 5])
+                    assert_eq!(target.y, codemirror_rs::view::ScrollStrategy::Start);
+                    assert_eq!(target.x, codemirror_rs::view::ScrollStrategy::Nearest);
+                    json!([
+                        target.range.head(),
+                        "start",
+                        metric(target.y_margin),
+                        "nearest",
+                        metric(target.x_margin)
+                    ])
                 })
                 .collect();
             assert_eq!(json!(effects), step["effects"], "{name}: {command} effects");

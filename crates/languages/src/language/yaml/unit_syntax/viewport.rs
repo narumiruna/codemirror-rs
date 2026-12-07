@@ -34,10 +34,11 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveYaml,
     text: &Text,
+    target: usize,
 ) -> Result<Option<Arc<YamlUnitSyntax>>, ConfigurationError> {
     match active.mode {
         YamlUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
+            parse_prefix(active, text, target, edit_rounds.get())
         }
         _ => Ok(None),
     }
@@ -97,6 +98,9 @@ impl YamlUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -124,6 +128,14 @@ impl YamlUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<YamlUnitSyntax>>), YamlUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|v| v.timed.clone())
+        {
+            return cx
+                .ensure(upto, rounds)
+                .map_err(YamlUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -221,13 +233,21 @@ impl YamlUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        if let (Some(cx), Some(revision)) = (&value.timed, &value.revision) {
+            return cx.plan(
+                &PUBLISH,
+                revision,
+                value.syntax.as_ref(),
+                YamlUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
         let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
-        let Some(value) = attachment(state)? else {
             return Ok(None);
         };
         Publication::plan(

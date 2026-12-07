@@ -74,9 +74,10 @@ impl LezerLanguage {
     }
 
     /// Track syntax, typed metadata, folds, and indentation in a lossless
-    /// editor. Only the active language parses. A document edit reparses exact
-    /// units with LF for stored breaks. Parser errors reject the state change.
-    /// A checked, unchanged declaration can share records after the full parse.
+    /// editor. Edits use exact units with LF for stored breaks. Permissive
+    /// parses can skip verified unchanged bodies and parenthesized expressions.
+    /// Strict edits parse before sharing unchanged declaration records.
+    /// Parser errors reject the state change.
     /// Use [`crate::language::utf16::get_indentation`] for indentation and
     /// [`crate::language::utf16::foldable`] for folds.
     pub fn utf16_extension(&self) -> utf16::Extension {
@@ -96,21 +97,47 @@ impl LezerLanguage {
     /// Attach a lossless viewport that publishes syntax in the initial state
     /// and after accepted document edits, without a publication effect.
     /// Initialization targets the first 3,000 UTF-16 units in at most 3,001
-    /// live rounds. Edits parse from the start in at most `edit_rounds` and
-    /// publish the reached prefix. A strict syntax error reached during this
-    /// live pass rejects the state change. Errors found later by the worker,
-    /// staging failures, and work limits do not.
+    /// live rounds. Edits use at most `edit_rounds` and publish the reached
+    /// prefix. Both edits and fresh workers can start from a bounded frontier
+    /// saved with the last publication if all observed units still match.
+    /// After a partial publication the edit targets the mapped coverage or
+    /// the mapped viewport end, whichever is greater. Until the worker reports
+    /// geometry, the initial interval supplies that end. After EOF the edit
+    /// targets EOF.
+    /// A strict error found by the live edit pass rejects the state change.
+    /// Later worker errors, staging failures, and work limits do not.
     ///
     /// Round quotas are not the stock browser's 20 ms slices. A round can
     /// scan a whole token. Input setup and staging use separate work. Use
     /// [`crate::language::lezer_grammar::LezerUnitScheduler`] with host viewport
-    /// geometry for further coverage. The worker does not inherit this
-    /// synchronous parse work.
+    /// geometry for further coverage. An ineligible frontier starts cold;
+    /// a staged tree itself is never a parser checkpoint.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_lezer_utf16(
-            self.clone(),
-            self.1.clone(),
-            LezerUnitMode::StockViewport { edit_rounds },
+        crate::language::lezer_grammar::LezerUnitClockScheduler::view_worker().with_syntax(
+            install_lezer_utf16(
+                self.clone(),
+                self.1.clone(),
+                LezerUnitMode::StockViewport(crate::language::lezer::PrefixBudget::Rounds(
+                    edit_rounds.get(),
+                )),
+            ),
+        )
+    }
+
+    /// Use the host's nondecreasing millisecond clock for the stock 20 ms
+    /// initialization and edit budget. Later work runs on the installed idle worker.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        crate::language::lezer_grammar::LezerUnitClockScheduler::view_worker().with_syntax(
+            install_lezer_utf16(
+                self.clone(),
+                self.1.clone(),
+                LezerUnitMode::StockViewport(crate::language::lezer::PrefixBudget::Timed(
+                    crate::language::lezer::PrefixClock::new(now_ms),
+                )),
+            ),
         )
     }
 
@@ -135,6 +162,22 @@ impl LezerLanguage {
     /// and strictness. The job owns the units without normalizing breaks.
     pub fn parse_job_utf16(&self, source: Vec<u16>) -> LezerUnitParseJob {
         self.0.lezer_unit_parse_job(source)
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.0.is_strict()
+    }
+
+    pub(crate) fn mount_rows(&self) -> Option<crate::language::lezer::NodeTypes> {
+        (!self.is_strict()).then(|| self.0.mount_rows())
+    }
+
+    pub(crate) fn ranged_job(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+    ) -> Result<LezerUnitParseJob, ParseError> {
+        LezerUnitParseJob::ranged(source, ranges, self.0.mount_rows(), self.0.is_strict())
     }
 
     pub(crate) fn viewport_job_utf16(&self, source: Vec<u16>) -> LezerUnitParseJob {

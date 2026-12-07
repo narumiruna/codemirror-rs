@@ -28,9 +28,27 @@ try {
     const spec = {identifierQuotes: '«', caseInsensitiveIdentifiers: true};
     const dialects = {...sql, custom: sql.SQLDialect.define(spec),
         bracket: sql.SQLDialect.define({identifierQuotes: '['}),
+        insensitive: sql.SQLDialect.define({caseInsensitiveIdentifiers: true}),
         astral: sql.SQLDialect.define({identifierQuotes: '😀'})};
     const order = ['StandardSQL', 'PostgreSQL', 'MySQL', 'MariaSQL', 'MSSQL', 'SQLite', 'Cassandra', 'PLSQL', 'custom'];
+    const high = 'x\ud800', low = 'x\udc00', schemaName = 'S\ud800', tableName = 'T\udc00';
+    const column = 'col\ud800', override = 'col\udc00';
     const configs = {
+        units: {
+            schema: {entries: [
+                [high, ['superseded']], [low, ['low']], ['x�', ['replacement']], ['x\ud800\udc00', ['pair']],
+                [high, ['id']], ['X\ud800', ['upper']],
+                [schemaName, {entries: [[tableName, {self: {label: tableName, type: 'table'}, children: [
+                    column, override, {label: override, type: 'field', detail: 'd\udc01', apply: 'v\ud800'}, 'col�',
+                ]}]]}],
+                [`${schemaName}.p\\.q\ud800.deep\udc00`, ['nested']],
+                [`${schemaName}.${tableName}.kid\ud801`, ['child']],
+                ['plain', [column]], ["own\udc01", {self: {label: 'shown\udc01'}, children: ['own_child']}],
+            ]},
+            defaultSchema: schemaName, defaultTable: tableName,
+            tables: [{label: tableName, type: 'table override'}, {label: tableName, type: 'table override'}],
+            schemas: [{label: schemaName, type: 'schema'}],
+        },
         main: {
             schema: {entries: [
                 ['10', ['ten']], ['02', ['not an index']], ['2', ['two']],
@@ -68,7 +86,11 @@ try {
         const data = configs[key];
         return {...data, schema: data.schema && namespace(data.schema), dialect};
     }
-    for (const [name, data] of Object.entries(configs)) emit({kind: 'config', name, ...data});
+    for (const [name, data] of Object.entries(configs)) {
+        // serde_json strings contain Unicode scalars. Carry non-scalar strings as unit arrays in the replay.
+        console.log(JSON.stringify({kind: 'config', name, ...data}, (_, v) =>
+            typeof v === 'string' && !v.isWellFormed() ? {units: units(v)} : v));
+    }
     const separator = EditorState.lineSeparator.of('\r\n');
     function encodeOption(c) {
         return [units(c.label), units(c.type), units(c.apply), units(c.displayLabel), units(c.sortText),
@@ -92,7 +114,10 @@ try {
     }
     function query(dialectName, marked, {key = 'main', explicit = false, label, pick, host = 'SQL', lineSeparator = '\r\n'} = {}) {
         const dialect = dialects[dialectName];
-        const source = sql.schemaCompletionSource(config(key, dialect));
+        const cfg = config(key, dialect);
+        // Exercise real JSON object keys, including escaped isolated surrogates, on both exports.
+        const stock = key === 'units' ? {...JSON.parse(JSON.stringify({...cfg, dialect: undefined})), dialect} : cfg;
+        const source = sql.schemaCompletionSource(stock);
         const lines = Array.isArray(marked) ? marked : [marked];
         const at = lines.join('\n').indexOf('|');
         assert(at >= 0);
@@ -100,10 +125,20 @@ try {
         const grammar = {SQL: dialect, JSON: jsonLanguage, Java: javaLanguage, JavaBody: javaWithFrontmatter, bare: []}[host];
         assert(grammar);
         const state = EditorState.create({doc: text, selection: {anchor: at}, extensions: [
-            grammar, dialect.language.data.of({autocomplete: source}), EditorState.lineSeparator.of(lineSeparator),
+            key === 'units' ? sql.sql(stock) : [grammar, dialect.language.data.of({autocomplete: source})],
+            EditorState.lineSeparator.of(lineSeparator),
         ]});
         const {result, encoded} = resultAt(source, state, at, explicit);
         const row = {kind: 'query', label, dialect: dialectName, key, lines: text.toJSON().map(units), at, explicit, result: encoded};
+        if (key === 'units') {
+            const sources = state.languageDataAt('autocomplete', at, -1);
+            assert.equal(sources.length, 2);
+            const installed = resultAt(sources[0], state, at, explicit);
+            assert.deepEqual(installed.encoded, encoded);
+            const shared = r => [...stock.tables, ...stock.schemas].map(item => r?.options.indexOf(item) ?? -1);
+            row.shared = shared(result);
+            assert.deepEqual(shared(installed.result), row.shared);
+        }
         if (host !== 'SQL') {
             row.host = host;
             assert.equal(state.languageDataAt('autocomplete', at, -1).length, 0);
@@ -255,6 +290,32 @@ try {
     route(['StandardSQL'], [['StandardSQL', 'second'], ['StandardSQL', 'first']]);
     route([], [['StandardSQL', 'second'], ['StandardSQL', 'first']]);
     emit({kind: 'retained', seen: retained.map(seen)});
+
+    for (const [dialect, open, close] of [
+        ['StandardSQL', '"', '"'], ['PostgreSQL', '"', '"'], ['Cassandra', '"', '"'], ['MySQL', '`', '`'],
+        ['MariaSQL', '`', '`'], ['SQLite', '`', '`'], ['MSSQL', '[', ']'], ['PLSQL', '"', '"'], ['insensitive', '"', '"'],
+    ]) {
+        const q = s => open + s + close;
+        const run = (marked, label, opts = {}) => query(dialect, marked, {key: 'units', label, ...opts});
+        run('sel|', 'root defaults and exact equal-label overrides');
+        run('select plain.|', 'pick generated column', {pick: column});
+        run('select |', 'insert generated namespace', {explicit: true, pick: high});
+        if (dialect === 'PLSQL') {
+            run(`${q(high)}.|`, 'double quotes are strings, not identifier delimiters');
+            continue;
+        }
+        for (const key of [high, low, 'x�', 'x\ud800\udc00', 'X\ud800', 'x\ud801', 'X\udc00']) {
+            run(`${q(key)}.|`, 'distinct table ' + JSON.stringify(units(key)));
+        }
+        run(`${q(schemaName)}.${q(tableName)}.col|`, 'pick explicit replacement', {pick: override});
+        run(`${q(tableName)}.${open}col|${close}`, 'pick quoted replacement through default schema', {pick: q(override)});
+        run(`${q(schemaName)}.${q('p.q\ud800')}.${q('deep\udc00')}.|`, 'escaped dot in raw path');
+        run(`${q('kid\ud801')}.|`, 'raw child through default table');
+        run(`${q('own\udc01')}.|`, 'self option does not rename the child');
+        run(`${q('shown\udc01')}.|`, 'self label is not a key');
+        run(`select ${q('a\udc00')}.| from ${q(schemaName)}.${q(tableName)} as ${q('a\udc00')}`, 'raw alias to raw table');
+        run(`select ${q('a\ud800')}.| from ${q(schemaName)}.${q(tableName)} as ${q('a\udc00')}`, 'wrong alias half');
+    }
 } finally {
     Date.now = now;
     rmSync(scratch, {recursive: true, force: true});

@@ -9,7 +9,8 @@ use super::{
     Node, recovery, tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| tables::parser(tokens::tokenizers()));
+pub(in crate::language) static PARSER: LazyLock<Parser> =
+    LazyLock::new(|| tables::parser(tokens::tokenizers()));
 
 /// Parse the outer Liquid grammar without mounts or editor services.
 /// Preserve original UTF-16 units and line endings. Node ranges and strict
@@ -28,15 +29,27 @@ pub(super) fn parse(
 ) -> (Vec<Node>, Option<SyntaxTree>) {
     let input = Input::new(source, false);
     let fragment = prefix.map(|(tree, end)| input.fragment(tree, end));
+    // Keep the surrounding grammar on a missing delimiter. Per-tag repair
+    // cannot decide which following text belongs to the base parser.
+    let recover = |error| {
+        if matches!(error, ParseError::UnexpectedToken { .. })
+            && input.text.len() <= 64 * 1024
+            && let Ok(tree) = recover_tree(&input.text)
+        {
+            flatten(&tree)
+        } else {
+            recovery::parse(&input.text)
+        }
+    };
     let (mut arena, strict) = match PARSER.parse_incremental(&input.text, fragment) {
         Ok(tree) => (flatten(&tree), Some(tree)),
         Err(ParseError::Ambiguous { .. }) => (
             PARSER
                 .parse_glr(&input.text)
-                .map_or_else(|_| recovery::parse(&input.text), |tree| flatten(&tree)),
+                .map_or_else(recover, |tree| flatten(&tree)),
             None,
         ),
-        Err(_) => (recovery::parse(&input.text), None),
+        Err(error) => (recover(error), None),
     };
     for node in &mut arena.0 {
         node.range = input.byte(node.range.start)..input.byte(node.range.end);

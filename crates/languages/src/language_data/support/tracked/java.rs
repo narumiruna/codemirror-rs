@@ -9,7 +9,7 @@ use crate::{
     language::{
         LanguageData, StreamSettings,
         java::{JavaTop, JavaUnitMode, NAME, install_java_utf16, parse_raw_utf16_ranges},
-        lezer::{NodePropSource, NodeType, ParseError, SyntaxTree},
+        lezer::{NodePropSource, NodeType, ParseError, PrefixBudget, PrefixClock, SyntaxTree},
         unit_language,
     },
     language_data::{
@@ -135,10 +135,45 @@ impl JavaLanguage {
     /// to extend coverage. State passes do not use browser timing or mapped
     /// tree fragments. This attachment installs no input handlers or keys.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_java_utf16(
-            self.clone(),
-            self.1.clone(),
-            JavaUnitMode::StockViewport { edit_rounds },
+        self.viewport_with_budget(PrefixBudget::Rounds(edit_rounds.get()))
+    }
+
+    /// Run the stock creation and edit budget with the supplied monotonic clock.
+    /// Workers on the same state share private work and mapped physical fragments.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        self.viewport_with_budget(PrefixBudget::Timed(PrefixClock::new(now_ms)))
+    }
+
+    pub(crate) fn viewport_with_budget(&self, budget: PrefixBudget) -> utf16::Extension {
+        crate::language::java::JavaUnitClockScheduler::view_worker().with_syntax(
+            install_java_utf16(
+                self.clone(),
+                self.1.clone(),
+                JavaUnitMode::StockViewport(budget),
+            ),
+        )
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.0.is_strict()
+    }
+
+    /// Parse selected UTF-16 ranges in an owned job. Cutoffs and tree positions
+    /// count from the first range. Errors count from the start of the source.
+    pub fn parse_job_utf16_ranges(
+        &self,
+        source: Vec<u16>,
+        ranges: &[Range<usize>],
+    ) -> Result<crate::language::java::JavaUnitParseJob, ParseError> {
+        crate::language::java::JavaUnitParseJob::configured_ranges(
+            source,
+            ranges,
+            self.top(),
+            self.0.mount_rows(),
+            self.is_strict(),
         )
     }
 

@@ -1,9 +1,133 @@
 use std::{
+    cell::Cell,
+    fmt,
     ops::Range,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use super::{Deadline, DiffConfig, Input, presentable};
+use super::{Deadline, DiffChange, DiffConfig, Input, presentable};
+use crate::EditError;
+
+// One JS module instance per editor thread. An override reads the last
+// built-in search flag *after* its callback, which may itself run a diff.
+thread_local! {
+    pub(super) static LAST_PRECISE: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Lossless search settings for standalone calls, session builds and edit windows.
+/// An override bypasses both limits, even for equal input. Ranges are relative
+/// to the supplied slices. An override may omit any mismatch, even all of
+/// them. Reject out-of-bounds, reversed or unordered ranges. Chunk precision
+/// inherits the last built-in lossless search's coarse-match flag on this thread.
+#[derive(Clone, Debug)]
+pub struct Utf16DiffPolicy {
+    pub search: DiffConfig,
+    pub timeout: Duration,
+    pub diff_override: Option<Utf16DiffOverride>,
+}
+
+/// An explicit JS diff configuration with no scanLimit uses 1e9. Omitting
+/// the entire editor configuration instead uses DiffConfig::default() (500).
+impl Default for Utf16DiffPolicy {
+    fn default() -> Self {
+        Self {
+            search: DiffConfig::STANDALONE,
+            timeout: Duration::ZERO,
+            diff_override: None,
+        }
+    }
+}
+
+type Override = dyn Fn(&[u16], &[u16]) -> Vec<Utf16DiffChange> + Send + Sync;
+#[derive(Clone)]
+pub struct Utf16DiffOverride(Arc<Override>);
+
+impl Utf16DiffOverride {
+    pub fn new(f: impl Fn(&[u16], &[u16]) -> Vec<Utf16DiffChange> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+}
+impl fmt::Debug for Utf16DiffOverride {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Utf16DiffOverride").finish_non_exhaustive()
+    }
+}
+impl From<DiffConfig> for Utf16DiffPolicy {
+    fn from(search: DiffConfig) -> Self {
+        Self {
+            search,
+            ..Default::default()
+        }
+    }
+}
+impl Utf16DiffPolicy {
+    pub(in crate::merge) fn with_stock_options<T>(
+        &self,
+        run: impl FnOnce(&super::raw::DiffOptions<'_>) -> T,
+    ) -> T {
+        let callback = self.diff_override.as_ref().map(|f| {
+            move |a: &[u16], b: &[u16]| {
+                (f.0)(a, b)
+                    .into_iter()
+                    .map(|c| {
+                        let [fa, ta, fb, tb] = [c.a.start, c.a.end, c.b.start, c.b.end]
+                            .map(|p| i64::try_from(p).unwrap_or(i64::MAX));
+                        super::raw::Change::new(fa, ta, fb, tb)
+                    })
+                    .collect()
+            }
+        });
+        run(&super::raw::DiffOptions {
+            search: self.search,
+            timeout: self.timeout,
+            diff_override: callback.as_ref().map(|f| f as _),
+        })
+    }
+    pub fn diff(&self, a: &[u16], b: &[u16]) -> Result<Utf16Diff, EditError> {
+        self.compute(a, b, false)
+    }
+    pub fn presentable_diff(&self, a: &[u16], b: &[u16]) -> Result<Utf16Diff, EditError> {
+        self.compute(a, b, true)
+    }
+    fn compute(&self, a: &[u16], b: &[u16], display: bool) -> Result<Utf16Diff, EditError> {
+        let Some(callback) = &self.diff_override else {
+            let deadline = Deadline::new(self.timeout, &Instant::now);
+            let mut diff = self.search.compute_utf16(a, b, display, deadline.as_ref());
+            diff.precise = LAST_PRECISE.get();
+            return Ok(diff);
+        };
+        let mut changes: Vec<_> = (callback.0)(a, b)
+            .into_iter()
+            .map(|c| DiffChange { a: c.a, b: c.b })
+            .collect();
+        let valid = |changes: &[DiffChange]| {
+            changes
+                .iter()
+                .all(|c| a.get(c.a.clone()).is_some() && b.get(c.b.clone()).is_some())
+                && changes
+                    .windows(2)
+                    .all(|w| w[0].a.end <= w[1].a.start && w[0].b.end <= w[1].b.start)
+        };
+        if !valid(&changes) {
+            return Err(EditError::InvalidRange);
+        }
+        if display {
+            presentable::checked_presentable(&mut changes, &UnitInput(a), &UnitInput(b))
+                .ok_or(EditError::InvalidRange)?;
+            if !valid(&changes) {
+                return Err(EditError::InvalidRange);
+            }
+        }
+        Ok(Utf16Diff {
+            changes: changes
+                .into_iter()
+                .map(|c| Utf16DiffChange { a: c.a, b: c.b })
+                .collect(),
+            precise: LAST_PRECISE.get(),
+        })
+    }
+}
 
 /// A pair of changed ranges in UTF-16 code units. An empty range in A marks
 /// an insertion. An empty range in B marks a deletion. Two empty ranges can
@@ -15,7 +139,8 @@ pub struct Utf16DiffChange {
     pub b: Range<usize>,
 }
 
-/// Ordered, non-overlapping changes with identical code units in the gaps.
+/// Ordered, non-overlapping changes. Built-in searches preserve equal gaps;
+/// a custom override need not report every mismatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Utf16Diff {
     pub changes: Vec<Utf16DiffChange>,
@@ -32,13 +157,13 @@ pub struct Utf16Diff {
 /// adjacent to another edit. Native work limits and validation can still
 /// select different ranges from the upstream diff.
 pub fn diff_utf16(a: &[u16], b: &[u16]) -> Utf16Diff {
-    DiffConfig::default().diff_utf16(a, b)
+    DiffConfig::STANDALONE.diff_utf16(a, b)
 }
 
 /// Diff two UTF-16 slices and align changes to words and lines for display.
 /// The same input and offset rules apply as for [`diff_utf16`].
 pub fn presentable_diff_utf16(a: &[u16], b: &[u16]) -> Utf16Diff {
-    DiffConfig::default().presentable_diff_utf16(a, b)
+    DiffConfig::STANDALONE.presentable_diff_utf16(a, b)
 }
 
 impl DiffConfig {
@@ -76,6 +201,7 @@ impl DiffConfig {
         display: bool,
         deadline: Option<&Deadline<'_>>,
     ) -> Utf16Diff {
+        LAST_PRECISE.set(true);
         if a == b {
             return Utf16Diff {
                 changes: Vec::new(),
@@ -94,7 +220,7 @@ impl DiffConfig {
     }
 }
 
-struct UnitInput<'a>(&'a [u16]);
+pub(super) struct UnitInput<'a>(pub(super) &'a [u16]);
 
 impl Input for UnitInput<'_> {
     type Symbol = u16;
@@ -232,7 +358,13 @@ mod tests {
 
     #[test]
     fn exhausted_budget_uses_the_same_native_fallback() {
-        let diff = find_diff(&UnitInput(A), &UnitInput(B), 250, &mut Budget(0), None);
+        let diff = find_diff(
+            &UnitInput(A),
+            &UnitInput(B),
+            250,
+            &mut Budget::Limited(0),
+            None,
+        );
         assert!(!diff.precise);
         assert_eq!(diff.changes[0].a, 1..3);
         assert_eq!(diff.changes[0].b, 1..3);

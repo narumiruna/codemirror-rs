@@ -37,8 +37,8 @@ pub fn json_pinned_state_linter(
 /// Make the stock JSON parse linter for the lossless batch scheduler.
 /// It reads the whole document with LF for stored breaks, independent of the
 /// active parser, viewport, or output separator. It emits at most one error
-/// point. A source failure or a negative point fails the run without clearing
-/// the previous markers. The caller drives the timer and adopts the result.
+/// point. A before-start point retains its signed source offset. A source
+/// failure does not clear previous markers. The caller drives the timer and adopts the result.
 pub fn json_parse_lint_source_utf16() -> LintSource {
     LintSource::asynchronous(|state| {
         ready(batch_diagnostics(state).map_err(|error| format!("JSON linter: {error:?}")))
@@ -49,9 +49,8 @@ fn batch_diagnostics(state: &EditorState) -> Result<Vec<Arc<Diagnostic>>, EditEr
     let Some(point) = json_parse_linter_utf16(state.text())? else {
         return Ok(Vec::new());
     };
-    let pos = usize::try_from(point.position).map_err(|_| EditError::InvalidRange)?;
-    Ok(vec![Arc::new(Diagnostic::new(
-        pos..pos,
+    Ok(vec![Arc::new(Diagnostic::point(
+        point.position,
         Severity::Error,
         point.message,
     ))])

@@ -16,14 +16,15 @@ try {
     const body = ['const el = <Panel label="😀" data={1}>text</Panel>;', 'const n = 4; const m = 7;'];
     const sides = [-2, -1, -0.5, '-0', 0, 0.5, 1, 2, 4, 'NaN', '-Infinity', 'Infinity'];
     const tsx = ['const el: T = <Panel label="😀" data={1}>text</Panel>;', body[1]];
-    // `cold` is the expected native layout availability, not a pinned result.
+    // `cold` marks required native packed lookups. Check each supplied layout
+    // against the configured parser instead of requiring a missing layout.
     for (const [mode, content, lines, strict = false, cold] of [
         ['jsx body only', jsxLanguage, body, false, true],
         ['tsx body only', tsxLanguage, tsx, false, true],
         ['jsx strict opener', jsxLanguage, ['  <Panel label="😀" />;', 'const n = 1;'], true, true],
         ['jsx with header', jsxLanguage, [...header, ...body], false, true],
         ['tsx with header', tsxLanguage, [...header, ...tsx], false, true],
-        ['tsx fork', tsxLanguage, ['const f = foo < bar > baz; const el = <Panel />;'], false, false],
+        ['tsx fork', tsxLanguage, ['const f = foo < bar > baz; const el = <Panel />;'], false, true],
         ['jsx recovery', jsxLanguage, ['const n = (;', '  <Panel label="😀" />;'], false, false],
         ['ordinary JavaScript', javascriptLanguage, [...header, 'const el = "😀";', body[1]], false, false],
     ]) {
@@ -32,7 +33,11 @@ try {
         const data = Array.from({length: state.doc.length + 2}, (_, at) => sides.map(side =>
             type(state.languageDataAt('commentTokens', at, Number(side))[0])).join('')).join('');
         if (mode !== 'ordinary JavaScript') assert(data.includes('X'));
-        console.log(JSON.stringify({mode, strict, sides, lines: lines.map(line => line.split('').map(c => c.charCodeAt(0))), data, cold}));
+        const units = (lines[0] === '---' ? lines.slice(3) : lines).join('\n');
+        const direct = content.configure({strict}).parser.parse(units);
+        const names = Array.from({length: units.length + 2}, (_, pos) =>
+            [-1, 0, 1].map(side => direct.resolve(pos, side).name));
+        console.log(JSON.stringify({mode, strict, sides, names, lines: lines.map(line => line.split('').map(c => c.charCodeAt(0))), data, cold}));
     }
 } finally {
     rmSync(root, {recursive: true, force: true});

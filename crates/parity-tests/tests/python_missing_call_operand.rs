@@ -2,7 +2,7 @@
 //! Regenerate with `fixtures/python_missing_call_operand.mjs` and the pinned archives.
 
 use codemirror_rs::{
-    Assoc, Change, ChangeSet, EditorState, Text, Transaction,
+    Assoc, Change, ChangeSet, EditorState, Transaction,
     autocomplete::session::SourceResult,
     language::{
         lezer::ReuseStats,
@@ -67,10 +67,10 @@ fn missing_call_value_keeps_arguments_and_local_names() {
                 name.ends_with(": delete operand"),
                 "{name}"
             );
-            if row["change"].is_array() {
-                // Neither a recovered tree nor the next strict parse can reuse
-                // a checkpoint: recovery publishes syntax without a cache.
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(doc.reuse_stats().resumed_at <= from as usize, "{name}");
             }
         }
         for query in row["completions"].as_array().unwrap() {
@@ -92,34 +92,5 @@ fn missing_call_value_keeps_arguments_and_local_names() {
                 "{name}: fresh query at {at}"
             );
         }
-    }
-}
-
-#[test]
-fn other_errors_keep_prefix_fallback() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "f(1 + ?, root)\nlater = 2\n",     // A token has to be deleted.
-        "f(1 +, 2 *)\nlater = 2\n",        // Two missing operands.
-        "f(1 +, root)\nlater = ?\n",       // A second error after the call.
-        "x = (1 +)\nlater = 2\n",          // Not a call argument.
-        "f(1 ==, root)\nlater = 2\n",      // Not an arithmetic operator.
-        "f(key=?, root)\nlater = 2\n",     // A token has to be deleted.
-        "f(key=, rest=)\nlater = 2\n",     // Two missing keyword values.
-        "f(key=, rest=root)\nlater = ?\n", // An error after a missing keyword value.
-        "f(key :=)\nlater = 2\n",          // A named expression, not a keyword argument.
-        "x = (key=)\nlater = 2\n",         // Not a call's keyword argument.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
     }
 }

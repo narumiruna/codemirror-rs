@@ -20,13 +20,12 @@ try {
         return old ? {coverage, rows, sharedObject: !!old.tree && object(tree, old.from + 1)?.tree === old.tree} : {coverage, rows};
     };
 
-    function capture(strict, kind) {
+    function capture(strict, kind, width) {
         // At the same width and position, a first array value packs into a
         // TreeBuffer; the repeated value here needs a Tree of its own.
         const repeated = !kind.startsWith('buffer');
         const later = kind.endsWith('later');
         const pair = kind.includes('pair');
-        const width = 1023;
         const prefix = repeated ? '[0,' + ' '.repeat(25) + '0,' : '[' + ' '.repeat(29);
         const makeObject = n => '{"k":"' + 'a'.repeat(n) + '"}';
         const first = prefix + makeObject(width - 8) + ',0';
@@ -53,7 +52,7 @@ try {
         const cx = field(edited).context;
         const seedTree = syntaxTree(seed), editTree = syntaxTree(edited);
         const firstObject = object(seedTree, 30);
-        assert.equal(firstObject.to, 1053);
+        assert.equal(firstObject.to, firstObject.from + width);
         assert.equal(!!firstObject.tree, repeated);
         const secondObject = pair ? object(seedTree, startLater) : undefined;
         if (pair) {
@@ -114,16 +113,16 @@ try {
             expected.followUp = sample(cx.treeLen, syntaxTree(next), old);
             assert.equal(syntaxTree(warm), published);
             assert.deepEqual(expected.followUp, coldAt(cutoff));
-            assert.deepEqual(expected.followUp.rows.slice(-2), [[2, 0, 1055, 1055], [2, 0, 1055, 1055]]);
+            assert.deepEqual(expected.followUp.rows.slice(-2), Array(2).fill([2, 0, cutoff + 1, cutoff + 1]));
         } else if (!repeated && !later) {
             assert.deepEqual(expected.warm, expected.cold);
         }
         return expected;
     }
 
-    for (const kind of ['standalone', 'buffer', 'buffer-pair-later', 'pair-first', 'pair-later']) {
-        const permissive = capture(false, kind);
-        assert.deepEqual(capture(true, kind), permissive);
+    for (const width of [1023, 1022, 1000]) for (const kind of ['standalone', 'buffer', 'buffer-pair-later', 'pair-first', 'pair-later']) {
+        const permissive = capture(false, kind, width);
+        assert.deepEqual(capture(true, kind, width), permissive);
         console.log(JSON.stringify(permissive));
     }
     for (const [name] of installed) {

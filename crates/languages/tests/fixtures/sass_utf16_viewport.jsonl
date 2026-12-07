@@ -8,6 +8,7 @@
 {"dialect":"scss","step":"idle viewport","prefix":[4200,4201],"done":false,"nodes":[5881,"f1ac2a6ca2c90109"],"fold":null,"indent":null,"bracket":[7179,7180],"completions":[[[89,["$early"]],[89,["$early"]]],[null,null]],"sources":1}
 {"dialect":"scss","step":"idle EOF","prefix":[7183,7183],"done":true,"nodes":[10070,"b3d0706e8e4a19bd"],"fold":[7128,7182],"indent":2,"bracket":[7179,7180],"completions":[[[89,["$early","$late"]],[89,["$early","$late"]]],[[7138,["$early","$late"]],[7138,["$early","$late"]]]],"sources":1}
 {"dialect":"scss","step":"fragments","cold":[1085,1086],"warm":[6283,6284],"shared":true}
+{"dialect":"scss","step":"published prefix fork","prefix":[333,334],"nodes":[355,"86fe7cb0fe32937c"]}
 {"dialect":"scss","step":"tail EOF","nodes":[10070,"3848f20364db4fa5"]}
 {"dialect":"scss","step":"context EOF","unread":[35,"2bd9557071032770"],"observed":[35,"aa15d7b229291d44"]}
 {"dialect":"scss","step":"configured partial","prefix":[3000,3001],"done":false,"nodes":[4165,"744210dcd955e0b9"],"fold":null,"indent":null,"bracket":[7179,7180],"completions":[[[89,["$early"]],[89,["$early"]]],[[7141,[]],null]],"sources":0}
@@ -21,6 +22,7 @@
 {"dialect":"indented","step":"idle viewport","prefix":[4200,4201],"done":false,"nodes":[3677,"1e98a7324927a01d"],"fold":null,"indent":null,"bracket":[9161,9162],"completions":[[[84,["$early"]],[84,["$early"]]],[null,null]],"sources":1}
 {"dialect":"indented","step":"idle EOF","prefix":[9162,9162],"done":true,"nodes":[8057,"f2ac412616959e48"],"fold":[9112,9162],"indent":2,"bracket":[9161,9162],"completions":[[[84,["$early","$late"]],[84,["$early","$late"]]],[[9122,["$early","$late"]],[9122,["$early","$late"]]]],"sources":1}
 {"dialect":"indented","step":"fragments","cold":[1106,1107],"warm":[7267,7268],"shared":true}
+{"dialect":"indented","step":"published prefix fork","prefix":[355,356],"nodes":[261,"d993af41eaffb98b"]}
 {"dialect":"indented","step":"tail EOF","nodes":[8057,"31eb1edd926f025d"]}
 {"dialect":"indented","step":"context EOF","unread":[28,"81a71e19b1f35c6e"],"observed":[28,"f3299614fe82e7fc"]}
 {"dialect":"indented","step":"configured partial","prefix":[3000,3001],"done":false,"nodes":[2613,"14d10aa73c71253f"],"fold":null,"indent":null,"bracket":[9161,9162],"completions":[[[84,["$early"]],[84,["$early"]]],[[9125,[]],null]],"sources":0}

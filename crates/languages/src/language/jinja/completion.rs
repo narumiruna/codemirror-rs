@@ -129,6 +129,10 @@ pub(crate) fn complete(
         (position, Arc::clone(&FILTERS))
     } else if node.name() == "TagName" {
         (node.range().start, Arc::clone(&catalog.tags))
+    } else if matches!(node.name(), "Text" | "RawText")
+        && let Some(from) = doc.html().and_then(|html| html.tag_name_before(position))
+    {
+        (from, Arc::clone(&catalog.tags))
     } else if explicit && (before == "{%" || at_unparsed_tag_start(node, prefix)) {
         (position, Arc::clone(&catalog.tags))
     } else if let Some((target, from)) = member(node, before, position) {

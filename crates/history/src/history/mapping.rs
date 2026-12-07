@@ -53,10 +53,18 @@ impl DeferredMapping {
     }
 
     pub fn byte_only(desc: ChangeDesc) -> Self {
-        Self {
-            desc,
-            removed: Err(MISSING_GEOMETRY),
-        }
+        // An insertion-only description loses no old bytes. Reconstruct its
+        // source from the unchanged gaps, just as for a live mapping. A
+        // nonempty old range has only a byte count, not a UTF-16 width.
+        let removed = desc
+            .changed_ranges()
+            .map(|(old, _)| {
+                old.is_empty()
+                    .then(Geometry::default)
+                    .ok_or(MISSING_GEOMETRY)
+            })
+            .collect();
+        Self { desc, removed }
     }
 
     pub fn source(&self, target: &Geometry) -> Result<Geometry, SerializationError> {

@@ -50,6 +50,21 @@ try {
     Date.now = now;
     globalThis.setTimeout = fn => (fn(), 0);
 
+    for (const [step, before, n] of [['long string miss', '', 2048],
+        ['nested errors then string miss', '(@'.repeat(664) + ' ', 1056]]) {
+        const source = before + '"\\'.repeat(n);
+        const parse = wastLanguage.parser.startParse(source);
+        parse.stopAt(3000);
+        let stage;
+        while (!(stage = parse.advance())) {}
+        const cold = EditorState.create({doc: source, extensions: wastLanguage});
+        const edited = EditorState.create({doc: '()', extensions: wastLanguage}).update({
+            changes: {from: 0, to: 2, insert: source}
+        }).state;
+        emit(step, {at3000: fingerprint(stage), eof: fingerprint(wastLanguage.parser.parse(source)),
+            cold: fingerprint(syntaxTree(cold)), edited: fingerprint(syntaxTree(edited))});
+    }
+
     // Stored CR and LF content, two kinds of lone surrogate, and an overrun
     // block comment. The second opener is content: WAST comments do not nest.
     const head = [';; heading 😀\r', '(module', '  (func $f (export "😀\\\ud800\\\udc00 name")',
@@ -95,6 +110,13 @@ try {
 
     // The filter first reads the proposed state, then accepts only the surrogate edit.
     const edit = {from: split, to: split + 1, insert: '\ude01'};
+    const changedSource = source.slice(0, split) + edit.insert + source.slice(split + 1);
+    const oneRound = language.parser.startParse(changedSource);
+    const stop = oneRound.parsedPos;
+    oneRound.stopAt(stop);
+    let oneTree;
+    while (!(oneTree = oneRound.advance())) {}
+    emit('first stopping token', {prefix:[stop, oneTree.length], nodes:fingerprint(oneTree)});
     const proposal = [{...edit, insert: '\ude02'}, {from: typeAt, to: typeAt + 3, insert: 'i3z'}];
     let candidate, suppressed = 0;
     const filter = EditorState.transactionFilter.of(tr => {
@@ -177,7 +199,8 @@ try {
     }
     assert(!syntaxParserRunning(pressure));
     emit('exhausted', exhausted);
-    emit('equal exhausted cutoff', atCutoff(doc, editCutoff));
+    // With the bootstrap frontier retained, 130 native rounds reach 3387.
+    emit('equal exhausted cutoff', atCutoff(doc, 3387));
     pressure.worker.destroy();
 
     const longFill = 100_000;
@@ -205,11 +228,26 @@ try {
     const repaired = failed + ' ;)';
     emit('memo', {units: units(failed), failed: fingerprint(language.parser.parse(failed)),
         repaired: fingerprint(language.parser.parse(repaired)), suffix: units(' ;)')});
-    const tailEdit = initial.update({changes: {from: late, to: late + 4, insert: 'renamed'}}).newDoc;
+    const tailChange = {from: late, to: late + 4, insert: 'renamed'};
+    const geometry = create(doc);
+    const oldTree = syntaxTree(geometry);
+    const initialEdit = snapshot(geometry.update({changes: tailChange}).state);
+    context(geometry).updateViewport(viewport);
+    const reportedEdit = snapshot(geometry.update({changes: tailChange}).state);
+    const shiftedEdit = snapshot(geometry.update({changes: {from: 2200, insert: 'xyz'}}).state);
+    assert.equal(initialEdit.prefix[0], 3000);
+    assert.equal(reportedEdit.prefix[0], viewport.to);
+    assert.equal(shiftedEdit.prefix[0], viewport.to + 3);
+    assert.equal(syntaxTree(geometry), oldTree);
+    emit('mapped edits', {initialEdit, reportedEdit, shiftedEdit});
+    const tailEdit = initial.update({changes: tailChange}).newDoc;
     const seenEdit = initial.update({changes: {from: 3001, to: 3002, insert: 'x'}}).newDoc;
     emit('rebind EOF', {late: fingerprint(language.parser.parse(tailEdit.toString())),
         seen: fingerprint(language.parser.parse(seenEdit.toString()))});
 
+    const repeatedMiss = Text.of([...doc.toJSON(), '"\\'.repeat(2048)]);
+    const repeatedMissTree = language.parser.parse(repeatedMiss.toString());
+    emit('resumed string miss', {eof: fingerprint(repeatedMissTree)});
     const strict = language.configure({strict: true});
     const short = Text.of(prologue), badAt = body.from;
     const valid = createWith(strict, short);

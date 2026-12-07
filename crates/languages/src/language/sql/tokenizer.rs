@@ -278,9 +278,9 @@ fn scan(
     } else if matches!(ch, b':' | b',') {
         Punctuation
     } else if ch.is_ascii_alphanumeric() {
-        let mut word = std::string::String::from(char::from(ch.to_ascii_lowercase()));
+        let mut word = vec![u16::from(ch.to_ascii_lowercase())];
         while let Some(unit) = input.next()?.filter(|&c| word_char(c)) {
-            word.push(char::from((unit as u8).to_ascii_lowercase()));
+            word.push(u16::from((unit as u8).to_ascii_lowercase()));
             input.advance(1)?;
         }
         if input.at(b'.')? || input.peek(-((word.len() + 1) as isize))? == Some(u16::from(b'.')) {

@@ -54,6 +54,33 @@ pub(crate) fn from_value<T: Send + Sync + 'static>(
         .map_err(|_| ConfigurationError::InvalidValueType)
 }
 
+// These native scalars represent JS primitives, not boxed objects. In
+// particular NaN differs from itself even if its allocation did not change.
+fn scalar_equal(a: &dyn Any, b: &dyn Any) -> Option<bool> {
+    macro_rules! scalar {($($t:ty),*)=>{$(if let Some(a)=a.downcast_ref::<$t>() {return Some(b.downcast_ref::<$t>()==Some(a));})*}}
+    scalar!(
+        f64,
+        bool,
+        String,
+        &'static str,
+        usize,
+        isize,
+        u8,
+        u16,
+        u32,
+        u64,
+        i8,
+        i16,
+        i32,
+        i64,
+        f32
+    );
+    None
+}
+pub(crate) fn same_value(a: &Value, b: &Value) -> bool {
+    scalar_equal(a.as_ref(), b.as_ref()).unwrap_or_else(|| Arc::ptr_eq(a, b))
+}
+
 pub(crate) fn update_value<T: Send + Sync + 'static>(
     previous: Value,
     update: impl FnOnce(&Arc<T>) -> Result<Arc<T>, ConfigurationError>,
@@ -62,7 +89,10 @@ pub(crate) fn update_value<T: Send + Sync + 'static>(
     let previous = from_value(previous)?;
     let next = update(&previous)?;
     let equal = compare.map_or_else(
-        || Arc::ptr_eq(&previous, &next),
+        || {
+            scalar_equal(previous.as_ref(), next.as_ref())
+                .unwrap_or_else(|| Arc::ptr_eq(&previous, &next))
+        },
         |equal| equal(&previous, &next),
     );
     if equal {

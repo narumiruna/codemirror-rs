@@ -120,15 +120,13 @@ fn terminal_operand_repair_round_trip_matches_pinned_css() {
 }
 
 #[test]
-fn terminal_retry_caps_the_value_and_trailing_whitespace() {
+fn terminal_recovery_counts_the_whole_document_including_whitespace() {
     use CssNodeKind::{BinaryExpression, Error};
 
-    for (fragment_bytes, recover) in [(4096, true), (4097, false)] {
-        // Recovery counts the synthetic `--p:` prefix in its fragment limit.
-        let spaces = " ".repeat(fragment_bytes - "--p: 2px +".len());
-        let text = format!("width: 2px +{spaces}");
+    for bytes in [65_535, 65_536, 65_537] {
+        let text = format!("width: 2px +{}", " ".repeat(bytes - "width: 2px +".len()));
         let doc = CssDocument::parse_styles(Text::new(&text));
-        assert_eq!(
+        assert!(
             doc.nodes().any(|node| {
                 node.kind() == Error
                     && node.range() == (text.len()..text.len())
@@ -136,28 +134,7 @@ fn terminal_retry_caps_the_value_and_trailing_whitespace() {
                         .parent()
                         .is_some_and(|parent| parent.kind() == BinaryExpression)
             }),
-            recover,
-            "{fragment_bytes} bytes"
+            "{bytes} bytes"
         );
-    }
-}
-
-#[test]
-fn terminal_retry_leaves_other_malformed_values_on_the_local_path() {
-    use CssNodeKind::{BinaryExpression, PropertyName};
-
-    for value in ["+", "calc(2px +", "calc(2px + ) *"] {
-        let text = format!("width: {value}; height: 2px;");
-        let doc = CssDocument::parse_styles(Text::new(&text));
-        assert!(
-            !doc.nodes().any(|node| node.kind() == BinaryExpression),
-            "{text}"
-        );
-        let properties: Vec<_> = doc
-            .nodes()
-            .filter(|node| node.kind() == PropertyName)
-            .map(|node| &text[node.range()])
-            .collect();
-        assert_eq!(properties, ["width", "height"], "{text}");
     }
 }

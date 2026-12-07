@@ -1,0 +1,5 @@
+# Pinned replay transcripts are compared to generated LF-delimited output.
+**/fixtures/*.tsv text eol=lf
+**/fixtures/*.txt text eol=lf
+**/host-probes/**/*.txt text eol=lf
+**/*.sh text eol=lf

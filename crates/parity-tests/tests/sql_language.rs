@@ -487,20 +487,23 @@ fn byte_queries_validate_and_clip_without_normalizing_text() {
 #[test]
 fn fold_cutoffs_use_utf16_units_and_keep_scalar_boundaries() {
     // The published statement fold starts 100 UTF-16 units in. The first
-    // source puts that offset inside the crab glyph, so use its byte start.
+    // source puts that offset inside the crab glyph, so no byte range exists.
     for (source, expected) in [
-        (format!("SELECT '{}🦀y'\nFROM t;", "x".repeat(91)), 99),
-        (format!("SELECT '{}🦀yyyy'\nFROM t;", "x".repeat(89)), 102),
+        (format!("SELECT '{}🦀y'\nFROM t;", "x".repeat(91)), None),
+        (
+            format!("SELECT '{}🦀yyyy'\nFROM t;", "x".repeat(89)),
+            Some(102),
+        ),
     ] {
         let line_end = source.find('\n').unwrap();
         let end = source.len();
         let doc = SqlDocument::parse(Text::new(source));
-        assert_eq!(doc.foldable(0, line_end), Some(expected..end));
+        assert_eq!(doc.foldable(0, line_end), expected.map(|start| start..end));
     }
     let doc = SqlDocument::parse(Text::new("/* foo\n fin🦀"));
     assert_eq!(doc.foldable(0, 6), Some(2..11));
     let doc = SqlDocument::parse(Text::new("/* foo\n fini🦀z"));
-    assert_eq!(doc.foldable(0, 6), Some(2..12));
+    assert_eq!(doc.foldable(0, 6), None);
 }
 
 #[test]
@@ -565,7 +568,13 @@ fn incomplete_input_keeps_ordered_ranges_and_later_statements() {
     let source = format!("SELECT {}🦀;\nSELECT 2;", "(".repeat(2_000));
     let doc = SqlDocument::parse(Text::new(source));
     assert!(doc.is_recovered());
-    assert_eq!(doc.root().children().count(), 2);
-    let last = doc.root().children().next_back().unwrap();
-    assert_eq!(doc.text().slice(last.range()), Some("SELECT 2;"));
+    let statements: Vec<_> = doc.root().children().collect();
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].kind(), SqlNodeKind::Statement);
+    assert_eq!(statements[0].range(), 0..doc.text().len());
+    let count = |kind| doc.nodes().filter(|n| n.kind() == kind).count();
+    assert_eq!(count(SqlNodeKind::Parens), 2_000);
+    assert_eq!(count(SqlNodeKind::Error), 2_002);
+    assert_eq!(count(SqlNodeKind::Keyword), 2);
+    assert_eq!(count(SqlNodeKind::Semicolon), 2);
 }

@@ -5,7 +5,7 @@ use std::{
 
 use codemirror_state::{
     Assoc, EditError,
-    utf16::{EditorState, Extension, Facet},
+    utf16::{EditorState, Extension, Facet, numeric},
 };
 
 const DEFAULT_BRACKETS: &[u16] = &[40, 41, 91, 93, 123, 125];
@@ -54,14 +54,47 @@ pub trait BracketSyntax: Send + Sync {
     ) -> Result<Option<BracketMatch>, EditError>;
 }
 
-type SyntaxProvider = Arc<dyn Fn(&EditorState) -> Option<Arc<dyn BracketSyntax>> + Send + Sync>;
+mod number;
+pub use number::{
+    NumberBracketMatch, NumberBracketSyntax, match_number_brackets, match_number_brackets_with,
+};
+type Provider<S, B> = Arc<dyn Fn(&S) -> Option<Arc<B>> + Send + Sync>;
+#[derive(Clone)]
+struct SyntaxProvider {
+    checked: Provider<EditorState, dyn BracketSyntax>,
+    number: Option<Provider<numeric::EditorState, dyn NumberBracketSyntax>>,
+}
 static SYNTAX: LazyLock<Facet<SyntaxProvider, Vec<SyntaxProvider>>> = LazyLock::new(Facet::collect);
+
+/// Whether syntax providers are installed. This does not invoke a provider
+/// or imply that it has a reader for Number coordinates.
+pub fn has_number_bracket_provider(state: &numeric::EditorState) -> Result<bool, EditError> {
+    Ok(!state.facet(&SYNTAX)?.is_empty())
+}
 
 /// Supply current syntax for bracket queries. Use the first available snapshot.
 pub fn bracket_syntax_provider(
     provider: impl Fn(&EditorState) -> Option<Arc<dyn BracketSyntax>> + Send + Sync + 'static,
 ) -> Extension {
-    SYNTAX.of(Arc::new(provider))
+    SYNTAX.of(SyntaxProvider {
+        checked: Arc::new(provider),
+        number: None,
+    })
+}
+
+/// Install checked and Number readers of the same published syntax field.
+/// Both readers have the same precedence; a checked-only override is not bypassed.
+pub fn bracket_syntax_provider_with_number(
+    checked: impl Fn(&EditorState) -> Option<Arc<dyn BracketSyntax>> + Send + Sync + 'static,
+    number: impl Fn(&numeric::EditorState) -> Option<Arc<dyn NumberBracketSyntax>>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    SYNTAX.of(SyntaxProvider {
+        checked: Arc::new(checked),
+        number: Some(Arc::new(number)),
+    })
 }
 
 /// Match at `pos` when moving forward (`Assoc::After`), or immediately
@@ -80,7 +113,7 @@ pub fn match_brackets(
     if let Some(syntax) = state
         .facet(&SYNTAX)?
         .iter()
-        .find_map(|provider| provider(state))
+        .find_map(|provider| (provider.checked)(state))
     {
         return syntax.match_brackets(state, pos, direction, config);
     }

@@ -53,6 +53,8 @@ try {
         ['keyword specialization across gaps', ['f', 'n f(){ l', 'et test = tr', 'ue; }'], true],
         ['DFA nested comments and line comments', ['/', '* 😀\n', '/* inner *', '/ *', '/fn f(){} /', '/ 😀', '\n'], true],
         ['DFA string with a split pair', ['fn f(){', '\nlet s = "\ud83d', '\ude00\\n', '😀";', '\n}'], true],
+        ['missing generic closer at range start', ['/*😀*/ struct S<\'a, \'b ', '{field: &\'a str,}', '\nfn later() {}'], false],
+        ['brace consumes across gap', ['struct S<\'a, \'b {', 'field: &\'a str,}', '\nfn later() {}'], false],
         ['strict error in later range', ['fn f(){ \n', 'let n = \ud800; }'], false],
         ['strict error at selected EOF', ['fn f(){ \n', 'let n ='], false],
     ]) {
@@ -67,7 +69,20 @@ try {
         assert.equal(Array.isArray(result), valid, `${name}: ${JSON.stringify(result)}`);
         assert.deepEqual(parseRanges(strictLanguage, source, ranges), result, name);
         assert.deepEqual(parseRanges(stock.parser, source, ranges), permissive, name);
-        emit({name, raw: {units: units(source), ranges, strict: result, permissive}});
+        let stages;
+        if (name.startsWith('missing generic') || name.startsWith('brace consumes')) {
+            const brace = source.indexOf('{');
+            const origin = ranges[0][0];
+            const selected = ranges.map(([from, to]) => ({from, to}));
+            stages = [brace - 1, brace, source.indexOf('field') + 1, ranges.at(-1)[1]].map(at => {
+                const job = stock.parser.startParse(source, [], selected);
+                if (at < ranges.at(-1)[1]) job.stopAt(at);
+                let tree;
+                while (!(tree = job.advance())) {}
+                return [at - origin, nodeRows(tree, origin)];
+            });
+        }
+        emit({name, raw: {units: units(source), ranges, strict: result, permissive, stages}});
     }
 
     const facet = defineLanguageFacet({probe: 'named'});
@@ -76,7 +91,6 @@ try {
     const custom = named.configure({strict: true});
     const language = markdown({codeLanguages: word => word === 'rust' ? custom : null,
         defaultCodeLanguage: stock}).language;
-    const omit = markdown({codeLanguages: word => word === 'other' ? stock : null}).language;
     const stockData = stock.data.of({probe: 'stock'});
     const tagNames = new Map(Object.entries(tags).filter(([, tag]) => typeof tag === 'object')
         .flatMap(([name, tag]) => [[tag, name], [tags.definition(tag), `${name}.definition`],
@@ -135,10 +149,10 @@ try {
     const doc = Text.of([
         'Intro 😀\ud800', '', '> ```rust\uFEFFopts', '> fn main() {', '>   let name = br##"😀\r',
         '> \udc00tail}"##;', '>   /* notes', '>     😀 */', '>   if left && right {',
-        '>     let n = 1.5f32;', '>   }', '> }', '> ```', '', '```other', 'fn plain() {}', '```',
+        '>     let n = 1.5f32;', '>   }', '> }', '> ```', '', '```other', 'fn plain() {}', '```', '', '> ```other', "> struct S<'a, 'b {", ">   field: &'a str,", '> }', '> fn later() {}', '> ```',
     ]);
     const before = capture(doc, language);
-    assert.equal(before.overlays.length, 2);
+    assert.equal(before.overlays.length, 3);
     assert(before.overlays[0].ranges.length > 4);
     emit({name: 'quoted strict and stock mounts', ...before});
     const at = doc.toString().indexOf('let n');
@@ -146,9 +160,12 @@ try {
     assert.throws(() => language.parser.parse(broken.toString()), {
         name: 'SyntaxError', message: `No parse at ${at}`,
     });
-    const omitted = capture(broken, omit);
-    assert.equal(omitted.overlays.length, 1);
-    emit({name: 'strict omission without fallback', edit: [at, at, units('\ud800 ')], ...omitted});
+    const editor = EditorState.create({doc, extensions: [language, stockData,
+        EditorState.lineSeparator.of('~~')]});
+    assert.throws(() => editor.update({changes:{from:at,insert:'\ud800 '}}).state, {
+        name: 'SyntaxError', message: `No parse at ${at}`,
+    });
+    emit({name: 'strict edit rejects publication', edit: [at, at, units('\ud800 ')], error: at});
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

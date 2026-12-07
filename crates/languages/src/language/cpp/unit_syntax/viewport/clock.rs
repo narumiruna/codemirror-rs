@@ -17,7 +17,7 @@ pub use crate::language::unit_language::viewport::clock::Clock as CppUnitIdleClo
 /// After expiry, only a focused wake renews the pool. A blurred wake can use
 /// time that remains. A focused update that changes text or sets a selection
 /// adds 50 ms once. Detachment resets the pool.
-pub struct CppUnitClockScheduler(ClockScheduler<CppUnitViewport>);
+pub struct CppUnitClockScheduler(pub(in crate::language) ClockScheduler<CppUnitViewport>);
 
 impl CppUnitClockScheduler {
     /// Bind to the accepted view and report initial work without parsing.

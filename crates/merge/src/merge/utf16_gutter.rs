@@ -37,6 +37,11 @@ pub fn unified_merge_gutter_utf16(
         return Err(EditError::InvalidRange);
     }
     let mut markers = Vec::new();
+    if !merge.config().gutter.unwrap_or(true) {
+        return Ok(Some(markers));
+    }
+    let allow_inline_diffs =
+        allow_inline_diffs || merge.config().allow_inline_diffs.unwrap_or(false);
     let invalid = ConfigurationError::InvalidFieldData;
     for chunk in merge.chunks() {
         let range = chunk.range(Side::B);

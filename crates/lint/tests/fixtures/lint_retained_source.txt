@@ -1,0 +1,15 @@
+scroll read sameDoc=1 len=2499 head=1 visible=bottom
+scroll callback head=2499 focus=1
+scroll published=1 notified=1 count=1 identity=1
+edit read sameDoc=0 len=2500 head=1 visible=bottom
+edit callback head=2500 focus=1
+edit published=0 notified=0 count=0 identity=0
+remove read sameDoc=1 len=2499 head=1 visible=bottom
+remove callback head=2499 focus=1
+remove published=1 notified=1 count=1 identity=1
+destroy read sameDoc=1 len=2499 head=1 visible=bottom
+destroy callback head=2499 focus=0
+destroy published=1 notified=0 count=1 identity=1
+edit-destroy read sameDoc=0 len=2500 head=1 visible=bottom
+edit-destroy callback head=2500 focus=0
+edit-destroy published=0 notified=0 count=0 identity=0

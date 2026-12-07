@@ -66,12 +66,9 @@ try {
     ]});
     state = state.update({effects: reset(state, goLanguage)}).state;
     const view = viewOf(state);
-    const completion = (state, covered, pos) => {
+    const completion = (state, pos) => {
         const sources = state.languageDataAt('autocomplete', pos, -1);
         assert.equal(sources.length, syntaxTree(state).length ? 2 : 0);
-        // The host opts into querying stock sources only in published Go
-        // coverage. In particular syntaxTreeAvailable also sees private work.
-        if (!covered) return [];
         return sources.flatMap((fn, index) => {
             const result = fn(new CompletionContext(state, pos, true));
             return result ? [[result.from, index === 0 ? 'fixed' : result.options.map(o => [units(o.label), o.type])]] : [];
@@ -89,7 +86,7 @@ try {
             indent: probes.map(at => getIndentation(state, at)),
             quote: quote ? [quote.changes.toJSON(), quote.newSelection.main.head] : null,
             completion: [...completionProbes, state.doc.length]
-                .map(at => completion(state, parsedTo != null && at <= parsedTo, at)),
+                .map(at => completion(state, at)),
         };
     }
     const before = snapshot(state);

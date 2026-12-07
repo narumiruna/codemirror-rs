@@ -8,7 +8,7 @@ use codemirror_state::{
 };
 use codemirror_view::view::utf16::{
     EditorView,
-    panels::{Panel, PanelFactory, PanelId, PanelPlacement, get_panel},
+    panels::{Panel, PanelFactory, PanelId, PanelPlacement, get_panel, get_panel_mut},
 };
 
 use super::query_state::installation;
@@ -56,11 +56,27 @@ pub(super) fn validate(state: &StateContext<'_>) -> Result<(), ConfigurationErro
         .map_err(|error| *error)
 }
 
-/// The stock panel's registry entry. It has no controls or field state.
-/// The host can use [`super::SearchPanelForm`] to model the stock fields.
-pub struct StockSearchPanel;
+/// The stock form belongs to its mounted view, not to cloned editor state.
+/// Hosts draw the controls and route input to this instance.
+pub struct StockSearchPanel(super::SearchPanelForm);
+
+impl StockSearchPanel {
+    pub fn form(&self) -> &super::SearchPanelForm {
+        &self.0
+    }
+}
+
+/// Edit the current stock form. A custom or closed panel has no stock fields.
+pub fn stock_search_form_mut(view: &mut EditorView) -> Option<&mut super::SearchPanelForm> {
+    Some(&mut get_panel_mut::<StockSearchPanel>(view, &SEARCH_PANEL)?.0)
+}
 
 impl Panel for StockSearchPanel {
+    fn update(&mut self, update: &codemirror_view::view::utf16::ViewUpdate) {
+        for step in update.transactions() {
+            self.0.update(step.transaction());
+        }
+    }
     fn placement(&self, state: &EditorState) -> Option<PanelPlacement> {
         let config = state.facet(&CONFIG).expect("typed search panel config");
         Some(
@@ -74,8 +90,13 @@ impl Panel for StockSearchPanel {
     }
 }
 
-static STOCK: LazyLock<PanelFactory> =
-    LazyLock::new(|| PanelFactory::new(PanelPlacement::Bottom, |_| StockSearchPanel));
+static STOCK: LazyLock<PanelFactory> = LazyLock::new(|| {
+    PanelFactory::new(PanelPlacement::Bottom, |state| {
+        StockSearchPanel(
+            super::SearchPanelForm::mount(state).expect("registered open Search panel"),
+        )
+    })
+});
 
 pub(super) static SEARCH_PANEL: LazyLock<PanelFactory> = LazyLock::new(|| {
     PanelFactory::select(|state| {

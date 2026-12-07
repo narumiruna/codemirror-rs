@@ -15,6 +15,9 @@ use codemirror_view::view::utf16::{EditorView, Viewport};
 use serde_json::{Value, json};
 
 fn editor(doc: &str, end: usize) -> EditorView {
+    clock_editor(doc, end, false)
+}
+fn clock_editor(doc: &str, end: usize, timed: bool) -> EditorView {
     let hooks = StateConfig::default().with_candidate_filter(|candidate| {
         let mut plan = candidate.plan().clone();
         if plan.selection.as_ref() == Some(&EditorSelection::single(2, 2)) {
@@ -27,25 +30,37 @@ fn editor(doc: &str, end: usize) -> EditorView {
     let state = EditorState::new_with_extensions(
         TextInput::Units(&doc.encode_utf16().collect::<Vec<_>>()),
         EditorSelection::single(0, 0),
-        Extension::group([json_language().viewport_extension_utf16(), hooks.into()]),
+        Extension::group([
+            if timed {
+                let clock = std::sync::atomic::AtomicU64::new(0);
+                json_language().timed_viewport_extension_utf16(move || {
+                    clock.fetch_add(21, std::sync::atomic::Ordering::Relaxed)
+                })
+            } else {
+                JsonUnitClockScheduler::view_worker()
+                    .with_syntax(json_language().viewport_extension_utf16())
+            },
+            hooks.into(),
+        ]),
     )
     .unwrap();
-    let state = JsonUnitViewport::default()
-        .force(&state, 1, 2)
-        .unwrap()
-        .unwrap()
-        .state;
+    let state = if timed {
+        assert_eq!(json_syntax_utf16(&state).unwrap().unwrap().parsed_to(), 1);
+        state
+    } else {
+        JsonUnitViewport::default()
+            .force(&state, 1, 2)
+            .unwrap()
+            .unwrap()
+            .state
+    };
     let mut view = EditorView::new(state);
     view.set_viewport(Viewport::new(view.state().text(), 0..end, []).unwrap())
         .unwrap();
     view
 }
 
-fn scripted_wake(
-    scheduler: &mut JsonUnitClockScheduler,
-    view: &mut EditorView,
-    row: &Value,
-) -> Option<JsonUnitIdleStep> {
+fn scripted_wake(view: &mut EditorView, row: &Value) -> Option<JsonUnitIdleStep> {
     let has_input = row["name"].as_str().unwrap().starts_with("input-");
     let starting_time = row["now"].as_u64().unwrap();
     let costs = row["costs"].as_array().unwrap();
@@ -56,8 +71,10 @@ fn scripted_wake(
     let mut reads = 0_usize;
     let mut deadline_reads = 0;
     let mut input_checks = 0;
+    let scheduler = JsonUnitClockScheduler::view_worker();
     let work = scheduler
-        .idle_work()
+        .pending(view)
+        .unwrap()
         .unwrap_or_else(|| panic!("no ticket: {}", row["name"]));
     let mut remaining = || {
         deadline_reads += 1;
@@ -69,7 +86,7 @@ fn scripted_wake(
         Some(input_checks as u64) == pending_at
     };
     let step = scheduler
-        .run_idle(
+        .run(
             view,
             &work,
             8,
@@ -115,7 +132,7 @@ fn scripted_wake(
         row["name"]
     );
     assert_eq!(
-        json!(scheduler.idle_work().is_some()),
+        json!(scheduler.pending(view).unwrap().is_some()),
         row["queued"],
         "{}",
         row["name"]
@@ -132,9 +149,15 @@ fn scripted_wake(
 
 #[test]
 fn stock_clock_policy_reaches_the_same_yield_branches() {
+    replay_clock(false)
+}
+#[test]
+fn hosted_init_edit_and_idle_clock_publish_the_pinned_prefixes() {
+    replay_clock(true)
+}
+fn replay_clock(timed: bool) {
     let doc = "[0,1,2,3,4,5,6,7,8,9]";
-    let mut view = editor(doc, doc.len());
-    let mut scheduler = JsonUnitClockScheduler::new(&view).unwrap();
+    let mut view = clock_editor(doc, doc.len(), timed);
     for row in include_str!("fixtures/json_idle_clock.jsonl").lines() {
         let row: Value = serde_json::from_str(row).unwrap();
         let name = row["name"].as_str().unwrap();
@@ -145,12 +168,10 @@ fn stock_clock_policy_reaches_the_same_yield_branches() {
             _ => None,
         };
         if matches!(name, "deadline-margin" | "input-interrupt") {
-            view = editor(doc, doc.len());
-            scheduler = JsonUnitClockScheduler::new(&view).unwrap();
+            view = clock_editor(doc, doc.len(), timed);
         }
         if let Some(update) = view.set_focus(row["focused"].as_bool().unwrap()).unwrap() {
             assert!(!update.doc_changed() && !update.selection_set());
-            scheduler.update(&update).unwrap();
         }
         if let Some(pos) = selection {
             let update = view
@@ -160,7 +181,6 @@ fn stock_clock_policy_reaches_the_same_yield_branches() {
                 }])
                 .unwrap();
             assert_eq!(update.selection_set(), pos != 2);
-            scheduler.update(&update).unwrap();
         }
         if name == "focused-edit" {
             let update = view
@@ -173,14 +193,27 @@ fn stock_clock_policy_reaches_the_same_yield_branches() {
                 }])
                 .unwrap();
             assert!(update.doc_changed());
-            scheduler.update(&update).unwrap();
         }
-        let step = scripted_wake(&mut scheduler, &mut view, &row);
+        let before = view.state().clone();
+        let step = scripted_wake(&mut view, &row);
         assert_eq!(
-            json!(usize::from(step.is_some_and(|step| step.published))),
+            json!(usize::from(if timed {
+                !before.same_snapshot(view.state())
+            } else {
+                step.is_some_and(|step| step.published)
+            })),
             row["publications"],
             "{name}"
         );
+        if timed {
+            let syntax = json_syntax_utf16(view.state()).unwrap().unwrap();
+            assert_eq!(
+                json!([syntax.parsed_to(), syntax.tree().root().range().end]),
+                json!([row["coverage"], row["treeEnd"]]),
+                "{name}"
+            );
+            continue;
+        }
         // On a fresh job, both witnesses cover the same prefix. On resumption
         // after exhaustion the stock parser restarts from fragments, but the
         // native parser keeps its live frontier. The edit's initial prefix is

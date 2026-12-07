@@ -67,7 +67,9 @@ fn overrides(kinds: &[Value], calls: &Arc<Mutex<Vec<Value>>>) -> Vec<Extension> 
                 .entry(kind)
                 .or_insert_with(|| {
                     let calls = calls.clone();
-                    let ext = scroll_to_match(move |target, start| {
+                    let ext = scroll_to_match(move |target, request| {
+                        assert!(request.view().is_none());
+                        let start = request.state();
                         calls.lock().unwrap().push(json!({
                             "kind": kind, "target": range(target),
                             "before": range(start.selection().main()), "lines": start.text().to_lines()
@@ -217,7 +219,7 @@ fn unit_scroll_overrides_match_pinned_search() {
                     .unwrap();
                 let selected = plan.selection.as_ref().map(selection);
                 let tx = plan.apply(&state).unwrap();
-                let mut effects = tx
+                let effects = tx
                     .effects
                     .iter()
                     .map(|effect| {
@@ -230,10 +232,7 @@ fn unit_scroll_overrides_match_pinned_search() {
                         }
                     })
                     .collect::<Vec<_>>();
-                if tx.scroll_into_view {
-                    // Without an override the native API uses the default selection flag.
-                    effects.push(scroll(MatchReveal::new(tx.state.selection().main())));
-                }
+                assert!(!tx.scroll_into_view);
                 json!({
                     "lines": tx.state.text().to_lines(), "selected": selected,
                     "selection": selection(tx.state.selection()),

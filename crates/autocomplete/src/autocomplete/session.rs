@@ -26,6 +26,8 @@ use super::{
 mod callbacks;
 mod context;
 mod language_sources;
+pub(super) mod publication;
+use publication::PublicationTimers;
 mod render;
 mod result;
 mod source;
@@ -33,7 +35,7 @@ use callbacks::{ACTIVATION, ActivateOnCompletion, COMPARISON, CompareCompletions
 pub use callbacks::{activate_on_completion, compare_completion_ties};
 pub use context::{CompletionNode, QueryToken, if_in, if_not_in};
 pub use language_sources::{LanguageCompletionSources, StateCompletionSource};
-use render::window_around;
+pub(crate) use render::window_around;
 pub use render::{CompletionRenderPlan, CompletionRenderRow};
 pub use result::{CompletionItem, SourceResult};
 pub use source::{ListSource, QueryMatch, complete_any_word};
@@ -318,6 +320,7 @@ fn result_range(result: &SourceResult, state: &EditorState) -> Result<Range<usiz
 }
 
 enum QueryUpdate {
+    Published,
     Edit(Patch),
     Start(bool),
     Close,
@@ -421,7 +424,7 @@ pub struct CompletionSession {
     // The shared start-command delay, separate from each provider's explicit flag.
     start_queued: bool,
     query_due: Option<Duration>,
-    publish_due: Option<Duration>,
+    publication: PublicationTimers<Duration>,
     popup: Option<Popup>,
     max_rendered_options: NonZeroUsize,
     composition: Composition,
@@ -443,7 +446,7 @@ impl CompletionSession {
             next_serial: 0,
             start_queued: false,
             query_due: None,
-            publish_due: None,
+            publication: PublicationTimers::new(),
             popup: None,
             max_rendered_options: NonZeroUsize::new(100).unwrap(),
             composition: Composition::None,
@@ -618,14 +621,24 @@ impl CompletionSession {
     /// scheduled batch still uses its 50 ms delay. This does not cancel a
     /// deferred composition restart. Return whether the command was handled.
     pub fn close_completion(&mut self) -> bool {
+        self.close_completion_at(Duration::ZERO)
+    }
+
+    /// Dismiss at a known host time. The close transaction counts toward the
+    /// update limit: it aborts a busy provider on its 51st or later update
+    /// only when the query is more than one second old.
+    pub fn close_completion_at(&mut self, now: Duration) -> bool {
         if self.status() == CompletionStatus::Inactive {
             return false;
         }
         for source in &mut self.sources {
-            if let Phase::Running(running) = &mut source.phase {
+            if let Phase::Running(running) = &mut source.phase
+                && !running.past_update_limit(now)
+            {
                 running.updates.push(QueryUpdate::Close);
                 running.requested = None;
             } else {
+                source.phase.cancel();
                 source.phase = Phase::Idle;
             }
         }
@@ -643,7 +656,7 @@ impl CompletionSession {
         }
         self.start_queued = false;
         self.query_due = None;
-        self.publish_due = None;
+        self.publication = PublicationTimers::new();
         self.popup = None;
         self.composition = Composition::None;
         self.composition_restarts.clear();
@@ -881,7 +894,7 @@ impl CompletionSession {
     pub fn deadline(&self) -> Option<Duration> {
         self.query_due
             .into_iter()
-            .chain(self.publish_due)
+            .chain(self.publication.next())
             .chain(self.composition_restarts.front().copied())
             .chain(self.sources.iter().filter_map(|source| match source.phase {
                 Phase::Retry { due, .. } => Some(due),
@@ -897,7 +910,8 @@ impl CompletionSession {
     /// An editor update or publication can restart the shared query delay,
     /// including a publication that refreshes a disabled popup.
     pub fn take_queries(&mut self, now: Duration) -> Vec<CompletionQuery> {
-        if self.publish_due.is_some_and(|due| now >= due) {
+        while let Some(due) = self.publication.next().filter(|&due| now >= due) {
+            self.publication.fire(due);
             self.publish(now);
         }
         while self
@@ -941,8 +955,8 @@ impl CompletionSession {
         // After a debounced refresh starts, give it one sync interval to
         // finish before showing results from any providers that survived.
         if debounce_elapsed && !ready.is_empty() && self.popup_disabled() {
-            self.publish_due
-                .get_or_insert(now.saturating_add(self.config.update_sync_time));
+            self.publication
+                .arm(now.saturating_add(self.config.update_sync_time));
         }
         ready
     }
@@ -980,8 +994,9 @@ impl CompletionSession {
             |source| matches!(&source.phase, Phase::Running(running) if running.finished.is_none()),
         ) {
             self.publish(now);
-        } else if self.publish_due.is_none() {
-            self.publish_due = Some(now.saturating_add(self.config.update_sync_time));
+        } else if !self.publication.armed() {
+            self.publication
+                .arm(now.saturating_add(self.config.update_sync_time));
         }
         error.map_or(Ok(true), Err)
     }
@@ -998,7 +1013,7 @@ impl CompletionSession {
     }
 
     fn publish(&mut self, now: Duration) {
-        self.publish_due = None;
+        self.publication.cancel_current();
         let mut published = false;
         for source in &mut self.sources {
             let Phase::Running(running) = &mut source.phase else {
@@ -1011,6 +1026,7 @@ impl CompletionSession {
             let returned = matches!(phase, Phase::Active(_));
             for update in &running.updates {
                 let patch = match update {
+                    QueryUpdate::Published => continue,
                     QueryUpdate::Edit(patch) => patch,
                     QueryUpdate::Start(explicit) => {
                         phase = Phase::Pending(*explicit);
@@ -1047,6 +1063,16 @@ impl CompletionSession {
         }
         if published || self.popup_disabled() {
             self.rebuild_popup(now, self.is_pending());
+            for source in &mut self.sources {
+                if let Phase::Running(running) = &mut source.phase {
+                    if running.past_update_limit(now) {
+                        running.query.cancel();
+                        source.phase = running.requested.map_or(Phase::Idle, Phase::Pending);
+                    } else {
+                        running.updates.push(QueryUpdate::Published);
+                    }
+                }
+            }
             // Upstream publishes through a state update, which re-arms the
             // shared debounce. Immediate retries use separate deadlines.
             if self
@@ -1075,12 +1101,8 @@ impl CompletionSession {
             // Cancel the timer without consuming its explicit-start delay.
             self.query_due = None;
         }
-        let disabled = self.popup_disabled();
-        if !self.sources.iter().any(|source| {
-            matches!(&source.phase, Phase::Running(running) if disabled || running.finished.is_some())
-        }) {
-            self.publish_due = None;
-        }
+        // Keep the shared publication timer across a reset. It can also
+        // publish a replacement batch that settles before its deadline.
     }
 
     fn popup_disabled(&self) -> bool {
@@ -1387,7 +1409,7 @@ impl CompletionSession {
         now: Duration,
         apply: impl FnOnce(&EditorState, SessionOption<'_>) -> Result<T, EditError>,
     ) -> Result<Option<T>, EditError> {
-        if !self.can_interact(now) {
+        if self.state.read_only() || !self.can_interact(now) {
             return Ok(None);
         }
         self.accept_pointer_with(id, apply)
@@ -1403,15 +1425,12 @@ impl CompletionSession {
     /// skip the keyboard interaction delay. If a refresh disables the list,
     /// pass the ID from the retained row. The pick uses that row's item and
     /// its source's current replacement range. The source must still have a
-    /// result, and the editor must be writable.
+    /// result. As in the pinned mousedown listener, read-only is not checked.
     pub fn accept_pointer_with<T>(
         &self,
         id: CompletionOptionId,
         apply: impl FnOnce(&EditorState, SessionOption<'_>) -> Result<T, EditError>,
     ) -> Result<Option<T>, EditError> {
-        if self.state.read_only() {
-            return Ok(None);
-        }
         self.displayed_option(id)
             .map(|option| apply(&self.state, option))
             .transpose()
@@ -1441,7 +1460,7 @@ impl CompletionSession {
         character: char,
         apply: impl FnOnce(&EditorState, SessionOption<'_>) -> Result<T, EditError>,
     ) -> Result<Option<T>, EditError> {
-        if character.len_utf16() != 1 || self.state.read_only() || self.enabled_popup().is_none() {
+        if character.len_utf16() != 1 || self.enabled_popup().is_none() {
             return Ok(None);
         }
         let Some(option) = self.displayed_option(id) else {

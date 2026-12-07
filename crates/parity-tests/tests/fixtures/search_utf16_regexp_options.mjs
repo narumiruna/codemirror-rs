@@ -42,6 +42,13 @@ try {
       wholeWord: true, reject: [2, 3]},
     {name: 'lone surrogate is passed to the candidate test unchanged', lines: ['😀', '\udc00z\ud800'], pattern: '\\p{Surrogate}', action: 'cursor',
       from: 0, to: 5, wholeWord: true, extra: '\udc00', reject: []},
+    ...['cursor', 'selectMatches', 'findNext', 'findPrevious', 'replaceNext', 'replaceAll'].map(action => ({
+      name: 'VM named copy with accepted and rejected whole words: ' + action, action,
+      lines: ['Kk abAb xxxx xabcabc. abcabc \ud800\ud800'], selection: [3, 7], caseInsensitive: true,
+      pattern: String.raw`(?<p>.+?)\k<p>`, replacement: '$<p>:$1:$&', wholeWord: true, reject: [22],
+    })),
+    {name: 'VM captures a stored LF for replacement', action: 'replaceAll', lines: ['a', 'a', 'b'],
+      pattern: String.raw`(a\s+)\1`, replacement: '$1::$1', separator: '::'},
   ]) {
     const {action, lines, pattern, pad = 0, caseInsensitive = false, wholeWord = false, extra,
       selection = [0, 0], readOnly = false, replacement = '', separator = '', reject} = spec;

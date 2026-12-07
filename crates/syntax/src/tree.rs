@@ -7,12 +7,22 @@ use super::{
 
 mod arena;
 pub(crate) mod cold;
+pub(crate) mod go;
 pub(super) mod json_recovery;
 mod lezer_identity;
+mod named_grafts;
+pub(crate) use named_grafts::NamedGraft;
+mod indent;
+pub(crate) mod marker_tail;
+pub(crate) mod sql;
 mod stage;
+mod winner_records;
 
 use arena::Arena;
-pub use cold::{ColdMountBoundary, ColdMountLookup};
+pub use cold::{
+    ColdMountBoundary, ColdMountLookup,
+    wast::{NodeValues, WastObject},
+};
 
 // Reserved internal record. Like repeat groups, it is removed by GLR compaction.
 const LOOKAHEAD_BARRIER: u16 = u16::MAX;
@@ -37,7 +47,7 @@ pub(super) struct Roots {
 type Link = (usize, Option<usize>);
 
 #[derive(Clone)]
-struct DeferredChildren {
+pub(crate) struct DeferredChildren {
     node: usize,
     tail: usize,
     count: usize,
@@ -54,9 +64,22 @@ pub(super) struct TreeBuilder {
     nodes: Arena<Node>,
     links: Arena<Link>,
     records_repeats: bool,
+    // The arena omits a physical record (a marker, token, or reused tree).
+    pub(crate) incomplete_records: bool,
     defer_named_below: usize,
-    defer_repeat: Option<u16>,
+    defer_repeats: Range<usize>,
     deferred: Vec<DeferredChildren>,
+    // Live Tree ID and cache entry of each accepted XML reuse record.
+    physical_reuse: Vec<(usize, usize)>,
+    // (live barrier, previous lookahead, new lookahead) on tracked XML units.
+    pub(crate) physical_lookahead: Option<Vec<(usize, usize, usize, bool)>>,
+    // Empty named reductions whose physical record includes the preceding lookahead.
+    pub(crate) empty_after_lookahead: Vec<usize>,
+    pub(crate) indent: Option<indent::IndentMarkers>,
+    pub(crate) track_local_markers: bool,
+    pub(crate) last_local_marker: Option<marker_tail::MarkerKind>,
+    // SQL reuse receipts, indexed by live proxy node ID (not source span).
+    sql_records: Vec<(usize, sql::Receipt)>,
 }
 
 impl TreeBuilder {
@@ -64,13 +87,18 @@ impl TreeBuilder {
         Self {
             records_repeats: recover,
             defer_named_below,
+            defer_repeats: if defer_named_below == 0 {
+                0..0
+            } else {
+                defer_named_below..usize::from(LOOKAHEAD_BARRIER)
+            },
             ..Self::default()
         }
     }
 
     pub(super) fn for_wast_recovery(repeat: u16) -> Self {
         Self {
-            defer_repeat: Some(repeat),
+            defer_repeats: usize::from(repeat)..usize::from(repeat) + 1,
             ..Self::for_glr(true, 0)
         }
     }
@@ -122,6 +150,7 @@ impl TreeBuilder {
         nodes: Range<usize>,
         position_shift: isize,
     ) {
+        self.incomplete_records = true;
         self.nodes.share(&old.nodes, nodes, position_shift);
         self.append(roots, self.nodes.len() - 1);
     }
@@ -157,14 +186,22 @@ impl TreeBuilder {
         record.term == term && record.range == range
     }
 
-    fn node_end(&self, id: usize) -> usize {
+    pub(super) fn node_end(&self, id: usize) -> usize {
         let (node, shift) = self.nodes.view(id);
         node.range.end.wrapping_add_signed(shift.bytes)
     }
 
     pub(super) fn copy_within_budget(&self, limit: usize) -> Option<(Self, usize)> {
-        let mut remaining =
-            limit.checked_sub(self.nodes.len() + self.links.len() + self.deferred.len())?;
+        let mut remaining = limit.checked_sub(
+            self.nodes.len()
+                + self.links.len()
+                + self.deferred.len()
+                + self.sql_records.len()
+                + self.physical_reuse.len()
+                + self.empty_after_lookahead.len()
+                + self.indent.as_ref().map_or(0, |m| m.changes.len())
+                + self.physical_lookahead.as_ref().map_or(0, Vec::len),
+        )?;
         for node in 0..self.nodes.len() {
             remaining = remaining.checked_sub(self.nodes[node].children.len())?;
         }
@@ -195,7 +232,38 @@ impl TreeBuilder {
         });
     }
 
+    pub(super) fn observe_lookahead(
+        &mut self,
+        roots: &mut Roots,
+        pos: usize,
+        previous: usize,
+        end: usize,
+        tail: &mut marker_tail::MarkerTail,
+        work: &Work,
+    ) -> Result<(), ParseError> {
+        let last = self.last_root(*roots);
+        let follows_lookahead = last.is_some_and(|id| self.nodes[id].term == LOOKAHEAD_BARRIER);
+        let emit = !self.track_local_markers
+            || tail.record(
+                self,
+                *roots,
+                marker_tail::MarkerKind::Lookahead,
+                previous,
+                pos,
+            );
+        if let Some(markers) = &mut self.physical_lookahead
+            && (!follows_lookahead || self.track_local_markers)
+        {
+            work.push(pos, markers, (self.nodes.len(), previous, end, emit))?;
+            self.leaf(roots, LOOKAHEAD_BARRIER, pos..pos);
+        } else {
+            self.lookahead_barrier(roots, pos);
+        }
+        Ok(())
+    }
+
     pub(super) fn lookahead_barrier(&mut self, roots: &mut Roots, pos: usize) {
+        self.incomplete_records = true;
         if roots
             .tail
             .is_none_or(|link| self.nodes[self.links[link].0].term != LOOKAHEAD_BARRIER)
@@ -253,10 +321,11 @@ impl TreeBuilder {
         work: &Work,
     ) -> Result<(), ParseError> {
         let count = roots.len - base.len;
-        // WAST recovery trials can wrap the same wide list of deleted tokens
+        // Recovery trials can wrap the same wide list of deleted tokens
         // at successive positions. Do not copy it into each discarded trial.
         let defer = (term != 0 && usize::from(term) < self.defer_named_below && count > 1)
-            || (Some(term) == self.defer_repeat && count >= MIN_DEFERRED_REPEAT_CHILDREN);
+            || (self.defer_repeats.contains(&usize::from(term))
+                && count >= MIN_DEFERRED_REPEAT_CHILDREN);
         if defer {
             let tail = roots.tail.expect("nonempty roots");
             if self.node_end(self.links[tail].0) <= range.end {
@@ -297,7 +366,13 @@ impl TreeBuilder {
             .iter()
             .all(|&node| self.nodes[node].term == LOOKAHEAD_BARRIER)
         {
-            trailing.clear();
+            if self.physical_lookahead.is_some() {
+                // The pin appends when only a marker would move. Keep that
+                // marker inside the reduction for the winning tape.
+                children.splice(0..0, trailing.drain(..));
+            } else {
+                trailing.clear();
+            }
         }
         children.reverse();
         self.append(roots, self.nodes.len());
@@ -356,7 +431,9 @@ impl TreeBuilder {
             names: Arc::clone(&parser.names),
             nodes: self.nodes,
             cold_layout: None,
+            wast: None,
             json_recovery: None,
+            go_byte_ranges: None,
             incremental: history.map(|history| IncrementalOutput {
                 history,
                 prefix_nodes: None,
@@ -382,7 +459,9 @@ pub struct SyntaxTree {
     nodes: Arena<Node>,
     incremental: Option<IncrementalOutput>,
     cold_layout: Option<Box<cold::Layout>>,
+    pub(crate) wast: Option<Arc<cold::wast::Cache>>,
     json_recovery: Option<Box<json_recovery::Witnesses>>,
+    go_byte_ranges: Option<Box<[Range<usize>]>>,
 }
 
 impl TreeBuilder {
@@ -422,7 +501,7 @@ impl TreeBuilder {
                 while let Some(child) = pending.pop() {
                     let node = &nodes[child];
                     if usize::from(node.term) >= named {
-                        if Some(node.term) == self.defer_repeat
+                        if self.defer_repeats.contains(&usize::from(node.term))
                             && node.children.is_empty()
                             && let Some(span) =
                                 DeferredChildren::find(&self.deferred, child, end, work)?
@@ -522,6 +601,23 @@ fn materialize(
 }
 
 impl SyntaxTree {
+    pub(super) fn with_structural_history(mut self, history: Option<CheckpointHistory>) -> Self {
+        if let Some(history) = history {
+            self.nodes.freeze();
+            self.incremental = Some(IncrementalOutput {
+                history,
+                prefix_nodes: None,
+                links: Arena::default(),
+            });
+        }
+        self
+    }
+
+    pub(super) fn with_packed_prefix_seed(mut self, seed: IncrementalOutput) -> Self {
+        self.nodes.freeze();
+        self.with_prefix_seed(Some(seed))
+    }
+
     pub(super) fn with_prefix_seed(mut self, seed: Option<IncrementalOutput>) -> Self {
         debug_assert!(self.incremental.is_none());
         self.incremental = seed;
@@ -554,6 +650,7 @@ impl SyntaxTree {
     ) {
         assert!(
             self.incremental.is_none()
+                && self.go_byte_ranges.is_none()
                 && !self.has_json_recovery_candidate()
                 && !self.reused_json_recovery(),
             "cached parse records are immutable"
@@ -561,6 +658,7 @@ impl SyntaxTree {
         self.discard_staged_json_closure();
         self.json_recovery = None;
         self.cold_layout = None;
+        self.wast = None;
         // The parser adds each parent after its children. Edit each child
         // list in place, after all its subtrees have been processed.
         for parent in 0..self.nodes.len() {
@@ -614,6 +712,12 @@ pub struct SyntaxNode<'a> {
 }
 
 impl<'a> SyntaxNode<'a> {
+    /// Index in this publication, not the identity of a shared record.
+    #[doc(hidden)]
+    pub fn record_id(self) -> usize {
+        self.id
+    }
+
     /// Test whether both nodes belong to the same syntax snapshot.
     pub fn same_tree(self, other: Self) -> bool {
         std::ptr::eq(self.tree, other.tree)
@@ -641,6 +745,9 @@ impl<'a> SyntaxNode<'a> {
 
     /// A range in the parser's input coordinates.
     pub fn range(self) -> Range<usize> {
+        if let Some(ranges) = &self.tree.go_byte_ranges {
+            return ranges[self.id].clone();
+        }
         let (node, shift) = self.tree.nodes.view(self.id);
         shift.range(&node.range)
     }

@@ -5,9 +5,19 @@ use codemirror_state::{
     utf16::{ChangeSet, ChangeSpec, EditorState, Text, TextInput},
 };
 
-use super::{DiffConfig, Side, Utf16Diff, Utf16DiffChange};
+use super::{DiffConfig, Side, Utf16Diff, Utf16DiffChange, Utf16DiffPolicy};
 
 mod update;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GapCheck {
+    Exact,
+    Declared,
+    // A direct original effect supplies its result text independently of its
+    // changeset. Use the description for windows, not the inserted payload.
+    SuppliedOriginal,
+    MixedOriginal,
+}
 
 /// Changed unit ranges relative to the two chunk starts. A shared break
 /// immediately before the chunk can have the relative position `-1`.
@@ -32,15 +42,74 @@ pub struct Utf16Chunk {
 }
 
 impl Utf16Chunk {
+    // Structural conversion only. The record may refer to a previous original.
+    // Before exposing these descriptors for a document, check geometry_fits.
+    pub(super) fn descriptor(raw: &super::stock::Chunk, prior: Option<&Self>) -> Option<Self> {
+        let bounds = |from, to| -> Option<Range<usize>> {
+            Some(usize::try_from(from).ok()?..usize::try_from(to).ok()?)
+        };
+        let a = bounds(raw.from_a, raw.to_a)?;
+        let b = bounds(raw.from_b, raw.to_b)?;
+        if a.start > a.end || b.start > b.end {
+            return None;
+        }
+        let changes = if let Some(prior) = prior {
+            prior.changes.clone()
+        } else {
+            Arc::new(
+                raw.changes
+                    .iter()
+                    .map(|c| {
+                        Some(Utf16ChunkChange {
+                            a: isize::try_from(c.from_a).ok()?..isize::try_from(c.to_a).ok()?,
+                            b: isize::try_from(c.from_b).ok()?..isize::try_from(c.to_b).ok()?,
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+            )
+        };
+        for c in changes.iter() {
+            for (start, range) in [(a.start, &c.a), (b.start, &c.b)] {
+                if range.start > range.end {
+                    return None;
+                }
+                start.checked_add_signed(range.start)?;
+                start.checked_add_signed(range.end)?;
+            }
+        }
+        Some(Self {
+            a,
+            b,
+            changes,
+            precise: raw.precise,
+        })
+    }
+
+    pub(super) fn geometry_fits(chunks: &[Self], docs: [&Text; 2]) -> bool {
+        update::valid_chunks(chunks, docs, false)
+    }
+
     /// Build fresh chunks with the default UTF-16 diff settings.
     pub fn build(a: &Text, b: &Text) -> Vec<Self> {
-        Self::build_with_config(a, b, DiffConfig::default())
+        Self::build_with_config(a, b, DiffConfig::STANDALONE)
     }
 
     /// Build fresh chunks using the configured UTF-16 display diff.
     pub fn build_with_config(a: &Text, b: &Text, config: DiffConfig) -> Vec<Self> {
         let diff = config.presentable_diff_utf16(&a.to_units(), &b.to_units());
         assemble(a, b, diff)
+    }
+
+    pub fn build_with_policy(
+        a: &Text,
+        b: &Text,
+        policy: &Utf16DiffPolicy,
+    ) -> Result<Vec<Self>, EditError> {
+        Ok(assemble(
+            a,
+            b,
+            policy.presentable_diff(&a.to_units(), &b.to_units())?,
+        ))
     }
 
     /// Group a supplied diff without applying display normalization or
@@ -80,19 +149,46 @@ impl Utf16Chunk {
         changes: &ChangeSet,
         config: DiffConfig,
     ) -> Result<Vec<Self>, EditError> {
-        Self::update_docs(chunks, [a, b], edited, before, changes, config, false)
+        Self::update_docs(
+            chunks,
+            [a, b],
+            edited,
+            before,
+            changes,
+            &config.into(),
+            GapCheck::Exact,
+        )
     }
 
-    // Only unified snapshots with distinct first and last original effects
-    // can update chunks whose unchanged gaps no longer match the documents.
+    /// Incremental lossless diff accepting chunks with unreported gaps. A failed
+    /// override is an error, not a reason to retry the callback on the full text.
+    pub fn update_with_policy(
+        chunks: &[Self],
+        docs: [&Text; 2],
+        edited: Side,
+        before: &Text,
+        changes: &ChangeSet,
+        policy: &Utf16DiffPolicy,
+    ) -> Result<Vec<Self>, EditError> {
+        Self::update_docs(
+            chunks,
+            docs,
+            edited,
+            before,
+            changes,
+            policy,
+            GapCheck::Declared,
+        )
+    }
+
     pub(super) fn update_docs(
         chunks: &[Self],
         docs: [&Text; 2],
         edited: Side,
         before: &Text,
         changes: &ChangeSet,
-        config: DiffConfig,
-        allow_mixed_original: bool,
+        policy: &Utf16DiffPolicy,
+        check: GapCheck,
     ) -> Result<Vec<Self>, EditError> {
         let side = usize::from(edited == Side::B);
         let mut old = docs;
@@ -100,26 +196,33 @@ impl Utf16Chunk {
         if changes.length() != before.len() || changes.new_length() != docs[side].len() {
             return Err(EditError::MismatchedLength);
         }
-        if changes.apply(before)? != *docs[side] {
+        if check != GapCheck::SuppliedOriginal && changes.apply(before)? != *docs[side] {
             return Err(EditError::MismatchedSnapshot);
         }
-        let valid_old = update::valid_chunks(chunks, old);
-        if !valid_old && !allow_mixed_original {
+        let declared = matches!(check, GapCheck::Declared | GapCheck::SuppliedOriginal);
+        let valid_old = update::valid_chunks(chunks, old, !declared);
+        if !valid_old && check != GapCheck::MixedOriginal {
             return Err(EditError::InvalidRange);
         }
         if changes.is_empty() {
             return Ok(chunks.to_vec());
         }
-        Ok(update::incremental(
+        if let Some(result) = update::incremental(
             chunks,
             docs,
             old.map(Text::len),
             side,
             changes.desc(),
-            config,
+            policy,
+            declared,
         )
-        .filter(|result| !valid_old || update::valid_chunks(result, docs))
-        .unwrap_or_else(|| Self::build_with_config(docs[0], docs[1], config)))
+        .transpose()?
+        .filter(|result| !valid_old || update::valid_chunks(result, docs, !declared))
+        {
+            Ok(result)
+        } else {
+            Self::build_with_policy(docs[0], docs[1], policy)
+        }
     }
 
     /// The line range on this side. It is empty if this side covers no lines.
@@ -242,37 +345,52 @@ fn chunk_end(a: &Text, b: &Text, ch: &Utf16DiffChange) -> (usize, usize) {
     }
 }
 
-fn assemble(a: &Text, b: &Text, diff: Utf16Diff) -> Vec<Utf16Chunk> {
-    let mut chunks: Vec<Utf16Chunk> = Vec::new();
-    for ch in diff.changes {
-        let (from_a, from_b) = chunk_start(a, b, &ch);
-        let (to_a, to_b) = chunk_end(a, b, &ch);
-        if let Some(previous) = chunks.last_mut()
-            && (from_a <= previous.a.end + 1 || from_b <= previous.b.end + 1)
-        {
-            previous.a.end = to_a;
-            previous.b.end = to_b;
-            Arc::make_mut(&mut previous.changes).push(relative(
-                ch,
-                previous.a.start,
-                previous.b.start,
-            ));
-        } else {
-            chunks.push(Utf16Chunk {
-                a: from_a..to_a,
-                b: from_b..to_b,
-                changes: Arc::new(vec![relative(ch, from_a, from_b)]),
-                precise: diff.precise,
-            });
+pub(super) fn assemble(a: &Text, b: &Text, diff: Utf16Diff) -> Vec<Utf16Chunk> {
+    group_lines(a, b, &diff.changes, |a, b, changes| Utf16Chunk {
+        changes: Arc::new(
+            changes
+                .iter()
+                .cloned()
+                .map(|c| relative(c, a.start, b.start))
+                .collect(),
+        ),
+        a,
+        b,
+        precise: diff.precise,
+    })
+}
+
+// Line lookup requires in-bounds endpoints on both sides. Grouping does not
+// require that an individual change is a checked, ordered replacement.
+pub(super) fn group_lines<T>(
+    a: &Text,
+    b: &Text,
+    mut changes: &[Utf16DiffChange],
+    mut emit: impl FnMut(Range<usize>, Range<usize>, &[Utf16DiffChange]) -> T,
+) -> Vec<T> {
+    let mut result = Vec::new();
+    while let Some(first) = changes.first() {
+        let (from_a, from_b) = chunk_start(a, b, first);
+        let (mut to_a, mut to_b) = chunk_end(a, b, first);
+        let mut n = 1;
+        while let Some(next) = changes.get(n) {
+            let (x, y) = chunk_start(a, b, next);
+            if x > to_a + 1 && y > to_b + 1 {
+                break;
+            }
+            (to_a, to_b) = chunk_end(a, b, next);
+            n += 1;
         }
+        // A zero-width change on a shared break may end before the start.
+        // Clamp only the group bounds; keep every relative change as returned.
+        result.push(emit(
+            from_a..to_a.max(from_a),
+            from_b..to_b.max(from_b),
+            &changes[..n],
+        ));
+        changes = &changes[n..];
     }
-    // A zero-width change at a shared break can have an end before the
-    // chosen start. Clamp only after grouping, leaving the change intact.
-    for chunk in &mut chunks {
-        chunk.a.end = chunk.a.end.max(chunk.a.start);
-        chunk.b.end = chunk.b.end.max(chunk.b.start);
-    }
-    chunks
+    result
 }
 
 fn relative(ch: Utf16DiffChange, from_a: usize, from_b: usize) -> Utf16ChunkChange {

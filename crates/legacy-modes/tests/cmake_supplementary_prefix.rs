@@ -1,7 +1,7 @@
 use codemirror_language::StreamSettings;
 use codemirror_legacy_modes::LegacyMode;
-use codemirror_state::{Change, ChangeSet, Text};
-use codemirror_stream_parser::stream_parser::Tokenizer;
+use codemirror_state::{Change, ChangeSet, Text, utf16};
+use codemirror_stream_parser::TokenizeError;
 use serde_json::{Value, json};
 
 fn cases() -> impl Iterator<Item = Value> {
@@ -12,61 +12,69 @@ fn cases() -> impl Iterator<Item = Value> {
 
 #[test]
 fn matches_pinned_cmake_tokens_after_supplementary_prefixes() {
-    let settings = StreamSettings::default();
     for case in cases() {
         let source = case["source"].as_str().unwrap();
-        let tokens: Vec<_> = Tokenizer::new(
-            &LegacyMode::CMake,
-            source,
-            settings.tab_size,
-            settings.indent_unit,
-        )
-        .map(|token| {
-            let token = token.unwrap();
-            assert_eq!(token.text, &source[token.range.clone()]);
-            json!([token.range.start, token.range.end, token.style])
-        })
-        .collect();
+        let units = source
+            .replace("\r\n", "\n")
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let doc = LegacyMode::CMake
+            .parse_utf16(utf16::Text::from_units(&units).unwrap(), Default::default())
+            .unwrap();
+        let tokens = doc
+            .raw_tokens()
+            .unwrap()
+            .into_iter()
+            .map(|t| json!([t.range.start, t.range.end, t.style]))
+            .collect::<Vec<_>>();
         assert_eq!(json!(tokens), case["tokens"], "{}", case["id"]);
     }
 }
 
 #[test]
-fn editing_a_cmake_prefix_updates_the_definition_highlight() {
+fn byte_editor_render_preserves_the_original_text_and_both_unit_boundaries() {
     let bmp = cases().find(|case| case["id"] == "edit-bmp").unwrap();
-    let supplementary = cases()
+    let pair = cases()
         .find(|case| case["id"] == "edit-supplementary")
         .unwrap();
-    let source = bmp["source"].as_str().unwrap();
-    let language = LegacyMode::CMake.language();
-    let mut doc = language
-        .parse(Text::new(source), StreamSettings::default())
-        .unwrap();
-    let at = source.find('β').unwrap();
-    let mut check = |previous: Option<char>, expected: &Value| {
-        let source = expected["source"].as_str().unwrap();
-        if let Some(previous) = previous {
-            let prefix = source[at..].chars().next().unwrap();
-            let change = Change::new(at..at + previous.len_utf8(), prefix.to_string());
-            doc.apply_changes(&ChangeSet::single(change).unwrap())
-                .unwrap();
-        }
-        assert_eq!(doc.text().as_str(), source);
-        let end = at + source[at..].find('(').unwrap();
-        let spans: Vec<_> = doc
-            .tokens(at..end)
-            .unwrap()
-            .map(|span| json!([span.range.start, span.range.end]))
-            .collect();
-        let token = expected["tokens"]
+    let mode = LegacyMode::from_export("@codemirror/legacy-modes/mode/cmake", "cmake").unwrap();
+    let settings = StreamSettings::default();
+    let mut text = Text::new(bmp["source"].as_str().unwrap());
+    let at = text.as_str().find('β').unwrap();
+    for (case, old, new) in [(&bmp, 'β', '🧪'), (&pair, '🧪', 'β'), (&bmp, 'β', 'β')] {
+        let rendered = mode.render(&text, settings).unwrap();
+        let def = rendered
+            .iter()
+            .find(|s| {
+                s.tags.iter().any(|t| {
+                    t.modifiers()
+                        .contains(&codemirror_language::TagModifier::Definition)
+                })
+            })
+            .unwrap();
+        let pin = case["tokens"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|token| token[2] == "def")
+            .find(|t| t[2] == "def")
             .unwrap();
-        assert_eq!(spans, [json!([token[0], token[1]])], "{}", expected["id"]);
-    };
-    check(None, &bmp);
-    check(Some('β'), &supplementary);
-    check(Some('🧪'), &bmp);
+        assert_eq!(
+            json!([def.units.start, def.units.end]),
+            json!([pin[0], pin[1]])
+        );
+        if old == '🧪' {
+            assert!(def.bytes.is_none());
+            assert!(
+                matches!(mode.language().parse(text.clone(), settings), Err(TokenizeError::NoProgress {position}) if position == at)
+            );
+        } else {
+            let bytes = def.bytes.clone().unwrap();
+            assert_eq!(text.slice(bytes), Some("βmessage"));
+        }
+        assert_eq!(text.as_str(), case["source"].as_str().unwrap());
+        ChangeSet::single(Change::new(at..at + old.len_utf8(), new.to_string()))
+            .unwrap()
+            .apply_to(&mut text)
+            .unwrap();
+    }
 }

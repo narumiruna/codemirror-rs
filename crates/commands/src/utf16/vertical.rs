@@ -1,12 +1,14 @@
-use std::{collections::HashSet, sync::LazyLock};
+use std::collections::HashSet;
 
 use codemirror_state::{
     Assoc, EditError, Transaction,
     utf16::{
-        ChangeSet, EditorSelection, EditorState, EffectMapping, SelectionRange, StateEffectType,
-        TransactionPlan,
+        ChangeSet, EditorSelection, EditorState, EffectMapping, SelectionRange, TransactionPlan,
     },
 };
+
+mod measured;
+pub use measured::{MeasuredVerticalLayout, measured_vertical_step, measured_vertical_step_in};
 
 use super::motion_atoms::MotionAtoms;
 use super::{move_selection, move_selection_with_assoc, plan_with_selection};
@@ -24,7 +26,7 @@ pub struct PageViewport {
 }
 
 impl PageViewport {
-    fn distance(self) -> Result<(f64, bool), EditError> {
+    pub(super) fn distance(self) -> Result<(f64, bool), EditError> {
         if [
             self.client_height,
             self.scroll_height,
@@ -59,7 +61,7 @@ pub struct PageScrollGeometry {
 }
 
 impl PageScrollGeometry {
-    fn margin(self, viewport: PageViewport) -> Result<Option<f64>, EditError> {
+    pub(super) fn margin(self, viewport: PageViewport) -> Result<Option<f64>, EditError> {
         let top = self.scroll_top + viewport.margin_top;
         let bottom = self.scroll_bottom - viewport.margin_bottom;
         let margin = self.caret_top - top;
@@ -98,27 +100,12 @@ impl DeleteLineWrap {
     }
 }
 
-/// Override ordinary selection reveal after a page cursor move. Align `head`
-/// at the top of the editor's own scroller plus `y_margin`. Reveal it
-/// horizontally by the nearest edge with the default five-unit margin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PageScrollTarget {
-    pub head: usize,
-    pub y_margin: f64,
-}
-
-/// Lossless page alignment effect. A host reads it from the accepted
-/// transaction. The position maps through edits with before association.
-pub static PAGE_SCROLL_INTO_VIEW: LazyLock<StateEffectType<PageScrollTarget>> =
-    LazyLock::new(|| {
-        StateEffectType::with_mapping(|target: &PageScrollTarget, changes| {
-            let head = EditorSelection::cursor(target.head, None, None, None)
-                .map(changes, Assoc::Before)
-                .ok()?
-                .head();
-            Some(PageScrollTarget { head, ..*target })
-        })
-    });
+use codemirror_view::view::ScrollStrategy;
+/// Page alignment uses the same effect type as explicit range reveal so that
+/// transaction hooks and the installed view observe the same request.
+pub use codemirror_view::view::utf16::{
+    SCROLL_INTO_VIEW as PAGE_SCROLL_INTO_VIEW, ScrollTarget as PageScrollTarget,
+};
 
 /// Read geometry for one document snapshot in logical UTF-16 coordinates.
 /// Return raw carets without skipping atomic ranges. `None` from a movement
@@ -259,8 +246,9 @@ fn vertical(
         && let Some(selection) = &plan.selection
     {
         Some(PAGE_SCROLL_INTO_VIEW.of(PageScrollTarget {
-            head: selection.main().head(),
+            y: ScrollStrategy::Start,
             y_margin,
+            ..PageScrollTarget::at(selection.main().head())
         }))
     } else {
         None

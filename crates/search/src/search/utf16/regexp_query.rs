@@ -40,13 +40,18 @@ impl<'a> StateRegExpCursor<'a> {
         let filter = RegExpFilter::new(state, options);
         Ok(Self { inner, filter })
     }
+
+    /// Return an accepted match, or the VM error that terminated the scan.
+    pub fn try_next(&mut self) -> Result<Option<RegExpMatch>, RegExpError> {
+        self.filter.next(&mut self.inner)
+    }
 }
 
 impl Iterator for StateRegExpCursor<'_> {
     type Item = RegExpMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.filter.next(&mut self.inner)
+        self.try_next().ok().flatten()
     }
 }
 
@@ -69,7 +74,10 @@ impl<'a> RegExpFilter<'a> {
         }
     }
 
-    pub(super) fn next(&self, cursor: &mut RegExpCursor<'_>) -> Option<RegExpMatch> {
+    pub(super) fn next(
+        &self,
+        cursor: &mut RegExpCursor<'_>,
+    ) -> Result<Option<RegExpMatch>, RegExpError> {
         cursor.next_filtered(|units, origin, at| {
             (at.is_empty()
                 || self

@@ -97,7 +97,7 @@ fn duplicate_names_that_share_a_branch_are_invalid() {
 }
 
 #[test]
-fn duplicate_names_do_not_relax_backtracking_limits() {
+fn duplicate_names_can_exceed_the_bounded_tier() {
     for pattern in [
         r"(?:(?<n>a+)|(?<n>b))\k<n>",                     // Unbounded repeat.
         r"(?:(?<n>a)|(?<n>b))\k<n>{17}",                  // Repeat count.
@@ -106,7 +106,7 @@ fn duplicate_names_do_not_relax_backtracking_limits() {
         r"(?:(?<n>a{15}b{15})|(?<n>c{15}d{15}))\k<n>{2}", // Expanded reference work.
     ] {
         assert!(
-            !SearchQuery::from_input(pattern, OPTIONS).is_valid(),
+            SearchQuery::from_input(pattern, OPTIONS).is_valid(),
             "{pattern}"
         );
     }

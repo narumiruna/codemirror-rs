@@ -11,12 +11,11 @@ use crate::{
 
 use super::super::{SassDialect, sass_language};
 
-/// Install stock syntax for this dialect and the shared Sass completion datum.
-/// Use [`super::super::SassLanguage::utf16_extension`] for syntax alone. This
-/// does not install a completion session, input handlers, or a viewport worker.
+/// Install the stock parser, its view worker, and the stock completion source.
+/// State updates spend up to one 20 ms slice before publishing syntax.
 pub fn sass_extension(dialect: SassDialect) -> Extension {
     Extension::group([
-        sass_language(dialect).utf16_extension(),
+        sass_language(dialect).viewport_extension(crate::language::css::timed::stock_budget()),
         sass_completion_support(),
     ])
 }
@@ -30,7 +29,8 @@ pub fn sass_completion_support() -> Extension {
 }
 
 /// Get the shared stock callback. It applies the Sass variable predicate to
-/// the current stylesheet tree, including preloaded Markdown code overlays.
+/// the current stylesheet tree, including Markdown code overlays and configured
+/// HTML stylesheet mounts.
 /// It resolves on the preceding side of a UTF-16 position and does not parse,
 /// rank, or filter. Results on malformed input may differ from Lezer's recovery.
 pub fn sass_completion_source() -> &'static CompletionSource {

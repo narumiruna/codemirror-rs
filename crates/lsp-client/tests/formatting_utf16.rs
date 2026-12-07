@@ -60,7 +60,15 @@ fn formats_the_exact_lossless_reply_at_the_pinned_mapped_positions() {
         let (id, _) = workspace
             .open_file(uri, "plaintext", start.text().clone())
             .unwrap();
-        let request = formatting_request_utf16(&workspace, &id, OPTIONS).unwrap();
+        let options = if row["indent"] == "\t\t" {
+            FormattingOptions {
+                tab_size: 8,
+                insert_spaces: false,
+            }
+        } else {
+            OPTIONS
+        };
+        let request = formatting_request_utf16(&workspace, &id, options).unwrap();
         assert_eq!(request.method(), "textDocument/formatting");
         assert_eq!(request.capability(), "documentFormattingProvider");
         assert_eq!(request.params(), &row["params"]);

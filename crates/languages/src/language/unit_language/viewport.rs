@@ -1,4 +1,7 @@
-use std::sync::{Arc, Weak};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 pub(crate) mod clock;
 pub(crate) mod scheduler;
@@ -10,16 +13,67 @@ use crate::{
 
 /// One installed parser and source revision. The weak parent lets a worker
 /// verify an adjacent edit without retaining the old document or a chain.
-#[derive(Default)]
 pub(crate) struct Revision {
+    timed: bool,
     edit: Option<(Weak<Self>, ChangeDesc)>,
+    // Geometry belongs to the pinned parse context, not to the published
+    // syntax tree. Selection-only snapshots can share the context.
+    viewport_end: AtomicUsize,
+}
+
+impl Default for Revision {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl Revision {
+    pub(crate) fn new(timed: bool) -> Self {
+        Self {
+            timed,
+            edit: None,
+            viewport_end: AtomicUsize::new(usize::MAX),
+        }
+    }
+
     pub(crate) fn changed(self: &Arc<Self>, changes: &ChangeDesc) -> Arc<Self> {
         Arc::new(Self {
+            timed: self.timed,
             edit: Some((Arc::downgrade(self), changes.clone())),
+            viewport_end: AtomicUsize::new(self.mapped_view_end(changes)),
         })
+    }
+
+    pub(crate) fn report_view_end(&self, end: usize) {
+        self.viewport_end.store(end, Ordering::Relaxed);
+    }
+
+    fn mapped_view_end(&self, changes: &ChangeDesc) -> usize {
+        let reported = self.viewport_end.load(Ordering::Relaxed);
+        let end = if reported == usize::MAX {
+            3000
+        } else {
+            reported
+        };
+        changes
+            .map_pos(
+                end.min(changes.length()),
+                crate::Assoc::After,
+                crate::MapMode::Simple,
+            )
+            .expect("valid viewport end")
+    }
+
+    pub(crate) fn edit_target(&self, changes: &ChangeDesc, covered: usize) -> usize {
+        if covered == changes.length() {
+            changes.new_length()
+        } else {
+            self.mapped_view_end(changes).max(
+                changes
+                    .map_pos(covered, crate::Assoc::Before, crate::MapMode::Simple)
+                    .expect("valid parse coverage"),
+            )
+        }
     }
 
     pub(crate) fn changes_from(&self, parent: &Arc<Self>) -> Option<&ChangeDesc> {

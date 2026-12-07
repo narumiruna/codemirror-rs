@@ -16,6 +16,8 @@
 //! A nonempty explicit line separator keeps lone CR as line content, including
 //! when the editor checks the line prefix for indentation after typing.
 //! The opt-in viewport attachment also uses this policy for its parse jobs.
+//! Use [`java_extension_utf16`] for the stock Java package with timed private
+//! parsing and mapped fragments. Only published trees supply editor services.
 //! Use [`JavaLanguage::utf16_extension`](crate::language_data::JavaLanguage::utf16_extension)
 //! for a synchronous lossless state. It parses content units as stored, with
 //! one LF per stored break, and reports UTF-16 positions. Use
@@ -70,6 +72,13 @@ pub use unit_syntax::{
     JavaUnitViewport, JavaUnitViewportError, java_syntax_utf16,
 };
 pub(crate) use unit_syntax::{JavaUnitMode, install_java_utf16};
+
+/// Install the stock Java language and parse worker in a lossless editor.
+/// Creation and edits use the shared monotonic clock. Both the worker and
+/// explicit parse requests share one private context per state.
+pub fn java_extension_utf16() -> crate::utf16::Extension {
+    crate::language_data::java_language().viewport_with_budget(super::lezer::timed::stock_budget())
+}
 
 pub const NAME: &str = "java";
 pub const LINE_COMMENT: &str = "//";

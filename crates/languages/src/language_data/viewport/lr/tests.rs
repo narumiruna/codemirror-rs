@@ -39,7 +39,6 @@ fn completed_lezer_viewport_restarts_from_a_checked_prefix() {
     assert_eq!(row["reused"], true);
     let count = usize::try_from(row["count"].as_u64().unwrap()).unwrap();
     let source = row["item"].as_str().unwrap().repeat(count) + row["tail"].as_str().unwrap();
-    let language = NativeLanguage::LezerGrammar;
     let extension = lezer_language().viewport_extension().unwrap();
     for late in [true, false] {
         let mut view = EditorView::<()>::new(
@@ -65,21 +64,21 @@ fn completed_lezer_viewport_restarts_from_a_checked_prefix() {
         let mut cold = lezer_language().parse_job(Text::new(&expected)).unwrap().0;
         assert!(cold.advance_viewport(len, 4096).unwrap().output.is_none());
         let baseline = cold.in_flight_progress().unwrap();
-        let updated = worker(&view, language)
-            .unwrap()
-            .in_flight_progress()
-            .unwrap();
-        if late {
-            assert!(
-                updated > baseline,
-                "same 4096-round quota: resumed={updated}, cold={baseline}"
-            );
-        } else {
-            assert_eq!(
-                updated, baseline,
-                "a changed observed prefix restarts the parser"
-            );
-        }
+        // The prefix edit invalidates the old checkpoint, not the unchanged
+        // suffix fragments. A physical fast-forward can already have hit EOF.
+        let updated = view
+            .lezer_syntax_tree(len)
+            .map(|out| out.parsed_to)
+            .or_else(|| {
+                worker(&view, NativeLanguage::LezerGrammar)
+                    .unwrap()
+                    .in_flight_progress()
+            })
+            .expect("edited parser progressed or published EOF");
+        assert!(
+            updated > baseline,
+            "late={late}: warm={updated}, cold={baseline}"
+        );
         assert!(view.force_lezer_parsing(len, 96_000).unwrap());
         let parsed = view.lezer_syntax_tree(len).unwrap();
         let fresh = cold.advance_viewport(len, 96_000).unwrap().output.unwrap();

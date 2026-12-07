@@ -122,11 +122,7 @@ fn literal_command_options_match_pinned_transactions_and_candidate_trace() {
         assert_eq!(command.is_some(), !row["result"].is_null(), "{name}");
         let Some(command) = command else { continue };
         let scroll = command.scroll_target().map(range);
-        assert_eq!(
-            command.transaction.scroll_into_view,
-            scroll.is_some(),
-            "{name}"
-        );
+        assert!(!command.transaction.scroll_into_view, "{name}");
         assert_eq!(command.transaction.changes.length(), doc.len(), "{name}");
         let changes = wire(&command.transaction.changes);
         let selected = command.transaction.selection.as_ref().map(selection);

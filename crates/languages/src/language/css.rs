@@ -1,11 +1,9 @@
 //! CSS language services from `@codemirror/lang-css` 6.3.1 and `@lezer/css`
 //! 1.3.9. See `docs/licenses/codemirror-lang-css.txt`.
 //!
-//! The native parser uses the published Lezer tables and bounded GLR, with
-//! local recovery on errors. A bounded header retry can recover a single
-//! missing attribute name or closing bracket before a rule body.
-//! Strict LR parses can reuse prefix checkpoints. Recovery is not incremental
-//! and can differ from Lezer.
+//! Documents use strict LR and bounded GLR recovery. An edit can reuse a
+//! validated prefix from either parser. If GLR exhausts its work budget,
+//! the document parser tries local fragment recovery.
 //! [`CssDocument`] uses UTF-8 byte ranges. For raw, unchanged UTF-16 units
 //! and unit ranges, use [`parse_raw_utf16`] or [`css_language`].
 
@@ -22,6 +20,7 @@ pub(super) mod completion;
 #[cfg(test)]
 mod editor_lines;
 mod highlight;
+pub(super) mod incremental;
 mod indent;
 pub(super) mod input;
 mod lexer;
@@ -29,6 +28,7 @@ mod lr;
 mod raw;
 mod recovery;
 mod tables;
+pub(super) mod timed;
 mod tokens;
 mod unit_syntax;
 
@@ -186,7 +186,7 @@ pub struct CssDocument {
     projected_lines: OnceLock<Option<Text>>,
     highlights: Vec<HighlightSpan<'static>>,
     mode: lr::Mode,
-    strict: Option<Box<lr::Strict>>,
+    history: Option<incremental::History>,
 }
 
 impl CssDocument {
@@ -209,7 +209,7 @@ impl CssDocument {
     }
 
     /// Apply UTF-8 byte edits and parse with the same start rule. Invalid edits
-    /// leave this document unchanged. Only strict LR prefixes can be reused.
+    /// leave this document unchanged.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
@@ -217,7 +217,7 @@ impl CssDocument {
             .changes()
             .next()
             .map_or(text.len(), |(range, _)| range.start);
-        let prefix = self.strict.as_deref().map(|strict| (strict, end));
+        let prefix = self.history.as_ref().map(|history| (history, end));
         Ok(Self::parse_with_prefix(
             text,
             self.mode,
@@ -228,18 +228,23 @@ impl CssDocument {
 
     /// Report LR checkpoint reuse, not reuse of the flattened editor tree.
     /// The resume offset is in logical input bytes (a normalized CRLF counts as one byte).
-    /// GLR, recovery, and a new color specialization table report no reuse.
+    /// This excludes GLR recovery; see [`Self::recovery_resume`].
     pub fn reuse_stats(&self) -> ReuseStats {
-        self.strict
-            .as_deref()
-            .map_or_else(ReuseStats::default, lr::Strict::reuse_stats)
+        self.history
+            .as_ref()
+            .map_or_else(ReuseStats::default, incremental::History::reuse_stats)
+    }
+
+    /// Logical byte position of the GLR frontier reused for this revision.
+    pub fn recovery_resume(&self) -> Option<usize> {
+        self.history.as_ref()?.recovery_resume()
     }
 
     fn parse_with_prefix(
         text: Text,
         mode: lr::Mode,
         lone_cr_breaks: Option<bool>,
-        prefix: Option<(&lr::Strict, usize)>,
+        prefix: Option<(&incremental::History, usize)>,
     ) -> Self {
         let stored_lines = lone_cr_breaks.is_some() && text.has_explicit_lines();
         let lines = if lone_cr_breaks == Some(true) {
@@ -253,25 +258,8 @@ impl CssDocument {
         } else {
             input::Input::new(source, false)
         };
-        let (nodes, strict) = lr::parse_incremental(&input, mode, prefix).unwrap_or_else(|error| {
-            let split_string = if stored_lines || lines.is_some() {
-                recovery::split_string(
-                    text.as_str(),
-                    lines.as_ref().map(Text::as_str),
-                    &input,
-                    mode,
-                    error,
-                )
-            } else {
-                None
-            };
-            // Local recovery still uses byte slices and its existing fragment rules.
-            let nodes = split_string.unwrap_or_else(|| match mode {
-                lr::Mode::Sheet => recovery::parse(source),
-                lr::Mode::Styles => recovery::parse_inline(source),
-            });
-            (nodes, None)
-        });
+        let (nodes, history) = lr::parse_incremental(&input, mode, prefix)
+            .unwrap_or_else(|_| (recovery::parse(source, mode), None));
         let highlights = highlight::collect(&nodes);
         Self {
             text,
@@ -284,7 +272,7 @@ impl CssDocument {
             },
             highlights,
             mode,
-            strict: strict.map(Box::new),
+            history,
         }
     }
 
@@ -359,16 +347,11 @@ impl CssDocument {
         indent::indentation(self, position, settings, options)
     }
 
-    pub(in crate::language) fn indentation_in_markdown(
+    pub(in crate::language) fn mounted_indentation(
         &self,
-        map: super::markdown::MarkdownSourceMap<'_>,
-        lines: &super::IndentContext<'_>,
+        scope: super::stylesheet_indent::StylesheetIndent<'_>,
     ) -> Option<usize> {
-        indent::with_context(
-            self,
-            super::stylesheet_indent::StylesheetIndent::mounted(lines, map),
-            None,
-        )
+        indent::with_context(self, scope, None)
     }
 
     fn path(&self, position: usize, include_start: bool) -> impl Iterator<Item = CssNode<'_>> {

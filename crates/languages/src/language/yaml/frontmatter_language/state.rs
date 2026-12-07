@@ -8,13 +8,9 @@ use crate::{
     StateContext, StateField, StateFieldOptions, StateFieldReader,
     autocomplete::brackets::close_bracket_syntax_provider,
     language::{
-        IndentContext, IndentDecision, LanguageData,
-        fold::syntax_fold_fallback,
-        indent_service::syntax_indent_fallback,
-        language_data_provider,
-        lezer::LrSyntaxNode,
-        line_projection::{EditorOffsets, splits_crlf},
-        wast::WastLinePolicy,
+        IndentContext, IndentDecision, LanguageData, fold::syntax_fold_fallback,
+        indent_service::syntax_indent_fallback, language_data_provider, lezer::LrSyntaxNode,
+        line_projection::EditorOffsets, wast::WastLinePolicy,
     },
     language_data::{LrDataFacet, NativeLanguage, NativeSyntax, SyntaxUpdateError},
 };
@@ -57,8 +53,10 @@ impl YamlFrontmatterLanguage {
     /// stock stylesheet completions, pass
     /// [`NativeLanguage::stylesheet_support_extension`] as `support`.
     ///
-    /// The field parses its wrapper and mounts at installation and updates
-    /// them on accepted text edits.
+    /// The field updates the wrapper and mounts on accepted text edits. For a
+    /// permissive Lezer attachment it stages the wrapper and its mounts at the
+    /// initial 3,000-unit cutoff. A token can end after that cutoff. The view's
+    /// `FrontmatterViewport` advances coverage on idle.
     /// With an explicit separator, the header parser, folds, and indentation
     /// keep lone CR as line content. Header delimiter detection is unchanged.
     /// C++, Go, Java, JSON, Lezer grammar, Rust, WAST, XML, YAML, stylesheet,
@@ -73,6 +71,10 @@ impl YamlFrontmatterLanguage {
     pub fn state_field(&self, support: Extension) -> StateField<Option<YamlFrontmatterDocument>> {
         let initial = self.clone();
         let language = self.clone();
+        let staged = matches!(
+            self.content,
+            ContentParser::Lezer(_) | ContentParser::Native(NativeLanguage::LezerGrammar)
+        );
         let quote_syntax = matches!(
             self.content,
             ContentParser::Rust(_)
@@ -84,8 +86,9 @@ impl YamlFrontmatterLanguage {
         );
         StateField::define_shared(
             move |state| {
-                let parsed =
-                    initial.parse_with_editor_lines(state.text().clone(), line_policy(state)?);
+                let policy = line_policy(state)?;
+                let cutoff = staged.then(|| super::viewport::initial_cutoff(state.text(), policy));
+                let parsed = initial.parse_to(state.text().clone(), policy, cutoff);
                 if state.is_reconfiguration_preview()
                     && matches!(parsed, Err(SyntaxUpdateError::StrictSyntax(_)))
                 {
@@ -101,7 +104,18 @@ impl YamlFrontmatterLanguage {
                 if let Some(old) = document.as_ref() {
                     if old.line_policy == policy {
                         if changes.is_empty() {
+                            if let Some(next) = old.adopt(update.transaction().effects()) {
+                                return snapshot(Ok(next));
+                            }
                             return Ok(Arc::clone(document));
+                        }
+                        if old.pending.is_some() {
+                            let at = changes.map_pos(old.parsed_to(), Assoc::Before);
+                            return snapshot(language.parse_to(
+                                state.text().clone(),
+                                policy,
+                                Some(at),
+                            ));
                         }
                         if let result @ (Ok(_) | Err(SyntaxUpdateError::StrictSyntax(_))) =
                             old.reparse(changes)
@@ -124,6 +138,7 @@ impl YamlFrontmatterLanguage {
                             frontmatter: old.frontmatter.clone(),
                             body_start: old.body_start,
                             body: old.body.clone(),
+                            pending: None,
                             content: old.content.clone(),
                             line_policy: policy,
                             editor_offsets: Default::default(),
@@ -135,7 +150,8 @@ impl YamlFrontmatterLanguage {
                 {
                     return Ok(Arc::clone(document));
                 }
-                snapshot(language.parse_with_editor_lines(state.text().clone(), policy))
+                let cutoff = staged.then(|| super::viewport::initial_cutoff(state.text(), policy));
+                snapshot(language.parse_to(state.text().clone(), policy, cutoff))
             },
             StateFieldOptions::<Option<YamlFrontmatterDocument>>::default().provide(move |field| {
                 let quote_syntax = if quote_syntax {
@@ -165,6 +181,11 @@ impl YamlFrontmatterLanguage {
                 };
                 Extension::group([
                     WRAPPER_FIELD.of(field),
+                    if staged {
+                        crate::view::viewport_worker(super::viewport::bind)
+                    } else {
+                        Extension::default()
+                    },
                     crate::language::stock_brackets::yaml_frontmatter_bracket_provider(),
                     quote_syntax,
                     language_data_provider(move |state, position, side| {
@@ -267,7 +288,7 @@ impl YamlFrontmatterDocument {
             } else {
                 &self.text
             };
-            if splits_crlf(source.as_str(), position) {
+            if source.splits_raw_crlf(position) {
                 return None;
             }
             let lines = IndentContext::new(source, position, settings, options)?;

@@ -7,6 +7,7 @@ use std::{
 use crate::{
     Assoc, ConfigurationError, LanguageData,
     language::{
+        UnitMountParser,
         lezer::{
             LanguageFacet, NodePropSource, NodeType, NodeTypes, ParseError, SyntaxNode, SyntaxTree,
             UnitNode, fold_unit_node, unit_bracket_provider, unit_indent, unit_quote_provider,
@@ -21,9 +22,9 @@ use crate::{
 };
 
 use super::{
-    HtmlOptions, HtmlUnitAttributes, HtmlUnitMount, parse_raw_utf16, parse_raw_utf16_ranges,
-    tables,
-    unit_mounts::{self, JsonScriptMount, Mounts, SparseHtml},
+    HtmlOptions, HtmlRawBody, HtmlUnitAttributes, HtmlUnitMount, parse_raw_utf16,
+    parse_raw_utf16_ranges, tables,
+    unit_mounts::{self, Mounts, Route, SparseHtml},
     unit_rows,
 };
 
@@ -36,7 +37,7 @@ pub struct HtmlLanguage {
     options: HtmlOptions,
     strict: bool,
     mounts: Mounts,
-    json_scripts: Vec<JsonScriptMount>,
+    routes: Vec<Route>,
     rows: NodeTypes,
     // Clones share a provider and its identity; configurations get a new one.
     metadata: Extension,
@@ -48,7 +49,7 @@ pub fn html_language() -> &'static HtmlLanguage {
         options: HtmlOptions::default(),
         strict: false,
         mounts: Mounts::None,
-        json_scripts: Vec::new(),
+        routes: Vec::new(),
         rows: unit_rows::stock_rows(),
         metadata: unit_language::metadata_provider(),
     });
@@ -83,6 +84,15 @@ impl HtmlLanguage {
     /// JSON-like JavaScript expressions. Supported event attributes use
     /// JavaScript `Script` syntax. Direct `parse_utf16` still parses bare HTML.
     pub fn with_stock_mounts(&self) -> Self {
+        // html() without parser options returns the shared htmlLanguage.
+        static STOCK: LazyLock<HtmlLanguage> = LazyLock::new(|| html_language().stock_routes());
+        if self.same_configuration(html_language()) {
+            return STOCK.clone();
+        }
+        self.stock_routes()
+    }
+
+    fn stock_routes(&self) -> Self {
         Self {
             mounts: Mounts::Stock,
             metadata: unit_language::metadata_provider(),
@@ -102,11 +112,72 @@ impl HtmlLanguage {
         accepts: impl Fn(&HtmlUnitAttributes<'_>) -> bool + Send + Sync + 'static,
         language: JsonLanguage,
     ) -> Self {
-        let mut result = self.clone();
-        result.json_scripts.push(JsonScriptMount {
+        self.with_raw_body_mount(
+            HtmlRawBody::Script,
+            accepts,
+            UnitMountParser::json(&language),
+        )
+    }
+
+    /// Add an ordered raw body parser before the stock routes. The predicate
+    /// reads the opening tag's exact attribute names and unescaped source values.
+    pub fn with_raw_body_mount(
+        &self,
+        body: HtmlRawBody,
+        accepts: impl Fn(&HtmlUnitAttributes<'_>) -> bool + Send + Sync + 'static,
+        parser: UnitMountParser,
+    ) -> Self {
+        self.with_route(Route::Raw {
+            body,
             accepts: Arc::new(accepts),
-            language,
-        });
+            parser,
+        })
+    }
+
+    /// Add an ordered element body parser. Ordinary names match the exact
+    /// source spelling. The grammar treats script, style, and textarea as raw
+    /// bodies, with bracketed edges rather than an element overlay.
+    pub fn with_tag_mount(
+        &self,
+        tag: Vec<u16>,
+        accepts: impl Fn(&HtmlUnitAttributes<'_>) -> bool + Send + Sync + 'static,
+        parser: UnitMountParser,
+    ) -> Self {
+        let raw = match tag.as_slice() {
+            [115, 99, 114, 105, 112, 116] => Some(HtmlRawBody::Script),
+            [115, 116, 121, 108, 101] => Some(HtmlRawBody::Style),
+            [116, 101, 120, 116, 97, 114, 101, 97] => Some(HtmlRawBody::Textarea),
+            _ => None,
+        };
+        if let Some(body) = raw {
+            return self.with_raw_body_mount(body, accepts, parser);
+        }
+        self.with_route(Route::Element {
+            tag,
+            accepts: Arc::new(accepts),
+            parser,
+        })
+    }
+
+    /// Add an ordered attribute parser. Names and optional tag names are
+    /// case-sensitive source units. Quoted values exclude their delimiters.
+    pub fn with_attribute_mount(
+        &self,
+        name: Vec<u16>,
+        tag: Option<Vec<u16>>,
+        parser: UnitMountParser,
+    ) -> Self {
+        // An empty tagName is falsy in configureNesting.
+        self.with_route(Route::Attribute {
+            name,
+            tag: tag.filter(|t| !t.is_empty()),
+            parser,
+        })
+    }
+
+    fn with_route(&self, route: Route) -> Self {
+        let mut result = self.clone();
+        result.routes.push(route);
         result.metadata = unit_language::metadata_provider();
         result
     }
@@ -162,6 +233,46 @@ impl HtmlLanguage {
         parse_raw_utf16(source, self.options, self.strict).map(|tree| self.with_tree_rows(tree))
     }
 
+    pub(in crate::language) fn stock_script_routes(&self) -> bool {
+        matches!(self.mounts, Mounts::Stock) && self.routes.is_empty()
+    }
+
+    pub(in crate::language) fn bounded_routes(&self) -> bool {
+        self.routes.iter().all(|route| match route {
+            Route::Raw { parser, .. }
+            | Route::Element { parser, .. }
+            | Route::Attribute { parser, .. } => parser.is_bounded(),
+        })
+    }
+
+    pub(in crate::language) fn mixed_children(
+        &self,
+        root: SyntaxNode<'_>,
+        units: &[u16],
+        included: &[Range<usize>],
+        cutoff: usize,
+        replaces: fn(&[u16]) -> bool,
+    ) -> Vec<crate::language::template_mixed::Child> {
+        unit_mounts::mixed_children(
+            root,
+            units,
+            self.mounts,
+            &self.routes,
+            included,
+            cutoff,
+            replaces,
+        )
+    }
+
+    pub(in crate::language) fn mixed_grammar(&self) -> crate::language::template_mixed::Grammar {
+        (
+            super::lr::raw_parser(self.options).raw(),
+            self.rows.clone(),
+            KIND,
+            self.strict,
+        )
+    }
+
     pub(in crate::language) fn parse_sparse(
         &self,
         text: &Text,
@@ -185,8 +296,9 @@ impl HtmlLanguage {
             text,
             source,
             self.mounts,
-            &self.json_scripts,
+            &self.routes,
             unit_mounts::MountRouting {
+                previous: None,
                 replaces_attribute: |_| false,
                 on_mount: |_| (),
                 retain_jsx_layout: false,
@@ -195,7 +307,7 @@ impl HtmlLanguage {
         )?;
         Ok(Some(SparseHtml {
             ranges,
-            tree,
+            tree: Arc::new(tree),
             mounts,
         }))
     }
@@ -239,8 +351,7 @@ impl HtmlLanguage {
             .get(tables::TOP_RULE[1])
             .and_then(NodeType::data_facet);
         Extension::group([
-            unit_language::register(KIND, root_data),
-            ACTIVE.of(self.clone()),
+            unit_language::register(KIND, root_data, ACTIVE.of(self.clone())),
             self.metadata.clone(),
             FOLDS.clone(),
             INDENTATION.clone(),
@@ -266,7 +377,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<HtmlUnitSyntax>>>> = LazyLock::new
     StateField::new(
         |state| {
             active(state)?
-                .map(|language| HtmlUnitSyntax::parse(language, state.text()))
+                .map(|language| HtmlUnitSyntax::parse(language, state.text(), None))
                 .transpose()
         },
         |previous: &Option<Arc<HtmlUnitSyntax>>, update| {
@@ -280,7 +391,11 @@ static SYNTAX: LazyLock<StateField<Option<Arc<HtmlUnitSyntax>>>> = LazyLock::new
             {
                 return Ok(Some(previous.clone()));
             }
-            HtmlUnitSyntax::parse(language, state.text()).map(Some)
+            let donors = previous
+                .as_ref()
+                .filter(|p| p.language.same_configuration(&language))
+                .map(|p| (p.mounts(), update.changes()));
+            HtmlUnitSyntax::parse(language, state.text(), donors).map(Some)
         },
     )
 });
@@ -307,13 +422,34 @@ enum ColdLayout {
 }
 
 impl HtmlUnitSyntax {
-    fn parse(language: HtmlLanguage, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
-        let cold = if matches!(language.mounts, Mounts::Stock) && language.json_scripts.is_empty() {
+    pub(in crate::language) fn from_template_layers(
+        language: HtmlLanguage,
+        text: &Text,
+        tree: SyntaxTree,
+        mounts: Vec<HtmlUnitMount>,
+    ) -> Self {
+        Self {
+            language,
+            text: text.clone(),
+            tree,
+            mounts,
+            cold_lookup: None,
+            completion_quote: Mutex::default(),
+        }
+    }
+
+    fn parse(
+        language: HtmlLanguage,
+        text: &Text,
+        previous: Option<super::PreviousStyles<'_>>,
+    ) -> Result<Arc<Self>, ConfigurationError> {
+        let cold = if !matches!(language.mounts, Mounts::None) || !language.routes.is_empty() {
             ColdLayout::Direct
         } else {
             ColdLayout::Disabled
         };
-        Self::parse_attachment(language, text, &text.to_units(), |_| false, cold).map(Arc::new)
+        Self::parse_attachment(language, text, &text.to_units(), |_| false, cold, previous)
+            .map(Arc::new)
     }
 
     // Retain the HTML layout for the template wrapper. Do not parse HTML
@@ -323,6 +459,7 @@ impl HtmlUnitSyntax {
         text: &Text,
         units: &[u16],
         replaces_attribute: fn(&[u16]) -> bool,
+        previous: Option<super::PreviousStyles<'_>>,
     ) -> Result<Self, ConfigurationError> {
         Self::parse_attachment(
             language,
@@ -330,6 +467,7 @@ impl HtmlUnitSyntax {
             units,
             replaces_attribute,
             ColdLayout::RetainForTemplate,
+            previous,
         )
     }
 
@@ -337,11 +475,32 @@ impl HtmlUnitSyntax {
         self.tree.discard_cold_layout();
     }
 
-    pub(in crate::language) fn has_stock_attribute_overlay(
+    /// Hide HTML descendants inside a configured element body, but keep
+    /// attributes on the opener available to template replacements.
+    pub(in crate::language) fn covered_by_element(&self, range: &Range<usize>) -> bool {
+        let index = self
+            .mounts
+            .partition_point(|mount| mount.range().end <= range.start);
+        self.mounts.get(index).is_some_and(|mount| {
+            mount.is_element_body()
+                && mount.range().start <= range.start
+                && range.end <= mount.range().end
+        })
+    }
+
+    pub(in crate::language) fn has_attribute_overlay(
+        &self,
         node: SyntaxNode<'_>,
+        parent: Option<SyntaxNode<'_>>,
         units: &[u16],
     ) -> bool {
-        unit_mounts::has_stock_attribute_overlay(node, units)
+        unit_mounts::has_attribute_overlay(
+            node,
+            parent,
+            units,
+            self.language.mounts,
+            &self.language.routes,
+        )
     }
 
     fn parse_attachment(
@@ -350,6 +509,7 @@ impl HtmlUnitSyntax {
         units: &[u16],
         replaces_attribute: fn(&[u16]) -> bool,
         cold: ColdLayout,
+        previous: Option<super::PreviousStyles<'_>>,
     ) -> Result<Self, ConfigurationError> {
         let mut tree = if !matches!(cold, ColdLayout::Disabled) {
             super::lr::parse_cold_stock_utf16(units, language.options, language.strict)
@@ -364,8 +524,9 @@ impl HtmlUnitSyntax {
             text,
             units,
             language.mounts,
-            &language.json_scripts,
+            &language.routes,
             unit_mounts::MountRouting {
+                previous,
                 replaces_attribute,
                 on_mount: |node| {
                     if matches!(cold, ColdLayout::Direct) {
@@ -376,7 +537,14 @@ impl HtmlUnitSyntax {
             },
         )
         .map_err(ConfigurationError::StrictSyntax)?;
-        let cold_lookup = if matches!(cold, ColdLayout::Direct) {
+        // An element mount can enclose another anchor on its opener. The
+        // projection expects independent anchors in mount index order.
+        let cold_lookup = if matches!(cold, ColdLayout::Direct)
+            && anchors
+                .iter()
+                .zip(&mounts)
+                .all(|(n, m)| n.range() == *m.anchor())
+        {
             mounts
                 .iter()
                 .any(HtmlUnitMount::is_jsx)

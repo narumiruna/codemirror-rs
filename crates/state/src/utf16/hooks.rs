@@ -12,6 +12,19 @@ use super::{
     StateEffect, TransactionPlan,
 };
 
+use super::numeric;
+type NumberChange = dyn Fn(&numeric::PreparedTransaction<'_>) -> Result<ChangePermission<f64>, numeric::Error>
+    + Send
+    + Sync;
+type NumberFilter = dyn Fn(
+        &numeric::PreparedTransaction<'_>,
+    ) -> Result<CandidateFilterResult<numeric::TransactionPlan>, numeric::Error>
+    + Send
+    + Sync;
+type NumberExtend = dyn Fn(&numeric::PreparedTransaction<'_>) -> Result<Option<TransactionExtension>, numeric::Error>
+    + Send
+    + Sync;
+
 pub(super) type AdjustAnnotations<'a> = dyn Fn(&ChangeSet, &mut [Annotation]) + 'a;
 type ChangeFilterFn =
     dyn Fn(&PreparedTransaction<'_>) -> Result<ChangePermission, EditError> + Send + Sync;
@@ -46,7 +59,7 @@ fn hook_facet<T: Clone + Eq + Send + Sync + 'static>() -> Facet<T, Vec<T>> {
 
 /// Decide which changes to accept before transaction filters run.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ChangeFilter(Callback<ChangeFilterFn>);
+pub struct ChangeFilter(Callback<ChangeFilterFn>, Option<Callback<NumberChange>>);
 
 impl ChangeFilter {
     /// Inspect the candidate without changing it. Its result is evaluated only on request.
@@ -56,7 +69,49 @@ impl ChangeFilter {
         + Sync
         + 'static,
     ) -> Self {
-        Self(Callback(Arc::new(filter)))
+        Self(Callback(Arc::new(filter)), None)
+    }
+    pub fn new_numeric(
+        filter: impl Fn(
+            &numeric::PreparedTransaction<'_>,
+        ) -> Result<ChangePermission<f64>, numeric::Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let f: Arc<NumberChange> = Arc::new(filter);
+        let number = Some(Callback(f.clone()));
+        Self(
+            Callback(Arc::new(move |tr| {
+                Ok(match f(&numeric::PreparedTransaction::from_unit(tr))? {
+                    ChangePermission::Allow => ChangePermission::Allow,
+                    ChangePermission::Reject => ChangePermission::Reject,
+                    ChangePermission::Protect(rs) => ChangePermission::Protect(
+                        rs.into_iter()
+                            .map(|r| Ok(numeric::index(r.start)?..numeric::index(r.end)?))
+                            .collect::<Result<Vec<_>, EditError>>()?,
+                    ),
+                })
+            })),
+            number,
+        )
+    }
+    pub(super) fn number(
+        &self,
+        tr: &numeric::PreparedTransaction<'_>,
+    ) -> Result<ChangePermission<f64>, numeric::Error> {
+        if let Some(f) = &self.1 {
+            return (f.0)(tr);
+        }
+        Ok(match (self.0.0)(tr.unit()?)? {
+            ChangePermission::Allow => ChangePermission::Allow,
+            ChangePermission::Reject => ChangePermission::Reject,
+            ChangePermission::Protect(rs) => ChangePermission::Protect(
+                rs.into_iter()
+                    .map(|r| r.start as f64..r.end as f64)
+                    .collect(),
+            ),
+        })
     }
 }
 
@@ -74,17 +129,51 @@ impl TransactionFilter {
     ) -> Self {
         Self(TransactionFilterKind::Candidate(Callback(Arc::new(filter))))
     }
+    pub fn new_numeric(
+        filter: impl Fn(
+            &numeric::PreparedTransaction<'_>,
+        )
+            -> Result<CandidateFilterResult<numeric::TransactionPlan>, numeric::Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(TransactionFilterKind::Number(Callback(Arc::new(filter))))
+    }
+    pub(super) fn number(
+        &self,
+        tr: &numeric::PreparedTransaction<'_>,
+    ) -> Result<CandidateFilterResult<numeric::TransactionPlan>, numeric::Error> {
+        match &self.0 {
+            TransactionFilterKind::Number(f) => (f.0)(tr),
+            TransactionFilterKind::Candidate(f) => {
+                Ok((f.0)(tr.unit()?)?.map(|p| Ok::<_, numeric::Error>((&p).into()))?)
+            }
+            TransactionFilterKind::Draft(f) => {
+                let tr = tr.unit()?;
+                Ok(match (f.0)(tr.start(), tr.plan().clone())? {
+                    TransactionFilterResult::Transaction(p) => {
+                        CandidateFilterResult::Replace((&p).into())
+                    }
+                    TransactionFilterResult::Specs(specs) => CandidateFilterResult::Specs(
+                        specs.into_iter().map(|(k, p)| (k, (&p).into())).collect(),
+                    ),
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum TransactionFilterKind {
+    Number(Callback<NumberFilter>),
     Draft(Callback<FilterFn>),
     Candidate(Callback<CandidateFilterFn>),
 }
 
 /// Optionally add metadata to the final candidate.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TransactionExtender(Callback<ExtenderFn>);
+pub struct TransactionExtender(Callback<ExtenderFn>, Option<Callback<NumberExtend>>);
 
 impl TransactionExtender {
     /// Return `None` to keep the candidate, or `Some` to create a new one with
@@ -95,7 +184,33 @@ impl TransactionExtender {
         + Sync
         + 'static,
     ) -> Self {
-        Self(Callback(Arc::new(extend)))
+        Self(Callback(Arc::new(extend)), None)
+    }
+    pub fn new_numeric(
+        extend: impl Fn(
+            &numeric::PreparedTransaction<'_>,
+        ) -> Result<Option<TransactionExtension>, numeric::Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let f: Arc<NumberExtend> = Arc::new(extend);
+        let number = Some(Callback(f.clone()));
+        Self(
+            Callback(Arc::new(move |tr| {
+                Ok(f(&numeric::PreparedTransaction::from_unit(tr))?)
+            })),
+            number,
+        )
+    }
+    pub(super) fn number(
+        &self,
+        tr: &numeric::PreparedTransaction<'_>,
+    ) -> Result<Option<TransactionExtension>, numeric::Error> {
+        match &self.1 {
+            Some(f) => (f.0)(tr),
+            None => Ok((self.0.0)(tr.unit()?)?),
+        }
     }
 }
 
@@ -148,14 +263,27 @@ pub enum TransactionFilterResult {
 
 /// The decision of a read-only transaction filter.
 #[derive(Debug)]
-pub enum CandidateFilterResult {
+pub enum CandidateFilterResult<P = TransactionPlan> {
     /// Continue with the same candidate and any cached result.
     Keep,
     /// Continue with a new candidate. Check it against the starting state
     /// without rerunning filters, even if it is equal to the old plan.
-    Replace(TransactionPlan),
+    Replace(P),
     /// Combine fresh plans as in [`TransactionFilterResult::Specs`].
-    Specs(Vec<(TransactionCoordinates, TransactionPlan)>),
+    Specs(Vec<(TransactionCoordinates, P)>),
+}
+impl<P> CandidateFilterResult<P> {
+    fn map<T, E>(self, f: impl Fn(P) -> Result<T, E>) -> Result<CandidateFilterResult<T>, E> {
+        Ok(match self {
+            Self::Keep => CandidateFilterResult::Keep,
+            Self::Replace(p) => CandidateFilterResult::Replace(f(p)?),
+            Self::Specs(v) => CandidateFilterResult::Specs(
+                v.into_iter()
+                    .map(|(k, p)| Ok((k, f(p)?)))
+                    .collect::<Result<_, E>>()?,
+            ),
+        })
+    }
 }
 
 impl EditorState {
@@ -191,7 +319,14 @@ impl EditorState {
                             }
                         }
                     }
-                    TransactionFilterKind::Candidate(callback) => match (callback.0)(&candidate)? {
+                    kind => match match kind {
+                        TransactionFilterKind::Candidate(callback) => (callback.0)(&candidate)?,
+                        TransactionFilterKind::Number(callback) => {
+                            (callback.0)(&numeric::PreparedTransaction::from_unit(&candidate))?
+                                .map(|p| p.as_unit())?
+                        }
+                        TransactionFilterKind::Draft(_) => unreachable!(),
+                    } {
                         CandidateFilterResult::Keep => candidate,
                         CandidateFilterResult::Replace(plan) => {
                             self.checked_candidate(plan, adjust)?
@@ -212,7 +347,7 @@ impl EditorState {
     ) -> Result<PreparedTransaction<'a>, EditError> {
         let start = candidate.start();
         let mut protected = Vec::new();
-        for ChangeFilter(Callback(filter)) in start.facet(&CHANGE_FILTER)?.iter() {
+        for ChangeFilter(Callback(filter), _) in start.facet(&CHANGE_FILTER)?.iter() {
             match filter(&candidate)? {
                 ChangePermission::Allow => {}
                 ChangePermission::Reject => {
@@ -261,7 +396,7 @@ impl EditorState {
         let mut annotations = Vec::new();
         let mut scroll = false;
         let mut extended = false;
-        for TransactionExtender(Callback(extend)) in
+        for TransactionExtender(Callback(extend), _) in
             start.facet(&TRANSACTION_EXTENDER)?.iter().rev()
         {
             let Some(extra) = extend(&candidate)? else {

@@ -10,7 +10,18 @@ macro_rules! scan {
     ($stream:expr, $pattern:expr, $consume:expr) => {{
         static RE: std::sync::LazyLock<regex::Regex> =
             std::sync::LazyLock::new(|| regex::Regex::new(concat!("^", $pattern)).unwrap());
-        $stream.match_regex(&RE, $consume)
+        // The two-unit shorthand in attributes applies only on a scalar input.
+        static UNIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(&RE.as_str().replace(r"|[\u{10000}-\u{10FFFF}][^)]*", "")).unwrap()
+        });
+        $stream.match_regex(
+            if $stream.has_unit_scalars() {
+                &UNIT_RE
+            } else {
+                &RE
+            },
+            $consume,
+        )
     }};
 }
 

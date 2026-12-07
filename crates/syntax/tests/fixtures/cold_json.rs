@@ -83,7 +83,7 @@ pub fn rows() -> impl Iterator<Item = Vec<&'static str>> {
         .map(|line| line.split('\t').collect())
 }
 
-pub fn named(root: crate::SyntaxNode<'_>, mut emit: impl FnMut(&[usize])) {
+pub fn named(root: super::SyntaxNode<'_>, mut emit: impl FnMut(&[usize])) {
     let mut pending = vec![(root, 0)];
     while let Some((node, depth)) = pending.pop() {
         let span = node.range();

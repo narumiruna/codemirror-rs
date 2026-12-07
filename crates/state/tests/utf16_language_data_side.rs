@@ -161,12 +161,14 @@ fn numeric_and_assoc_providers_share_one_ordered_list() {
         Arc::new(move |_, at, side| vec![named(format!("{id}:{at}:{}", side_label(side)))])
     };
     let first = exact("first");
-    let computed = LANGUAGE_DATA.compute(FacetDependencies::document, move |_| Ok(first.clone()));
+    let computed = LANGUAGE_DATA.compute(FacetDependencies::document, move |_| {
+        Ok(first.clone().into())
+    });
     let legacy = language_data_provider(|_, at, side| vec![named(format!("{at}:{side:?}"))]);
     let state = EditorState::new_with_extensions(
         TextInput::Units(&[]),
         EditorSelection::single(0, 0),
-        Extension::group([computed, legacy, LANGUAGE_DATA.of(exact("last"))]),
+        Extension::group([computed, legacy, LANGUAGE_DATA.of(exact("last").into())]),
     )
     .unwrap();
     for at in [0, 1, usize::MAX] {

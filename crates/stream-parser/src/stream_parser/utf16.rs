@@ -1,7 +1,7 @@
 //! UTF-16 `StringStream` compatibility for `@codemirror/streamparser` 6.0.0.
 //!
 //! The package exports `StringStream` at runtime and `StreamParser` only as a
-//! TypeScript interface. This module implements the runtime class. It does not
+//! TypeScript interface. This module provides the cursor and a Rust mode trait. It does not
 //! replace the parent module's byte stream or tokenizer. The caller supplies a
 //! whole line; the stream does not split it or remove line endings.
 //!
@@ -15,10 +15,67 @@
 //! property reflection, and mutation of private fields are not modeled.
 
 mod regexp;
+pub mod scanner_line;
+mod unicode;
+use unicode::lowercase;
 
-use std::{cell::Cell, num::NonZeroUsize};
+use std::{borrow::Cow, cell::Cell, num::NonZeroUsize};
+
+/// The type-only `StreamParser<State>` export. The host owns the mode state,
+/// language data, and token loop. Names, style strings, and text are UTF-16.
+/// `None` from `start_state` denotes an omitted `startState` hook.
+pub trait StreamParser<Data = ()> {
+    type State;
+    fn token(
+        &self,
+        stream: &mut StringStream<'_>,
+        state: &mut Self::State,
+    ) -> Option<Cow<'_, [u16]>>;
+    fn name(&self) -> Option<&[u16]> {
+        None
+    }
+    fn start_state(&self, _indent_unit: usize) -> Option<Self::State> {
+        None
+    }
+    fn blank_line(&self, _state: &mut Self::State, _indent_unit: usize) {}
+    // None denotes an omitted hook. Only the host knows the state's shape
+    // and can implement the default shallow object / top-level array copy.
+    fn copy_state(&self, _state: &Self::State) -> Option<Self::State> {
+        None
+    }
+    fn indent(&self, _state: &Self::State, _text_after: &[u16], _unit: usize) -> Option<isize> {
+        None
+    }
+    fn language_data(&self) -> Option<&Data> {
+        None
+    }
+    fn merge_tokens(&self) -> bool {
+        true
+    }
+}
 
 pub use regexp::{RegExp, RegExpCaptures, RegExpError, RegExpMatch};
+
+/// The two properties that the stream reads from a caller's regex match.
+pub trait StreamMatch {
+    /// A single match has an index. A global result does not.
+    fn index(&self) -> Option<usize>;
+    /// The UTF-16 length of the first matched string, not of all captures.
+    fn first_len(&self) -> usize;
+}
+
+impl StreamMatch for RegExpMatch<'_> {
+    fn index(&self) -> Option<usize> {
+        match self {
+            Self::Single(captures) => Some(captures.index()),
+            Self::Global(_) => None,
+        }
+    }
+
+    fn first_len(&self) -> usize {
+        self.first().len()
+    }
+}
 
 /// A cursor on one line of UTF-16 code units, including unpaired surrogates.
 #[derive(Debug)]
@@ -43,6 +100,10 @@ impl<'line> StringStream<'line> {
             indentation_override: None,
             column_cache: Cell::new((0, 0)),
         }
+    }
+
+    pub fn tab_size(&self) -> NonZeroUsize {
+        self.tab_size
     }
 
     /// Set the optional fourth constructor argument, including zero.
@@ -94,14 +155,54 @@ impl<'line> StringStream<'line> {
     }
 
     pub fn eat_if(&mut self, predicate: impl FnOnce(u16) -> bool) -> Option<&'line [u16]> {
-        let unit = self.peek().filter(|unit| predicate(unit[0]))?;
-        self.pos += 1;
-        Some(unit)
+        self.try_eat_with(|_, ch| Ok::<_, std::convert::Infallible>(predicate(ch)))
+            .unwrap()
+    }
+
+    /// Call a host predicate or RegExp test on one unit. The callback can
+    /// inspect and change the stream and can fail. It never runs at EOF.
+    pub fn try_eat_with<E>(
+        &mut self,
+        predicate: impl FnOnce(&mut Self, u16) -> Result<bool, E>,
+    ) -> Result<Option<&'line [u16]>, E> {
+        let Some(unit) = self.peek() else {
+            return Ok(None);
+        };
+        if predicate(self, unit[0])? {
+            self.pos = self.pos.saturating_add(1);
+            Ok(Some(unit))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Repeat a host test. If it fails, previously consumed units stay consumed.
+    pub fn try_eat_while_with<E>(
+        &mut self,
+        mut predicate: impl FnMut(&mut Self, u16) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        let start = self.pos;
+        while self.try_eat_with(&mut predicate)?.is_some() {}
+        Ok(self.pos > start)
     }
 
     /// Test the expression on just the next unit. Do not test it at end of line.
     pub fn eat_regex(&mut self, pattern: &mut RegExp) -> Option<&'line [u16]> {
-        self.eat_if(|unit| pattern.test(&[unit]))
+        self.try_eat_regex(pattern).ok().flatten()
+    }
+
+    pub fn try_eat_regex(
+        &mut self,
+        pattern: &mut RegExp,
+    ) -> Result<Option<&'line [u16]>, RegExpError> {
+        let Some(unit) = self.peek() else {
+            return Ok(None);
+        };
+        if !pattern.try_test(unit)? {
+            return Ok(None);
+        }
+        self.pos += 1;
+        Ok(Some(unit))
     }
 
     pub fn eat_while(&mut self, pattern: &[u16]) -> bool {
@@ -117,7 +218,19 @@ impl<'line> StringStream<'line> {
     }
 
     pub fn eat_while_regex(&mut self, pattern: &mut RegExp) -> bool {
-        self.eat_while_if(|unit| pattern.test(&[unit]))
+        self.try_eat_while_regex(pattern).unwrap_or(false)
+    }
+
+    pub fn try_eat_while_regex(&mut self, pattern: &mut RegExp) -> Result<bool, RegExpError> {
+        let Some(rest) = usize::try_from(self.pos)
+            .ok()
+            .and_then(|pos| self.string.get(pos..))
+        else {
+            return Ok(false);
+        };
+        let count = pattern.match_units(rest)?;
+        self.pos += count as isize;
+        Ok(count != 0)
     }
 
     /// Consume ECMAScript whitespace and line terminators, including BOM and NBSP.
@@ -213,16 +326,58 @@ impl<'line> StringStream<'line> {
         pattern: &mut RegExp,
         consume: bool,
     ) -> Option<RegExpMatch<'line>> {
-        let matched = pattern.match_string(self.remaining())?;
-        if let RegExpMatch::Single(captures) = &matched
-            && captures.index() > 0
-        {
-            return None;
+        self.try_match_regex(pattern, consume).ok().flatten()
+    }
+
+    /// Like `match_regex`, but report a resource limit separately from a miss.
+    pub fn try_match_regex(
+        &mut self,
+        pattern: &mut RegExp,
+        consume: bool,
+    ) -> Result<Option<RegExpMatch<'line>>, RegExpError> {
+        self.match_regex_backing(pattern, consume, None)
+    }
+
+    /// Use the original line's V8 backing width if it is known. A UTF-16
+    /// slice alone cannot distinguish compact and two-byte Latin-1 strings.
+    pub fn try_match_regex_with_width(
+        &mut self,
+        pattern: &mut RegExp,
+        consume: bool,
+        wide: bool,
+    ) -> Result<Option<RegExpMatch<'line>>, RegExpError> {
+        self.match_regex_backing(pattern, consume, Some(wide))
+    }
+
+    fn match_regex_backing(
+        &mut self,
+        pattern: &mut RegExp,
+        consume: bool,
+        wide: Option<bool>,
+    ) -> Result<Option<RegExpMatch<'line>>, RegExpError> {
+        self.try_match_with(consume, |stream, suffix| {
+            pattern.match_string(suffix, stream.string, wide)
+        })
+    }
+
+    /// Delegate the match to a host pattern and return its result intact.
+    /// The callback receives the suffix taken before it runs. As in the pin,
+    /// only an indexed match that starts after zero is rejected.
+    pub fn try_match_with<M: StreamMatch, E>(
+        &mut self,
+        consume: bool,
+        matcher: impl FnOnce(&mut Self, &'line [u16]) -> Result<Option<M>, E>,
+    ) -> Result<Option<M>, E> {
+        let Some(matched) = matcher(self, self.remaining())? else {
+            return Ok(None);
+        };
+        if matched.index().is_some_and(|i| i > 0) {
+            return Ok(None);
         }
         if consume {
-            self.pos = self.pos.saturating_add(matched.first().len() as isize);
+            self.pos = self.pos.saturating_add_unsigned(matched.first_len());
         }
-        Some(matched)
+        Ok(Some(matched))
     }
 
     /// Return the token using JavaScript `slice(start, pos)` bounds.
@@ -255,22 +410,4 @@ fn slice_index(index: isize, len: usize) -> usize {
 
 fn is_space(unit: u16) -> bool {
     matches!(unit, 0x09..=0x0d | 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
-}
-
-fn lowercase(units: &[u16]) -> Vec<u16> {
-    let mut result = Vec::with_capacity(units.len());
-    let mut text = String::new();
-    for decoded in char::decode_utf16(units.iter().copied()) {
-        match decoded {
-            Ok(scalar) => text.push(scalar),
-            Err(error) => {
-                // A lone surrogate is unchanged and ends any casing context.
-                result.extend(text.to_lowercase().encode_utf16());
-                result.push(error.unpaired_surrogate());
-                text.clear();
-            }
-        }
-    }
-    result.extend(text.to_lowercase().encode_utf16());
-    result
 }

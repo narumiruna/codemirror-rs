@@ -43,7 +43,7 @@ pub(super) fn highest_setup_bindings() -> impl Iterator<Item = KeyBinding<SetupC
         .map(|key| map(key, SetupCommand::Completion))
 }
 
-pub(super) fn basic_setup_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
+pub(crate) fn basic_setup_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
     use SetupCommand::*;
     close_bracket_bindings()
         .chain(default_keymap().into_iter().map(|key| map(key, Editor)))
@@ -58,13 +58,13 @@ pub(super) fn basic_setup_bindings() -> impl Iterator<Item = KeyBinding<SetupCom
         .chain(lint_keymap().into_iter().map(|key| map(key, Lint)))
 }
 
-pub(crate) fn close_bracket_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
+fn close_bracket_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
     close_brackets_keymap()
         .into_iter()
         .map(|key| map(key, SetupCommand::Completion))
 }
 
-pub(crate) fn fold_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
+fn fold_bindings() -> impl Iterator<Item = KeyBinding<SetupCommand>> {
     fold_keymap().into_iter().map(|key| {
         map(key, |command| match command {
             FoldCommand::FoldCode => SetupCommand::Fold,
@@ -84,10 +84,7 @@ pub fn minimal_setup_keymap() -> Vec<KeyBinding<SetupCommand>> {
         .collect()
 }
 
-pub(crate) fn map<C>(
-    key: KeyBinding<C>,
-    convert: impl Fn(C) -> SetupCommand,
-) -> KeyBinding<SetupCommand> {
+pub(crate) fn map<C, T>(key: KeyBinding<C>, convert: impl Fn(C) -> T) -> KeyBinding<T> {
     KeyBinding {
         key: key.key,
         mac: key.mac,

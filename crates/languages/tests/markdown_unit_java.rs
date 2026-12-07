@@ -20,7 +20,7 @@ use codemirror_languages::{
     language_data::{JavaLanguage, java_language},
 };
 use codemirror_state::{
-    Assoc, LanguageData,
+    Assoc, ConfigurationError, EditError, LanguageData,
     utf16::{
         Change, ChangeSet, EditorSelection, EditorState, Extension, StateConfig, Text, TextInput,
         TransactionChanges, TransactionSpec,
@@ -313,7 +313,7 @@ fn stored(row: &Value) -> Text {
     Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap()
 }
 
-fn apply_pinned_edit(state: &EditorState, row: &Value) -> EditorState {
+fn apply_pinned_edit(state: &EditorState, row: &Value) -> Result<EditorState, EditError> {
     let (from, to, insert): (usize, usize, Vec<u16>) =
         serde_json::from_value(row["edit"].clone()).unwrap();
     let changes = ChangeSet::of(
@@ -327,16 +327,14 @@ fn apply_pinned_edit(state: &EditorState, row: &Value) -> EditorState {
             ..Default::default()
         }])
         .unwrap();
-    let proposed = markdown_syntax_utf16(proposal.state().unwrap())
-        .unwrap()
-        .unwrap();
+    let proposed = markdown_syntax_utf16(proposal.state()?).unwrap().unwrap();
     let applied = proposal.apply().unwrap().state;
     assert!(Arc::ptr_eq(
         &proposed,
         &markdown_syntax_utf16(&applied).unwrap().unwrap()
     ));
     assert_eq!(applied.text().to_lines(), stored(row).to_lines());
-    applied
+    Ok(applied)
 }
 
 #[test]
@@ -349,29 +347,11 @@ fn java_overlays_supply_whole_source_services_and_keep_prior_snapshots() {
     let recovered = rows.next().unwrap();
     let state = parsers.editor(&initial, true);
     parsers.check_services(&state, &initial);
-    let applied = apply_pinned_edit(&state, &edited);
+    let applied = apply_pinned_edit(&state, &edited).unwrap();
     parsers.check_services(&applied, &edited);
 
-    let failure = apply_pinned_edit(&applied, &failed);
-    let syntax = markdown_syntax_utf16(&failure).unwrap().unwrap();
-    assert_eq!(syntax.root().range(), 0..failure.text().len());
-    let overlays: Vec<_> = syntax
-        .code_overlays()
-        .iter()
-        .map(|code| parsers.overlay(code))
-        .collect();
-    assert_eq!(overlays, recovered["overlays"].as_array().unwrap()[1..]);
-    let failed_ranges = ranges(&recovered["overlays"][0]["ranges"]);
-    let error = parse_raw_utf16_ranges(
-        JavaTop::Program,
-        &failure.text().to_units(),
-        &failed_ranges,
-        true,
-    );
-    assert_eq!(
-        outcome(error, failed_ranges[0].start),
-        json!({"error": failed["edit"][0]})
-    );
+    assert!(matches!(apply_pinned_edit(&applied, &failed),
+        Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken {offset,..}))) if json!(offset) == failed["edit"][0]));
     parsers.check_services(&parsers.editor(&recovered, false), &recovered);
     parsers.check_services(&applied, &edited);
     parsers.check_services(&state, &initial);

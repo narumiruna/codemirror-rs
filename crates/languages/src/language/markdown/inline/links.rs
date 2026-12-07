@@ -29,13 +29,13 @@ pub(super) fn label(source: &str, start: usize, mut require_text: bool) -> Optio
     None
 }
 
-fn destination(source: &str, start: usize) -> Option<(Range<usize>, bool)> {
+fn destination(source: &str, start: usize) -> Option<Range<usize>> {
     let bytes = source.as_bytes();
     if bytes.get(start) == Some(&b'<') {
         let mut escaped = false;
         for (i, &byte) in bytes.iter().enumerate().skip(start + 1) {
             match byte {
-                b'>' if !escaped => return Some((start..i + 1, false)),
+                b'>' if !escaped => return Some(start..i + 1),
                 b'<' if !escaped => return None,
                 b'\n' => return None,
                 _ => escaped = byte == b'\\',
@@ -63,7 +63,7 @@ fn destination(source: &str, start: usize) -> Option<(Range<usize>, bool)> {
         }
         end += 1;
     }
-    (end > start).then_some((start..end, depth > 0))
+    (end > start).then_some(start..end)
 }
 
 fn quoted_title(source: &str, start: usize) -> Option<Range<usize>> {
@@ -87,7 +87,7 @@ pub(super) fn finish(source: &str, after: usize, children: &mut Vec<Node>) -> us
     match source.as_bytes().get(after) {
         Some(b'(') => {
             let mut end = skip_space(source, after + 1);
-            let dest = destination(source, end).map(|(range, _)| range);
+            let dest = destination(source, end);
             let mut title = None;
             if let Some(dest) = &dest {
                 end = skip_space(source, dest.end);
@@ -119,24 +119,12 @@ pub(super) fn finish(source: &str, after: usize, children: &mut Vec<Node>) -> us
 }
 
 pub(in super::super) fn definition(source: &str, range: Range<usize>) -> Option<Node> {
-    parse_definition(source, range).map(|(node, _)| node)
-}
-
-pub(in super::super) fn definition_with_unclosed_destination(
-    source: &str,
-    range: Range<usize>,
-) -> Option<Node> {
-    let (node, unclosed) = parse_definition(source, range)?;
-    unclosed.then_some(node)
-}
-
-fn parse_definition(source: &str, range: Range<usize>) -> Option<(Node, bool)> {
     let source = &source[..range.end];
     let label = label(source, range.start, true)?;
     if source.as_bytes().get(label.end) != Some(&b':') {
         return None;
     }
-    let (dest, unclosed) = destination(source, skip_space(source, label.end + 1))?;
+    let dest = destination(source, skip_space(source, label.end + 1))?;
     let start = skip_space(source, dest.end);
     let mut end = dest.end;
     let mark = label.end..label.end + 1;
@@ -146,17 +134,25 @@ fn parse_definition(source: &str, range: Range<usize>) -> Option<(Node, bool)> {
         Node::leaf(URL, dest),
     ];
     if start > end
-        && let Some(title) = quoted_title(source, start)
-        && !(source[children[2].range.end..title.start].contains('\n')
-            && source[title.clone()].contains('\n'))
+        && let Some(title) = {
+            // A title starting on the next line must close on that line.
+            // Otherwise the reference already ended at the destination.
+            let limit = if source[end..start].contains('\n') {
+                super::super::parser::line_end(source, start)
+            } else {
+                source.len()
+            };
+            quoted_title(&source[..limit], start)
+        }
+        && source[title.end..]
+            .bytes()
+            .take_while(|&b| b != b'\n')
+            .all(inline_space)
     {
         end = title.end;
         children.push(Node::leaf(LinkTitle, title));
     }
-    Some((
-        Node::new(LinkReference, range.start..end, children),
-        unclosed,
-    ))
+    Some(Node::new(LinkReference, range.start..end, children))
 }
 
 pub(super) fn bare_url(source: &str, start: usize, open_link: bool) -> Option<usize> {

@@ -241,7 +241,17 @@ fn wake(scheduler: &mut Scheduler, view: &mut EditorView, row: &Value) -> Option
     step
 }
 
-fn replay(language: Language, fixture: &str) {
+fn replay(language: Language, fixture: &str, stock: bool) {
+    let extension = |replacement| {
+        if !stock {
+            return language.viewport(replacement);
+        }
+        let now = std::sync::atomic::AtomicU64::new(0);
+        go_language()
+            .configure(None, replacement.then_some("replacement"))
+            .timed_viewport_extension_utf16(move || now.fetch_add(21, Relaxed))
+    };
+    let dispatches = Arc::new(AtomicUsize::new(0));
     let source = language.source();
     let slot = Compartment::new();
     let reject_publication = Arc::new(AtomicBool::new(false));
@@ -257,8 +267,12 @@ fn replay(language: Language, fixture: &str) {
         .with_candidate_filter({
             let reject_publication = reject_publication.clone();
             let hook_calls = hook_calls.clone();
+            let dispatches = dispatches.clone();
             move |candidate| {
                 let mut plan = candidate.plan().clone();
+                if !plan.effects.is_empty() {
+                    dispatches.fetch_add(1, Relaxed);
+                }
                 if plan.selection.as_ref() == Some(&EditorSelection::single(2, 2)) {
                     plan.selection = None;
                 } else if !plan.effects.is_empty() && reject_publication.load(Relaxed) {
@@ -285,7 +299,7 @@ fn replay(language: Language, fixture: &str) {
     let create = || {
         let view = editor(
             &source,
-            Extension::group([slot.of(language.viewport(false)), hooks.clone().into()]),
+            Extension::group([slot.of(extension(false)), hooks.clone().into()]),
         );
         let scheduler = Scheduler::new(language, &view);
         (view, scheduler)
@@ -349,7 +363,9 @@ fn replay(language: Language, fixture: &str) {
                     accepted.encode_utf16().collect::<Vec<_>>()
                 );
                 coverage = None;
-                assert!(language.prefix(view.state()).is_none());
+                if !stock {
+                    assert!(language.prefix(view.state()).is_none());
+                }
                 if let Some(ticket) = pending {
                     assert_eq!(
                         scheduler.run(
@@ -365,9 +381,9 @@ fn replay(language: Language, fixture: &str) {
             scheduler.update(&report);
         }
         let extension = match name {
-            "replacement-blocked" => Some(language.viewport(true)),
+            "replacement-blocked" => Some(extension(true)),
             "detached" => Some(Extension::default()),
-            "reattached-blurred" => Some(language.viewport(false)),
+            "reattached-blurred" => Some(extension(false)),
             _ => None,
         };
         if let Some(extension) = extension {
@@ -382,10 +398,29 @@ fn replay(language: Language, fixture: &str) {
         }
         let reject = name == "token-exhaustion" && !go;
         reject_publication.store(reject, Relaxed);
+        dispatches.store(0, Relaxed);
         let step = row["now"]
             .is_number()
             .then(|| wake(&mut scheduler, &mut view, &row))
             .flatten();
+        if stock {
+            let expected = row["coverage"]
+                .as_u64()
+                .map(|at| (at as usize, row["treeEnd"].as_u64().unwrap() as usize));
+            assert_eq!(language.prefix(view.state()), expected, "{name}");
+            if let Some(n) = row["publications"].as_u64() {
+                assert_eq!(
+                    dispatches.load(Relaxed) as u64,
+                    n,
+                    "{name} worker dispatches"
+                );
+            }
+            if name == "token-exhaustion" {
+                let syntax = go_syntax_utf16(view.state()).unwrap().unwrap();
+                assert_eq!(tokens(syntax.tree()), row["tokens"]);
+            }
+            continue;
+        }
         let staged = match name {
             "mount" => {
                 // The pin runs a timed state prefix at mount. This replay uses
@@ -483,7 +518,7 @@ fn replay(language: Language, fixture: &str) {
         coverage = staged.or(coverage);
         assert_eq!(language.prefix(view.state()), coverage, "{name}");
     }
-    if go {
+    if go && !stock {
         // A new accepted focus and unread-tail edit spend the bonus without
         // restarting at the start of the file. Keep the live semicolon context
         // after staging inside the string, and finish on exact edited units.
@@ -521,12 +556,29 @@ fn replay(language: Language, fixture: &str) {
 
 #[test]
 fn pinned_go_worker_clock() {
-    replay(Language::Go, include_str!("fixtures/go_idle_clock.jsonl"));
+    replay(
+        Language::Go,
+        include_str!("fixtures/go_idle_clock.jsonl"),
+        false,
+    );
+}
+
+#[test]
+fn installed_go_worker_matches_every_publication_and_pinned_tree_extent() {
+    replay(
+        Language::Go,
+        include_str!("fixtures/go_idle_clock.jsonl"),
+        true,
+    );
 }
 
 #[test]
 fn pinned_cpp_worker_clock() {
-    replay(Language::Cpp, include_str!("fixtures/cpp_idle_clock.jsonl"));
+    replay(
+        Language::Cpp,
+        include_str!("fixtures/cpp_idle_clock.jsonl"),
+        false,
+    );
 }
 
 #[test]

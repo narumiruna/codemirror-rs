@@ -50,7 +50,7 @@ impl State {
             {
                 *indented = 1 + prefix.bytes().take_while(|&ch| ch == b' ').count();
             }
-            self.next_indent = Some(self.line_indent(line, *indented));
+            self.next_indent = Some(self.line_indent(stream, *indented));
             if region {
                 return Some("def");
             }
@@ -112,7 +112,8 @@ impl State {
         None
     }
 
-    fn line_indent(&mut self, line: &str, indented: usize) -> usize {
+    fn line_indent(&mut self, stream: &StringStream<'_>, indented: usize) -> usize {
+        let line = stream.line();
         if indented > self.scope_levels.saturating_mul(INDENT_UNIT) {
             return indented;
         }
@@ -120,7 +121,10 @@ impl State {
             (line.len(), line.get(indented..))
         } else {
             // Upstream uses a column offset as a UTF-16 index, even with tabs.
-            (line.encode_utf16().count(), suffix_at_utf16(line, indented))
+            (
+                line.chars().map(|ch| stream.unit_width(ch)).sum(),
+                suffix_at_utf16(stream, indented),
+            )
         };
         let mut next_indent = indented;
         let mut scope_limit = indented;
@@ -186,12 +190,13 @@ fn m4(stream: &mut StringStream<'_>, tlv: bool) -> Option<&'static str> {
     Some(if plus { "keyword.special" } else { "keyword" })
 }
 
-fn suffix_at_utf16(line: &str, mut index: usize) -> Option<&str> {
+fn suffix_at_utf16<'a>(stream: &StringStream<'a>, mut index: usize) -> Option<&'a str> {
+    let line = stream.line();
     for (offset, ch) in line.char_indices() {
         if index == 0 {
             return Some(&line[offset..]);
         }
-        index = index.checked_sub(ch.len_utf16())?;
+        index = index.checked_sub(stream.unit_width(ch))?;
     }
     (index == 0).then_some("")
 }

@@ -68,6 +68,12 @@ fn search_opens_registers_and_reconfigures_a_stable_panel() {
             PanelPlacement::Bottom => "bottom",
         });
         assert_eq!(json!(placement), case["placement"], "{step}");
+        let rendered =
+            codemirror_rs::search::mounted_search_panel_placement(&view).map(|side| match side {
+                PanelPlacement::Top => "top",
+                PanelPlacement::Bottom => "bottom",
+            });
+        assert_eq!(json!(rendered), case["renderedPlacement"], "{step}");
         let events = std::mem::take(&mut *events.borrow_mut());
         let outcome = match events.as_slice() {
             [] => "none",
@@ -92,11 +98,13 @@ fn search_opens_registers_and_reconfigures_a_stable_panel() {
 }
 
 #[test]
-fn placement_is_opt_in_and_filter_can_reject_opening() {
+fn conflicting_sides_are_rejected_and_filter_can_reject_opening() {
     let top = search_panel_placement(PanelPlacement::Top).with_precedence(Precedence::High);
     let bottom = search_panel_placement(PanelPlacement::Bottom);
-    let mut state =
-        EditorState::with_extensions("source", Extension::group([bottom, top])).unwrap();
+    assert!(
+        EditorState::with_extensions("source", Extension::group([bottom, top.clone()])).is_err()
+    );
+    let mut state = EditorState::with_extensions("source", top).unwrap();
     assert!(active_panels(&state).is_empty());
     state
         .update(open_search_panel(&state, SearchPanelInput::Missing).unwrap())

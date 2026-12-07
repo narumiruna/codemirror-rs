@@ -1,0 +1,13 @@
+initial editor abb2bf e76820 20d6ae dd7733 dd7733 98c379 abb2bf f4efdc 30281f 2px:000000 555555 ffffff 353a42 212121 d4f3ce 183319 ff8f93 ff0000/7d8799
+decoration initial ff0000@-9+3/7d8799@2+2/00aa55@4+5 gyp=gap/gap/gap o=solid
+decoration no-skip ff0000@-9+3/7d8799@2+2/00aa55@4+5 gyp=solid/solid/solid o=solid
+decoration restyled ff0000@-9+3/ed822a@2+4/415afb@6+6 gyp=gap/gap/gap o=solid
+peer editor 19834a e5c07b c678dd abb2bf e06c75 98c379 19834a d1eaff 163d6a 2px:000000 555555 ffffff 353a42 212121 ffbbed 481032 67ccaa ff0000/7d8799
+field field 19834a e5c07b c678dd abb2bf e06c75 98c379 19834a d1eaff 163d6a 2px:000000 101010 ffffff 353a42 - ffbbed 481032 67ccaa ff0000/7d8799
+light field bd3355 bd3355 bd3355 bd3355 bd3355 bd3355 bd3355 000000 f5f5f5 1px:dddddd 101010 bd3355 f5f5f5 - 000000 f5f5f5 6c6c6c ff0000/-
+bracket light 427a6b
+decoration light ff0000@-9+3/00aa55@3+6
+light-peer field 19834a 19834a 19834a 19834a 19834a 19834a 19834a 000000 f5f5f5 1px:dddddd 101010 19834a f5f5f5 - 000000 f5f5f5 6c6c6c ff0000/-
+bracket light-peer a34723
+refocus editor 19834a 19834a 19834a 19834a 19834a 19834a 19834a 000000 f5f5f5 1px:dddddd c0c0c0 19834a f5f5f5 212121 000000 f5f5f5 6c6c6c ff0000/-
+bracket refocus a34723

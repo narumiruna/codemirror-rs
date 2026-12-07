@@ -4,8 +4,9 @@ use codemirror_rs::{
     autocomplete::{
         MatchMode, Snippet,
         utf16::{
-            Completion, CompletionResult, CompletionSourceSession, ListSource, PickedCompletion,
-            completion_source, rank_completions_in_state_by, set_selected_completion,
+            Completion, CompletionApply, CompletionResult, CompletionSourceSession, ListSource,
+            PickedCompletion, completion_source, rank_completions_in_state_by,
+            set_selected_completion,
         },
     },
     utf16::{EditorSelection, EditorState, TextInput, TransactionSpec, view::TransactionStep},
@@ -57,28 +58,40 @@ fn equal_labels_use_native_apply_identity_instead_of_template_equality() {
         "another-text",
         "empty-text",
     ];
-    for row in fixture().filter(|row| row.get("filter").is_some()) {
-        let ranked = rank_completions_in_state_by(
-            &state,
-            &[CompletionResult {
-                range: 0..2,
-                options: &options,
-                filter: row["filter"].as_bool().unwrap(),
-            }],
-            MatchMode::Fuzzy,
-            |a, b| a.label.cmp(b.label),
-        )
-        .unwrap();
-        let names = ranked
-            .iter()
-            .map(|candidate| {
-                ids[options
-                    .iter()
-                    .position(|option| std::ptr::eq(option, candidate.completion))
-                    .unwrap()]
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(json!(names), row["labels"]);
+    let mut functions = options;
+    let shared = CompletionApply::new(|_, _, _| Ok(None));
+    let distinct = CompletionApply::new(|_, _, _| Ok(None));
+    for (option, action) in functions[1..=3]
+        .iter_mut()
+        .zip([&shared, &shared, &distinct])
+    {
+        option.snippet = None;
+        option.apply = Some(action);
+    }
+    for options in [&options, &functions] {
+        for row in fixture().filter(|row| row.get("filter").is_some()) {
+            let ranked = rank_completions_in_state_by(
+                &state,
+                &[CompletionResult {
+                    range: 0..2,
+                    options,
+                    filter: row["filter"].as_bool().unwrap(),
+                }],
+                MatchMode::Fuzzy,
+                |a, b| a.label.cmp(b.label),
+            )
+            .unwrap();
+            let names = ranked
+                .iter()
+                .map(|candidate| {
+                    ids[options
+                        .iter()
+                        .position(|option| std::ptr::eq(option, candidate.completion))
+                        .unwrap()]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(json!(names), row["labels"]);
+        }
     }
 }
 

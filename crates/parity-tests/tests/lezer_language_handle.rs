@@ -79,6 +79,14 @@ fn direct_and_attached_parsers_match_pinned_trees_and_failures() {
     assert_eq!(reset.name(), strict.name());
     assert!(strict.clone() == strict);
     assert!(strict.configure(None, None) != strict);
+    assert!(std::ptr::eq(stock, lezer_language()));
+    assert!(std::ptr::eq(stock.data_facet(), reset.data_facet()));
+    assert!(
+        stock
+            .node_types()
+            .zip(strict.node_types())
+            .all(|(a, b)| std::ptr::eq(a, b))
+    );
     for row in fixtures().filter(|row| row["kind"] == "parse") {
         let source = row["source"].as_str().unwrap();
         for (language, expected) in [(stock, "raw"), (&strict, "strictRaw"), (&reset, "raw")] {

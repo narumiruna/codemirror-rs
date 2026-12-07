@@ -7,7 +7,7 @@ use codemirror_state::{
 
 use super::{
     QueryCommand, QueryCommandResult, RegExpCommandError, SearchOptions, SearchPanelInput,
-    SearchQuery, get_search_query,
+    SearchQuery, SearchTarget, get_search_query,
     query_state::{SET_QUERY, effect_plan},
     search_panel_open, set_search_query,
 };
@@ -135,7 +135,7 @@ impl SearchPanelForm {
     /// replacement field.
     pub fn enter(
         &self,
-        state: &EditorState,
+        target: &dyn SearchTarget,
         field: SearchPanelField,
         shift: bool,
     ) -> Result<Option<QueryCommandResult>, RegExpCommandError> {
@@ -153,6 +153,6 @@ impl SearchPanelForm {
             }
             SearchPanelField::Replacement => return Ok(None),
         };
-        command.run(state, input).map(Some)
+        command.run(target, input).map(Some)
     }
 }

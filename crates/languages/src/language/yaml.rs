@@ -55,6 +55,12 @@ pub use unit_syntax::{
 };
 pub(crate) use unit_syntax::{YamlUnitMode, install_yaml_utf16};
 
+/// Install stock lossless YAML syntax, metadata, and the view worker. Initial
+/// and edit parses use the stock clock budget. The host delivers idle wakes.
+pub fn yaml_extension_utf16() -> crate::utf16::Extension {
+    crate::language_data::yaml_language().stock_extension_utf16()
+}
+
 /// The YAML line comment marker.
 pub const LINE_COMMENT: &str = "#";
 
@@ -673,46 +679,13 @@ impl YamlDocument {
     }
 
     fn flow_indent(&self, cx: &IndentContext<'_>, node: &YamlNode) -> Option<usize> {
-        let closer = if node.kind == FlowMapping { '}' } else { ']' };
-        let closed =
-            trim_space(cx.text_after_pos(cx.position(), Assoc::After)?).starts_with(closer);
-        // A flow pair in a sequence also has a FlowMapping node, but has no `{`.
-        // Upstream uses its first child just like a real opening token.
-        let (open, rest) = node.children.split_first()?;
-        let line = cx.text().line_at(open.range.start)?;
-        let limit = cx
-            .simulated_break()
-            .filter(|&at| at > line.range.start)
-            .map_or(line.range.end, |at| line.range.end.min(at));
-        // Lezer's childAfter can return the last child for alignment, even
-        // when it is the closer. It skips nodes that end at the opener's end.
-        if let Some(child) = rest
-            .iter()
-            .find(|child| child.range.end > open.range.end && child.kind != Error)
-            && child.range.start < limit
-        {
-            let after = cx
-                .text()
-                .as_str()
-                .as_bytes()
-                .get(open.range.end..line.range.end)
-                .unwrap_or_default();
-            let spaces = after.iter().take_while(|&&ch| ch == b' ').count();
-            return column(
-                cx,
-                if closed {
-                    open.range.start
-                } else {
-                    open.range.end + spaces
-                },
-            );
-        }
-        let base = self.base_indent(cx, node)?;
-        Some(if closed {
-            base
-        } else {
-            base.saturating_add(cx.unit())
-        })
+        flow_indent(
+            cx,
+            if node.kind == FlowMapping { '}' } else { ']' },
+            node.range.start,
+            node.children.iter().map(|n| (n.range(), n.kind == Error)),
+            || self.base_indent(cx, node),
+        )
     }
 
     fn base_indent(&self, cx: &IndentContext<'_>, node: &YamlNode) -> Option<usize> {
@@ -784,6 +757,14 @@ pub struct YamlFrontmatter {
     body: Range<usize>,
 }
 
+#[derive(Clone)]
+struct FrontmatterBounds {
+    opening: Range<usize>,
+    header: Range<usize>,
+    closing: Option<Range<usize>>,
+    body: Range<usize>,
+}
+
 impl YamlFrontmatter {
     /// Accept only a first line that contains exactly `---` and has text
     /// after its line ending. The same marker closes the region. Without a
@@ -797,6 +778,24 @@ impl YamlFrontmatter {
         previous: Option<(&Self, usize)>,
         lone_cr_breaks: bool,
     ) -> Option<Self> {
+        let bounds = Self::bounds(text)?;
+        let start = bounds.header.start;
+        let end = bounds.header.end;
+        let prefix = previous.and_then(|(old, first_edit)| {
+            let old_range = old.yaml.root.range();
+            let cache = old.yaml.strict.as_deref()?;
+            (old_range.start == start && first_edit >= start)
+                .then(|| (cache, Some(first_edit.min(old_range.end).min(end) - start)))
+        });
+        Some(Self {
+            opening: bounds.opening,
+            yaml: YamlDocument::parse_range(text.clone(), bounds.header, prefix, lone_cr_breaks),
+            closing: bounds.closing,
+            body: bounds.body,
+        })
+    }
+
+    fn bounds(text: &Text) -> Option<FrontmatterBounds> {
         let source = lexer::Source(text.as_str());
         if !text.as_str().starts_with("---") {
             return None;
@@ -825,15 +824,9 @@ impl YamlFrontmatter {
             end = next;
         }
         let body = closing.as_ref().map_or(text.len(), |range| range.end)..text.len();
-        let prefix = previous.and_then(|(old, first_edit)| {
-            let old_range = old.yaml.root.range();
-            let cache = old.yaml.strict.as_deref()?;
-            (old_range.start == start && first_edit >= start)
-                .then(|| (cache, Some(first_edit.min(old_range.end).min(end) - start)))
-        });
-        Some(Self {
+        Some(FrontmatterBounds {
             opening: 0..start,
-            yaml: YamlDocument::parse_range(text.clone(), start..end, prefix, lone_cr_breaks),
+            header: start..end,
             closing,
             body,
         })
@@ -892,6 +885,47 @@ fn clip<'a>(span: &HighlightSpan<'a>, range: &Range<usize>) -> Option<HighlightS
 
 fn column(cx: &IndentContext<'_>, at: usize) -> Option<usize> {
     Some(cx.column(at, Assoc::After)?.max(0) as usize)
+}
+
+fn flow_indent(
+    cx: &IndentContext<'_>,
+    closer: char,
+    start: usize,
+    mut children: impl Iterator<Item = (Range<usize>, bool)>,
+    base_indent: impl FnOnce() -> Option<usize>,
+) -> Option<usize> {
+    let closed = trim_space(cx.text_after_pos(cx.position(), Assoc::After)?).starts_with(closer);
+    // childAfter(start) skips a zero-width missing opener. An implicit pair
+    // or a recovered collection can align against a complete key or item.
+    if let Some((open, _)) = children.find(|(range, _)| range.end > start)
+        && let Some((next, _)) = children.find(|(range, skipped)| !skipped && range.end > open.end)
+    {
+        let line = cx.text().line_at(open.start)?;
+        let limit = cx
+            .simulated_break()
+            .filter(|&at| at > line.range.start)
+            .map_or(line.range.end, |at| line.range.end.min(at));
+        if next.start < limit {
+            let spaces = cx
+                .text()
+                .as_str()
+                .as_bytes()
+                .get(open.end..line.range.end)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|&&b| b == b' ')
+                .count();
+            return column(
+                cx,
+                if closed {
+                    open.start
+                } else {
+                    open.end + spaces
+                },
+            );
+        }
+    }
+    Some(base_indent()?.saturating_add(if closed { 0 } else { cx.unit() }))
 }
 
 fn trim_space(text: &str) -> &str {

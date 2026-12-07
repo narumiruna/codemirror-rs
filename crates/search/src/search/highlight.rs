@@ -4,8 +4,8 @@ use crate::{
 };
 
 use super::{
-    Pattern, SearchLines, SearchMatches, literal_window_bytes, query_state::stored_query,
-    search_panel_open, take_units,
+    Pattern, SearchLines, literal_window_bytes, query_state::stored_query, search_panel_open,
+    take_units,
 };
 
 const REGEXP_MARGIN: usize = 250;
@@ -16,10 +16,9 @@ const REGEXP_MARGIN: usize = 250;
 /// line breaks. Literal margins and the left margin of a linewise regex scan
 /// exclude a scalar if the margin cuts through its UTF-16 pair. A linewise
 /// regex can still inspect the preceding text on that line. If its right
-/// margin cuts through a pair, a statically bounded pattern sees the high
+/// margin cuts through a pair, the matcher sees the high
 /// surrogate. Matches or captures that include only part of a scalar are
-/// skipped. If the bounded matcher is unavailable, the scan still includes the
-/// whole scalar. The host clips marks when drawing. Empty matches have no mark.
+/// skipped. The host clips marks when drawing. Empty matches have no mark.
 /// Return an error if a visible range is not valid in this state.
 pub fn highlight_search_matches(
     state: &EditorState,
@@ -60,13 +59,22 @@ pub fn highlight_search_matches(
             end = next.end;
         }
         let lines = line_policy(part.start..end);
-        let start = part.start - margin_bytes(text, 0..part.start, pattern, lines, true).0;
+        let (left, split_left) = margin_bytes(text, 0..part.start, pattern, lines, true);
+        let start = part.start - left;
         let (right, split_right) = margin_bytes(text, end..text.len(), pattern, lines, false);
-        let mut cursor = query.cursor_in(text, start..end + right, pattern, Some(state));
-        if split_right && let SearchMatches::RegExp(cursor) = &mut cursor {
-            cursor.limit_to_high_surrogate(query.search(), !query.options().case_sensitive);
-        }
-        for found in cursor {
+        let mut cursor = query.cursor_in_window(
+            text,
+            start..end + right,
+            pattern,
+            Some(state),
+            [split_left, split_right],
+        );
+        loop {
+            let found = match cursor.try_next() {
+                Ok(Some(found)) => found,
+                Ok(None) => break,
+                Err(_) => return Ok(RangeSet::empty()),
+            };
             if found.range.is_empty() {
                 continue;
             }
@@ -107,9 +115,9 @@ fn margin_bytes(
                 false,
             )
         }
-        Pattern::RegExp(regexp) => {
+        Pattern::RegExp(_) => {
             let (bytes, extra) = take_units(text, range, REGEXP_MARGIN, lines, left);
-            (bytes, !regexp.is_multiline() && extra != 0)
+            (bytes, extra != 0)
         }
     }
 }

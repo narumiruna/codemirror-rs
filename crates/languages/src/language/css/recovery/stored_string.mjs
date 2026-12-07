@@ -21,6 +21,8 @@ try {
         ['empty string with a broken escape', ['a { content: "\\\r', '"; width: 2px; }'], null, false, '; wi'],
         ['escaped selector keeps its content CR', ['.舟\\\r', '{ content: "one\\\r', 'two"; width: 2px; }'],
             null, false, '; wi'],
+        ['two stored strings with a missing call closer', ['a { content: "one\\\r', 'two"; }',
+            "b { content: '猫\\\r", "two'; width: fn(1px; color: red; }"], '||', false, '; wi'],
         ['same bytes with a raw CRLF break', unicode, null, true, 'var(--to'],
     ]) {
         const source = lines.join('\n');

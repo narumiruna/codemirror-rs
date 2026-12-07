@@ -4,7 +4,7 @@ use std::{
 };
 
 use codemirror_autocomplete::{
-    autocomplete::utf16::{PickedCompletion, picked_completion},
+    autocomplete::utf16::{PickedCompletion, apply_picked_completion, picked_completion},
     snippet::utf16::{
         has_next_snippet_field, has_previous_snippet_field, next_snippet_field,
         previous_snippet_field,
@@ -487,6 +487,15 @@ fn native_request_and_pick_guards() {
 
 #[test]
 fn pinned_plain_completion_side_edits() {
+    replay_side_edits(false);
+}
+
+#[test]
+fn mapped_source_callbacks_match_the_pinned_picks() {
+    replay_side_edits(true);
+}
+
+fn replay_side_edits(source: bool) {
     let (uri, rows) = pinned_rows(include_str!("fixtures/utf16_completion_side_edits.jsonl"));
     for row in rows {
         let name = row["name"].as_str().unwrap();
@@ -571,8 +580,9 @@ fn pinned_plain_completion_side_edits() {
         )
         .unwrap()
         .unwrap();
+        let mut replay = Vec::new();
         if let Some(edits) = row["before"].as_array() {
-            state = record_side_pick_typing(&mut workspace, &id, &state, edits);
+            state = record_side_pick_typing(&mut workspace, &id, &state, edits, &mut replay);
             workspace.sync(SyncKind::Incremental).unwrap();
         }
         let response = reply(&row["reply"]).unwrap();
@@ -596,7 +606,7 @@ fn pinned_plain_completion_side_edits() {
             "{name}"
         );
         if let Some(edits) = row["after"].as_array() {
-            state = record_side_pick_typing(&mut workspace, &id, &state, edits);
+            state = record_side_pick_typing(&mut workspace, &id, &state, edits, &mut replay);
             assert!(workspace.file(&id).unwrap().has_pending_changes());
         }
         if row["reconfigure"].is_string() {
@@ -615,7 +625,32 @@ fn pinned_plain_completion_side_edits() {
             offsets(&row["mappedRange"]),
             "{name}"
         );
-        let prepared = list.prepare_insert(&workspace, &state, item);
+        let prepared = if source {
+            let range = list.range(&workspace).unwrap();
+            let mut result = list.into_source_result();
+            for change in replay.iter().filter(|change| !change.is_empty()) {
+                let next = result.map.as_ref().unwrap()(&result, change).unwrap();
+                for (old, new) in result.result.options.iter().zip(next.result.options.iter()) {
+                    assert_eq!(
+                        Arc::ptr_eq(old, new),
+                        old.apply.is_none(),
+                        "{name}: mapped apply identity"
+                    );
+                }
+                result = next;
+            }
+            let picked = &result.result.options[item];
+            assert!(picked.apply.is_some());
+            let prepared = apply_picked_completion(&state, range, picked);
+            if reversed.is_some() {
+                assert_eq!(prepared.unwrap_err(), EditError::InvalidRange);
+                assert!(hooks.lock().unwrap().is_empty());
+                continue;
+            }
+            Ok(prepared.unwrap())
+        } else {
+            list.prepare_insert(&workspace, &state, item)
+        };
         assert_eq!(workspace.file(&id).unwrap().draft(), state.text(), "{name}");
         if let Some(reversed) = reversed {
             // The native guard also rejects the reversed range that the pin's
@@ -675,6 +710,7 @@ fn record_side_pick_typing(
     id: &Utf16DocumentId,
     state: &EditorState,
     edits: &[Value],
+    replay: &mut Vec<codemirror_state::utf16::ChangeDesc>,
 ) -> EditorState {
     let changes = edits.iter().map(|edit| {
         let from = number(&edit["from"]);
@@ -690,6 +726,7 @@ fn record_side_pick_typing(
         }])
         .unwrap();
     let accepted = prepared.plan().changes.clone();
+    replay.push(accepted.desc().clone());
     let transaction = prepared.apply().unwrap();
     workspace
         .record_change(id, state.text(), &accepted)

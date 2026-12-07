@@ -60,8 +60,8 @@ case	reset	sd
 0	start	-	50	pending	-	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
 49	poll	-	50	pending	-	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-
 50	poll	-	63	pending	-	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
-52	move	-	-	inactive	-	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-	abort:1:52
-58	reply	0	-	inactive	-	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-	reply:1:1
+52	move	-	63	inactive	-	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-	abort:1:52
+58	reply	0	63	inactive	-	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-	reply:1:1
 63	poll	-	-	inactive	-	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-	-
 case	restart	sd
 0	start	-	50	pending	-	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-	-

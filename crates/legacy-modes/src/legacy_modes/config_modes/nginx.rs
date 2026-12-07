@@ -103,19 +103,18 @@ impl State {
         style
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let levels = if text_after.starts_with('}') {
             let close = if self.stack.last() == Some(&Context::Rule) {
                 2
             } else {
                 1
             };
-            // The Rust indentation API cannot represent a negative column.
-            self.stack.len().saturating_sub(close)
+            self.stack.len() as i128 - close
         } else {
-            self.stack.len()
+            self.stack.len() as i128
         };
-        levels.saturating_mul(unit)
+        levels.saturating_mul(unit as i128)
     }
 
     fn base(&mut self, stream: &mut StringStream<'_>) -> (Option<&'static str>, Kind) {

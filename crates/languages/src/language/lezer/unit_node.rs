@@ -96,14 +96,16 @@ impl<'a> UnitNode<'a> {
 
     pub(in crate::language) fn php(php: &'a PhpUnitSyntax) -> Self {
         Self {
-            host: php.html().map(|html| Host::Disjoint(&html.0)),
+            host: php.base_overlay().map(|html| Host::Disjoint(&html.syntax)),
             ..Self::unmounted(php.tree().root())
         }
     }
 
     pub(in crate::language) fn template(template: &'a TemplateUnitSyntax) -> Self {
         Self {
-            host: template.html_overlay().map(|html| Host::Disjoint(&html.0)),
+            host: template
+                .base_overlay()
+                .map(|html| Host::Disjoint(&html.syntax)),
             ..Self::unmounted(template.tree().root())
         }
     }
@@ -190,12 +192,7 @@ impl<'a> UnitNode<'a> {
                     }
                 }
                 Some(Host::Frontmatter(wrapper)) => {
-                    let mount = match child.name() {
-                        "FrontmatterContent" => wrapper.header.as_ref(),
-                        "Body" => wrapper.body.as_ref(),
-                        _ => None,
-                    };
-                    if let Some(mount) = mount {
+                    if let Some(mount) = wrapper.mount_on(child) {
                         return Self::mounted(&mount.tree, mount.range.start);
                     }
                 }
@@ -437,6 +434,11 @@ impl<'a> StyledNode<'a> for UnitNode<'a> {
 
     fn overlay(self) -> Option<Self> {
         self.contiguous_overlay()
+    }
+
+    fn overlay_range(self, overlay: Self) -> Range<usize> {
+        self.html_mount_on(self.node)
+            .map_or_else(|| overlay.range(), HtmlUnitMount::range)
     }
 
     fn range(self) -> Range<usize> {

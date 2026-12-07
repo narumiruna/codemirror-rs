@@ -194,8 +194,8 @@ impl<'a> SearchCursor<'a> {
     /// Attach a test for each candidate that passes the word check.
     /// The test receives the candidate range, the fragment containing its last
     /// scalar, and the fragment's start. Offsets are original UTF-8 bytes.
-    /// Fragments are clipped to the scan range. Each LF is its own fragment;
-    /// CR stays in the preceding text, as in a CodeMirror `Text` split at LF.
+    /// Fragments are clipped to the scan range. Stored lines retain content LF
+    /// and CR. On raw input each LF is its own fragment.
     /// The candidate can start before the fragment.
     ///
     /// Rejecting a candidate does not discard other possible matches. A later
@@ -207,11 +207,20 @@ impl<'a> SearchCursor<'a> {
         let mut fragment = self.base..self.base;
         let limit = self.base + self.chars.offset() + self.chars.as_str().len();
         let source = self.source;
+        let mut stored = matches!(self.lines, SearchLines::Stored).then(|| {
+            self.text
+                .cursor_range(self.base, limit)
+                .expect("valid scan range")
+        });
         self.candidate_test = Some(Box::new(move |hit| {
             while fragment.end < hit.end {
                 let start = fragment.end;
-                let remaining = &source[start..limit];
-                let len = remaining.find('\n').map_or(remaining.len(), |at| at.max(1));
+                let len = if let Some(cursor) = &mut stored {
+                    cursor.next().expect("match within scan range").len()
+                } else {
+                    let remaining = &source[start..limit];
+                    remaining.find('\n').map_or(remaining.len(), |at| at.max(1))
+                };
                 fragment = start..start + len;
             }
             test(hit, &source[fragment.clone()], fragment.start)
@@ -225,13 +234,8 @@ impl<'a> SearchCursor<'a> {
         pattern: LiteralPattern,
         whole_word: bool,
     ) -> Self {
-        Self::with_filter(
-            text,
-            range,
-            pattern,
-            MatchFilter::new(whole_word),
-            SearchLines::Raw,
-        )
+        let lines = SearchLines::for_scan(text, &range, None);
+        Self::with_filter(text, range, pattern, MatchFilter::new(whole_word), lines)
     }
 
     pub(super) fn with_filter(

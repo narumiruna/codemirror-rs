@@ -144,7 +144,7 @@ fn char_literal(stream: &mut StringStream<'_>) -> bool {
     {
         let mut chars = text.chars();
         if chars.next().is_some_and(|ch| {
-            ch.len_utf16() == 1 && !matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}')
+            stream.unit_width(ch) == 1 && !matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}')
         }) && chars.next() == Some('\'')
         {
             stream

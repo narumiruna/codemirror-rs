@@ -1,11 +1,8 @@
 //! Runtime-only grouping for the lossless history field.
 
-use codemirror_state::{
-    EditError, HistoryIsolation,
-    utf16::{ChangeSet, EditorSelection},
-};
+use codemirror_state::{EditError, HistoryIsolation, utf16::ChangeSet};
 
-use super::journal::Entry;
+use super::{journal::Entry, selection::StoredSelection as EditorSelection};
 
 /// Optional inputs to the Commands 6.11.2 grouping policy.
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,7 +84,10 @@ impl Grouping {
         let Some((time, prev_time)) = metadata.time.zip(self.time) else {
             return Ok(false);
         };
-        if previous.edit.changes.is_empty()
+        let Some(previous_changes) = &previous.edit.changes else {
+            return Ok(false);
+        };
+        if previous_changes.is_empty()
             || metadata.user_event.is_some_and(|event| {
                 !event.is_empty() && !in_family(event, "input.type") && !in_family(event, "delete")
             })
@@ -96,7 +96,7 @@ impl Grouping {
         }
         Ok((previous.selections_after().is_empty()
             && within_delay(time, prev_time, delay)
-            && join(adjacent(&previous.edit.changes, changes))?)
+            && join(adjacent(previous_changes, changes))?)
             || metadata.user_event == Some("input.type.compose"))
     }
 
@@ -113,14 +113,7 @@ impl Grouping {
         self.selection_event.is_some()
             && metadata.user_event == self.selection_event.as_deref()
             && within_delay(time, prev_time, delay)
-            && previous.is_some_and(|previous| {
-                previous.ranges().len() == incoming.ranges().len()
-                    && previous
-                        .ranges()
-                        .iter()
-                        .zip(incoming.ranges())
-                        .all(|(a, b)| a.is_empty() == b.is_empty())
-            })
+            && previous.is_some_and(|previous| previous.same_shape(incoming))
     }
 }
 

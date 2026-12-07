@@ -163,9 +163,20 @@ fn rebind_preserves_live_indent_context_and_compares_exact_units() {
         assert_eq!(wrong[stop + 1], 0xd800);
         wrong[stop + 1] = 0xd801; // Same lossy decoding, different input unit.
         assert!(!job.rebind_unread_tail(wrong, tail));
+        // This is a cutoff, not a finished parse. The pinned tokenizer read
+        // past the cutoff, but not through the final line or the old EOF.
+        let read_to = position(&row["readTo"]);
+        assert!(stop < read_to && read_to < tail);
+        let mut append_job = language.parse_job_utf16(before.clone());
+        append_job.advance(stop, 4096).unwrap();
         let mut appended = before.clone();
         appended.push(u16::from(b'\n'));
-        assert!(!job.rebind_unread_tail(appended, before.len()));
+        let len = appended.len();
+        assert!(append_job.rebind_unread_tail(appended.clone(), before.len()));
+        let step = append_job.advance(len, 4096).unwrap();
+        assert_eq!(snapshot(step, len, len), row["appended"]);
+        appended.push(u16::from(b'\n'));
+        assert!(!append_job.rebind_unread_tail(appended, len));
         assert!(!job.rebind_unread_tail(after[..tail].to_vec(), tail));
         let mut oversized = after.clone();
         oversized.resize((1 << 20) + 1, u16::from(b' '));

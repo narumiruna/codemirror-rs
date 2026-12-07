@@ -1,0 +1,4 @@
+# Compared byte-for-byte with the offline Chromium captures.
+managed_stock.json text eol=lf
+public_plugin.jsonl text eol=lf
+marked_matrix.jsonl text eol=lf

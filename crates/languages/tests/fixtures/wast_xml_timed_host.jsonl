@@ -1,0 +1,4 @@
+{"lang":"wast","invalid":false,"start":[3001,4200,0,true,true],"yielded":[3001,4200,0,true,true],"done":[8385,8385,1,true,false],"error":null}
+{"lang":"wast","invalid":true,"start":[3001,4200,0,true,true],"yielded":[3001,4200,0,true,true],"done":[3001,4200,0,true,false],"error":8385}
+{"lang":"xml","invalid":false,"start":[3001,4200,0,true,true],"yielded":[3001,4200,0,true,true],"done":[5160,5160,1,true,false],"error":null}
+{"lang":"xml","invalid":true,"start":[3001,4200,0,true,true],"yielded":[3001,4200,0,true,true],"done":[3001,4200,0,true,false],"error":5167}

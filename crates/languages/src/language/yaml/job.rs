@@ -65,18 +65,76 @@ impl YamlParseJob {
 /// An owned YAML parse job over exact UTF-16 units. It keeps the live
 /// indentation context. It does not publish trees or save edit checkpoints.
 pub struct YamlUnitParseJob {
-    job: LrUnitParseJob,
+    pub(super) job: LrUnitParseJob,
     startup_error: Option<ParseError>,
+}
+
+impl crate::language::lezer::timed::TimedJob for YamlUnitParseJob {
+    fn track(&mut self, fragments: &codemirror_syntax::session::PhysicalFragments) {
+        self.job.track(fragments);
+    }
+    fn position(&self) -> Option<usize> {
+        self.job.position()
+    }
+    fn advance(&mut self, target: usize, rounds: usize) -> Result<YamlParseStep, ParseError> {
+        self.advance_viewport(target, rounds)
+    }
 }
 
 impl YamlUnitParseJob {
     pub(crate) fn configured(source: Vec<u16>, rows: NodeTypes, strict: bool) -> Self {
+        Self::with_parser(source, rows, strict, &PARSER)
+    }
+
+    pub(crate) fn physical(source: Vec<u16>, rows: NodeTypes, strict: bool) -> Self {
+        Self::with_parser(source, rows, strict, &super::lr::PHYSICAL)
+    }
+
+    pub(crate) fn ranged(
+        source: Vec<u16>,
+        ranges: &[std::ops::Range<usize>],
+        rows: NodeTypes,
+        strict: bool,
+    ) -> Result<Self, ParseError> {
+        let origin = ranges.first().map_or(0, |r| r.start);
+        let len = ranges.last().map_or(0, |r| r.end.saturating_sub(origin));
+        let session = RecoveringSession::new_lr_unit_ranges(
+            super::lr::PHYSICAL.raw(),
+            source,
+            ranges,
+            strict,
+        )?;
+        check_unit_size(len).map_err(|e| e.map_offset(|at| at + origin))?;
+        Ok(Self {
+            job: LrUnitParseJob::with_session(session, len, rows, NativeLanguage::Yaml),
+            startup_error: None,
+        })
+    }
+
+    pub(in crate::language::yaml) fn mount_fragments(
+        &mut self,
+        fragments: &[super::frontmatter_language::utf16::BodyFragment<'_>],
+        origin: usize,
+    ) {
+        let session = self.job.session();
+        session.track_fragment_objects();
+        session.use_mounted_fragments(crate::language::body_fragments::physical_gaps(
+            fragments, origin,
+        ));
+    }
+
+    fn with_parser(
+        source: Vec<u16>,
+        rows: NodeTypes,
+        strict: bool,
+        parser: &'static crate::language::lezer::Parser,
+    ) -> Self {
         let startup_error = check_unit_size(source.len()).err();
         let job = LrUnitParseJob::new(source, rows, NativeLanguage::Yaml, |source| {
             if startup_error.is_some() {
                 RecoveringSession::closed()
             } else {
-                RecoveringSession::new_lr_units(PARSER.raw(), source, strict)
+                RecoveringSession::new_lr_units(parser.raw(), source, strict)
             }
         });
         Self { job, startup_error }
@@ -131,10 +189,11 @@ impl YamlUnitParseJob {
         self.job.is_live()
     }
 
-    /// Replace unread input in a live job. `unchanged_prefix` is a unit offset
-    /// before EOF in both inputs. All units before it must match. No scanner
-    /// may have read past it or observed EOF. A failed check, including the
-    /// input size limit, leaves the job unchanged.
+    /// Replace unread input in a live job. All units before `unchanged_prefix`
+    /// must match, and the new input must extend beyond it. An append at the
+    /// old end is eligible only if the scanner has not reached that end. A
+    /// scanner read past the prefix or an observed EOF prevents reuse. A
+    /// failed check, including the input size limit, leaves the job unchanged.
     pub fn rebind_unread_tail(&mut self, source: Vec<u16>, unchanged_prefix: usize) -> bool {
         check_unit_size(source.len()).is_ok()
             && self.job.rebind_unread_tail(source, unchanged_prefix)

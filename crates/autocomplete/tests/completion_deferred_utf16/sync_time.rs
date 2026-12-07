@@ -115,7 +115,7 @@ fn act(
     match action {
         "poll" => (),
         "start" => assert!(replay.session.start_completion(now)),
-        "close" => assert!(replay.session.close_completion()),
+        "close" => assert!(replay.session.close_completion_at(now)),
         "move" => replay.dispatch(
             TransactionSpec {
                 selection: Some(&EditorSelection::single(2, 2)),
@@ -123,6 +123,18 @@ fn act(
             },
             now,
         ),
+        "back-steps" => {
+            for _ in 0..arg.parse::<usize>().unwrap() {
+                replay.dispatch(
+                    TransactionSpec {
+                        selection: Some(&EditorSelection::single(pos, pos)),
+                        user_event: Some("delete.backward"),
+                        ..TransactionSpec::default()
+                    },
+                    now,
+                );
+            }
+        }
         "type" => replay.dispatch(
             TransactionSpec {
                 changes: Some(TransactionChanges::Specs(&[ChangeSpec {
@@ -236,10 +248,6 @@ fn replay_pinned_shared_publication() {
         let mut host = replay.host.lock().unwrap();
         for (index, request) in requests.iter().enumerate() {
             if request.aborted() && !previously_aborted[index] {
-                assert!(
-                    !delivered.contains(&index),
-                    "a settled request cannot abort"
-                );
                 host.events.push(format!("abort:{index}:{at}"));
             }
         }

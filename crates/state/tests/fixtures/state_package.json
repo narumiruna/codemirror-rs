@@ -1,0 +1,616 @@
+{
+  "name": "@codemirror/state",
+  "version": "6.7.6",
+  "integrity": "sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==",
+  "exports": [
+    "Annotation",
+    "AnnotationType",
+    "ChangeDesc",
+    "ChangeSet",
+    "CharCategory",
+    "Compartment",
+    "EditorSelection",
+    "EditorState",
+    "Facet",
+    "Line",
+    "MapMode",
+    "Prec",
+    "Range",
+    "RangeSet",
+    "RangeSetBuilder",
+    "RangeValue",
+    "SelectionRange",
+    "StateEffect",
+    "StateEffectType",
+    "StateField",
+    "Text",
+    "Transaction",
+    "codePointAt",
+    "codePointSize",
+    "combineConfig",
+    "countColumn",
+    "findClusterBreak",
+    "findColumn",
+    "fromCodePoint"
+  ],
+  "wrappers": [
+    {
+      "wire": "false",
+      "keys": [],
+      "inherited": [
+        "constructor",
+        "toString",
+        "valueOf"
+      ],
+      "constructor": [
+        "length",
+        "name",
+        "prototype"
+      ],
+      "entries": [],
+      "tag": "[object Boolean]",
+      "fresh": true,
+      "shared": true,
+      "alias": true,
+      "protoSlot": "false",
+      "value": "false",
+      "string": "\"false\"",
+      "badReceiver": "TypeError",
+      "writes": [
+        true,
+        true,
+        true
+      ],
+      "inheritedSlot": "TypeError"
+    },
+    {
+      "wire": "true",
+      "keys": [],
+      "inherited": [
+        "constructor",
+        "toString",
+        "valueOf"
+      ],
+      "constructor": [
+        "length",
+        "name",
+        "prototype"
+      ],
+      "entries": [],
+      "tag": "[object Boolean]",
+      "fresh": true,
+      "shared": true,
+      "alias": true,
+      "protoSlot": "false",
+      "value": "true",
+      "string": "\"true\"",
+      "badReceiver": "TypeError",
+      "writes": [
+        true,
+        true,
+        true
+      ],
+      "inheritedSlot": "TypeError"
+    },
+    {
+      "wire": "\"\"",
+      "keys": [
+        "length"
+      ],
+      "inherited": [
+        "length",
+        "constructor",
+        "anchor",
+        "at",
+        "big",
+        "blink",
+        "bold",
+        "charAt",
+        "charCodeAt",
+        "codePointAt",
+        "concat",
+        "endsWith",
+        "fontcolor",
+        "fontsize",
+        "fixed",
+        "includes",
+        "indexOf",
+        "isWellFormed",
+        "italics",
+        "lastIndexOf",
+        "link",
+        "localeCompare",
+        "match",
+        "matchAll",
+        "normalize",
+        "padEnd",
+        "padStart",
+        "repeat",
+        "replace",
+        "replaceAll",
+        "search",
+        "slice",
+        "small",
+        "split",
+        "strike",
+        "sub",
+        "substr",
+        "substring",
+        "sup",
+        "startsWith",
+        "toString",
+        "toWellFormed",
+        "trim",
+        "trimStart",
+        "trimLeft",
+        "trimEnd",
+        "trimRight",
+        "toLocaleLowerCase",
+        "toLocaleUpperCase",
+        "toLowerCase",
+        "toUpperCase",
+        "valueOf"
+      ],
+      "constructor": [
+        "length",
+        "name",
+        "prototype",
+        "fromCharCode",
+        "fromCodePoint",
+        "raw"
+      ],
+      "entries": [],
+      "tag": "[object String]",
+      "fresh": true,
+      "shared": true,
+      "alias": true,
+      "protoSlot": "\"\"",
+      "value": "\"\"",
+      "string": "\"\"",
+      "badReceiver": "TypeError",
+      "writes": [
+        true,
+        "TypeError",
+        true
+      ],
+      "inheritedSlot": "TypeError"
+    },
+    {
+      "wire": "\"A😀\\ud800\"",
+      "keys": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "length"
+      ],
+      "inherited": [
+        "length",
+        "constructor",
+        "anchor",
+        "at",
+        "big",
+        "blink",
+        "bold",
+        "charAt",
+        "charCodeAt",
+        "codePointAt",
+        "concat",
+        "endsWith",
+        "fontcolor",
+        "fontsize",
+        "fixed",
+        "includes",
+        "indexOf",
+        "isWellFormed",
+        "italics",
+        "lastIndexOf",
+        "link",
+        "localeCompare",
+        "match",
+        "matchAll",
+        "normalize",
+        "padEnd",
+        "padStart",
+        "repeat",
+        "replace",
+        "replaceAll",
+        "search",
+        "slice",
+        "small",
+        "split",
+        "strike",
+        "sub",
+        "substr",
+        "substring",
+        "sup",
+        "startsWith",
+        "toString",
+        "toWellFormed",
+        "trim",
+        "trimStart",
+        "trimLeft",
+        "trimEnd",
+        "trimRight",
+        "toLocaleLowerCase",
+        "toLocaleUpperCase",
+        "toLowerCase",
+        "toUpperCase",
+        "valueOf"
+      ],
+      "constructor": [
+        "length",
+        "name",
+        "prototype",
+        "fromCharCode",
+        "fromCodePoint",
+        "raw"
+      ],
+      "entries": [
+        [
+          "0",
+          [
+            65
+          ]
+        ],
+        [
+          "1",
+          [
+            55357
+          ]
+        ],
+        [
+          "2",
+          [
+            56832
+          ]
+        ],
+        [
+          "3",
+          [
+            55296
+          ]
+        ]
+      ],
+      "tag": "[object String]",
+      "fresh": true,
+      "shared": true,
+      "alias": true,
+      "protoSlot": "\"\"",
+      "value": "\"A😀\\ud800\"",
+      "string": "\"A😀\\ud800\"",
+      "badReceiver": "TypeError",
+      "writes": [
+        "TypeError",
+        "TypeError",
+        true
+      ],
+      "inheritedSlot": "TypeError"
+    }
+  ],
+  "inputs": [
+    "{\"0\":\"a\",\"1\":\"\\ud83d\",\"2\":\"\\ude00\"}",
+    "{\"0\":\"A\",\"1\":\"\\ud83d\",\"2\":\"\\ude00\",\"3\":\"\\ud800\"}",
+    "{\"0\":\"\\ud83d\",\"1\":\"\\ude00\",\"2\":\"B\"}",
+    "{\"0\":\"\\ud800\"}",
+    "Config merge conflict for field 0",
+    "TypeError",
+    "TypeError",
+    "TypeError",
+    "Config merge conflict for field 0",
+    "TypeError",
+    "{\"0\":\"x\"}"
+  ],
+  "getters": [
+    [
+      [
+        "id",
+        "constructor",
+        "rule:rules",
+        "call:rules",
+        "mirror:result",
+        "last:defaults"
+      ],
+      "{\"id\":\"result\",\"constructor\":1,\"last\":\"defaults\"}"
+    ],
+    [
+      [
+        "id",
+        "constructor",
+        "rule:rules",
+        "call:rules",
+        "mirror:result"
+      ],
+      "TypeError"
+    ],
+    [
+      [
+        "id",
+        "constructor"
+      ],
+      "Config merge conflict for field constructor"
+    ]
+  ],
+  "accessors": [
+    true,
+    true,
+    "child",
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "wrapperJSON": [
+    "\"\\ud800!\"",
+    "false"
+  ],
+  "constructors": [
+    "false",
+    false,
+    true,
+    "override"
+  ],
+  "fields": [
+    {
+      "rows": [
+        [
+          [
+            1.5,
+            1,
+            6,
+            1,
+            0,
+            3,
+            "\"a\""
+          ]
+        ],
+        [
+          "[0.5,[0.5,\"Q\"],5]",
+          [
+            1,
+            [
+              1.5,
+              1,
+              6,
+              1,
+              0,
+              3,
+              "\"a\""
+            ],
+            [
+              2,
+              1,
+              6.5,
+              1,
+              0,
+              3,
+              "\"Q\\ud83d\""
+            ],
+            1,
+            2,
+            true
+          ],
+          true
+        ],
+        [
+          "[6.5]",
+          [
+            6,
+            [
+              2,
+              1,
+              6.5,
+              1,
+              0,
+              3,
+              "\"Q\\ud83d\""
+            ],
+            [
+              4.75,
+              1,
+              6.5,
+              2,
+              4,
+              6,
+              "\"Q😀|\""
+            ],
+            2,
+            4.75,
+            false
+          ],
+          true
+        ],
+        [
+          "[6.5]",
+          [
+            6,
+            [
+              4.75,
+              1,
+              6.5,
+              2,
+              4,
+              6,
+              "\"Q😀|\""
+            ],
+            [
+              4.75,
+              1,
+              6.5,
+              2,
+              4,
+              6,
+              "\"Q😀|\""
+            ],
+            1,
+            4.75,
+            false
+          ],
+          true
+        ]
+      ],
+      "retained": [
+        [
+          1.5,
+          1,
+          6,
+          1,
+          0,
+          3,
+          "\"a\""
+        ]
+      ],
+      "events": [
+        "create",
+        "update",
+        "update",
+        "update"
+      ],
+      "invalid": "RangeError"
+    },
+    {
+      "rows": [
+        [
+          [
+            1.5,
+            1,
+            6,
+            1,
+            0,
+            3,
+            "\"a\""
+          ]
+        ],
+        [
+          "[0.5,[0.5,\"Q\"],5]",
+          [
+            1,
+            [
+              1.5,
+              1,
+              6,
+              1,
+              0,
+              3,
+              "\"a\""
+            ],
+            [
+              2,
+              1,
+              6.5,
+              1,
+              0,
+              3,
+              "\"Q\\ud83d\""
+            ],
+            1,
+            2,
+            true
+          ],
+          true
+        ],
+        [
+          "[6.5]",
+          [
+            6,
+            [
+              2,
+              1,
+              6.5,
+              1,
+              0,
+              3,
+              "\"Q\\ud83d\""
+            ],
+            [
+              4.75,
+              2,
+              6.5,
+              2,
+              4,
+              6,
+              "\"Q😀|\""
+            ],
+            2,
+            4.75,
+            false
+          ],
+          true
+        ],
+        [
+          "[6.5]",
+          [
+            6,
+            [
+              4.75,
+              2,
+              6.5,
+              2,
+              4,
+              6,
+              "\"Q😀|\""
+            ],
+            [
+              4.75,
+              2,
+              6.5,
+              2,
+              4,
+              6,
+              "\"Q😀|\""
+            ],
+            2,
+            4.75,
+            false
+          ],
+          true
+        ]
+      ],
+      "retained": [
+        [
+          1.5,
+          1,
+          6,
+          1,
+          0,
+          3,
+          "\"a\""
+        ]
+      ],
+      "events": [
+        "create",
+        "update",
+        "update",
+        "update"
+      ],
+      "invalid": "RangeError"
+    }
+  ],
+  "cycle": "TypeError",
+  "boundaries": {
+    "liveReceiver": [
+      true,
+      7
+    ],
+    "range": [
+      0.25,
+      1.5
+    ],
+    "dependent": 1.25,
+    "provider": [
+      0.25
+    ],
+    "numberFixed": "3.5",
+    "stringSlice": "b",
+    "nonDecimal": "0.1",
+    "change": [
+      0.25,
+      [
+        0,
+        "z"
+      ],
+      1.75
+    ]
+  }
+}

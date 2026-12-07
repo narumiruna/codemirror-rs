@@ -62,6 +62,10 @@ globalThis.lintOracle = {
         const tooltip = view.dom.querySelector('.cm-tooltip-lint').closest('.cm-tooltip');
         color('lint-hover',getComputedStyle(tooltip).backgroundColor);
     },
+    actionButton() {
+        const box = panel().querySelector(".cm-diagnosticAction").getBoundingClientRect();
+        return {x:box.left+box.width/2,y:box.top+box.height/2};
+    },
     firstRow() {
         const box = panel().querySelector('.cm-diagnosticText').getBoundingClientRect();
         return {x:box.left+box.width/2,y:box.top+box.height/2};

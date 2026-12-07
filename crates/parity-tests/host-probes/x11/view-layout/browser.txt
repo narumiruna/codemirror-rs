@@ -1,0 +1,15 @@
+blocks range=19..25 top=72 height=44 parts=2 atHeight=19 content=212
+rows 0,7,16 blockTop=72
+cells 0:0,2,9.640625,21 1:9.625,2,19.265625,21 2:37.265625,2,46.90625,21 3:62.75,2,73.453125,21 4:53.5,2,62.75,21 5:46.90625,2,53.5,21 6:73.453125,2,83.09375,21 7:0,26,9.640625,45 8:9.625,26,19.265625,45 9:19.265625,26,28.90625,45 10:28.890625,26,38.53125,45 11:38.53125,26,48.171875,45 12:48.15625,26,57.796875,45 13:57.796875,26,67.4375,45 14:67.421875,26,77.0625,45 15:77.0625,26,86.703125,45 16:0,50,9.640625,69 17:9.625,50,19.265625,69
+carets 2/-1:37,7,17 2/1:37,2,21 3/-1:47,2,21 3/1:73,2,21 6/-1:47,2,21 6/1:73,2,21 7/-1:83,2,21 7/1:0,26,45 16/-1:87,26,45 16/1:0,50,69 19/-1:0,94,113 19/1:0,94,113
+geometry rtl=true wrap=true hit=5 inline=2 block=19
+paint inline=true block=true ink=true caret=true
+drag anchor=0 head=5
+paint selected=true gap=false
+preedit first=´ג cd ef gh ij head=1
+commit first=éג cd ef gh ij head=1
+undo first=ab אבג cd ef gh ij head=5
+reflow inlineGone=true blockKept=true
+blocked unchanged=true
+wheel moved=true translated=true
+reveal visible=true hit=true

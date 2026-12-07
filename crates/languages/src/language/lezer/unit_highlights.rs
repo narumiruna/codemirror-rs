@@ -18,15 +18,15 @@ use super::{ConfiguredHighlights, StyledNode, SyntaxTree, UnitNode};
 
 struct Scope {
     range: Range<usize>,
-    context: HighlightContext,
+    context: Option<HighlightContext>,
     mounts: Vec<Scope>,
 }
 
 impl Scope {
     fn new(range: Range<usize>, tree: &SyntaxTree) -> Option<Self> {
-        Some(Self {
+        (!range.is_empty()).then(|| Self {
             range,
-            context: tree.highlight_context()?,
+            context: tree.highlight_context(),
             mounts: Vec::new(),
         })
     }
@@ -43,7 +43,7 @@ fn scope_at(
             break;
         }
         if scope.range.start <= range.start && range.end <= scope.range.end {
-            return scope_at(&scope.mounts, Some(scope.context), range);
+            return scope_at(&scope.mounts, scope.context, range);
         }
         if scope.range.start < range.end && range.start < scope.range.end {
             return None;
@@ -194,6 +194,28 @@ fn angular_highlights(angular: &AngularUnitSyntax) -> UnitHighlightSnapshot {
     }
 }
 
+/// Parse independent UTF-16 text with the active parser and its configured mounts.
+/// Only parser fields are installed. This does not read, advance, or update the
+/// draft's published syntax, even when the active parser uses a viewport worker.
+pub fn parse_unit_highlights(
+    state: &EditorState,
+    units: &[u16],
+) -> Result<Option<UnitHighlightSnapshot>, crate::EditError> {
+    let Some(parser) = unit_language::independent_parser(state)? else {
+        return Ok(None);
+    };
+    // A literal LF in a stored line is a line break in the independent parser
+    // input. Do not normalize CR or repair an unpaired surrogate.
+    let lines: Vec<_> = units.split(|unit| *unit == u16::from(b'\n')).collect();
+    let text = crate::utf16::Text::from_lines(&lines)?;
+    let slice = EditorState::new_with_extensions(
+        crate::utf16::TextInput::Text(&text),
+        crate::utf16::EditorSelection::single(0, 0),
+        parser,
+    )?;
+    Ok(unit_highlight_snapshot(&slice)?)
+}
+
 /// Build a retained highlighting snapshot from published LR or Markdown
 /// syntax. This does not parse or read private viewport work. Retain the
 /// result for repeated queries.
@@ -243,8 +265,8 @@ pub fn unit_highlight_snapshot(
         let tree = syntax.tree();
         let root = syntax.unit_root();
         let disjoint_html = match &syntax {
-            UnitSyntax::Php(php) => php.html().map(|html| &html.0),
-            UnitSyntax::Template(template) => template.html_overlay().map(|html| &html.0),
+            UnitSyntax::Php(php) => php.base_overlay().map(|html| &html.syntax),
+            UnitSyntax::Template(template) => template.base_overlay().map(|html| &html.syntax),
             _ => None,
         };
         let html = match &syntax {

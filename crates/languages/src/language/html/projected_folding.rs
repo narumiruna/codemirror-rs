@@ -7,13 +7,50 @@ use super::{
     HtmlDocument, HtmlEmbeddedDocument, HtmlNode,
 };
 
-/// Query HTML in compact bytes, but decide fold eligibility in original bytes.
+/// Compare the owners of competing folds, not their delimiter offsets.
+/// The branch on the right of the line end is the first resolveStack layer.
 pub(in crate::language) fn projected_html_fold(
     html: &HtmlDocument,
     source: Range<usize>,
     compact: Range<usize>,
+    outer: Option<(Range<usize>, Range<usize>)>,
     to_source: impl Fn(usize, Assoc) -> Option<usize>,
 ) -> Option<Range<usize>> {
+    let inner = inner_fold(html, source.clone(), compact.clone(), &to_source);
+    let Some((outer_node, outer_fold)) = outer else {
+        return inner.map(|(_, fold)| fold);
+    };
+    let Some((inner_node, inner_fold)) = inner else {
+        return Some(outer_fold);
+    };
+    let html_first =
+        compact.end < html.text().len() && to_source(compact.end, Assoc::After) == Some(source.end);
+    let inner_first = if html_first {
+        !(outer_node.start > inner_node.start || outer_node.end < inner_node.end)
+    } else {
+        inner_node.start > outer_node.start || inner_node.end < outer_node.end
+    };
+    Some(
+        if (inner_first && outer_node.start >= source.start)
+            || (!inner_first && inner_node.start < source.start)
+        {
+            outer_fold
+        } else {
+            inner_fold
+        },
+    )
+}
+
+/// Query HTML in compact bytes, but decide fold eligibility in original bytes.
+fn inner_fold(
+    html: &HtmlDocument,
+    source: Range<usize>,
+    compact: Range<usize>,
+    to_source: impl Fn(usize, Assoc) -> Option<usize>,
+) -> Option<(Range<usize>, Range<usize>)> {
+    let span = |range: Range<usize>| {
+        Some(to_source(range.start, Assoc::After)?..to_source(range.end, Assoc::Before)?)
+    };
     let lift = |fold: Range<usize>| {
         let start = to_source(fold.start, Assoc::Before)?;
         let end = to_source(fold.end, Assoc::After)?;
@@ -28,7 +65,7 @@ pub(in crate::language) fn projected_html_fold(
         let mut node = html.root();
         loop {
             if let Some(fold) = node.fold_range().and_then(lift) {
-                return Some(fold);
+                return Some((span(node.range())?, fold));
             }
             let Some(child) = child_before_boundary(node, compact.end) else {
                 break;
@@ -44,8 +81,7 @@ pub(in crate::language) fn projected_html_fold(
     {
         if let Some(fold) = html
             .path(compact.end, Some(Assoc::After))
-            .filter_map(HtmlNode::fold_range)
-            .find_map(&lift)
+            .find_map(|node| Some((span(node.range())?, lift(node.fold_range()?)?)))
         {
             return Some(fold);
         }
@@ -58,9 +94,10 @@ pub(in crate::language) fn projected_html_fold(
                 .zip(map(raw.end, Assoc::Before))
                 .map_or(0..0, |(start, end)| start..end)
         };
-        return fold_on_line(
+        let mut owner = None;
+        let fold = fold_on_line(
             std::iter::successors(Some(inner), |node| node.parent()),
-            source,
+            source.clone(),
             span,
             |node| {
                 let fold = node.fold_range()?;
@@ -71,9 +108,14 @@ pub(in crate::language) fn projected_html_fold(
                 };
                 // Lezer's script delimiters span the join up to the next
                 // input range. A fold after an opener uses that trailing edge.
-                Some(map(fold.start, start_side)?..map(fold.end, Assoc::After)?)
+                let fold = map(fold.start, start_side)?..map(fold.end, Assoc::After)?;
+                if (source.start..=source.end).contains(&fold.start) && fold.end > source.end {
+                    owner = Some(span(node));
+                }
+                Some(fold)
             },
-        );
+        )?;
+        return Some((owner?, fold));
     }
 
     let mut start = compact.start;
@@ -88,7 +130,18 @@ pub(in crate::language) fn projected_html_fold(
             .next()?
             .len_utf8();
     }
-    html.foldable(start, compact.end).and_then(lift)
+    let raw = html.foldable(start, compact.end)?;
+    let fold = lift(raw.clone())?;
+    // A custom byte parser exposes its fold but need not expose the owning node.
+    let owner = html
+        .path(compact.end, Some(Assoc::After))
+        .find_map(|node| {
+            (node.fold_range() == Some(raw.clone()))
+                .then(|| span(node.range()))
+                .flatten()
+        })
+        .unwrap_or_else(|| fold.clone());
+    Some((owner, fold))
 }
 
 fn child_before_boundary(node: HtmlNode<'_>, position: usize) -> Option<HtmlNode<'_>> {

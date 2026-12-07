@@ -23,6 +23,10 @@ fn raw_trees_and_strict_errors_match_the_pinned_dialects() {
     });
     for line in include_str!("fixtures/sql_raw_utf16.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
+        if row["repeat"].is_number() {
+            check_repeated_closers(&row);
+            continue;
+        }
         let units: Vec<u16> = serde_json::from_value(row["units"].clone()).unwrap();
         let name = row["dialect"].as_str().unwrap();
         let dialect = if name == "Custom" {
@@ -45,7 +49,7 @@ fn raw_trees_and_strict_errors_match_the_pinned_dialects() {
 fn snapshot(parsed: Result<SyntaxTree, ParseError>) -> Value {
     match parsed {
         Ok(tree) => {
-            assert!(tree.configured_node_types().is_none());
+            assert!(tree.configured_node_types().is_some());
             assert!(!tree.has_incremental_state());
             let mut pending = vec![(0, tree.root())];
             let mut nodes = Vec::new();
@@ -91,18 +95,26 @@ fn raw_byte_and_utf16_parses_keep_their_own_comment_policy() {
     assert_eq!(first.range(), 0..first_line.len());
 }
 
-#[test]
-fn raw_recovery_reports_a_native_limit_without_falling_back_to_bytes() {
+fn check_repeated_closers(row: &Value) {
     let language = SqlDialect::StandardSql.language();
-    let mut source: Vec<_> = "SELECT '😀' ".encode_utf16().collect();
-    let first_closer = source.len();
-    source.extend([u16::from(b')'); 1024]);
-    assert!(matches!(
-        language.parse_raw_utf16(&source, true),
-        Err(ParseError::UnexpectedToken { offset, .. }) if offset == first_closer
-    ));
-    assert!(matches!(
-        language.parse_raw_utf16(&source, false),
-        Err(ParseError::LimitExceeded { offset }) if (first_closer..source.len()).contains(&offset)
-    ));
+    let count = row["repeat"].as_u64().unwrap();
+    let mut units: Vec<_> = row["prefix"].as_str().unwrap().encode_utf16().collect();
+    units.extend(std::iter::repeat_n(u16::from(b')'), count as usize));
+    assert_eq!(
+        snapshot(language.parse_raw_utf16(&units, true)),
+        row["strict"]
+    );
+    let mut expected = row["head"].as_array().unwrap().clone();
+    for i in 0..count {
+        for mut node in row["pair"].as_array().unwrap().iter().cloned() {
+            for endpoint in [3, 4] {
+                node[endpoint] = json!(node[endpoint].as_u64().unwrap() + i);
+            }
+            expected.push(node);
+        }
+    }
+    assert_eq!(
+        snapshot(language.parse_raw_utf16(&units, false)),
+        json!({"nodes": expected})
+    );
 }

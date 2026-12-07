@@ -31,7 +31,17 @@ impl Compartment {
 
     /// Replace the slot's content, if it is present in the resulting root.
     pub fn reconfigure(&self, content: impl Into<Extension>) -> StateEffect {
-        CONFIGURATION.of(ConfigChange::Compartment(self.0, content.into()))
+        COMPARTMENT.of((self.0, content.into()))
+    }
+
+    /// Read this compartment in a Number editor without converting its geometry.
+    pub fn get_numeric<'a>(&self, state: &'a super::numeric::EditorState) -> Option<&'a Extension> {
+        state
+            .configuration
+            .layout
+            .as_ref()?
+            .compartments
+            .get(&self.0)
     }
 
     /// Read the slot's current content. An uninstalled slot has no content.
@@ -100,12 +110,12 @@ impl Extension {
     /// Replace root groups while keeping overrides for compartments still in
     /// the result. This discards earlier appends.
     pub fn reconfigure(self) -> StateEffect {
-        CONFIGURATION.of(ConfigChange::Replace(self))
+        RECONFIGURE.of(self)
     }
 
     /// Append this group to the root in transaction effect order.
     pub fn append(self) -> StateEffect {
-        CONFIGURATION.of(ConfigChange::Append(self))
+        APPEND_CONFIG.of(self)
     }
 }
 
@@ -138,13 +148,34 @@ impl fmt::Debug for Extension {
     }
 }
 
-enum ConfigChange {
-    Replace(Extension),
-    Append(Extension),
-    Compartment(Key, Extension),
+enum ConfigChange<'a> {
+    Replace(&'a Extension),
+    Append(&'a Extension),
+    Compartment(Key, &'a Extension),
 }
 
-static CONFIGURATION: LazyLock<StateEffectType<ConfigChange>> = LazyLock::new(StateEffectType::new);
+impl<'a> ConfigChange<'a> {
+    fn read(effect: &'a StateEffect) -> Option<Self> {
+        if let Some(extension) = effect.get(&RECONFIGURE) {
+            Some(Self::Replace(extension))
+        } else if let Some(extension) = effect.get(&APPEND_CONFIG) {
+            Some(Self::Append(extension))
+        } else {
+            effect
+                .get(&COMPARTMENT)
+                .map(|(key, extension)| Self::Compartment(*key, extension))
+        }
+    }
+}
+
+/// Replace the root configuration, discarding earlier appends.
+pub static RECONFIGURE: LazyLock<StateEffectType<Extension>> = LazyLock::new(StateEffectType::new);
+/// Append an extension to the current root configuration.
+pub static APPEND_CONFIG: LazyLock<StateEffectType<Extension>> =
+    LazyLock::new(StateEffectType::new);
+
+static COMPARTMENT: LazyLock<StateEffectType<(Key, Extension)>> =
+    LazyLock::new(StateEffectType::new);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Layout {
@@ -181,10 +212,8 @@ impl Configuration {
         })
     }
 
-    fn changes(effects: &[StateEffect]) -> impl Iterator<Item = &ConfigChange> {
-        effects
-            .iter()
-            .filter_map(|effect| effect.get(&CONFIGURATION))
+    fn changes(effects: &[StateEffect]) -> impl Iterator<Item = ConfigChange<'_>> {
+        effects.iter().filter_map(ConfigChange::read)
     }
 
     pub(super) fn has_changes(effects: &[StateEffect]) -> bool {
@@ -208,7 +237,7 @@ impl Configuration {
                 }
                 ConfigChange::Append(root) => layout.roots.push(root.clone()),
                 ConfigChange::Compartment(key, content) => {
-                    layout.compartments.insert(*key, content.clone());
+                    layout.compartments.insert(key, content.clone());
                 }
             }
         }

@@ -18,13 +18,34 @@ pub enum BasePaint {
 }
 
 impl BasePaint {
+    const ALL: [Self; 6] = [
+        Self::Fold,
+        Self::Find,
+        Self::SelectionMatch,
+        Self::Tooltip,
+        Self::Completion,
+        Self::Brackets,
+    ];
+
     /// Register the feature's base stylesheet at its upstream rank. Reuse the
     /// same extension when several features enable the same stylesheet.
     pub fn extension(self) -> Extension {
         static BASES: LazyLock<[Extension; 6]> = LazyLock::new(|| {
-            use BasePaint::*;
-            [Fold, Find, SelectionMatch, Tooltip, Completion, Brackets].map(|base| {
+            BasePaint::ALL.map(|base| {
                 PAINT_LAYERS
+                    .of(PaintLayer::View(ViewPaint::Base(base)))
+                    .with_precedence(Precedence::Lowest)
+            })
+        });
+        BASES[self as usize].clone()
+    }
+
+    /// Register the same base stylesheet in a lossless editor.
+    pub fn extension_utf16(self) -> codemirror_state::utf16::Extension {
+        use codemirror_state::utf16::Extension;
+        static BASES: LazyLock<[Extension; 6]> = LazyLock::new(|| {
+            BasePaint::ALL.map(|base| {
+                utf16::PAINT_LAYERS
                     .of(PaintLayer::View(ViewPaint::Base(base)))
                     .with_precedence(Precedence::Lowest)
             })
@@ -45,7 +66,11 @@ pub enum PaintProperty {
     NativeSelectionFill,
     PanelFill,
     PanelText,
+    TopPanelFill,
+    TopPanelText,
     TopPanelBottom,
+    BottomPanelFill,
+    BottomPanelText,
     BottomPanelTop,
     ActiveLineFill,
     FoldFill,
@@ -74,6 +99,7 @@ pub enum PaintProperty {
     FocusedMatchingBracketFill,
     FocusedNonmatchingBracketFill,
     ActiveLineGutterFill,
+    ActiveLineGutterText,
     GutterFill,
     GutterText,
     GutterLeft,
@@ -199,3 +225,11 @@ pub enum PaintLayer {
 
 pub static PAINT_LAYERS: LazyLock<Facet<PaintLayer, Vec<PaintLayer>>> =
     LazyLock::new(Facet::collect);
+
+pub mod utf16 {
+    use super::{LazyLock, PaintLayer};
+    use codemirror_state::utf16::Facet;
+
+    pub static PAINT_LAYERS: LazyLock<Facet<PaintLayer, Vec<PaintLayer>>> =
+        LazyLock::new(Facet::collect);
+}

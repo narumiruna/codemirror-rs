@@ -32,6 +32,15 @@ impl XmlParseJob {
         ))
     }
 
+    pub(crate) fn viewport(
+        text: Text,
+        rows: NodeTypes,
+        strict: bool,
+        policy: crate::language::editor_line_policy::EditorLinePolicy,
+    ) -> LrParseJob {
+        LrParseJob::new_physical(text, NativeLanguage::Xml, &PARSER, rows, strict, policy)
+    }
+
     pub(crate) fn configured(
         text: Text,
         rows: NodeTypes,
@@ -62,7 +71,12 @@ impl XmlParseJob {
 
 /// An owned XML parse job over exact UTF-16 units. It keeps the live tag
 /// context between steps. It does not publish trees or save edit checkpoints.
-pub struct XmlUnitParseJob(LrUnitParseJob);
+pub struct XmlUnitParseJob(pub(super) LrUnitParseJob);
+
+#[cfg(test)]
+mod fragment_tests;
+#[cfg(test)]
+mod timed_tests;
 
 impl XmlUnitParseJob {
     pub(crate) fn configured(source: Vec<u16>, rows: NodeTypes, strict: bool) -> Self {
@@ -86,6 +100,26 @@ impl XmlUnitParseJob {
     /// Panics if the clamped cutoff is lower than an earlier request.
     pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<XmlParseStep, ParseError> {
         self.0.advance(upto, rounds)
+    }
+
+    pub(super) fn track_fragments(&mut self) {
+        self.0.session().track_fragment_objects();
+    }
+
+    #[cfg(test)]
+    pub(super) fn use_fragments(
+        &mut self,
+        tree: &super::super::lezer::SyntaxTree,
+        gaps: impl Iterator<Item = (std::ops::Range<usize>, std::ops::Range<usize>)>,
+    ) -> bool {
+        self.0.session().use_object_fragments(tree.raw(), gaps)
+    }
+
+    pub(super) fn use_physical(
+        &mut self,
+        fragments: &codemirror_syntax::session::PhysicalFragments,
+    ) -> bool {
+        self.0.session().use_physical_fragments(fragments)
     }
 
     pub(super) fn advance_prefix(

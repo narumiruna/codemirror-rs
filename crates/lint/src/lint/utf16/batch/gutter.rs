@@ -23,7 +23,7 @@ use crate::lint::Severity;
 
 use super::{
     Diagnostic,
-    action::TooltipActions,
+    action::ButtonEvents,
     hover::{TooltipFilter, hide_tooltip},
     plan, publication,
 };
@@ -216,7 +216,7 @@ impl LintGutterTooltipContent {
                 delay: config.hover_time.unwrap_or(Duration::from_millis(300)),
                 diagnostics: self.0.clone(),
             }),
-            actions: TooltipActions::default(),
+            actions: ButtonEvents::default(),
         }))
     }
 }
@@ -286,7 +286,7 @@ pub struct LintGutterTooltip {
 #[derive(Debug)]
 pub struct LintGutterTooltipPlan {
     tooltip: Arc<LintGutterTooltip>,
-    actions: TooltipActions,
+    actions: ButtonEvents,
 }
 
 impl LintGutterTooltipPlan {
@@ -294,7 +294,19 @@ impl LintGutterTooltipPlan {
         &self.tooltip
     }
 
-    /// The host prevents the default mouse event before calling, and applies
+    /// Execute a button in its owning editor. Retain this binding for paired events.
+    pub fn run_action(
+        &mut self,
+        host: &mut dyn super::ActionHost,
+        row: usize,
+        button: usize,
+        now: Instant,
+    ) -> Result<bool, EditError> {
+        self.actions
+            .run(host, &self.tooltip.diagnostics, row, button, now)
+    }
+
+    /// For a state-only action, the host prevents the default event and applies
     /// any returned plan, including its selection and scroll request. Use
     /// monotonic times. Events on the same button less than 100 ms apart are
     /// ignored. A row acts only if its exact identity has current body markers.
@@ -412,7 +424,10 @@ fn group(
     let mut lines: BTreeMap<usize, Vec<Arc<Diagnostic>>> = BTreeMap::new();
     for diagnostic in diagnostics {
         let line = text
-            .line_at(diagnostic.range.start)
+            .line_at(
+                usize::try_from(diagnostic.range.start)
+                    .map_err(|_| ConfigurationError::InvalidFieldData)?,
+            )
             .ok_or(ConfigurationError::InvalidFieldData)?;
         lines.entry(line.range.start).or_default().push(diagnostic);
     }

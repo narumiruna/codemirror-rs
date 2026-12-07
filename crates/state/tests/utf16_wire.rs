@@ -174,7 +174,7 @@ fn malformed_json_and_invalid_shapes_are_rejected() {
         "[[-1]]",
         "[true]",
         "[0.25]",
-        "[1e2]",
+        "[1e-2]",
         "[01]",
         r#"["1"]"#,
         r#"[["1","\ud800"]]"#,

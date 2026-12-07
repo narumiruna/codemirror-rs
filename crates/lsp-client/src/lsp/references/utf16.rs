@@ -185,6 +185,33 @@ impl Utf16ReferencesRequest {
             .map(Some)
     }
 
+    pub(crate) fn may_preview(&self, ws: &Utf16DocumentWorkspace, uri: &str) -> bool {
+        self.targets
+            .get(uri)
+            .is_none_or(|s| ws.file(s.id()).is_some())
+    }
+
+    /// Bind a host-authorized preview to its live document. Do not substitute
+    /// a reopened file for an existing request-time snapshot. For a new file,
+    /// use its synchronized lines as the baseline for later panel activation.
+    pub(crate) fn include_preview(
+        &mut self,
+        ws: &Utf16DocumentWorkspace,
+        uri: &str,
+        id: &Utf16DocumentId,
+    ) -> bool {
+        let Some(file) = ws.file(id).filter(|f| f.id().uri() == uri) else {
+            return false;
+        };
+        match self.targets.entry(uri.to_owned()) {
+            Entry::Occupied(snapshot) => snapshot.get().id().same_lifetime(file.id()),
+            Entry::Vacant(slot) => {
+                slot.insert(file.request_snapshot(file.id()));
+                true
+            }
+        }
+    }
+
     fn target<'a>(
         &'a self,
         workspace: &'a Utf16DocumentWorkspace,

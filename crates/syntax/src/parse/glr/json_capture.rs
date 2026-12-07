@@ -10,8 +10,8 @@ use crate::{
     tree::{
         Roots, TreeBuilder,
         json_recovery::{
-            CLOSE, Closure, MAX_READ, MIN_WIDTH, MIN_WIDTH_WITHOUT_LAYOUT, OBJECT, OPEN, Progress,
-            STAGED_BUFFER_WIDTH, STAGED_NARROW_WIDTH,
+            ARRAY, CLOSE, CLOSE_BRACKET, Closure, MAX_READ, MIN_WIDTH, MIN_WIDTH_WITHOUT_LAYOUT,
+            OBJECT, OPEN, OPEN_BRACKET, Progress, STAGED_RECORD_LIMIT,
         },
     },
 };
@@ -28,9 +28,8 @@ pub(super) struct Capture {
     // Closure replay does not capture a cold tape. Keep its charged work out
     // of proof costs, even if recording stopped during this Object.
     pub(super) cold_tape_work: usize,
-    // Primary and narrow claims keep distinct LR tape anchors.
-    pub(super) tape_objects: [Option<usize>; 2],
-    narrow: Option<Closure>,
+    // One ordinary tape anchor for each completed claim, in parse order.
+    pub(super) tape_objects: Vec<Option<usize>>,
     ordinary: Option<Ordinary>,
 }
 
@@ -45,10 +44,6 @@ struct Ordinary {
 impl Capture {
     pub(super) fn is_staged(&self) -> bool {
         self.ordinary.is_some()
-    }
-
-    pub(super) fn staged_claims(&self) -> [Option<&Closure>; 2] {
-        [self.closures.first(), self.narrow.as_ref()]
     }
 
     pub(super) fn begin_step(&mut self, pos: usize, reads: Option<&Cell<ReadExtent>>) {
@@ -66,6 +61,7 @@ impl Capture {
 
 #[derive(Clone, Copy)]
 struct Opening {
+    term: u16,
     start: usize,
     prefix: Roots,
     open: usize,
@@ -123,21 +119,16 @@ impl super::Recovery<'_, '_> {
         let pos = stack.pos;
         let depth = stack.frames.len();
         let opening = if branch.json_opening.is_none()
-            && capture.openings.len() < MAX_OPENINGS
+            && (capture.is_staged() || capture.openings.len() < MAX_OPENINGS)
             && capture.ordinary.as_ref().is_none_or(|ordinary| {
                 // Stock DFA reads only forward. No earlier scan or cache hit
                 // may have set the high-water mark beyond the opening unit.
-                // A buffer-width claim may not be standalone. Keep looking
-                // for a wider claim so it cannot mask the existing path.
-                capture
-                    .closures
-                    .first()
-                    .is_none_or(|claim| claim.span.len() == STAGED_BUFFER_WIDTH)
-                    && ordinary.steps == 1
+                ordinary.steps == 1
                     && !ordinary.prior_reads.eof
                     && ordinary.prior_reads.end <= pos + 1
             })
-            && token.term == OPEN
+            && (!capture.is_staged() || depth > 1)
+            && (token.term == OPEN || (capture.is_staged() && token.term == OPEN_BRACKET))
             && token.end == pos + 1
             && matches!(action.kind(), ActionKind::Shift(_))
         {
@@ -164,7 +155,7 @@ impl super::Recovery<'_, '_> {
                         reduction_base(depth, pop, stay).is_none_or(|(base, _)| {
                             base < open.depth
                                 || (base == open.depth
-                                    && (term != OBJECT
+                                    && (term != open.term
                                         || stay
                                         || repeat
                                         || state.default_reduce != Some(action)
@@ -179,11 +170,12 @@ impl super::Recovery<'_, '_> {
         }
         let closure = if let Some(id) = branch.json_opening
             && let ActionKind::Reduce {
-                term: OBJECT,
+                term,
                 depth,
                 stay: false,
                 repeat: false,
             } = action.kind()
+            && term == capture.openings[usize::from(id)].term
             && depth > 0
             && let Some((base, _)) = reduction_base(stack.frames.len(), depth, false)
             && stack.frames[base].start == capture.openings[usize::from(id)].start
@@ -199,8 +191,13 @@ impl super::Recovery<'_, '_> {
             && (!capture.is_staged() || branch.stack.reduce_pos == branch.stack.pos)
             && let Some(open) = self.tree.single_root_above(branch.stack.roots, prefix)
         {
+            // Ordinary capture is disabled on any fork. Only the current opening is live.
+            if capture.is_staged() {
+                capture.openings.clear();
+            }
             branch.json_opening = u8::try_from(capture.openings.len()).ok();
             capture.openings.push(Opening {
+                term: if token.term == OPEN { OBJECT } else { ARRAY },
                 start: pos,
                 prefix,
                 open,
@@ -214,9 +211,11 @@ impl super::Recovery<'_, '_> {
         if let Some((prefix, mut proof)) = closure
             && self.tree.single_root_above(branch.stack.roots, prefix) == proof.node
             && branch.stack.reduce_pos == pos
-            && self
-                .tree
-                .is_record(proof.node.expect("new Object"), OBJECT, proof.span.clone())
+            && self.tree.is_record(
+                proof.node.expect("new container"),
+                proof.progress.map_or(OBJECT, |p| p.term),
+                proof.span.clone(),
+            )
         {
             proof.exit = branch.stack.state();
             if let Some(progress) = &mut proof.progress {
@@ -231,15 +230,7 @@ impl super::Recovery<'_, '_> {
                 }
             }
             proof.work -= self.work.remaining() + capture.cold_tape_work;
-            if capture.is_staged() && proof.span.len() == STAGED_NARROW_WIDTH {
-                capture.narrow = Some(proof);
-            } else if capture.is_staged()
-                && let [short] = capture.closures.as_mut_slice()
-            {
-                *short = proof;
-            } else {
-                capture.closures.push(proof);
-            }
+            capture.closures.push(proof);
         }
         Ok(())
     }
@@ -262,20 +253,18 @@ impl Capture {
         // cached lookahead can cross the start. It also includes reads from
         // discarded trials, even after their stack and roots roll back.
         let width = pos.saturating_sub(opening.start);
-        let min_width = if self.is_staged() {
-            STAGED_NARROW_WIDTH
+        let limit = if self.is_staged() {
+            STAGED_RECORD_LIMIT
         } else {
-            MIN_WIDTH
+            MAX_CLOSURES
         };
-        if self.closures.len() == MAX_CLOSURES
-            || width < min_width
+        if self.closures.len() >= limit
+            || (!self.is_staged() && width < MIN_WIDTH)
             // This proof does not describe changes to the permissive
             // job's parse-wide large-reduction counter.
             || self.ordinary.as_ref().is_some_and(|ordinary| {
                 branch.lookahead != 0
                     || (!ordinary.strict && width >= super::recovery::MIN_LARGE_REDUCTION)
-                    || (width == STAGED_BUFFER_WIDTH && !self.closures.is_empty())
-                    || (width == STAGED_NARROW_WIDTH && self.narrow.is_some())
             })
             || read.end.saturating_sub(opening.start) > MAX_READ
             || read.end < pos
@@ -290,7 +279,16 @@ impl Capture {
         let close = tree.last_root(stack.roots)?;
         // In the exact stock grammar only a real shift can leave this leaf
         // as a root. Insertions record an error, and deletions wrap the leaf.
-        tree.is_record(close, CLOSE, pos - 1..pos).then_some((
+        tree.is_record(
+            close,
+            if opening.term == OBJECT {
+                CLOSE
+            } else {
+                CLOSE_BRACKET
+            },
+            pos - 1..pos,
+        )
+        .then_some((
             opening.prefix,
             Closure {
                 node: Some(tree.node_count()),
@@ -302,6 +300,7 @@ impl Capture {
                 exit: 0, // Filled from the actual exact goto after reduction.
                 work: opening.work_before,
                 progress: self.ordinary.as_ref().map(|ordinary| Progress {
+                    term: opening.term,
                     strict: ordinary.strict,
                     entry_depth: opening.depth,
                     peak_depth: opening.peak,

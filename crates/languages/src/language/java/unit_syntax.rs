@@ -1,5 +1,4 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
@@ -10,7 +9,9 @@ use crate::{
     ConfigurationError, LanguageData,
     language::{
         lezer::{
-            SyntaxTree, fold_unit_tree, unit_bracket_provider, unit_indent, unit_quote_provider,
+            LrParseOutput, PrefixBudget, SyntaxTree, fold_unit_tree,
+            timed::{Timed, TimedLanguage},
+            unit_bracket_provider, unit_indent, unit_quote_provider,
         },
         unit_language::{
             self,
@@ -35,11 +36,11 @@ pub use viewport::{
     JavaUnitViewport, JavaUnitViewportError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum JavaUnitMode {
     Direct,
     ManualViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(PrefixBudget),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -55,7 +56,21 @@ static ACTIVE: LazyLock<Facet<ActiveJava, Option<ActiveJava>>> = LazyLock::new(|
 static PUBLISH: LazyLock<StateEffectType<Publication<JavaUnitSyntax>>> =
     LazyLock::new(Publication::effect_type);
 
+impl TimedLanguage for JavaLanguage {
+    type Syntax = JavaUnitSyntax;
+    type Job = crate::language::lezer::LrUnitParseJob;
+
+    fn job(&self, units: Vec<u16>) -> Self::Job {
+        self.parse_job_utf16(units).live
+    }
+
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        JavaUnitSyntax::from_tree(self.clone(), text, out.tree, out.parsed_to, out.complete)
+    }
+}
+
 struct Attachment {
+    timed: Option<Arc<Timed<JavaLanguage>>>,
     active: ActiveJava,
     syntax: Option<Arc<JavaUnitSyntax>>,
     revision: Option<Arc<Revision>>,
@@ -63,6 +78,15 @@ struct Attachment {
 
 impl Attachment {
     fn new(active: ActiveJava, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+        if let JavaUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                active,
+                syntax: timed.ready(),
+                timed: Some(timed),
+                revision: Some(Arc::new(Revision::new(true))),
+            }));
+        }
         let (syntax, revision) = match active.mode {
             JavaUnitMode::Direct => {
                 let tree = active
@@ -84,6 +108,7 @@ impl Attachment {
             ),
         };
         Ok(Arc::new(Self {
+            timed: None,
             active,
             syntax,
             revision,
@@ -109,10 +134,39 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             else {
                 return Attachment::new(active, state.text()).map(Some);
             };
+            if let (Some(timed), Some(revision), JavaUnitMode::StockViewport(budget)) =
+                (&previous.timed, &previous.revision, &active.mode)
+            {
+                let Some(next) = timed.update(
+                    revision,
+                    previous.syntax.as_ref(),
+                    update,
+                    &PUBLISH,
+                    budget,
+                    JavaUnitSyntax::coverage,
+                )?
+                else {
+                    return Ok(Some(previous.clone()));
+                };
+                return Ok(Some(Arc::new(Attachment {
+                    active,
+                    timed: Some(next.context),
+                    revision: Some(next.revision),
+                    syntax: next.syntax,
+                })));
+            }
             if !update.changes().is_empty() {
                 return match &previous.revision {
                     Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
+                        timed: None,
+                        syntax: viewport::edit_prefix(
+                            &active,
+                            state.text(),
+                            revision.edit_target(
+                                update.changes(),
+                                previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                            ),
+                        )?,
                         active,
                         revision: Some(revision.changed(update.changes())),
                     }))),
@@ -129,6 +183,7 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 )
             {
                 return Ok(Some(Arc::new(Attachment {
+                    timed: None,
                     active,
                     syntax: Some(syntax.clone()),
                     revision: Some(revision.clone()),
@@ -176,11 +231,20 @@ pub(crate) fn install_java_utf16(
                 .map(|snapshot| snapshot as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveJava {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(JavaUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveJava { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(JavaUnitSyntax::tree),
+            input(mode),
+            input(JavaUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),

@@ -269,16 +269,19 @@ fn stored_quote_and_list_fences_publish_exact_xml_snapshots() {
                 ..Default::default()
             }])
             .unwrap();
+        if let Some(want) = row["error"].as_u64() {
+            assert!(
+                matches!(candidate.state(), Err(codemirror_rs::EditError::Configuration(
+                codemirror_rs::ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset, .. })
+            )) if offset as u64 == want)
+            );
+            check(&state, &expected);
+            continue;
+        }
         let next = candidate.state().unwrap();
         let snapshot = markdown_syntax_utf16(next).unwrap().unwrap();
         check(next, &row);
         check(&state, &expected);
-        if let Some(want) = row["error"].as_u64() {
-            assert!(
-                matches!(strict.parse_utf16_ranges(&next.text().to_units(), &ranges(&row["failedRanges"])),
-                Err(ParseError::UnexpectedToken { offset, .. }) if offset as u64 == want)
-            );
-        }
         state = candidate.apply().unwrap().state;
         assert!(Arc::ptr_eq(
             &snapshot,

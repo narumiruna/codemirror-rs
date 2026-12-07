@@ -93,8 +93,9 @@ fn next_occurrence_matches_pinned_selection_and_scroll() {
             let planned = selection(plan.selection.as_ref().unwrap());
             let tx = plan.apply(&state).unwrap();
             let reveal = tx.effects.iter().find_map(|effect| effect.get(&SEARCH_REVEAL)).map(|target| {
-                assert_eq!(target.vertical, ScrollStrategy::Nearest);
-                (target.position, "nearest")
+                assert_eq!(target.y, ScrollStrategy::Nearest);
+                assert!(target.range.is_empty());
+                (target.range.head(), "nearest")
             });
             json!({"planned": planned, "selection": selection(tx.state.selection()), "scroll": reveal,
                 "user": tx.annotation(ByteTransaction::user_event_annotation()), "scrollIntoView": tx.scroll_into_view})

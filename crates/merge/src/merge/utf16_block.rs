@@ -40,6 +40,9 @@ pub fn unified_merge_block_paint_utf16(
         return Ok(None);
     };
     let draft = state.text();
+    let allow_inline_diffs =
+        allow_inline_diffs || merge.config().allow_inline_diffs.unwrap_or(false);
+    let highlight_changes = highlight_changes && merge.config().highlight_changes.unwrap_or(true);
     if chunk.range(Side::B).is_empty()
         || allow_inline_diffs && inline_chunk(merge.original(), draft, chunk).is_some()
     {

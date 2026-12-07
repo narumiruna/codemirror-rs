@@ -48,8 +48,9 @@ pub use completion::{
     XmlElementSpec, XmlSchema, XmlValue, xml_completion_source,
 };
 pub(crate) use completion::{published_schema_completion, schema_completion_source};
+pub(in crate::language) use lr::PARSER as MOUNT_PARSER;
 pub(crate) use lr::{
-    parse_raw, parse_raw_utf16, parse_unit_ranges, stock_data_facet, stock_node_types,
+    parse_mount, parse_raw, parse_raw_utf16, parse_unit_ranges, stock_data_facet, stock_node_types,
 };
 pub use native::NativeXmlSchemaExtension;
 pub use unit_close_tags::{auto_close_tag_input_utf16, auto_close_tags_utf16};

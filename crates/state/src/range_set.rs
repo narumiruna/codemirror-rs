@@ -13,9 +13,11 @@ use crate::{ChangeDesc, ChangeSet, EditError, MapMode};
 
 mod chunks;
 mod cursor;
+pub(crate) mod numeric;
 mod spans;
 use chunks::{Layer, distinct_sets, shared_chunks};
 use cursor::Cursor;
+pub use cursor::RangeCursor;
 use spans::{SpanCursor, compare_gap, same_value};
 
 const FAR_SIDE: i32 = 1_000_000_000;
@@ -284,9 +286,12 @@ impl<T> RangeSet<T> {
     /// Order is by start offset, start side, end offset, and end side.
     /// Exact ties follow the layer heap order, not the input order.
     pub fn iter(&self, from: usize) -> impl Iterator<Item = &Range<T>> {
-        Cursor::new(&[self], None, None)
-            .iter(from)
-            .map(|(_, entry)| &entry.range)
+        self.cursor(from).map(|(_, range)| range)
+    }
+
+    /// Open a seekable iterator for this set. Its source index is zero.
+    pub fn cursor(&self, from: usize) -> RangeCursor<'_, T> {
+        RangeCursor::new(&[self], from)
     }
 
     /// Call `visit` for ranges that touch `from..=to`, in layer order.
@@ -344,13 +349,8 @@ impl<T: RangeValue> RangeSet<T> {
 
     /// Iterate over multiple sets in order. Each item includes its set index.
     /// The initial seek uses the same lower end key as [`Self::iter`].
-    pub fn iter_sets<'a>(
-        sets: &[&'a Self],
-        from: usize,
-    ) -> impl Iterator<Item = (usize, &'a Range<T>)> + use<'a, T> {
-        Cursor::new(sets, None, None)
-            .iter(from)
-            .map(|(rank, entry)| (rank, &entry.range))
+    pub fn iter_sets<'a>(sets: &[&'a Self], from: usize) -> RangeCursor<'a, T> {
+        RangeCursor::new(sets, from)
     }
 
     /// Combine the ranges of multiple sets into a single set.
@@ -501,6 +501,16 @@ impl<T: RangeValue> RangeSet<T> {
     /// value when the old side has a point. This check can be asymmetric.
     /// Aligned shared chunks without nonempty points are skipped.
     pub fn eq(old_sets: &[&Self], new_sets: &[&Self], from: usize, to: Option<usize>) -> bool {
+        Self::eq_with_terminal(old_sets, new_sets, from, to, None)
+    }
+
+    pub(crate) fn eq_with_terminal(
+        old_sets: &[&Self],
+        new_sets: &[&Self],
+        from: usize,
+        to: Option<usize>,
+        terminal: Option<usize>,
+    ) -> bool {
         let old = distinct_sets(old_sets, new_sets);
         let new = distinct_sets(new_sets, old_sets);
         if old.len() != new.len() {
@@ -514,7 +524,7 @@ impl<T: RangeValue> RangeSet<T> {
         loop {
             let end_a = a.end.map(|(end, _)| end);
             let end_b = b.end.map(|(end, _)| end);
-            if end_a != end_b
+            if end_a.or(terminal) != end_b.or(terminal)
                 || a.point_entry()
                     .is_some_and(|a| b.point_entry().is_none_or(|b| !same_value(a, b)))
             {
@@ -569,13 +579,13 @@ pub trait SpanIterator<T> {
 }
 
 /// Receives differences between two groups of range sets.
-pub trait RangeComparator<T> {
+pub trait RangeComparator<T, Position = usize> {
     /// The active regular ranges differ over this span.
-    fn compare_range(&mut self, from: usize, to: usize, old: &[&T], new: &[&T]);
+    fn compare_range(&mut self, from: Position, to: Position, old: &[&T], new: &[&T]);
 
     /// A point or the regular ranges that cover it differ. The span can be empty.
-    fn compare_point(&mut self, from: usize, to: usize, old: Option<&T>, new: Option<&T>);
+    fn compare_point(&mut self, from: Position, to: Position, old: Option<&T>, new: Option<&T>);
 
     /// The boundary of a regular span changed, even if its active values did not.
-    fn bound_change(&mut self, _pos: usize) {}
+    fn bound_change(&mut self, _pos: Position) {}
 }

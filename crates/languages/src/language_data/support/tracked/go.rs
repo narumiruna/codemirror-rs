@@ -103,21 +103,57 @@ impl GoLanguage {
 
     /// Install whole-document viewport parsing with bounded state prefixes.
     /// Installation targets at most 3,000 UTF-16 units in 3,001 live rounds.
-    /// Each edited candidate starts a cold pass with `edit_rounds` live rounds.
+    /// Each edited candidate maps published fragments and runs up to `edit_rounds` live rounds.
     /// The accepted state exposes its prefix, if any, without a syntax effect.
     /// A strict syntax error reached during this live pass rejects the state
     /// change. Errors found later by the worker, staging failures, and work
     /// limits do not. One round can scan a whole token; the quota does not
     /// limit input setup, staging, or elapsed time.
     /// Use [`GoUnitScheduler`](crate::language::go::GoUnitScheduler) with host
-    /// geometry to extend coverage. This mode does not use browser timing or
-    /// mapped tree fragments. It adds no completion or input handlers.
+    /// geometry to extend coverage. The edit quota counts rounds, not milliseconds. It adds no completion or input handlers.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_go_utf16(
+        crate::language::go::GoUnitClockScheduler::view_worker().with_syntax(install_go_utf16(
             self.clone(),
             self.1.clone(),
-            GoUnitMode::StockViewport { edit_rounds },
-        )
+            GoUnitMode::StockViewport(crate::language::lezer::PrefixBudget::Rounds(
+                edit_rounds.get(),
+            )),
+        ))
+    }
+
+    /// Use the host clock for the stock 20 ms initialization and edit slices.
+    /// Supply nondecreasing milliseconds. Idle work uses the view worker clock.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        self.viewport_with_budget(crate::language::lezer::PrefixBudget::Timed(
+            crate::language::lezer::PrefixClock::new(now_ms),
+        ))
+    }
+
+    pub(crate) fn viewport_with_budget(
+        &self,
+        budget: crate::language::lezer::PrefixBudget,
+    ) -> utf16::Extension {
+        crate::language::go::GoUnitClockScheduler::view_worker().with_syntax(install_go_utf16(
+            self.clone(),
+            self.1.clone(),
+            GoUnitMode::StockViewport(budget),
+        ))
+    }
+
+    pub(crate) fn mounted_job(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        fragments: &[crate::language::BodyFragment<'_>],
+    ) -> Result<crate::language::lezer::LrUnitParseJob, ParseError> {
+        self.0.go_mounted_job(source, ranges, fragments)
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.0.is_strict()
     }
 
     /// Start a bounded editor-line job with the configured rows and strictness.

@@ -9,28 +9,15 @@
 //! [`SassLanguage::stock_viewport_extension_utf16`] and drive [`SassUnitViewport`]
 //! or [`SassUnitClockScheduler`]. Read published syntax with [`sass_syntax_utf16`].
 //!
-//! Strict document parses can reuse prefix checkpoints. Bounded document
-//! recovery can keep later rules and declarations in
-//! these cases:
-//! - A declaration value call, direct parenthesized value, or complete map
-//!   lacks one `)` before a SCSS semicolon or block closer, or before an
-//!   indented Sass newline.
-//! - A binary expression in a declaration value lacks its right operand
-//!   before a real `)` in a call or group, or before a call comma.
-//! - A SCSS declaration has no value before a semicolon or block closer.
-//!
-//! Other repairs can preserve a prefix and mark the remaining text as an error.
-//! Document recovery does not fully match Lezer. The document parser limits
-//! input to 1 MiB and repairs to 64 KiB. Both parse paths limit indentation
-//! nesting to 256 levels.
+//! Documents use strict LR and bounded GLR recovery, with validated prefix
+//! reuse on edits. If GLR fails, the document parser tries a prefix repair.
 
 use std::ops::Range;
 
 use crate::{ChangeSet, EditError, Text};
 
 use super::{
-    HighlightSpan, IndentOptions, StreamSettings,
-    lezer::{ReuseStats, SyntaxTree},
+    HighlightSpan, IndentOptions, StreamSettings, css::incremental::History, lezer::ReuseStats,
     line_projection::editor_lines,
 };
 
@@ -38,7 +25,7 @@ mod completion;
 mod highlight;
 mod indent;
 mod parser;
-pub(super) use parser::unit_parser;
+pub(super) use parser::{physical_parser, unit_parser};
 mod raw;
 mod tables;
 mod tokens;
@@ -130,7 +117,7 @@ pub struct SassDocument {
     editor_lines: Option<Text>,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
-    strict: Option<Box<SyntaxTree>>,
+    history: Option<History>,
 }
 
 impl SassDocument {
@@ -148,7 +135,7 @@ impl SassDocument {
     }
 
     /// Apply UTF-8 byte edits and parse with the same dialect. Invalid edits
-    /// leave this document unchanged. Only strict LR prefixes can be reused.
+    /// leave this document unchanged.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
@@ -156,7 +143,7 @@ impl SassDocument {
             .changes()
             .next()
             .map_or(text.len(), |(range, _)| range.start);
-        let prefix = self.strict.as_deref().map(|tree| (tree, end));
+        let prefix = self.history.as_ref().map(|tree| (tree, end));
         Ok(Self::parse_with_prefix(
             text,
             self.dialect,
@@ -167,20 +154,25 @@ impl SassDocument {
 
     /// Report LR checkpoint reuse, not reuse of the flattened editor tree.
     /// The resume offset is in logical input bytes (CRLF counts as one byte).
-    /// GLR and recovery report no reuse.
+    /// This excludes GLR recovery; see [`Self::recovery_resume`].
     pub fn reuse_stats(&self) -> ReuseStats {
-        self.strict
-            .as_deref()
-            .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats)
+        self.history
+            .as_ref()
+            .map_or_else(ReuseStats::default, History::reuse_stats)
+    }
+
+    /// Logical byte position of the GLR frontier reused for this revision.
+    pub fn recovery_resume(&self) -> Option<usize> {
+        self.history.as_ref()?.recovery_resume()
     }
 
     fn parse_with_prefix(
         text: Text,
         dialect: SassDialect,
         lone_cr_breaks: bool,
-        prefix: Option<(&SyntaxTree, usize)>,
+        prefix: Option<(&History, usize)>,
     ) -> Self {
-        let (nodes, strict) = parser::parse(text.as_str(), dialect, lone_cr_breaks, prefix);
+        let (nodes, history) = parser::parse(text.as_str(), dialect, lone_cr_breaks, prefix);
         let highlights = highlight::collect(&nodes);
         let editor_lines = lone_cr_breaks
             .then(|| editor_lines(text.as_str()))
@@ -192,7 +184,7 @@ impl SassDocument {
             editor_lines,
             nodes,
             highlights,
-            strict: strict.map(Box::new),
+            history,
         }
     }
 
@@ -260,16 +252,11 @@ impl SassDocument {
         indent::indentation(self, position, settings, options)
     }
 
-    pub(in crate::language) fn indentation_in_markdown(
+    pub(in crate::language) fn mounted_indentation(
         &self,
-        map: super::markdown::MarkdownSourceMap<'_>,
-        lines: &super::IndentContext<'_>,
+        scope: super::stylesheet_indent::StylesheetIndent<'_>,
     ) -> Option<usize> {
-        indent::with_context(
-            self,
-            super::stylesheet_indent::StylesheetIndent::mounted(lines, map),
-            None,
-        )
+        indent::with_context(self, scope, None)
     }
 
     fn fold_range(&self, node: SassNode<'_>) -> Option<Range<usize>> {

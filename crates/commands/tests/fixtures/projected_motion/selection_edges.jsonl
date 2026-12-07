@@ -1,0 +1,37 @@
+{"ids":["blockComment","toggleBlockComment"],"input":0,"result":true,"tx":[[3,[0,"/* "],1,[0,"/* "],1,[0," */ */"],2,[0,"/* "],1,[0," */"],6],false,null,false],"doc":"ab\n/* c/* d */ */\ne/* f */\ngh\nij","main":0,"ranges":[[6,11,6,11,-1,false],[22,23,22,23,-1,false]]}
+{"ids":["blockUncomment","deleteTrailingWhitespace","lineUncomment","transposeChars"],"input":0,"result":false,"tx":null,"doc":"ab\ncd\nef\ngh\nij","main":1,"ranges":[[7,8,7,8,-1,false],[4,5,4,5,-1,false],[3,5,3,5,-1,false]]}
+{"ids":["copyLineDown"],"input":0,"result":true,"tx":[[6,[0,"",""],8],true,"input.copyline",true],"doc":"ab\ncd\n\nef\ngh\nij","main":0,"ranges":[[3,5,3,5,-1,false],[8,9,8,9,-1,false]]}
+{"ids":["copyLineUp"],"input":0,"result":true,"tx":[[5,[0,"",""],9],true,"input.copyline",true],"doc":"ab\ncd\n\nef\ngh\nij","main":0,"ranges":[[3,5,3,5,-1,false],[8,9,8,9,-1,false]]}
+{"ids":["deleteCharBackward","deleteCharBackwardStrict","deleteCharForward","deleteGroupBackward","deleteGroupForward","deleteGroupForwardWin"],"input":0,"result":true,"tx":[[3,[2],2,[1],6],true,"delete.selection",true],"doc":"ab\n\ne\ngh\nij","main":0,"ranges":[[3,3,3,3,0,false],[5,5,5,5,-1,false]]}
+{"ids":["indentLess"],"input":0,"result":true,"tx":[[14],true,"delete.dedent",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[3,5,3,5,-1,false],[7,8,7,8,-1,false]]}
+{"ids":["indentMore","insertTab"],"input":0,"result":true,"tx":[[6,[0,"  "],8],true,"input.indent",false],"doc":"ab\ncd\n  ef\ngh\nij","main":0,"ranges":[[3,5,3,5,-1,false],[9,10,9,10,-1,false]]}
+{"ids":["indentSelection"],"input":0,"result":true,"tx":null,"doc":"ab\ncd\nef\ngh\nij","main":1,"ranges":[[7,8,7,8,-1,false],[4,5,4,5,-1,false],[3,5,3,5,-1,false]]}
+{"ids":["insertBlankLine"],"input":0,"result":true,"tx":[[5,[0,"","",""],3,[0,"",""],6],true,"input",true],"doc":"ab\ncd\n\n\nef\n\ngh\nij","main":0,"ranges":[[6,6,6,6,0,false],[7,7,7,7,0,false],[11,11,11,11,0,false]]}
+{"ids":["insertNewline"],"input":0,"result":true,"tx":[[3,[1,"",""],[1,"",""],2,[1,"",""],6],true,"input",true],"doc":"ab\n\n\n\ne\n\ngh\nij","main":1,"ranges":[[4,4,4,4,-1,false],[5,5,5,5,-1,false],[8,8,8,8,-1,false]]}
+{"ids":["insertNewlineAndIndent","insertNewlineKeepIndent"],"input":0,"result":true,"tx":[[3,[1,"",""],[1,"",""],2,[1,"",""],6],true,"input",true],"doc":"ab\n\n\n\ne\n\ngh\nij","main":1,"ranges":[[4,4,4,4,0,false],[5,5,5,5,0,false],[8,8,8,8,0,false]]}
+{"ids":["lineComment","toggleComment","toggleLineComment"],"input":0,"result":true,"tx":[[6,[0,"// "],8],true,null,false],"doc":"ab\ncd\n// ef\ngh\nij","main":0,"ranges":[[3,5,3,5,-1,false],[10,11,10,11,-1,false]]}
+{"ids":["selectLine"],"input":0,"result":true,"tx":[[14],true,"select",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[6,6,6,6,0,true]]}
+{"ids":["splitLine"],"input":0,"result":true,"tx":[[3,[1,"",""],[1,"",""],2,[1,"",""],6],true,"input",true],"doc":"ab\n\n\n\ne\n\ngh\nij","main":1,"ranges":[[3,3,3,3,0,false],[4,4,4,4,0,false],[7,7,7,7,0,false]]}
+{"ids":["toggleBlockCommentByLine"],"input":0,"result":true,"tx":[[5,[0," */"],1,[0,"/* "],8],false,null,false],"doc":"ab\ncd */\n/* ef\ngh\nij","main":0,"ranges":[[3,5,3,5,-1,false],[13,14,13,14,-1,false]]}
+{"ids":["blockComment","toggleBlockComment"],"input":1,"result":true,"tx":[[2,[0," */"],5,[0,"/* "],7],false,null,false],"doc":"ab */\ncd\ne/* f\ngh\nij","main":0,"ranges":[[13,2,13,2,-1,false]]}
+{"ids":["blockUncomment","deleteTrailingWhitespace","lineComment","lineUncomment","toggleComment","toggleLineComment","transposeChars"],"input":1,"result":false,"tx":null,"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[7,2,7,2,-1,false]]}
+{"ids":["copyLineDown"],"input":1,"result":true,"tx":[[6,[0,"",""],8],true,"input.copyline",true],"doc":"ab\ncd\n\nef\ngh\nij","main":0,"ranges":[[8,2,8,2,-1,false]]}
+{"ids":["copyLineUp"],"input":1,"result":true,"tx":[[2,[0,"",""],12],true,"input.copyline",true],"doc":"ab\n\ncd\nef\ngh\nij","main":0,"ranges":[[8,2,8,2,-1,false]]}
+{"ids":["deleteCharBackward","deleteCharBackwardStrict","deleteCharForward","deleteGroupBackward","deleteGroupForward","deleteGroupForwardWin","insertNewline","insertNewlineAndIndent","insertNewlineKeepIndent","splitLine"],"input":1,"result":"RangeError","tx":null,"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[7,2,7,2,-1,false]]}
+{"ids":["indentLess"],"input":1,"result":true,"tx":[[14],true,"delete.dedent",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[2,7,7,2,1,false]]}
+{"ids":["indentMore","insertTab"],"input":1,"result":true,"tx":[[14],true,"input.indent",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[2,7,7,2,1,false]]}
+{"ids":["indentSelection"],"input":1,"result":true,"tx":null,"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[7,2,7,2,-1,false]]}
+{"ids":["insertBlankLine"],"input":1,"result":true,"tx":[[8,[0,"",""],6],true,"input",true],"doc":"ab\ncd\nef\n\ngh\nij","main":0,"ranges":[[9,9,9,9,0,false]]}
+{"ids":["selectLine"],"input":1,"result":true,"tx":[[14],true,"select",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[6,3,6,3,0,true]]}
+{"ids":["toggleBlockCommentByLine"],"input":1,"result":true,"tx":[[6,[0,"/* "],2,[0," */"],6],false,null,false],"doc":"ab\ncd\n/* ef */\ngh\nij","main":0,"ranges":[[10,2,10,2,-1,false]]}
+{"ids":["blockComment","toggleBlockComment"],"input":2,"result":true,"tx":[[3,[0," */"],2,[0,"/* "],9],false,null,false],"doc":"ab\n */cd/* \nef\ngh\nij","main":0,"ranges":[[11,3,11,3,0,true]]}
+{"ids":["blockUncomment","deleteTrailingWhitespace","lineComment","lineUncomment","toggleComment","toggleLineComment","transposeChars"],"input":2,"result":false,"tx":null,"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[5,3,5,3,0,true]]}
+{"ids":["copyLineDown"],"input":2,"result":true,"tx":[[3,[0,"",""],11],true,"input.copyline",true],"doc":"ab\n\ncd\nef\ngh\nij","main":0,"ranges":[[6,3,6,3,0,true]]}
+{"ids":["copyLineUp"],"input":2,"result":true,"tx":[[2,[0,"",""],12],true,"input.copyline",true],"doc":"ab\n\ncd\nef\ngh\nij","main":0,"ranges":[[6,4,6,4,0,true]]}
+{"ids":["deleteCharBackward","deleteCharBackwardStrict","deleteCharForward","deleteGroupBackward","deleteGroupForward","deleteGroupForwardWin","insertNewline","insertNewlineAndIndent","insertNewlineKeepIndent","splitLine"],"input":2,"result":"RangeError","tx":null,"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[5,3,5,3,0,true]]}
+{"ids":["indentLess"],"input":2,"result":true,"tx":[[14],true,"delete.dedent",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[3,5,5,3,1,false]]}
+{"ids":["indentMore","insertTab"],"input":2,"result":true,"tx":[[14],true,"input.indent",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[3,5,5,3,1,false]]}
+{"ids":["indentSelection"],"input":2,"result":true,"tx":null,"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[5,3,5,3,0,true]]}
+{"ids":["insertBlankLine"],"input":2,"result":true,"tx":[[5,[0,"",""],9],true,"input",true],"doc":"ab\ncd\n\nef\ngh\nij","main":0,"ranges":[[6,6,6,6,0,false]]}
+{"ids":["selectLine"],"input":2,"result":true,"tx":[[14],true,"select",false],"doc":"ab\ncd\nef\ngh\nij","main":0,"ranges":[[3,3,3,3,0,true]]}
+{"ids":["toggleBlockCommentByLine"],"input":2,"result":true,"tx":[[3,[0,"/* "],2,[0," */"],9],false,null,false],"doc":"ab\n/* cd */\nef\ngh\nij","main":0,"ranges":[[11,3,11,3,0,true]]}

@@ -106,14 +106,13 @@ fn documentation(raw: &RawValue) -> Result<Utf16CompletionDocumentation, LspErro
         return units(raw, DOC).map(Utf16CompletionDocumentation::String);
     }
     let fields = object(raw, DOC)?;
-    let markup: String = serde_json::from_str(required(&fields, "kind", DOC)?.get())
-        .map_err(|_| LspError::InvalidFormat(DOC))?;
+    let plain = crate::lsp::wire::is_plaintext(&fields, DOC)?;
     let value = units(required(&fields, "value", DOC)?, DOC)?;
-    match markup.as_str() {
-        "plaintext" => Ok(Utf16CompletionDocumentation::PlainText(value)),
-        "markdown" => Ok(Utf16CompletionDocumentation::Markdown(value)),
-        _ => Err(LspError::InvalidFormat(DOC)),
-    }
+    Ok(if plain {
+        Utf16CompletionDocumentation::PlainText(value)
+    } else {
+        Utf16CompletionDocumentation::Markdown(value)
+    })
 }
 
 fn format(raw: Option<&RawValue>) -> Result<Option<InsertTextFormat>, LspError> {

@@ -1,6 +1,6 @@
 //! Allowlist of ECMAScript `mu` and `miu` syntax for the repeat tier.
 
-use std::{mem, ops::Range};
+use std::{collections::HashMap, mem, ops::Range};
 
 use codemirror_stream_parser::unicode_case_fold::{fold, mappings};
 
@@ -16,11 +16,28 @@ const MAX_DEPTH: usize = 12;
 pub(super) struct Pattern {
     pub body: Expr,
     pub groups: usize,
+    pub names: HashMap<String, Vec<usize>>,
+    pub looks: Vec<Look>,
     pub atoms: Vec<Atom>,
     pub uses_fold: bool,
 }
 
+pub(super) struct Look {
+    pub body: Expr,
+    pub slots: Range<usize>,
+    pub behind: bool,
+    pub positive: bool,
+}
+
+pub(super) enum Target {
+    Number(usize),
+    Name(String),
+    Slots(Box<[usize]>),
+}
+
 pub(super) enum Expr {
+    Look(Box<Look>),
+    Reference(Target, bool),
     Sequence(Vec<Self>),
     Alternatives(Vec<Self>),
     Capture(usize, Box<Self>),
@@ -42,14 +59,43 @@ impl Expr {
             Self::Alternatives(parts) => parts.iter().any(Self::nullable),
             Self::Capture(_, body) => body.nullable(),
             Self::Consume(_) => false,
-            Self::Assert(_) => true,
+            Self::Assert(_) | Self::Reference(..) | Self::Look(_) => true,
             Self::Repeat { body, min, .. } => *min == 0 || body.nullable(),
         }
     }
 }
 
+// A constant point count fixes a span from either end. Counts need not be
+// constant in UTF-16 units (for example a dot can consume an astral point).
+pub(super) fn point_count(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Consume(_) => Some(1),
+        Expr::Capture(_, e) => point_count(e),
+        Expr::Sequence(es) => es
+            .iter()
+            .try_fold(0usize, |n, e| n.checked_add(point_count(e)?)),
+        Expr::Alternatives(es) => {
+            let first = point_count(es.first()?)?;
+            es.iter()
+                .skip(1)
+                .all(|e| point_count(e) == Some(first))
+                .then_some(first)
+        }
+        Expr::Repeat {
+            body,
+            min,
+            max: Some(max),
+            ..
+        } if min == max => point_count(body)?.checked_mul(*min),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Assertion {
+    AdjacentCopy { folded: bool },
+    Look(usize),
+    OutsidePair,
     Begin { multiline: bool },
     End { multiline: bool },
     Boundary { inverted: bool, ignore_case: bool },
@@ -217,7 +263,14 @@ impl Flags {
     }
 }
 
-pub(super) fn parse(source: &[u16], ignore_case: bool) -> Option<Pattern> {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Regular,
+    AsciiSuperset,
+    Copies,
+}
+
+pub(super) fn parse(source: &[u16], ignore_case: bool, mode: Mode) -> Option<Pattern> {
     if source.len() > MAX_SOURCE_UNITS {
         return None;
     }
@@ -225,6 +278,7 @@ pub(super) fn parse(source: &[u16], ignore_case: bool) -> Option<Pattern> {
         rest: source,
         groups: 1,
         names: CaptureNames::default(),
+        named_slots: HashMap::new(),
         atoms: Vec::new(),
         flags: Flags {
             ignore_case,
@@ -235,19 +289,317 @@ pub(super) fn parse(source: &[u16], ignore_case: bool) -> Option<Pattern> {
         uses_fold: false,
         unbounded: false,
     };
-    let body = parser.alternatives(0)?;
-    (parser.rest.is_empty() && parser.unbounded).then_some(Pattern {
+    let mut body = parser.alternatives(0)?;
+    (parser.rest.is_empty() && (parser.unbounded || mode == Mode::Copies)).then_some(())?;
+    let mut looks = Vec::new();
+    if mode != Mode::Copies
+        && source.contains(&92)
+        && adjacent_copies(&mut body, &parser.atoms, &parser.named_slots, mode)
+    {
+        parser.atoms.push(Atom(AtomKind::Dot { dot_all: true }));
+    }
+    if mode == Mode::AsciiSuperset {
+        constrain_sibling_copies(&mut body, &parser.named_slots, &mut parser.atoms);
+        // On ASCII input a captured unit was consumed by an atom, or copied
+        // from an earlier capture. Close that alphabet under ASCII case folding
+        // for references inside i scopes. An unset capture can match empty.
+        let mut sources = Vec::new();
+        widen_references(&mut body, false, &mut sources, parser.atoms.len())?;
+        let alphabet = folded_ascii_alphabet(|cp| {
+            sources
+                .iter()
+                .any(|&i| parser.atoms[i].matches(cp, fold(cp)))
+        });
+        parser.atoms.push(alphabet);
+    }
+    prepare(
+        &mut body,
+        false,
+        &mut vec![Group::Unseen; parser.groups],
+        &parser.named_slots,
+        &mut looks,
+        mode,
+    )?;
+    Some(Pattern {
         body,
+        looks,
         groups: parser.groups,
+        names: parser.named_slots,
         atoms: parser.atoms,
         uses_fold: parser.uses_fold,
     })
+}
+
+// A mandatory capture of one character followed immediately by its reference
+// needs no capture state for the comparison. Test the neighbors at that edge,
+// then consume the second character. The original capture is still the output.
+fn adjacent_copies(
+    expr: &mut Expr,
+    atoms: &[Atom],
+    names: &HashMap<String, Vec<usize>>,
+    mode: Mode,
+) -> bool {
+    fn bmp(expr: &Expr, atoms: &[Atom]) -> bool {
+        match expr {
+            Expr::Consume(i) => match atoms[*i].0 {
+                AtomKind::Term(Term::Range(_, end)) => end <= 0xffff,
+                // ASCII fold classes contain no supplementary character.
+                AtomKind::Term(Term::FoldedLiteral(c)) => c < 128,
+                _ => false,
+            },
+            Expr::Sequence(es) | Expr::Alternatives(es) => es.iter().all(|e| bmp(e, atoms)),
+            Expr::Repeat { body, .. } | Expr::Capture(_, body) => bmp(body, atoms),
+            _ => false,
+        }
+    }
+    let mut changed = false;
+    match expr {
+        Expr::Sequence(parts) => {
+            for i in 1..parts.len() {
+                let Expr::Reference(target, folded) = &parts[i] else {
+                    continue;
+                };
+                let Expr::Capture(g, body) = &parts[i - 1] else {
+                    continue;
+                };
+                let same = match target {
+                    Target::Number(n) => g == n,
+                    Target::Name(n) => names.get(n).is_some_and(|ids| ids.as_slice() == [*g]),
+                    Target::Slots(_) => false,
+                };
+                // A folded copy reads the original number of units. Require
+                // one unit unless this is the ASCII-only rejection program.
+                if same
+                    && point_count(body) == Some(1)
+                    && (!*folded || mode == Mode::AsciiSuperset || bmp(body, atoms))
+                {
+                    parts[i] = Expr::Sequence(vec![
+                        Expr::Assert(Assertion::AdjacentCopy { folded: *folded }),
+                        Expr::Consume(atoms.len()),
+                    ]);
+                    changed = true;
+                }
+            }
+            for p in parts {
+                changed |= adjacent_copies(p, atoms, names, mode);
+            }
+        }
+        Expr::Alternatives(es) => {
+            for e in es {
+                changed |= adjacent_copies(e, atoms, names, mode);
+            }
+        }
+        Expr::Capture(_, e) | Expr::Repeat { body: e, .. } => {
+            changed = adjacent_copies(e, atoms, names, mode)
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn folded_ascii_alphabet(matches: impl Fn(u32) -> bool) -> Atom {
+    let terms = (0u8..=127)
+        .filter(|&b| {
+            [b, b.to_ascii_uppercase(), b.to_ascii_lowercase()]
+                .into_iter()
+                .any(|x| matches(u32::from(x)))
+        })
+        .map(|b| Term::Range(u32::from(b), u32::from(b)))
+        .collect();
+    Atom(AtomKind::Class {
+        negated: false,
+        terms,
+    })
+}
+
+fn single(mut expr: &Expr) -> &Expr {
+    while let Expr::Sequence(parts) = expr {
+        let [inner] = parts.as_slice() else { break };
+        expr = inner;
+    }
+    expr
+}
+
+// Re-reading a participating capture does not make it optional. If the
+// capture matches repetitions of one atom, each exact copy must satisfy
+// that same atom and its bounds, even when the copy lengths are unknown.
+fn constrain_sibling_copies(
+    expr: &mut Expr,
+    names: &HashMap<String, Vec<usize>>,
+    atoms: &mut Vec<Atom>,
+) {
+    match expr {
+        Expr::Sequence(parts) => {
+            let mut required = HashMap::new();
+            let mut ascii_folds = HashMap::new();
+            for part in parts {
+                if let Expr::Capture(group, body) = part {
+                    let shape = match single(body) {
+                        Expr::Consume(i) => Some((*i, 1, Some(1))),
+                        Expr::Repeat { body, min, max, .. } => match single(body) {
+                            Expr::Consume(i) => Some((*i, *min, *max)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(shape) = shape {
+                        required.insert(*group, shape);
+                    }
+                } else if let Expr::Reference(target, folded) = part {
+                    let slot = match target {
+                        Target::Number(g) => Some(*g),
+                        Target::Name(n) => names.get(n).and_then(|ids| match ids.as_slice() {
+                            [g] => Some(*g),
+                            _ => None,
+                        }),
+                        Target::Slots(_) => None,
+                    };
+                    if let Some(&(i, min, max)) = slot.and_then(|g| required.get(&g)) {
+                        let atom = if *folded {
+                            *ascii_folds.entry(i).or_insert_with(|| {
+                                let alphabet =
+                                    folded_ascii_alphabet(|cp| atoms[i].matches(cp, fold(cp)));
+                                atoms.push(alphabet);
+                                atoms.len() - 1
+                            })
+                        } else {
+                            i
+                        };
+                        *part = Expr::Repeat {
+                            body: Box::new(Expr::Consume(atom)),
+                            clear: 0..0,
+                            min,
+                            max,
+                            greedy: true,
+                        };
+                    }
+                }
+                constrain_sibling_copies(part, names, atoms);
+            }
+        }
+        Expr::Alternatives(branches) => {
+            for branch in branches {
+                constrain_sibling_copies(branch, names, atoms);
+            }
+        }
+        Expr::Capture(_, body) | Expr::Repeat { body, .. } => {
+            constrain_sibling_copies(body, names, atoms)
+        }
+        _ => {}
+    }
+}
+
+// Only text consumed inside captures can be copied. Widening a negative
+// assertion could remove matches, so decline all lookaround for this proof.
+fn widen_references(
+    expr: &mut Expr,
+    captured: bool,
+    atoms: &mut Vec<usize>,
+    alphabet: usize,
+) -> Option<()> {
+    match expr {
+        Expr::Look(_) => return None,
+        Expr::Reference(..) => {
+            *expr = Expr::Repeat {
+                body: Box::new(Expr::Consume(alphabet)),
+                clear: 0..0,
+                min: 0,
+                max: None,
+                greedy: true,
+            }
+        }
+        Expr::Sequence(parts) | Expr::Alternatives(parts) => {
+            for part in parts {
+                widen_references(part, captured, atoms, alphabet)?;
+            }
+        }
+        Expr::Consume(i) if captured => atoms.push(*i),
+        Expr::Capture(_, body) => widen_references(body, true, atoms, alphabet)?,
+        Expr::Repeat { body, .. } => widen_references(body, captured, atoms, alphabet)?,
+        _ => (),
+    }
+    Some(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Unseen,
+    Open,
+    Closed,
+}
+
+// Walk in execution order, including the reversed sequences of a lookbehind.
+// A closed group might supply text. Do not make such a reference an epsilon
+// edge: that would make the future of a thread depend on its capture state.
+fn prepare(
+    expr: &mut Expr,
+    behind: bool,
+    groups: &mut [Group],
+    names: &HashMap<String, Vec<usize>>,
+    looks: &mut Vec<Look>,
+    mode: Mode,
+) -> Option<()> {
+    match expr {
+        Expr::Reference(target, _) => {
+            let targets = match target {
+                Target::Number(index) => std::slice::from_ref(&*index),
+                Target::Name(name) => names.get(name)?.as_slice(),
+                Target::Slots(_) => unreachable!("already prepared"),
+            };
+            if mode == Mode::Copies {
+                if targets.iter().any(|&g| g >= groups.len()) {
+                    return None;
+                }
+                *target = Target::Slots(targets.into());
+            } else if targets.iter().any(|&i| groups.get(i) == Some(&Group::Open)) {
+                // Duplicate names are allowed only on disjoint alternatives.
+                *expr = Expr::Sequence(Vec::new());
+            } else if targets
+                .iter()
+                .all(|&i| groups.get(i) == Some(&Group::Unseen))
+            {
+                *expr = Expr::Assert(Assertion::OutsidePair);
+            } else {
+                return None;
+            }
+        }
+        Expr::Sequence(parts) => {
+            if behind {
+                parts.reverse();
+            }
+            for part in parts {
+                prepare(part, behind, groups, names, looks, mode)?;
+            }
+        }
+        Expr::Alternatives(parts) => {
+            for part in parts {
+                prepare(part, behind, groups, names, looks, mode)?;
+            }
+        }
+        Expr::Capture(group, body) => {
+            groups[*group] = Group::Open;
+            prepare(body, behind, groups, names, looks, mode)?;
+            groups[*group] = Group::Closed;
+        }
+        Expr::Look(look) => {
+            prepare(&mut look.body, look.behind, groups, names, looks, mode)?;
+            let Expr::Look(look) = mem::replace(expr, Expr::Assert(Assertion::Look(looks.len())))
+            else {
+                unreachable!()
+            };
+            looks.push(*look);
+        }
+        Expr::Repeat { body, .. } => prepare(body, behind, groups, names, looks, mode)?,
+        Expr::Consume(_) | Expr::Assert(_) => {}
+    }
+    Some(())
 }
 
 struct Parser<'a> {
     rest: &'a [u16],
     groups: usize,
     names: CaptureNames,
+    named_slots: HashMap<String, Vec<usize>>,
     atoms: Vec<Atom>,
     flags: Flags,
     // V8's Unicode class parser uses the case flag from the last opened
@@ -310,7 +662,12 @@ impl Parser<'_> {
         while !self.rest.is_empty() && !matches!(self.ascii(), Some(b')' | b'|')) {
             let first_slot = 2 * self.groups;
             let atom = self.atom(depth)?;
-            parts.push(self.quantify(atom, first_slot)?);
+            // Flags already belong to the atoms and references. A nested
+            // sequence without a quantifier adds no control-flow boundary.
+            match self.quantify(atom, first_slot)? {
+                Expr::Sequence(inner) => parts.extend(inner),
+                part => parts.push(part),
+            }
         }
         Some(Expr::Sequence(parts))
     }
@@ -318,14 +675,27 @@ impl Parser<'_> {
     fn atom(&mut self, depth: usize) -> Option<Expr> {
         if self.take(b'(') {
             let flags = self.flags;
+            let first_slot = 2 * self.groups;
+            let mut look = None;
             let group = if self.take(b'?') {
                 if self.take(b':') {
                     None
                 } else if self.take(b'<') {
-                    // The name reader rejects lookbehind.
-                    let name = self.group_name()?;
-                    self.names.insert(name).ok()?;
-                    Some(self.alloc_group())
+                    if matches!(self.ascii(), Some(b'=' | b'!')) {
+                        look = Some((true, self.unit()? == u16::from(b'=')));
+                        None
+                    } else {
+                        let name = self.group_name()?;
+                        self.named_slots
+                            .entry(name.clone())
+                            .or_default()
+                            .push(self.groups);
+                        self.names.insert(name).ok()?;
+                        Some(self.alloc_group())
+                    }
+                } else if matches!(self.ascii(), Some(b'=' | b'!')) {
+                    look = Some((false, self.unit()? == u16::from(b'=')));
+                    None
                 } else {
                     let modifiers = self.modifiers()?;
                     self.flags.update(modifiers);
@@ -341,6 +711,14 @@ impl Parser<'_> {
             self.flags = flags;
             let inner = mem::replace(&mut self.names, outer);
             self.names.append_group(inner).ok()?;
+            if let Some((behind, positive)) = look {
+                return Some(Expr::Look(Box::new(Look {
+                    body,
+                    behind,
+                    positive,
+                    slots: first_slot..2 * self.groups,
+                })));
+            }
             return Some(match group {
                 Some(group) => Expr::Capture(group, Box::new(body)),
                 None => body,
@@ -368,6 +746,16 @@ impl Parser<'_> {
                     inverted: boundary == b'B',
                     ignore_case,
                 }));
+            }
+            if self.take(b'k') {
+                self.take(b'<').then_some(())?;
+                return Some(Expr::Reference(
+                    Target::Name(self.group_name()?),
+                    ignore_case,
+                ));
+            }
+            if matches!(self.ascii(), Some(b'1'..=b'9')) {
+                return Some(Expr::Reference(Target::Number(self.count()?), ignore_case));
             }
             AtomKind::Term(self.escape(false)?)
         } else {
@@ -438,7 +826,7 @@ impl Parser<'_> {
         };
         // An assertion cannot be quantified directly. Group bodies are
         // sequences or alternatives, even when they contain only an assertion.
-        if matches!(body, Expr::Assert(_)) {
+        if matches!(body, Expr::Assert(_) | Expr::Look(_)) {
             return None;
         }
         self.unbounded |= max.is_none();

@@ -1,16 +1,12 @@
-//! CSS-specific disambiguation and recovery. Inspect each rule and declaration
-//! boundary once. Reuse the pinned grammar for complete headers and values;
-//! build a local tree for fragments that do not parse in isolation.
+//! Try bounded grammar recovery on the logical document. If unavailable,
+//! split the source at rule and declaration boundaries and recover fragments.
 
 use std::ops::Range;
-
-use crate::language::lezer::ParseError;
 
 use super::{
     CssNodeKind,
     CssNodeKind::*,
     Node,
-    input::Input,
     lexer::{self, Kind, Token},
     lr, tokens,
 };
@@ -21,87 +17,14 @@ mod tests;
 const MAX_DEPTH: usize = 128;
 const MAX_ATTRIBUTE_HEADER_BYTES: usize = 4096;
 const MAX_OPERAND_FRAGMENT_BYTES: usize = 4096;
-const MAX_SPLIT_STRING_BYTES: usize = 64 * 1024;
 const DECLARATION_PROPERTY_NAME: u16 = 99;
 const DECLARATION_PREFIX: &str = "--p:";
 
-pub(super) fn parse(source: &str) -> Vec<Node> {
-    with_root(source, lr::Mode::Sheet)
-}
-
-pub(super) fn parse_inline(source: &str) -> Vec<Node> {
-    with_root(source, lr::Mode::Styles)
-}
-
-// Keep grammar recovery only for one otherwise valid string. Leave other
-// malformed inputs on the existing recovery path. With no projected source,
-// the parser input comes from stored lines, not raw byte slices.
-pub(super) fn split_string(
-    original: &str,
-    projected: Option<&str>,
-    input: &Input<'_>,
-    mode: lr::Mode,
-    error: ParseError,
-) -> Option<Vec<Node>> {
-    let ParseError::UnexpectedToken { offset, .. } = error else {
-        return None;
-    };
-    let quote = *original.as_bytes().get(offset)?;
-    if original.len() > MAX_SPLIT_STRING_BYTES
-        || !matches!(quote, b'\'' | b'"')
-        || (projected.is_none() && !input.text.contains("\\\r\n"))
-    {
-        return None;
-    }
-    // In stored input the backslash escapes content CR, not the LF after it.
-    // The raw fragment path would join the two into one escaped line break.
-    let nodes = lr::recover_input(input, mode).ok()?;
-    let mut errors = nodes.iter().filter(|node| node.kind == Error);
-    let opener = errors.next()?;
-    let closer = errors.next()?;
-    let parent = opener.parent?;
-    let end = closer.range.start;
-    if errors.next().is_some()
-        || opener.range != (offset..offset + 1)
-        || closer.range != (end..end + 1)
-        || closer.parent != Some(parent)
-        || nodes[parent].kind != Declaration
-        || original.as_bytes().get(end) != Some(&quote)
-    {
-        return None;
-    }
-    let contents = offset + 1..end;
-    let verified = if let Some(projected) = projected {
-        original
-            .as_bytes()
-            .get(contents.clone())?
-            .iter()
-            .zip(projected.as_bytes().get(contents)?)
-            .any(|(&raw, &line)| raw == b'\r' && line == b'\n')
-            && lr::accepts_strict(original, mode)
-    } else {
-        let range = input.logical_range(contents);
-        let value = input.text.get(range.clone())?;
-        if !value.contains("\\\r\n") {
-            return None;
-        }
-        // Check the repair without changing line content outside the quotes.
-        let mut repaired = input.text[..range.start].to_owned();
-        repaired.push_str(&value.replace("\\\r\n", "\\\n"));
-        repaired.push_str(&input.text[range.end..]);
-        lr::accepts_strict_logical(&repaired, mode)
-    };
-    verified.then_some(nodes)
-}
-
-fn with_root(source: &str, mode: lr::Mode) -> Vec<Node> {
+pub(super) fn parse(source: &str, mode: lr::Mode) -> Vec<Node> {
     let mut parser = Recovery {
         source,
         tokens: lexer::lex(source),
         nodes: Vec::new(),
-        missing_semicolon: false,
-        unfinished_group: false,
-        stray_closers: Vec::new(),
     };
     let kind = match mode {
         lr::Mode::Sheet => StyleSheet,
@@ -109,19 +32,6 @@ fn with_root(source: &str, mode: lr::Mode) -> Vec<Node> {
     };
     let root = parser.push(None, kind, 0..source.len());
     parser.items(root, 0..parser.tokens.len(), source.len(), 0);
-    // The grammar can prefer a selector or a missing semicolon. Let its
-    // recovery choose, but keep local boundaries for unfinished value groups.
-    let recover_separator = parser.missing_semicolon
-        && !parser.unfinished_group
-        && !parser
-            .tokens
-            .iter()
-            .any(|token| matches!(token.kind, Kind::Symbol(b'(' | b'[')) && token.close.is_none());
-    if (recover_separator || parser.only_stray_closers(mode))
-        && let Ok(nodes) = lr::recover(source, mode)
-    {
-        return nodes;
-    }
     parser.nodes
 }
 
@@ -129,25 +39,9 @@ struct Recovery<'a> {
     source: &'a str,
     tokens: Vec<Token>,
     nodes: Vec<Node>,
-    missing_semicolon: bool,
-    unfinished_group: bool,
-    stray_closers: Vec<usize>,
 }
 
 impl Recovery<'_> {
-    fn only_stray_closers(&self, mode: lr::Mode) -> bool {
-        if self.stray_closers.is_empty() || self.unfinished_group {
-            return false;
-        }
-        // Use grammar recovery only if the rest of the input parses strictly.
-        // Spaces keep the tokens on either side of each closer separate.
-        let mut source = self.source.to_owned();
-        for &i in &self.stray_closers {
-            source.replace_range(self.tokens[i].range.clone(), " ");
-        }
-        lr::accepts_strict(&source, mode)
-    }
-
     fn push(&mut self, parent: Option<usize>, kind: CssNodeKind, range: Range<usize>) -> usize {
         let id = self.nodes.len();
         if let Some(parent) = parent {
@@ -184,15 +78,6 @@ impl Recovery<'_> {
         &self.source[self.tokens[i].range.clone()]
     }
 
-    fn last_noncomment_kind(&self, parent: usize) -> Option<CssNodeKind> {
-        self.nodes[parent]
-            .children
-            .iter()
-            .rev()
-            .map(|&id| self.nodes[id].kind)
-            .find(|&kind| kind != Comment)
-    }
-
     // Return true if a skipped block item is the last emitted child.
     fn items(&mut self, parent: usize, tokens: Range<usize>, limit: usize, depth: usize) -> bool {
         let mut i = tokens.start;
@@ -202,7 +87,6 @@ impl Recovery<'_> {
             }
             return false;
         }
-        let mut saw_declaration = false;
         while i < tokens.end {
             match self.tokens[i].kind {
                 Kind::Comment => {
@@ -245,17 +129,6 @@ impl Recovery<'_> {
                         return false;
                     }
                 }
-                Kind::Symbol(b')' | b']')
-                    if saw_declaration && self.last_noncomment_kind(parent) == Some(Semicolon) =>
-                {
-                    for j in i..tokens.end {
-                        match self.tokens[j].kind {
-                            Kind::Symbol(b')' | b']') => self.stray_closers.push(j),
-                            Kind::Comment => continue,
-                            _ => break,
-                        }
-                    }
-                }
                 _ => {}
             }
             if self.nodes[parent].kind == Block
@@ -296,7 +169,6 @@ impl Recovery<'_> {
             };
             if let Some(colon) = colon.filter(|_| !open) {
                 self.declaration(parent, i, colon, stop, semicolon, boundary);
-                saw_declaration = true;
             } else if custom
                 && next.unwrap_or(tokens.end) == stop
                 && (semicolon || stop == tokens.end)
@@ -364,14 +236,13 @@ impl Recovery<'_> {
         }
     }
 
-    fn boundary(&mut self, mut i: usize, end: usize, declaration: bool, custom: bool) -> usize {
+    fn boundary(&self, mut i: usize, end: usize, declaration: bool, custom: bool) -> usize {
         while i < end {
             let token = &self.tokens[i];
             match token.kind {
                 Kind::Symbol(b';' | b'}') => break,
                 Kind::Symbol(symbol @ (b'(' | b'[' | b'{')) => {
                     let close = token.close.filter(|&close| close < end);
-                    self.unfinished_group |= declaration && close.is_none();
                     if symbol == b'{' && !(declaration && custom) {
                         break;
                     }
@@ -382,47 +253,6 @@ impl Recovery<'_> {
             i += 1;
         }
         i
-    }
-
-    fn missing_separator(&self, start: usize, colon: usize, end: usize) -> bool {
-        let Some(first) = (colon + 1..end).find(|&i| self.tokens[i].kind != Kind::Comment) else {
-            return false;
-        };
-        let mut i = first;
-        let mut previous = first;
-        while i < end {
-            match self.tokens[i].kind {
-                Kind::Comment => {
-                    i += 1;
-                    continue;
-                }
-                Kind::Symbol(b'(' | b'[' | b'{') => {
-                    let Some(close) = self.tokens[i].close.filter(|&close| close < end) else {
-                        return false;
-                    };
-                    i = close;
-                }
-                Kind::Symbol(b':') => {
-                    // Require a name after a complete, nonempty value. A colon
-                    // inside a group, string, or comment is not a separator.
-                    return previous > first
-                        && self.tokens[previous].kind == Kind::Name
-                        && lr::parse_styles(
-                            &self.source[self.position(start)..self.position(previous)],
-                        )
-                        .is_ok_and(|nodes| {
-                            nodes[0]
-                                .children
-                                .first()
-                                .is_some_and(|&id| nodes[id].kind == Declaration)
-                        });
-                }
-                _ => {}
-            }
-            previous = i;
-            i += 1;
-        }
-        false
     }
 
     fn block(
@@ -680,9 +510,6 @@ impl Recovery<'_> {
                 }
             }
         } else {
-            if !self.missing_semicolon && !self.unfinished_group {
-                self.missing_semicolon = self.missing_separator(start, colon, end);
-            }
             self.values(declaration, colon + 1..end, boundary, 0);
             self.nodes[declaration].range.end = self.last_child_end(declaration);
         }
@@ -888,7 +715,6 @@ impl Recovery<'_> {
         }
         // Let the strict masking check decide if the declaration can end
         // without a value, including at the block close or end of the input.
-        let recover_closer = self.nodes[parent].kind == Declaration;
         while i < indices.end {
             let token = &self.tokens[i];
             let kind = match token.kind {
@@ -959,10 +785,6 @@ impl Recovery<'_> {
                 Kind::Symbol(b':') => Colon,
                 Kind::Symbol(b';') => Semicolon,
                 Kind::Symbol(b'+' | b'-' | b'*' | b'/') => BinOp,
-                Kind::Symbol(b')' | b']') if recover_closer => {
-                    self.stray_closers.push(i);
-                    Error
-                }
                 _ => Error,
             };
             self.token(parent, kind, i);

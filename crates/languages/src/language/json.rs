@@ -65,6 +65,13 @@ pub use unit_syntax::{
 };
 pub(crate) use unit_syntax::{JsonUnitMode, install_json_utf16};
 
+/// Install the stock lossless JSON language and its parse worker. Installation
+/// and document edits use a 20 ms deadline. Lint is a separate extension.
+pub fn json_extension_utf16() -> crate::utf16::Extension {
+    crate::language_data::json_language()
+        .budget_extension_utf16(crate::language::lezer::timed::stock_budget())
+}
+
 /// Brackets the upstream language asks the editor to close automatically.
 pub const CLOSE_BRACKETS: [char; 3] = ['[', '{', '"'];
 

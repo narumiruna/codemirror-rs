@@ -137,10 +137,10 @@ fn installed_sources_keep_the_pinned_order_and_identity() {
     assert!(Arc::ptr_eq(&shared[1], &fresh_shared[1]));
     let catalog =
         |callback: &SharedSource| callback(&base_state, 10, true).unwrap().unwrap().options;
-    assert!(Arc::ptr_eq(
-        &catalog(&shared[0]),
-        &catalog(&fresh_shared[0])
-    ));
+    let a = catalog(&shared[0]);
+    let b = catalog(&fresh_shared[0]);
+    assert!(!Arc::ptr_eq(&a, &b));
+    assert!(a.iter().zip(b.iter()).all(|(a, b)| Arc::ptr_eq(a, b)));
     let custom: CompletionSource = Arc::new(|_, _, _| None);
     let shared_custom: SharedSource = Arc::new(|_, _, _| Ok(None));
     let custom_data = Extension::group([
@@ -193,8 +193,8 @@ fn installed_sources_keep_the_pinned_order_and_identity() {
         assert!(sources(&state, 11).is_empty());
         assert!(completion_sources_at(&state, 11).unwrap().is_empty());
         if name == "inactive Go" {
-            assert!(known[0](&state, 10, true).is_none());
-            assert!(shared[0](&state, 10, true).unwrap().is_none());
+            assert!(known[0](&state, 10, true).is_some());
+            assert!(shared[0](&state, 10, true).unwrap().is_some());
             // The exported local source can be called directly. With no
             // Go scope here, an explicit query returns an empty list.
             let local = known[1](&state, 10, true).unwrap();
@@ -385,6 +385,9 @@ fn basic_setup_opens_the_go_list_and_picks_all_stock_snippets() {
             );
         }
         let item = ready.rows()[selected].item.clone();
+        let fixed = &completion_sources_at(view.state(), at).unwrap()[0];
+        let catalog = fixed(view.state(), at, false).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&item, &catalog.options[index]));
         assert_eq!(ready.rows()[selected].range, at - 2..at);
         assert_eq!(
             item.snippet.as_deref(),
@@ -402,7 +405,10 @@ fn basic_setup_opens_the_go_list_and_picks_all_stock_snippets() {
             .unwrap();
         let tr = accepted.transactions()[0].transaction();
         assert!(tr.is_user_event("input.complete"));
-        assert_eq!(tr.annotation(picked_completion()), Some(item.as_ref()));
+        assert!(std::ptr::eq(
+            tr.annotation(picked_completion()).unwrap(),
+            item.as_ref()
+        ));
         for step in accepted.transactions() {
             session.update(step, Duration::from_millis(126)).unwrap();
         }
@@ -477,20 +483,23 @@ fn basic_setup_implicitly_opens_and_picks_a_go_local_name() {
     assert!(session.poll(Duration::from_millis(100)).unwrap());
     let row = &session.ready().unwrap().rows()[0];
     assert_eq!(row.item.label, name);
+    let local = &completion_sources_at(view.state(), at + 1).unwrap()[1];
+    let result = local(view.state(), at + 1, false).unwrap().unwrap();
+    assert!(result.options.iter().any(|o| Arc::ptr_eq(o, &row.item)));
     assert_eq!(row.range, at..at + 1);
     assert!(row.item.snippet.is_none());
+    let item = row.item.clone();
     let mut keys = CommandKeyDispatcher::new(KeyPlatform::Linux);
     let accepted = key(&mut keys, &mut view, &mut session, "Enter", 175, 100)
         .update
         .unwrap();
     assert_eq!(view.state().slice_doc(at..at + name.len()).unwrap(), name);
-    assert_eq!(
+    assert!(std::ptr::eq(
         accepted.transactions()[0]
             .transaction()
             .annotation(picked_completion())
-            .unwrap()
-            .label,
-        name
-    );
+            .unwrap(),
+        item.as_ref()
+    ));
     assert!(active_snippet(view.state()).unwrap().is_none());
 }

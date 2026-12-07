@@ -256,10 +256,10 @@ fn pinned_chromium_geometry_published_prefixes_and_idle_work() {
             let end = published.tree().root().range().end;
             let browser_end: usize = serde_json::from_value(row["treeEnd"].clone()).unwrap();
             if step == "edited visible" {
-                // Chromium reuses mapped fragments and crosses the cutoff farther.
+                // Both workers jump across the cutoff using a mapped repeat.
                 let [cold, reused]: [usize; 2] =
                     serde_json::from_value(row["fragmentEnds"].clone()).unwrap();
-                assert_eq!((end, browser_end), (cold, reused));
+                assert_eq!((end, browser_end), (reused, reused));
                 assert!(reused > cold);
             } else {
                 assert_eq!(end, browser_end, "{step}");

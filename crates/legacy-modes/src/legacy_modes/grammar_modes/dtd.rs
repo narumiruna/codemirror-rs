@@ -59,8 +59,8 @@ impl State {
         style
     }
 
-    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> usize {
-        let depth = self.depth;
+    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> i128 {
+        let depth = self.depth as i128;
         let less = depth.saturating_sub(1);
         let next = if text_after.starts_with(']') {
             less
@@ -86,7 +86,7 @@ impl State {
         } else {
             depth
         };
-        next.saturating_mul(indent_unit)
+        next.saturating_mul(indent_unit as i128)
     }
 
     fn base(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {

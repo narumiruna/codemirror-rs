@@ -89,6 +89,10 @@ impl WastSyntaxTreeExt for SyntaxTree {
 pub(crate) struct WastNodeTypes(pub(super) NodeTypes);
 
 impl WastNodeTypes {
+    pub(crate) fn rows(&self) -> NodeTypes {
+        self.0.clone()
+    }
+
     pub(crate) fn stock() -> Self {
         static STOCK: LazyLock<WastNodeTypes> = LazyLock::new(|| {
             let group = Arc::new(vec![String::from("Expression")]);

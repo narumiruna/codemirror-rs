@@ -119,7 +119,19 @@ fn direct_lossless_syntax_uses_pinned_numeric_sides_for_sublanguages() {
         assert!(samples.next().is_none());
         if let Some(cold) = row["cold"].as_bool() {
             let syntax = javascript_syntax_utf16(&state).unwrap().unwrap();
-            assert_eq!(syntax.tree().raw().cold_name_at(0, 1.0).is_some(), cold);
+            let raw = syntax.tree().raw();
+            if cold || raw.cold_name_at(0, 1.0).is_some() {
+                for (pos, names) in row["names"].as_array().unwrap().iter().enumerate() {
+                    for (side, name) in [-1.0, 0.0, 1.0].into_iter().zip(names.as_array().unwrap())
+                    {
+                        assert_eq!(
+                            raw.cold_name_at(pos, side),
+                            name.as_str(),
+                            "{mode} packed name at {pos}/{side}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

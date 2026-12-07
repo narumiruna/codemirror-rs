@@ -6,7 +6,10 @@
 //! Ceylon keeps pending interpolation in document state and advances when its
 //! number pattern would otherwise match no characters.
 
-use std::sync::{LazyLock, OnceLock};
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock, OnceLock},
+};
 
 use regex::Regex;
 
@@ -16,12 +19,13 @@ use crate::{CommentTokens, language::LanguageData, stream_parser::StringStream};
 mod factory;
 mod scanner;
 mod spec;
+mod units;
 
 use factory::LegacyClikeIndentKind as Kind;
 pub use factory::{
-    LegacyClike, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult,
-    LegacyClikeIndentContext, LegacyClikeIndentHook, LegacyClikeIndentKind, LegacyClikeState,
-    LegacyClikeTokenHook, LegacyClikeWords, clike,
+    LegacyClike, LegacyClikeCallbacks, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult,
+    LegacyClikeIndentContext, LegacyClikeIndentHook, LegacyClikeIndentKind, LegacyClikeTokenHook,
+    LegacyClikeWords, clike,
 };
 use scanner::{Scan, base};
 use spec::spec;
@@ -84,41 +88,98 @@ fn indent_trigger(indent_switch: bool) -> fn(&str) -> bool {
     }
 }
 
+pub(super) use LegacyClikeState as State;
+
+/// Live C-like parser state. Stream checkpoints clone the stack, continuation,
+/// previous token and caller data together. Contexts are ordered root first.
 #[derive(Clone, Debug)]
-pub(super) struct State {
+pub struct LegacyClikeState {
     mode: Option<LegacyMode>,
     scan: Option<Scan>,
-    context: Vec<Context>,
-    top_indent_unit: usize,
-    indented: usize,
-    start_of_line: bool,
-    prev: Option<Previous>,
-    type_at_eol: bool,
+    // The exact unit path reports the stock error on a zero-length number.
+    pub(super) retain_stalls: bool,
+    blocked: bool,
+    context: Vec<LegacyClikeContext>,
+    pub indented: i128,
+    pub start_of_line: bool,
+    /// The previous style, definition marker, or unstyled punctuation.
+    pub prev_token: Option<Cow<'static, str>>,
+    /// The pin creates this property only on its first top-scope EOL check.
+    pub type_at_end_of_line: LegacyClikeLineType,
+    /// Extra state owned by the caller's hooks. Initially null.
+    pub user_data: serde_json::Value,
     ceylon_string: Option<bool>,
     dart_strings: Vec<Scan>,
 }
 
+/// Value of the optional `state.typeAtEndOfLine` property. The stock
+/// `typeBefore` returns true or undefined, not false.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Previous {
-    Style(&'static str),
-    Punctuation(char),
+pub enum LegacyClikeLineType {
+    Missing,
+    Undefined,
+    Bool(bool),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Info {
-    Switch,
-    Namespace,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Context {
+/// A context in the parser stack. Only a statement has `info` (its first token).
+#[derive(Clone, Debug)]
+pub struct LegacyClikeContext {
     kind: Kind,
-    info: Info,
-    skip_indent: bool,
-    align: Option<bool>,
-    column: usize,
-    indented: usize,
+    /// Scalar statement spelling; absent when the spelling contains a lone unit.
+    pub info: Option<Arc<str>>,
+    unpaired_info: Option<Arc<[u16]>>,
+    pub align: Option<bool>,
+    pub column: usize,
+    pub indented: i128,
+}
+
+impl LegacyClikeContext {
+    /// Exact first token of the statement, even when it splits a scalar.
+    pub fn info_utf16(&self) -> Option<Cow<'_, [u16]>> {
+        self.info
+            .as_ref()
+            .map(|s| Cow::Owned(s.encode_utf16().collect()))
+            .or_else(|| self.unpaired_info.as_deref().map(Cow::Borrowed))
+    }
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+}
+
+/// A saved scanner continuation, including open stock strings and comments.
+#[derive(Clone, Debug)]
+pub struct LegacyClikeTokenizer(Scan);
+
+type ContinuationFn = dyn Fn(
+        &mut codemirror_stream_parser::utf16::StringStream<'_>,
+        &mut LegacyClikeState,
+    ) -> Option<Cow<'static, str>>
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+struct Continuation(Arc<ContinuationFn>);
+
+impl std::fmt::Debug for Continuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Continuation")
+    }
+}
+
+impl LegacyClikeTokenizer {
+    /// The function remains active until it clears or replaces `state.tokenizer()`.
+    /// Copies share the function and its captures; keep mutable line state in `state`.
+    pub fn new(
+        scan: impl Fn(
+            &mut codemirror_stream_parser::utf16::StringStream<'_>,
+            &mut LegacyClikeState,
+        ) -> Option<Cow<'static, str>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Scan::Callback(Continuation(Arc::new(scan))))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,19 +204,21 @@ impl State {
         Self {
             mode,
             scan: None,
-            context: vec![Context {
+            retain_stalls: false,
+            blocked: false,
+            context: vec![LegacyClikeContext {
                 kind: Kind::Top,
-                info: Info::Other,
-                skip_indent: false,
+                info: None,
+                unpaired_info: None,
                 align: Some(false),
                 column: 0,
-                indented: 0,
+                indented: -(indent_unit as i128),
             }],
-            top_indent_unit: indent_unit,
             indented: 0,
             start_of_line: true,
-            prev: None,
-            type_at_eol: false,
+            prev_token: None,
+            type_at_end_of_line: LegacyClikeLineType::Missing,
+            user_data: serde_json::Value::Null,
             ceylon_string: None,
             dart_strings: Vec::new(),
         }
@@ -165,7 +228,7 @@ impl State {
         self.mode.expect("bundled mode")
     }
 
-    pub(super) fn token(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {
+    pub(super) fn token(&mut self, stream: &mut StringStream<'_>) -> Option<Cow<'static, str>> {
         self.token_with(stream, &DEFAULT_CONFIG)
     }
 
@@ -173,11 +236,14 @@ impl State {
         &mut self,
         stream: &mut StringStream<'_>,
         config: &LegacyClikeConfig,
-    ) -> Option<&'static str> {
+    ) -> Option<Cow<'static, str>> {
+        if self.blocked {
+            return None;
+        }
         let index = self.context.len() - 1;
         if stream.sol() {
             self.context[index].align.get_or_insert(false);
-            self.indented = stream.indentation();
+            self.indented = stream.indentation() as i128;
             self.start_of_line = true;
         }
         if stream.eat_space() {
@@ -185,12 +251,19 @@ impl State {
             return None;
         }
         let mut control = TokenControl::default();
-        let mut style = if let Some(scan) = self.scan.take() {
-            scan.read(self, stream)
-        } else {
-            base(self, stream, &mut control, config)
+        let mut style = match self.scan.take() {
+            Some(Scan::Callback(scan)) => {
+                self.scan = Some(Scan::Callback(scan.clone()));
+                units::callback(stream, self, |s, state| (scan.0)(s, state))
+            }
+            Some(scan) => scan.read(self, stream).map(Cow::Borrowed),
+            None => base(self, stream, &mut control, config),
         };
-        if matches!(style, Some("comment" | "meta")) {
+        if self.blocked {
+            stream.set_pos(stream.start()).unwrap();
+            return None;
+        }
+        if matches!(style.as_deref(), Some("comment" | "meta")) {
             return style;
         }
         if control.reset_align {
@@ -204,9 +277,9 @@ impl State {
         match punc {
             Some(Punctuation::Char(';' | ':')) => self.pop_statements(),
             Some(Punctuation::Char(',')) if comma_ends_statement(stream) => self.pop_statements(),
-            Some(Punctuation::Char('{')) => self.push(stream, Kind::Delimiter('}'), config),
-            Some(Punctuation::Char('[')) => self.push(stream, Kind::Delimiter(']'), config),
-            Some(Punctuation::Char('(')) => self.push(stream, Kind::Delimiter(')'), config),
+            Some(Punctuation::Char('{')) => self.push(stream, Kind::Delimiter('}')),
+            Some(Punctuation::Char('[')) => self.push(stream, Kind::Delimiter(']')),
+            Some(Punctuation::Char('(')) => self.push(stream, Kind::Delimiter(')')),
             Some(Punctuation::Char('}')) => {
                 self.pop_statements();
                 if self.current_context().kind == Kind::Delimiter('}') {
@@ -220,13 +293,13 @@ impl State {
                 && (matches!(kind, Kind::Top | Kind::Delimiter('}'))
                     || (kind == Kind::Statement && punc == Some(Punctuation::NewStatement))) =>
             {
-                self.push(stream, Kind::Statement, config);
+                self.push(stream, Kind::Statement);
             }
             _ => {}
         }
 
-        if style == Some("variable")
-            && (self.prev == Some(Previous::Style("def"))
+        if style.as_deref() == Some("variable")
+            && (self.prev_token.as_deref() == Some("def")
                 || (self.type_first_definitions(config)
                     && self.type_before(stream, stream.start())
                     && self.is_top_scope()
@@ -234,30 +307,39 @@ impl State {
                         .trim_start_matches(js_space)
                         .starts_with('(')))
         {
-            style = Some("def");
+            style = Some(Cow::Borrowed("def"));
         }
-        style = self.style_hook(stream, style);
-        if let Some(hook) = config.token_hook {
-            style = hook(stream, style).style(style);
+        if let Some(callbacks) = &config.callbacks {
+            style = units::callback(stream, self, |s, state| {
+                callbacks.token(s, state, style.as_deref())
+            })
+            .style(style);
+        } else if let Some(hook) = config.token_hook {
+            style = hook(stream, style.as_deref()).style(style);
+        } else if let Some(replacement) = self.style_hook(stream, style.as_deref()) {
+            style = Some(Cow::Borrowed(replacement));
         }
-        if style == Some("def") && (!config.style_defs || self.mode == Some(LegacyMode::Ceylon)) {
-            style = Some("variable");
+        if style.as_deref() == Some("def")
+            && (!config.style_defs || self.mode == Some(LegacyMode::Ceylon))
+        {
+            style = Some(Cow::Borrowed("variable"));
         }
         self.start_of_line = false;
-        self.prev = if control.def_keyword {
-            Some(Previous::Style("def"))
-        } else if let Some(style) = style {
-            Some(Previous::Style(style))
-        } else if let Some(Punctuation::Char(ch)) = punc {
-            Some(Previous::Punctuation(ch))
+        self.prev_token = if control.def_keyword {
+            Some(Cow::Borrowed("def"))
+        } else if style.as_deref().is_some_and(|s| !s.is_empty()) {
+            style.clone()
         } else {
-            None
+            punc.map(|p| match p {
+                Punctuation::Char(ch) => Cow::Owned(ch.to_string()),
+                Punctuation::NewStatement => Cow::Borrowed("newstatement"),
+            })
         };
         self.maybe_eol(stream, config);
         style
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         self.indent_with(text_after, unit, &DEFAULT_CONFIG)
     }
 
@@ -266,8 +348,10 @@ impl State {
         text_after: &str,
         unit: usize,
         config: &LegacyClikeConfig,
-    ) -> Option<usize> {
-        if self.scan.is_some() || (self.type_at_eol && self.is_top_scope()) {
+    ) -> Option<i128> {
+        if self.scan.is_some()
+            || (self.type_at_end_of_line == LegacyClikeLineType::Bool(true) && self.is_top_scope())
+        {
             return None;
         }
         let first = text_after.chars().next();
@@ -276,16 +360,26 @@ impl State {
         if self.context[index].kind == Kind::Statement && first == Some('}') {
             index -= 1;
         }
-        while self.context[index].skip_indent {
+        while self.skip_indent(&self.context[index], config) {
             index -= 1;
         }
-        let context = self.context[index];
-        if let Some(hook) = config.indent_hook {
-            let indented = if context.kind == Kind::Top {
-                isize::try_from(self.top_indent_unit).map_or(isize::MIN, |unit| -unit)
+        let context = &self.context[index];
+        if let Some(callbacks) = &config.callbacks {
+            let units: Vec<_> = if self.retain_stalls {
+                text_after
+                    .chars()
+                    .map(super::unit_document::line::decode)
+                    .collect()
             } else {
-                isize::try_from(context.indented).unwrap_or(isize::MAX)
+                text_after.encode_utf16().collect()
             };
+            if let Some(column) = callbacks.indent(self, context, &units, unit) {
+                return Some(column);
+            }
+        } else if let Some(hook) = config.indent_hook {
+            let indented = context
+                .indented
+                .clamp(isize::MIN as i128, isize::MAX as i128) as isize;
             let selected = LegacyClikeIndentContext {
                 kind: context.kind,
                 indented,
@@ -293,9 +387,10 @@ impl State {
                 align: context.align,
             };
             if let Some(column) = hook(selected, text_after, unit) {
-                return Some(column);
+                return Some(column as i128);
             }
         }
+        let unit = unit as i128;
         if config.allman_indentation && matches!(first, Some('{' | '(')) {
             while !matches!(self.context[index].kind, Kind::Top | Kind::Delimiter('}')) {
                 index -= 1;
@@ -303,17 +398,17 @@ impl State {
             return Some(self.context[index].indented);
         }
         if self.mode == Some(LegacyMode::Kotlin) {
-            let after_close = matches!(self.prev, Some(Previous::Punctuation('}' | ')')));
+            let after_close = matches!(self.prev_token.as_deref(), Some("}" | ")"));
             if after_close && text_after.is_empty() {
                 return Some(self.indented);
             }
-            if (self.prev == Some(Previous::Style("operator"))
+            if (self.prev_token.as_deref() == Some("operator")
                 && text_after != "}"
                 && self.current_context().kind != Kind::Delimiter('}'))
-                || ((after_close || self.prev == Some(Previous::Style("variable")))
+                || ((after_close || self.prev_token.as_deref() == Some("variable"))
                     && first == Some('.'))
             {
-                return Some(self.add_indent(context, unit.saturating_mul(2)));
+                return Some(context.indented.saturating_add(unit * 2));
             }
             if context.align == Some(true) && context.kind == Kind::Delimiter('}') {
                 return Some(
@@ -324,12 +419,12 @@ impl State {
             }
         }
         if context.kind == Kind::Top {
-            return Some(self.add_indent(context, unit));
+            return Some(context.indented.saturating_add(unit));
         }
         let statement_unit = if config.statement_indent_unit == 0 {
             unit
         } else {
-            config.statement_indent_unit
+            config.statement_indent_unit as i128
         };
         let width = if context.kind == Kind::Statement {
             context.indented.saturating_add(if first == Some('{') {
@@ -340,62 +435,84 @@ impl State {
         } else if context.align == Some(true)
             && (!config.dont_align_calls || context.kind != Kind::Delimiter(')'))
         {
-            context.column.saturating_add(usize::from(!closing))
+            context.column as i128 + i128::from(!closing)
         } else if context.kind == Kind::Delimiter(')') && !closing {
             context.indented.saturating_add(statement_unit)
         } else if !closing {
-            let switch_block = self.context[index - 1].info == Info::Switch;
+            let switch_block = self.context[index - 1].info.as_deref() == Some("switch");
             let extra_switch = switch_block && !starts_case_or_default(text_after);
             context
                 .indented
-                .saturating_add(unit.saturating_mul(1 + usize::from(extra_switch)))
+                .saturating_add(unit.saturating_mul(1 + i128::from(extra_switch)))
         } else {
             context.indented
         };
         Some(width)
     }
 
-    fn add_indent(&self, context: Context, width: usize) -> usize {
-        if context.kind == Kind::Top {
-            // The upstream root starts one indent unit below column zero.
-            width.saturating_sub(self.top_indent_unit)
-        } else {
-            context.indented.saturating_add(width)
-        }
+    pub fn contexts(&self) -> &[LegacyClikeContext] {
+        &self.context
     }
 
-    fn current_context(&self) -> &Context {
+    pub fn current_context_mut(&mut self) -> &mut LegacyClikeContext {
+        self.context.last_mut().unwrap()
+    }
+
+    pub fn tokenizer(&self) -> Option<LegacyClikeTokenizer> {
+        self.scan.clone().map(LegacyClikeTokenizer)
+    }
+
+    pub fn set_tokenizer(&mut self, tokenizer: Option<LegacyClikeTokenizer>) {
+        self.scan = tokenizer.map(|t| t.0);
+    }
+
+    pub fn current_context(&self) -> &LegacyClikeContext {
         self.context.last().unwrap()
     }
 
-    fn push(&mut self, stream: &StringStream<'_>, kind: Kind, config: &LegacyClikeConfig) {
+    fn skip_indent(&self, context: &LegacyClikeContext, config: &LegacyClikeConfig) -> bool {
+        if context.kind != Kind::Statement {
+            return false;
+        }
+        if let Some(pattern) = config
+            .patterns
+            .as_ref()
+            .and_then(|p| p.dont_indent_statements.as_ref())
+        {
+            let word = context.info_utf16().unwrap_or_default();
+            return pattern.lock().unwrap().test(&word);
+        }
+        let word = context.info.as_deref().unwrap_or("");
+        (self.is_cpp() && word == "template")
+            || (self.is_objective() && word.starts_with('@') && !word.contains(js_line_terminator))
+            || config
+                .dont_indent_statements
+                .as_ref()
+                .is_some_and(|p| p.is_match(word))
+    }
+
+    fn push(&mut self, stream: &StringStream<'_>, kind: Kind) {
         let parent = self.current_context();
-        let mut skip_indent = false;
-        let (indented, info) = if kind == Kind::Statement {
-            let word = stream.current();
-            skip_indent = (self.is_cpp() && word == "template")
-                || (self.is_objective()
-                    && word.starts_with('@')
-                    && !word.contains(js_line_terminator))
-                || config
-                    .dont_indent_statements
-                    .as_ref()
-                    .is_some_and(|pattern| pattern.is_match(word));
-            let info = match word {
-                "switch" => Info::Switch,
-                "namespace" => Info::Namespace,
-                _ => Info::Other,
-            };
-            (self.indented, info)
-        } else if parent.kind == Kind::Statement {
-            (parent.indented, Info::Other)
+        let info = (kind == Kind::Statement)
+            .then(|| units::spelling(stream))
+            .flatten()
+            .map(Arc::from);
+        let unpaired_info = (kind == Kind::Statement && info.is_none()).then(|| {
+            stream
+                .current()
+                .chars()
+                .map(super::unit_document::line::decode)
+                .collect()
+        });
+        let indented = if kind != Kind::Statement && parent.kind == Kind::Statement {
+            parent.indented
         } else {
-            (self.indented, Info::Other)
+            self.indented
         };
-        self.context.push(Context {
+        self.context.push(LegacyClikeContext {
             kind,
             info,
-            skip_indent,
+            unpaired_info,
             align: None,
             column: stream.column_utf16(),
             indented,
@@ -416,10 +533,9 @@ impl State {
     }
 
     fn is_top_scope(&self) -> bool {
-        !self
-            .context
-            .windows(2)
-            .any(|pair| pair[1].kind == Kind::Delimiter('}') && pair[0].info != Info::Namespace)
+        !self.context.windows(2).any(|pair| {
+            pair[1].kind == Kind::Delimiter('}') && pair[0].info.as_deref() != Some("namespace")
+        })
     }
 
     fn type_before(&self, stream: &StringStream<'_>, pos: usize) -> bool {
@@ -433,15 +549,20 @@ impl State {
             }
             _ => false,
         };
-        matches!(self.prev, Some(Previous::Style("variable" | "type")))
+        matches!(self.prev_token.as_deref(), Some("variable" | "type"))
             || punctuation
             || prefix.ends_with('*')
-            || (self.type_at_eol && stream.column() == stream.indentation())
+            || (self.type_at_end_of_line == LegacyClikeLineType::Bool(true)
+                && stream.column_utf16() == stream.indentation())
     }
 
     fn maybe_eol(&mut self, stream: &StringStream<'_>, config: &LegacyClikeConfig) {
         if self.type_first_definitions(config) && stream.eol() && self.is_top_scope() {
-            self.type_at_eol = self.type_before(stream, stream.pos());
+            self.type_at_end_of_line = if self.type_before(stream, stream.pos()) {
+                LegacyClikeLineType::Bool(true)
+            } else {
+                LegacyClikeLineType::Undefined
+            };
         }
     }
 
@@ -473,13 +594,9 @@ impl State {
         )
     }
 
-    fn style_hook(
-        &self,
-        stream: &StringStream<'_>,
-        style: Option<&'static str>,
-    ) -> Option<&'static str> {
+    fn style_hook(&self, stream: &StringStream<'_>, style: Option<&str>) -> Option<&'static str> {
         if self.mode == Some(LegacyMode::Ceylon)
-            && self.prev == Some(Previous::Punctuation('.'))
+            && self.prev_token.as_deref() == Some(".")
             && matches!(style, Some("variable" | "type"))
         {
             return Some("variableName.special");
@@ -494,7 +611,7 @@ impl State {
                 }
             } else if self.is_cpp()
                 && stream.peek() == Some('(')
-                && matches!(self.prev, None | Some(Previous::Punctuation(';' | '}')))
+                && matches!(self.prev_token.as_deref(), None | Some(";" | "}"))
             {
                 static CONSTRUCTOR: LazyLock<Regex> =
                     LazyLock::new(|| Regex::new(r"([a-zA-Z0-9_]+)::~?([a-zA-Z0-9_]+)$").unwrap());
@@ -506,7 +623,7 @@ impl State {
                 }
             }
         }
-        style
+        None
     }
 }
 

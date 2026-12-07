@@ -127,7 +127,23 @@ impl<M: StreamParser> StreamLanguage<M> {
         settings: StreamSettings,
         lone_cr_breaks: bool,
     ) -> Result<StreamDocument<'_, M>, TokenizeError> {
-        let state = self.mode.start_state(settings.indent_unit);
+        self.parse_from_state(
+            text,
+            settings,
+            lone_cr_breaks,
+            self.mode.start_state(settings.indent_unit),
+        )
+    }
+
+    /// Parse with a caller-supplied initial lexer state. Saved line checkpoints
+    /// retain that state for indentation queries and subsequent edits.
+    pub fn parse_from_state(
+        &self,
+        text: Text,
+        settings: StreamSettings,
+        lone_cr_breaks: bool,
+        state: M::State,
+    ) -> Result<StreamDocument<'_, M>, TokenizeError> {
         let projected_lines = project_lines(&text, lone_cr_breaks);
         let lines = projected_lines.as_ref().unwrap_or(&text);
         let parsed = self.parse_suffix(lines, 0, state, settings, ChunkProgress::default())?;
@@ -405,6 +421,17 @@ impl<M: StreamParser> StreamDocument<'_, M> {
         position: usize,
         options: IndentOptions<'_>,
     ) -> Result<Option<usize>, TokenizeError> {
+        self.indentation_signed(position, options)
+            .map(|n| n.map(indentation::applied_column))
+    }
+
+    /// Query the signed mode result without clamping a root dedent to zero.
+    /// Positions and replay limits are the same as for [`Self::indentation`].
+    pub fn indentation_signed(
+        &self,
+        position: usize,
+        options: IndentOptions<'_>,
+    ) -> Result<Option<i128>, TokenizeError> {
         IndentReplay {
             language: self.language,
             text: &self.text,

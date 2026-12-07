@@ -125,7 +125,7 @@ fn replay_route(row: &Value, attachment: Mode) {
         match attachment {
             Mode::Direct => xml.utf16_extension(),
             Mode::Manual => xml.viewport_extension_utf16(),
-            Mode::Stock => xml.stock_viewport_extension_utf16(NonZeroUsize::MIN),
+            Mode::Stock => xml.stock_viewport_extension_utf16(NonZeroUsize::new(256).unwrap()),
         }
     };
     let ext = Extension::group([
@@ -247,6 +247,82 @@ fn replay_route(row: &Value, attachment: Mode) {
 }
 
 #[test]
+fn xml_tag_input_uses_only_the_published_default_tree() {
+    for line in include_str!("fixtures/xml_published_input.jsonl").lines() {
+        let pin: Value = serde_json::from_str(line).unwrap();
+        let prefix = pin["piece"]
+            .as_str()
+            .unwrap()
+            .repeat(pin["count"].as_u64().unwrap() as usize);
+        let before = pin["before"].as_str().unwrap();
+        let at = prefix.encode_utf16().count() + before.encode_utf16().count();
+        let spaces = pin["spaces"].as_u64().unwrap() as usize;
+        let tail = " ".repeat(spaces) + pin["after"].as_str().unwrap();
+        let source = format!("{prefix}{before}{tail}");
+        let source: Vec<_> = source.encode_utf16().collect();
+        let state = EditorState::new_with_extensions(
+            TextInput::Units(&source),
+            EditorSelection::single(at, at),
+            Extension::group([
+                xml_language()
+                    .stock_viewport_extension_utf16(NonZeroUsize::new(source.len() * 2).unwrap()),
+                auto_close_tag_input_utf16(),
+            ]),
+        )
+        .unwrap();
+        let mut viewport = XmlUnitViewport::default();
+        let state = if pin["publish"] == true {
+            viewport
+                .force(&state, source.len(), source.len() * 2)
+                .unwrap()
+                .map_or(state, |tr| tr.state)
+        } else {
+            state
+        };
+        assert_eq!(
+            json!(xml_syntax_utf16(&state).unwrap().unwrap().complete()),
+            pin["publish"]
+        );
+        let mut view = EditorView::new(state);
+        let key = pin["key"]
+            .as_str()
+            .unwrap()
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let update = view
+            .apply_input(at..at, &Text::from_lines(&[&key]).unwrap(), None)
+            .unwrap()
+            .unwrap();
+        let mut coverage = Vec::new();
+        let events = update
+            .transactions()
+            .iter()
+            .map(|step| {
+                coverage.push(
+                    xml_syntax_utf16(&step.transaction().state)
+                        .unwrap()
+                        .unwrap()
+                        .parsed_to(),
+                );
+                step.transaction()
+                    .annotation(Transaction::user_event_annotation())
+                    .unwrap()
+                    .clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(json!(events), pin["events"], "{before}");
+        assert_eq!(json!(view.state().selection().main().head()), pin["head"]);
+        assert_eq!(json!(coverage), pin["coverage"]);
+        let expected =
+            prefix + pin["result"].as_str().unwrap() + if spaces == 0 { "" } else { &tail };
+        assert_eq!(
+            view.state().text().to_units(),
+            expected.encode_utf16().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn viewport_tag_input_leaves_defaults_without_publication_or_over_budget() {
     for (prefix, publish) in [
         (String::new(), false),
@@ -287,7 +363,7 @@ fn viewport_tag_input_leaves_defaults_without_publication_or_over_budget() {
 }
 
 #[test]
-fn stock_tag_input_does_not_duplicate_a_closer_beyond_the_prefix() {
+fn stock_tag_input_does_not_read_syntax_beyond_its_quota() {
     for closing in ["</r>", ""] {
         let source = format!("<r{}{closing}", " ".repeat(4000));
         let mut units: Vec<_> = source.encode_utf16().collect();
@@ -308,10 +384,8 @@ fn stock_tag_input_does_not_duplicate_a_closer_beyond_the_prefix() {
             .apply_input(2..2, &Text::from_lines(&[&[62]]).unwrap(), None)
             .unwrap()
             .unwrap();
-        let auto_closed = closing.is_empty();
-        assert_eq!(update.transactions().len(), 1 + usize::from(auto_closed));
-        let inserted = if auto_closed { "></r>" } else { ">" };
-        units.splice(2..2, inserted.encode_utf16());
+        assert_eq!(update.transactions().len(), 1);
+        units.insert(2, u16::from(b'>'));
         assert_eq!(view.state().text().to_units(), units);
         let published = xml_syntax_utf16(view.state()).unwrap().unwrap();
         assert_eq!(published.parsed_to(), 0);

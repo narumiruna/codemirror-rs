@@ -1,4 +1,4 @@
-//! Headless regex commands from `@codemirror/search` 6.7.3.
+//! Regex commands from `@codemirror/search` 6.7.3.
 
 use std::{fmt, ops::Range};
 
@@ -8,7 +8,7 @@ use codemirror_state::{
 };
 
 use super::{
-    RegExpCursor, RegExpError, RegExpMatch, SearchCommandPlan, announce,
+    RegExpCursor, RegExpError, RegExpMatch, SearchCommandPlan, SearchTarget, announce,
     query::unquote,
     regexp_query::{RegExpFilter, RegExpQueryOptions, StateRegExpCursor},
 };
@@ -63,12 +63,12 @@ impl From<EditError> for RegExpCommandError {
 /// select an empty match at the current position. Return `None` for an empty
 /// pattern or no match. Report an error for an invalid or unsupported pattern.
 pub fn find_next_regexp(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     ignore_case: bool,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
     find_next_regexp_with_options(
-        state,
+        target,
         pattern,
         RegExpQueryOptions {
             ignore_case,
@@ -79,11 +79,11 @@ pub fn find_next_regexp(
 
 /// Run [`find_next_regexp`] with whole-word or custom match tests.
 pub fn find_next_regexp_with_options(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     options: RegExpQueryOptions<'_>,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
-    find_regexp(state, pattern, options, true)
+    find_regexp(target, pattern, options, true)
 }
 
 /// Select the previous regex match before the main selection's start,
@@ -91,12 +91,12 @@ pub fn find_next_regexp_with_options(
 /// in the pinned command. Use the same error and no-match policy as
 /// [`find_next_regexp`].
 pub fn find_previous_regexp(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     ignore_case: bool,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
     find_previous_regexp_with_options(
-        state,
+        target,
         pattern,
         RegExpQueryOptions {
             ignore_case,
@@ -107,15 +107,15 @@ pub fn find_previous_regexp(
 
 /// Run [`find_previous_regexp`] with whole-word or custom match tests.
 pub fn find_previous_regexp_with_options(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     options: RegExpQueryOptions<'_>,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
-    find_regexp(state, pattern, options, false)
+    find_regexp(target, pattern, options, false)
 }
 
 fn find_regexp(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     options: RegExpQueryOptions<'_>,
     forward: bool,
@@ -123,18 +123,20 @@ fn find_regexp(
     if pattern.is_empty() {
         return Ok(None);
     }
+    let state = target.state();
     let main = state.selection().main();
     let length = state.text().len();
     let mut scan = CommandScan::new(state, pattern, options)?;
     let hit = if forward {
-        scan.next_match(main.to()..main.to())
+        scan.next_match(main.to()..main.to())?
+    } else if let Some(hit) = scan.previous_in(0..main.from())? {
+        Some(hit)
     } else {
-        scan.previous_in(0..main.from())
-            .or_else(|| scan.previous_in(main.from()..length))
+        scan.previous_in(main.from()..length)?
     };
     let Some(hit) = hit else { return Ok(None) };
     Ok(Some(SearchCommandPlan::navigation(
-        state,
+        target,
         ChangeSet::of(length, [])?,
         Some(selection(&hit)),
         vec![announce::matched(state, &hit.range)?],
@@ -150,14 +152,14 @@ fn find_regexp(
 /// Return `None` in read-only states, for an empty pattern, or for no match.
 /// Return an error for an invalid or unsupported pattern or edit.
 pub fn replace_next_regexp(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     replacement: &[u16],
     ignore_case: bool,
     literal_replacement: bool,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
     replace_next_regexp_with_options(
-        state,
+        target,
         pattern,
         replacement,
         literal_replacement,
@@ -171,19 +173,20 @@ pub fn replace_next_regexp(
 /// Run [`replace_next_regexp`] with whole-word or custom match tests.
 /// Test the following match in the original state before mapping its range.
 pub fn replace_next_regexp_with_options(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     replacement: &[u16],
     literal_replacement: bool,
     options: RegExpQueryOptions<'_>,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
+    let state = target.state();
     if state.read_only() || pattern.is_empty() {
         return Ok(None);
     }
     let length = state.text().len();
     let main = state.selection().main();
     let mut scan = CommandScan::new(state, pattern, options)?;
-    let Some(first) = scan.next_match(main.from()..main.from()) else {
+    let Some(first) = scan.next_match(main.from()..main.from())? else {
         return Ok(None);
     };
     let mut effects = Vec::new();
@@ -191,7 +194,7 @@ pub fn replace_next_regexp_with_options(
         effects.push(announce::replaced(state, first.range.start));
         let template = unquote(replacement, literal_replacement);
         let insert = state.to_text(&expand_replacement(&template, &first.captures))?;
-        let next = scan.next_match(first.range.clone());
+        let next = scan.next_match(first.range.clone())?;
         (
             ChangeSet::of(length, [Change::new(first.range, insert)])?,
             next,
@@ -206,7 +209,7 @@ pub fn replace_next_regexp_with_options(
         None
     };
     Ok(Some(SearchCommandPlan::navigation(
-        state,
+        target,
         changes,
         selection,
         effects,
@@ -230,7 +233,7 @@ impl<'a> CommandScan<'a> {
         pattern: &[u16],
         options: RegExpQueryOptions<'a>,
     ) -> Result<Self, RegExpError> {
-        let cursor = RegExpCursor::in_range(state.text(), pattern, 0..0, options.ignore_case)?;
+        let cursor = RegExpCursor::compiled(state.text(), pattern, options.ignore_case)?;
         Ok(Self {
             state,
             cursor,
@@ -240,28 +243,35 @@ impl<'a> CommandScan<'a> {
 
     // Reuse the compiled pattern, but resolve the position-dependent word
     // rule for each search window, as the reference query does.
-    fn window(&mut self, range: Range<usize>) -> impl Iterator<Item = RegExpMatch> + '_ {
+    fn window(
+        &mut self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = Result<RegExpMatch, RegExpError>> + '_ {
         self.cursor.restart(range);
         let filter = RegExpFilter::new(self.state, self.options);
-        std::iter::from_fn(move || filter.next(&mut self.cursor))
+        std::iter::from_fn(move || filter.next(&mut self.cursor).transpose())
     }
 
-    fn next_match(&mut self, current: Range<usize>) -> Option<RegExpMatch> {
-        let first = self.window(current.end..self.state.text().len()).next();
-        first.or_else(|| self.window(0..current.start).next())
+    fn next_match(&mut self, current: Range<usize>) -> Result<Option<RegExpMatch>, RegExpError> {
+        if let Some(hit) = self.window(current.end..self.state.text().len()).next() {
+            return hit.map(Some);
+        }
+        self.window(0..current.start).next().transpose()
     }
 
-    fn previous_in(&mut self, window: Range<usize>) -> Option<RegExpMatch> {
+    fn previous_in(&mut self, window: Range<usize>) -> Result<Option<RegExpMatch>, RegExpError> {
         let mut width = REVERSE_CHUNK;
         loop {
             let start = window.end.saturating_sub(width).max(window.start);
-            let hit = self.window(start..window.end).last();
+            let hit = self
+                .window(start..window.end)
+                .try_fold(None, |_, hit| hit.map(Some))?;
             if start == window.start
                 || hit
                     .as_ref()
                     .is_some_and(|hit| hit.range.start > start + REVERSE_MARGIN)
             {
-                return hit;
+                return Ok(hit);
             }
             width = width.saturating_add(REVERSE_CHUNK);
         }
@@ -286,14 +296,14 @@ impl<'a> CommandScan<'a> {
 /// Return a search error for invalid or unsupported patterns, or an edit
 /// error if the resulting text is too long.
 pub fn replace_all_regexp_command(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     replacement: &[u16],
     ignore_case: bool,
     literal_replacement: bool,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
     replace_all_regexp_command_with_options(
-        state,
+        target.state(),
         pattern,
         replacement,
         literal_replacement,
@@ -316,17 +326,16 @@ pub fn replace_all_regexp_command_with_options(
         return Ok(None);
     }
     let text = state.text();
-    let mut hits = StateRegExpCursor::new(state, pattern, 0..text.len(), options)?.peekable();
-    if hits.peek().is_none() {
+    let mut hits = StateRegExpCursor::new(state, pattern, 0..text.len(), options)?;
+    let template = unquote(replacement, literal_replacement);
+    let mut changes = Vec::new();
+    while let Some(hit) = hits.try_next()? {
+        let insert = state.to_text(&expand_replacement(&template, &hit.captures))?;
+        changes.push(Change::new(hit.range, insert));
+    }
+    if changes.is_empty() {
         return Ok(None);
     }
-    let template = unquote(replacement, literal_replacement);
-    let changes = hits
-        .map(|hit| {
-            let insert = state.to_text(&expand_replacement(&template, &hit.captures))?;
-            Ok(Change::new(hit.range, insert))
-        })
-        .collect::<Result<Vec<_>, EditError>>()?;
     let effect = announce::replaced_all(state, changes.len());
     let mut transaction = TransactionPlan::new(ChangeSet::of(text.len(), changes)?);
     transaction.effects.push(effect);
@@ -344,12 +353,12 @@ pub fn replace_all_regexp_command_with_options(
 ///
 /// Return a search error for invalid or unsupported patterns.
 pub fn select_regexp_matches(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     pattern: &[u16],
     ignore_case: bool,
 ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
     select_regexp_matches_with_options(
-        state,
+        target.state(),
         pattern,
         RegExpQueryOptions {
             ignore_case,
@@ -369,7 +378,8 @@ pub fn select_regexp_matches_with_options(
     }
     let text = state.text();
     let mut ranges = Vec::new();
-    for hit in StateRegExpCursor::new(state, pattern, 0..text.len(), options)? {
+    let mut hits = StateRegExpCursor::new(state, pattern, 0..text.len(), options)?;
+    while let Some(hit) = hits.try_next()? {
         if ranges.len() == MATCH_LIMIT {
             return Ok(None);
         }

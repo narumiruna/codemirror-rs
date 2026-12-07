@@ -9,12 +9,23 @@ use crate::{
 
 use super::{
     ChangeDesc, ChangeSet, EditorSelection, EditorState, EffectMapping, PreparedTransaction,
-    StateEffect, Text, Transaction, input::ChangeSpec,
+    StateEffect, Text, Transaction, input::ChangeSpec, numeric,
 };
+
+pub(super) fn stamp(annotations: &mut Vec<Annotation>) {
+    let key = ByteTransaction::time_annotation();
+    if key.first_value(annotations).is_none() {
+        let millis = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis();
+        annotations.push(key.of(u64::try_from(millis).unwrap_or(u64::MAX)));
+    }
+}
 
 /// A change filter's decision about the proposed document changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ChangePermission {
+pub enum ChangePermission<N = usize> {
     /// Leave the changes eligible for acceptance by the other filters.
     Allow,
     /// Reject all document changes and skip the remaining filters.
@@ -24,7 +35,7 @@ pub enum ChangePermission {
     /// [`ChangeSet::filter_protected`] for valid ranges and endpoint rules.
     /// If two or more filters return `Protect`, their lists are joined,
     /// including touching ranges. An empty list counts in that join.
-    Protect(Vec<Range<usize>>),
+    Protect(Vec<Range<N>>),
 }
 
 /// Input to one unit-coordinate transaction spec.
@@ -45,6 +56,9 @@ pub enum TransactionChanges<'a> {
 pub struct TransactionSpec<'a> {
     pub changes: Option<TransactionChanges<'a>>,
     pub selection: Option<&'a EditorSelection>,
+    /// A proposal that has no checked representation. An explicit checked
+    /// selection takes precedence, for example when a filter repairs it.
+    pub pending_selection: Option<&'a PendingSelection>,
     /// Use the preceding parts' edited document as this part's input.
     /// Otherwise, use the starting document.
     pub sequential: bool,
@@ -59,12 +73,31 @@ pub struct TransactionSpec<'a> {
     pub unfiltered: bool,
 }
 
+/// An explicit proposal that a checked editor cannot adopt. Filters can
+/// inspect or replace it before application. Never substitute a valid caret.
+#[derive(Clone, Debug)]
+pub struct PendingSelection(std::sync::Arc<numeric::EditorSelection>);
+
+impl From<numeric::EditorSelection> for PendingSelection {
+    fn from(selection: numeric::EditorSelection) -> Self {
+        Self(selection.into())
+    }
+}
+
+impl PendingSelection {
+    pub fn as_numeric(&self) -> &numeric::EditorSelection {
+        &self.0
+    }
+}
+
 /// Combined changes and an optional explicit selection in the result.
 /// The host is responsible for scrolling. Apply to the starting state.
 #[derive(Clone, Debug)]
 pub struct TransactionPlan {
     pub changes: ChangeSet,
     pub selection: Option<EditorSelection>,
+    /// Used only when `selection` is absent. See [`Self::set_numeric_selection`].
+    pub pending_selection: Option<PendingSelection>,
     pub scroll_into_view: bool,
     pub effects: Vec<StateEffect>,
     pub annotations: Vec<Annotation>,
@@ -76,17 +109,38 @@ impl TransactionPlan {
         Self {
             changes,
             selection: None,
+            pending_selection: None,
             scroll_into_view: false,
             effects: Vec::new(),
             annotations: Vec::new(),
         }
     }
 
+    /// Use a checked selection when possible. Otherwise keep the exact
+    /// proposal for transaction hooks and refuse checked result evaluation.
+    pub fn set_numeric_selection(&mut self, selection: numeric::EditorSelection) {
+        self.selection = selection.to_checked().ok();
+        self.pending_selection = self
+            .selection
+            .is_none()
+            .then(|| PendingSelection(selection.into()));
+    }
+
+    /// The explicit proposal, including selections with no checked representation.
+    pub fn explicit_selection(&self) -> Option<super::CandidateSelection<'_>> {
+        self.selection
+            .as_ref()
+            .map(super::CandidateSelection::Checked)
+            .or_else(|| {
+                self.pending_selection
+                    .as_ref()
+                    .map(|s| super::CandidateSelection::Numeric(s.as_numeric()))
+            })
+    }
+
     /// Read the first annotation for this key.
     pub fn annotation<T: Send + Sync + 'static>(&self, key: &AnnotationType<T>) -> Option<&T> {
-        self.annotations
-            .iter()
-            .find_map(|annotation| annotation.get(key))
+        key.first_value(&self.annotations)
     }
 
     /// Whether the plan's change description is nonempty.
@@ -96,8 +150,20 @@ impl TransactionPlan {
 
     /// Match the first user event or one of its dot-separated subtypes.
     pub fn is_user_event(&self, event: &str) -> bool {
-        self.annotation(crate::Transaction::user_event_annotation())
-            .is_some_and(|actual| crate::transaction_meta::event_matches(actual, event))
+        crate::transaction_meta::matches_event_name(&self.annotations, event)
+    }
+
+    /// Read the first stock user event as exact UTF-16 units, including an explicit empty label.
+    pub fn user_event_units(&self) -> Option<std::borrow::Cow<'_, [u16]>> {
+        self.annotations
+            .iter()
+            .find_map(crate::Annotation::user_event_name_units)
+    }
+
+    /// Match an exact unit label or one of its dot-separated subtypes.
+    pub fn is_user_event_units(&self, event: &[u16]) -> bool {
+        self.user_event_units()
+            .is_some_and(|label| crate::transaction_meta::event_matches_units(&label, event))
     }
 
     /// Borrow a prepared plan as a spec for normal hook resolution or for
@@ -106,6 +172,7 @@ impl TransactionPlan {
         TransactionSpec {
             changes: Some(TransactionChanges::Prepared(&self.changes)),
             selection: self.selection.as_ref(),
+            pending_selection: self.pending_selection.as_ref(),
             scroll_into_view: self.scroll_into_view,
             effects: &self.effects,
             annotations: &self.annotations,
@@ -122,6 +189,7 @@ impl TransactionPlan {
         self.check(start)?;
         match &self.selection {
             Some(selection) => Ok(selection.clone()),
+            None if self.pending_selection.is_some() => Err(EditError::InvalidSelection),
             None => start.selection().map(&self.changes, Assoc::Before),
         }
     }
@@ -157,14 +225,25 @@ impl TransactionPlan {
         self.filtered(allowed, &back)
     }
 
-    fn filtered(self, changes: ChangeSet, back: &ChangeDesc) -> Result<Self, EditError> {
-        let selection = self
-            .selection
-            .map(|selection| selection.map_desc(back, Assoc::Before))
-            .transpose()?;
+    fn map_selection(&mut self, desc: &ChangeDesc) -> Result<(), EditError> {
+        if let Some(selection) = self.selection.take() {
+            self.selection = Some(selection.map_desc(desc, Assoc::Before)?);
+            self.pending_selection = None;
+        } else if let Some(selection) = self.pending_selection.take() {
+            self.set_numeric_selection(
+                selection
+                    .0
+                    .map(&desc.into(), -1.)
+                    .map_err(|_| EditError::InvalidSelection)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn filtered(mut self, changes: ChangeSet, back: &ChangeDesc) -> Result<Self, EditError> {
+        self.map_selection(back)?;
         Ok(Self {
             changes,
-            selection,
             effects: StateEffect::map_all(&self.effects, back),
             ..self
         })
@@ -176,20 +255,23 @@ impl TransactionPlan {
         }
         if let Some(selection) = &self.selection {
             selection.check(self.changes.new_length())?;
+        } else if let Some(selection) = &self.pending_selection {
+            // State checks range.to against newDoc.length at construction.
+            // A missing main is observed later, when a consumer requests it.
+            if selection
+                .0
+                .ranges()
+                .iter()
+                .any(|r| r.is_none_or(|r| r.to > self.changes.new_length() as f64))
+            {
+                return Err(EditError::InvalidSelection);
+            }
         }
         Ok(())
     }
 
     pub(super) fn stamp(&mut self) {
-        let key = ByteTransaction::time_annotation();
-        if self.annotation(key).is_none() {
-            let millis = std::time::UNIX_EPOCH
-                .elapsed()
-                .unwrap_or_default()
-                .as_millis();
-            self.annotations
-                .push(key.of(u64::try_from(millis).unwrap_or(u64::MAX)));
-        }
+        stamp(&mut self.annotations);
     }
 
     pub(super) fn merge(mut self, next: Self, sequential: bool) -> Result<Self, EditError> {
@@ -202,14 +284,15 @@ impl TransactionPlan {
             let before_next = self.changes.map_sections(next.changes.desc(), true)?;
             (later, before_next)
         };
-        self.selection = match next.selection {
-            Some(selection) if sequential => Some(selection),
-            Some(selection) => Some(selection.map(&before_next, Assoc::Before)?),
-            None => self
-                .selection
-                .map(|selection| selection.map(&later, Assoc::Before))
-                .transpose()?,
-        };
+        if next.selection.is_some() || next.pending_selection.is_some() {
+            self.selection = next.selection;
+            self.pending_selection = next.pending_selection;
+            if !sequential {
+                self.map_selection(before_next.desc())?;
+            }
+        } else {
+            self.map_selection(later.desc())?;
+        }
         self.effects = EffectMapping::Full(&later).map_effects(&self.effects);
         self.effects
             .extend(EffectMapping::Full(&before_next).map_effects(&next.effects));
@@ -275,6 +358,17 @@ impl EditorState {
             .map(PreparedTransaction::into_plan)
     }
 
+    /// Build standalone changes, including nested groups, without running hooks.
+    /// Like EditorState.changes, a top-level prepared set passes through with
+    /// its original length. A set inside a group must fit this document.
+    pub fn changes_from_spec(&self, spec: TransactionChanges<'_>) -> Result<ChangeSet, EditError> {
+        match spec {
+            TransactionChanges::Prepared(set) => Ok(set.clone()),
+            TransactionChanges::Specs(specs) => self.changes(specs),
+            TransactionChanges::Group(parts) => self.changes_from_group(self.text().len(), parts),
+        }
+    }
+
     fn combine_specs(&self, specs: &[TransactionSpec<'_>]) -> Result<TransactionPlan, EditError> {
         let original = self.text().len();
         let resolve = |spec: TransactionSpec<'_>, length| {
@@ -294,6 +388,10 @@ impl EditorState {
             Ok(TransactionPlan {
                 changes,
                 selection: spec.selection.cloned(),
+                pending_selection: spec
+                    .pending_selection
+                    .cloned()
+                    .filter(|_| spec.selection.is_none()),
                 scroll_into_view: spec.scroll_into_view,
                 effects: spec.effects.to_vec(),
                 annotations,

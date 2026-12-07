@@ -37,7 +37,9 @@ assert.equal(process.argv.length, 3, 'usage: node lezer_language_handle.mjs <arc
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'gpui-lezer-handle.'));
 try {
     const {load} = pinnedModules(resolve(process.argv[2]), scratch);
-    const {lezer, lezerLanguage: stock} = await load('@codemirror/lang-lezer');
+    const module = await load('@codemirror/lang-lezer');
+    assert.deepEqual(Object.keys(module).sort(), ['lezer', 'lezerLanguage']);
+    const {lezer, lezerLanguage: stock} = module;
     const {Compartment, EditorState} = await load('@codemirror/state');
     const {syntaxTree} = await load('@codemirror/language');
     const emit = value => console.log(JSON.stringify(value));
@@ -45,6 +47,9 @@ try {
     const recovered = strict.configure({strict: false}, '');
     assert.notEqual(lezer(), lezer());
     assert.equal(lezer().language, stock);
+    assert.equal(lezer().language.parser, stock.parser);
+    assert.notEqual(strict.configure({}).parser, strict.parser);
+    assert.equal(recovered.data, stock.data);
     assert.deepEqual(lezer().support, []);
     assert.equal(strict.data, stock.data);
     assert.equal(recovered.name, strict.name);

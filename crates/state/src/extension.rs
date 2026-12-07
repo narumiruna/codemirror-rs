@@ -690,6 +690,23 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         )
     }
 
+    /// Use the field value itself as the facet input, without cloning its contents.
+    /// The field must be installed. A static-only facet rejects this provider.
+    pub fn from_field_value(&self, field: impl Into<StateFieldReader<I>>) -> Extension {
+        self.require_dynamic();
+        let field = field.into();
+        self.input(InputSource::Dynamic {
+            dependencies: Some(FacetDependencies(vec![Dependency::Field(field.key)])),
+            compute: Box::new(move |state| {
+                Ok(vec![
+                    state
+                        .field(&field)?
+                        .ok_or(ConfigurationError::MissingField)?,
+                ])
+            }),
+        })
+    }
+
     fn require_dynamic(&self) {
         assert!(!self.definition.static_only, "Can't compute a static facet");
     }
@@ -732,7 +749,7 @@ impl Compartment {
     }
 
     pub fn reconfigure(&self, extension: Extension) -> StateEffect {
-        CONFIGURATION.of(ConfigurationChange::Compartment(self.0, extension))
+        COMPARTMENT.of((self.0, extension))
     }
 }
 
@@ -782,12 +799,12 @@ impl Extension {
 
     /// Replace the root configuration as part of a transaction.
     pub fn reconfigure(self) -> StateEffect {
-        CONFIGURATION.of(ConfigurationChange::Replace(self))
+        RECONFIGURE.of(self)
     }
 
     /// Add to the root configuration as part of a transaction.
     pub fn append(self) -> StateEffect {
-        CONFIGURATION.of(ConfigurationChange::Append(self))
+        APPEND_CONFIG.of(self)
     }
 }
 
@@ -803,12 +820,31 @@ impl fmt::Debug for Extension {
     }
 }
 
-#[derive(Clone)]
-enum ConfigurationChange {
-    Replace(Extension),
-    Append(Extension),
-    Compartment(Key, Extension),
+enum ConfigurationChange<'a> {
+    Replace(&'a Extension),
+    Append(&'a Extension),
+    Compartment(Key, &'a Extension),
 }
 
-static CONFIGURATION: LazyLock<StateEffectType<ConfigurationChange>> =
+impl<'a> ConfigurationChange<'a> {
+    fn read(effect: &'a StateEffect) -> Option<Self> {
+        if let Some(extension) = effect.get(&RECONFIGURE) {
+            Some(Self::Replace(extension))
+        } else if let Some(extension) = effect.get(&APPEND_CONFIG) {
+            Some(Self::Append(extension))
+        } else {
+            effect
+                .get(&COMPARTMENT)
+                .map(|(key, extension)| Self::Compartment(*key, extension))
+        }
+    }
+}
+
+/// Replace the root configuration, discarding earlier appends.
+pub static RECONFIGURE: LazyLock<StateEffectType<Extension>> = LazyLock::new(StateEffectType::new);
+/// Append an extension to the current root configuration.
+pub static APPEND_CONFIG: LazyLock<StateEffectType<Extension>> =
+    LazyLock::new(StateEffectType::new);
+
+static COMPARTMENT: LazyLock<StateEffectType<(Key, Extension)>> =
     LazyLock::new(StateEffectType::new);

@@ -14,6 +14,7 @@ pub mod extension;
 mod field_value;
 mod history_annotation;
 mod history_policy;
+mod js_number;
 mod language_data;
 #[doc(hidden)]
 pub mod line_projection;
@@ -34,19 +35,25 @@ mod word;
 pub use change::{Assoc, Change, ChangeDesc, ChangeSet, ChangeSpec, MapMode, RangeTouch};
 pub use change_by_range::RangeEdit;
 pub use columns::{count_column, find_column};
-pub use config_merge::combine_config;
+pub use config_merge::{
+    ConfigIterableHost, ConfigMergeError, ConfigMergeHost, ConfigObject, ConfigReadHost,
+    ConfigSymbol, ConfigValue, LiveConfigObject, OrdinaryConfigHost, combine_config,
+    combine_config_entries, combine_config_iter_with_host, combine_config_objects,
+    combine_config_try_values, combine_config_values, combine_config_with_host,
+};
 use extension::Extensions;
 pub use extension::{
-    Compartment, ConfigurationError, Extension, Facet, FacetReader, Precedence, ResolvedValues,
-    StateContext, StateField, StateFieldOptions, StateFieldReader, StateUpdate, post_resolve,
+    APPEND_CONFIG, Compartment, ConfigurationError, Extension, Facet, FacetReader, Precedence,
+    RECONFIGURE, ResolvedValues, StateContext, StateField, StateFieldOptions, StateFieldReader,
+    StateUpdate, post_resolve,
 };
 pub use history_annotation::HistoryIsolation;
 pub use history_policy::HistoryPolicy;
 pub use language_data::{CommentTokens, LanguageData, language_data_provider};
 pub use publication::StatePublication;
 pub use range_set::{
-    Range, RangeComparator, RangeSet, RangeSetBuilder, RangeSetError, RangeSetUpdate, RangeValue,
-    SpanIterator,
+    Range, RangeComparator, RangeCursor, RangeSet, RangeSetBuilder, RangeSetError, RangeSetUpdate,
+    RangeValue, SpanIterator,
 };
 pub use selection::{EditorSelection, SelectionRange};
 #[doc(hidden)]
@@ -64,7 +71,7 @@ pub use transaction_filter::{
     transaction_extender, transaction_filter, transaction_spec_filter,
 };
 pub use transaction_merge::TransactionCoordinates;
-pub use transaction_meta::{Annotation, AnnotationType, StateEffect, StateEffectType};
+pub use transaction_meta::{Annotation, AnnotationType, EffectMap, StateEffect, StateEffectType};
 pub use transaction_validation::{TransactionConfiguration, TransactionValidation};
 pub use word::{CharCategorizer, CharCategory, find_cluster_break, word_characters};
 
@@ -137,9 +144,7 @@ impl Transaction {
     }
 
     pub fn annotation<T: Send + Sync + 'static>(&self, kind: &AnnotationType<T>) -> Option<&T> {
-        self.annotations
-            .iter()
-            .find_map(|annotation| annotation.get(kind))
+        kind.first_value(&self.annotations)
     }
 
     pub fn with_effects(mut self, effects: impl IntoIterator<Item = StateEffect>) -> Self {
@@ -295,9 +300,26 @@ impl EditorState {
         }
     }
 
-    fn refresh_publication_fields(&mut self) -> Result<ChangeDesc, EditError> {
+    fn refresh_publication_fields(
+        &mut self,
+        effect: Option<StateEffect>,
+    ) -> Result<ChangeDesc, EditError> {
         let transaction = Transaction::default().with_add_to_history(false);
         let changes = transaction.changes().desc(self.text.len())?;
+        if let Some(effect) = effect {
+            let filtered = self.filter_transaction(transaction.with_effects([effect.clone()]))?;
+            // This commit has no document, selection, history or view-event
+            // transition. Never apply a filter replacement as a publication.
+            if !filtered.changes().is_empty()
+                || filtered.selection().is_some()
+                || filtered.scroll_into_view()
+                || !matches!(filtered.effects(), [accepted] if effect.same_value(accepted))
+            {
+                return Err(EditError::MismatchedSnapshot);
+            }
+            self.apply_resolved(filtered)?;
+            return Ok(changes);
+        }
         let current = (&self.text, &self.selection);
         let extensions = self
             .extensions

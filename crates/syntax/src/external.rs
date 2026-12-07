@@ -275,6 +275,15 @@ impl<'a> TokenInput<'a> {
         self.pos
     }
 
+    /// Distance from this cursor to the shifted stack position, in UTF-16 units.
+    /// An inserted token at or before this cursor has zero width.
+    #[doc(hidden)]
+    pub fn shifted_units(&self, stack: &StackView<'_>) -> usize {
+        self.text
+            .utf16_offset(stack.byte_offset())
+            .saturating_sub(self.pos)
+    }
+
     /// Whether the cursor reads selected ranges instead of the whole input.
     #[doc(hidden)]
     pub fn is_ranged(&self) -> bool {
@@ -345,11 +354,21 @@ impl<'a> TokenInput<'a> {
     pub fn token_at_offset(&self, term: u16, offset: isize) -> Result<ExternalToken, ParseError> {
         let end = self
             .relative(offset, true)
-            .filter(|&end| end <= self.text.len())
-            .ok_or(ParseError::InvalidTokenEnd {
-                offset: self.start,
-                end: self.pos.saturating_add_signed(offset),
-            })?;
+            .filter(|&end| end <= self.text.len());
+        // A deterministic hook may inspect this result without returning the
+        // token. A positive bounds check still depends on the source length.
+        if offset > 0 && self.reads.is_some() {
+            match end {
+                Some(end) => {
+                    ReadExtent::observe(self.reads, self.text.unit_byte_end(end - 1), false)
+                }
+                None => ReadExtent::observe(self.reads, self.text.source().len(), true),
+            }
+        }
+        let end = end.ok_or(ParseError::InvalidTokenEnd {
+            offset: self.start,
+            end: self.pos.saturating_add_signed(offset),
+        })?;
         Ok(ExternalToken { term, end })
     }
 }
@@ -544,6 +563,19 @@ impl<'a> Input<'a> {
 mod tests {
     use super::{RangedUnits, Source, Specialization::*, Specializer, Work};
     use std::borrow::Cow;
+
+    #[test]
+    fn unused_positive_token_end_probes_track_bytes_and_eof() {
+        let input = super::Input::new(Source::Bytes(Cow::Borrowed("x😀z")));
+        let work = Work::for_test(10);
+        let reads = std::cell::Cell::new(super::ReadExtent::default());
+        let cursor = input.cursor(0, &work, Some(&reads));
+        assert!(cursor.token_at_offset(1, 2).is_ok());
+        assert_eq!(reads.get().end, "x😀".len());
+        assert!(!reads.get().eof);
+        assert!(cursor.token_at_offset(1, 5).is_err());
+        assert!(reads.get().eof);
+    }
 
     #[test]
     fn ranged_cursor_distinguishes_units_and_token_ends_at_seams() {

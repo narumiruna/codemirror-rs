@@ -192,6 +192,7 @@ impl Recovery<'_, '_> {
         position: usize,
         stopped: Vec<Stopped>,
         advanced: &mut Vec<Branch>,
+        fork_budget: Option<&Work>,
         journal_force_trial: bool,
     ) -> Result<Option<Roots>, ParseError> {
         let mut restarted = false;
@@ -235,14 +236,14 @@ impl Recovery<'_, '_> {
                 continue;
             }
             if self.state(&branch).forced_reduce.is_some() {
-                // The in-place trial is a JSON optimization, independent of
-                // the parse-wide reduction counter.
+                // A context-free trial can restore its changed frames instead
+                // of copying the whole stack, including for a failed repair.
                 if journal_force_trial {
-                    if let Some(fork) = self.trial_json(&mut branch)? {
+                    if let Some(fork) = self.trial_in_place(&mut branch)? {
                         self.keep(fork, advanced)?;
                     }
                 } else {
-                    let mut fork = branch.fork(self.work)?;
+                    let mut fork = branch.round_fork(self.work, fork_budget)?;
                     if matches!(self.trial(&mut fork)?, Trial::Advanced) {
                         self.keep(fork, advanced)?;
                     }
@@ -250,19 +251,16 @@ impl Recovery<'_, '_> {
             }
             let lookahead = token.map_or(0, |token| token.term);
             for (term, target) in self.insertions(&branch, lookahead)? {
-                let mut insert = branch.fork(self.work)?;
+                let mut insert = branch.round_fork(self.work, fork_budget)?;
                 insert.idle.spend(position, 1)?;
-                insert.stack.push(target, position);
+                insert.stack.push_action(target, position, self.work)?;
                 self.mark(&mut insert, position..position, None);
-                insert.stack.update_context(
+                insert.stack.shift_tracked_context(
                     self.parser,
-                    self.parser
-                        .context_tracker
-                        .as_ref()
-                        .and_then(|tracker| tracker.shift.as_deref()),
                     term,
                     position,
                     self.work,
+                    self.tree,
                     self.tokens,
                 )?;
                 insert.stack.reduce_pos = position;
@@ -298,6 +296,7 @@ impl Recovery<'_, '_> {
         if !self.state(&branch).is_accepting() {
             self.mark(&mut branch, position..position, None);
         }
+        branch.stack.close_fragment_markers(self.parser, self.tree);
         Ok(Some(branch.stack.roots))
     }
 
@@ -330,23 +329,30 @@ impl Recovery<'_, '_> {
         }
         let tables = &self.parser.tables;
         let position = branch.stack.pos;
-        let mut seen = HashSet::new();
-        let mut next = Vec::new();
-        for (term, action) in action::entries(
-            &tables.state_data,
-            self.state(branch).actions_offset as usize,
-        ) {
-            self.work.spend(position, 1)?;
-            let Some(term) = term.filter(|&term| self.parser.is_token_term(term)) else {
-                continue;
-            };
-            let (ActionKind::Shift(target) | ActionKind::Goto(target)) = action.kind() else {
-                continue;
-            };
-            if seen.insert(target) {
-                next.push((term, target));
+        let mut next = if let Some(index) = &self.parser.transitions {
+            let entries = &index.repair(branch.stack.state()).insertions;
+            self.work.spend(position, 1 + entries.len())?;
+            entries.clone()
+        } else {
+            let mut seen = HashSet::new();
+            let mut next = Vec::new();
+            for (term, action) in action::entries(
+                &tables.state_data,
+                self.state(branch).actions_offset as usize,
+            ) {
+                self.work.spend(position, 1)?;
+                let Some(term) = term.filter(|&term| self.parser.is_token_term(term)) else {
+                    continue;
+                };
+                let (ActionKind::Shift(target) | ActionKind::Goto(target)) = action.kind() else {
+                    continue;
+                };
+                if seen.insert(target) {
+                    next.push((term, target));
+                }
             }
-        }
+            next
+        };
         let many = next.len() > MAX_INSERTS;
         next.retain(|&(_, target)| target != branch.stack.state());
         if !many && depth < DAMPEN_INSERT_DEPTH {
@@ -356,8 +362,9 @@ impl Recovery<'_, '_> {
         for &(term, target) in &next {
             self.work.spend(position, 1)?;
             let state = tables.state(target).expect("validated shift target");
-            if tables
-                .probe_action(state, lookahead, || self.work.spend(position, 1))?
+            if self
+                .parser
+                .probe_action(target, state, lookahead, position, self.work)?
                 .is_some()
             {
                 best.push((term, target));
@@ -429,7 +436,7 @@ impl Recovery<'_, '_> {
         Ok(self.state(branch))
     }
 
-    fn trial_json(&mut self, branch: &mut Branch) -> Result<Option<Branch>, ParseError> {
+    fn trial_in_place(&mut self, branch: &mut Branch) -> Result<Option<Branch>, ParseError> {
         debug_assert!(branch.stack.context.is_none());
         debug_assert!(branch.stack.trial_frames.is_none());
         let pos = branch.stack.pos;
@@ -495,8 +502,12 @@ impl Recovery<'_, '_> {
     ) -> Result<bool, ParseError> {
         let accepting = self.force_close_at_cutoff(branch, tape)?;
         if !accepting {
-            *tape = None;
             let at = branch.stack.pos;
+            if let Some(writer) = tape
+                && !writer.forced_error(at, false, self.work)?
+            {
+                *tape = None;
+            }
             self.mark(branch, at..at, None);
         }
         Ok(accepting)
@@ -546,7 +557,7 @@ impl Recovery<'_, '_> {
         if !before_scan && self.tokens.at_eof(position) && state.is_accepting() {
             return Ok(false);
         }
-        let Some(action) = state.forced_reduce else {
+        let Some(mut action) = state.forced_reduce else {
             return Ok(false);
         };
         let ActionKind::Reduce {
@@ -555,25 +566,33 @@ impl Recovery<'_, '_> {
         else {
             unreachable!("validated reduction")
         };
-        let Some((_, from)) = reduction_base(branch.stack.frames.len(), depth, stay) else {
-            return Ok(false);
-        };
-        if !stay {
+        let base = reduction_base(branch.stack.frames.len(), depth, stay);
+        let mut reachable = base.is_some();
+        if let Some((_, from)) = base
+            && !stay
+        {
             let source = branch.stack.frames[from].state;
-            // A Java repair trial can share this checked goto with the
-            // reduction below. Leave the stack-cut preflight unchanged.
-            let target = if self.parser.prune_recovery_frontier && !before_scan {
+            // A repair trial or a staged close can share the exact goto
+            // with the reduction below. Keep the stack-cut check unchanged.
+            let cached_close = tape.is_some() && self.tokens.reduction_gotos.is_some();
+            let target = if !before_scan
+                && (self.parser.prune_recovery_frontier
+                    || cached_close
+                    || self.parser.forward_unit_fragments
+                    || self.parser.stock_go_context())
+            {
                 self.parser
                     .reduction_goto(source, term, position, self.work, self.tokens)?
             } else {
                 self.parser.strict_goto(source, term, position, self.work)?
             };
-            if target.is_none() {
-                return Ok(false);
-            }
+            reachable = target.is_some();
         }
         let mut ordinary = state.default_reduce == Some(action);
-        if !ordinary {
+        if !ordinary && let Some(index) = &self.parser.transitions {
+            self.work.spend(position, 1)?;
+            ordinary = index.repair(branch.stack.state()).ordinary_force;
+        } else if !ordinary {
             for (term, candidate) in action::entries(
                 &self.parser.tables.state_data,
                 state.actions_offset as usize,
@@ -586,6 +605,15 @@ impl Recovery<'_, '_> {
             }
         }
         branch.idle.spend(position, 1)?;
+        if !reachable {
+            if ordinary {
+                return Ok(false);
+            }
+            let Some(backup) = self.alternate_reduction(branch)? else {
+                return Ok(false);
+            };
+            action = backup;
+        }
         branch.stack.check_depth(action)?;
         let mut fresh_error = false;
         if !ordinary {
@@ -595,7 +623,15 @@ impl Recovery<'_, '_> {
             branch.score = branch.score.saturating_sub(REDUCE_COST);
         }
         branch.stack.reduce_pos = position;
-        if branch.json_opening.is_some() && term == crate::tree::json_recovery::OBJECT {
+        if branch.json_opening.is_some()
+            && matches!(
+                action.kind(),
+                ActionKind::Reduce {
+                    term: crate::tree::json_recovery::OBJECT,
+                    ..
+                }
+            )
+        {
             // Only an ordinary Object close can finish an open claim.
             branch.json_opening = None;
         }
@@ -609,7 +645,7 @@ impl Recovery<'_, '_> {
         if let Some(tape) = tape
             && let Some(writer) = tape
         {
-            if ordinary || (fresh_error && writer.cutoff_error(position, self.work)?) {
+            if ordinary || writer.forced_error(position, fresh_error, self.work)? {
                 writer.action(&branch.stack, state, candidate, self, self.work)?;
             } else {
                 *tape = None;
@@ -617,6 +653,59 @@ impl Recovery<'_, '_> {
         }
         self.apply(branch, state, candidate)?;
         Ok(true)
+    }
+
+    // A forced slot can name a rule with no goto from this stack. Follow
+    // shift edges in table order to find a reduction of existing frames.
+    fn alternate_reduction(&self, branch: &Branch) -> Result<Option<crate::Action>, ParseError> {
+        let tables = &self.parser.tables;
+        let actions = |id| {
+            let s = tables.state(id).expect("validated state");
+            s.default_reduce.into_iter().chain(
+                action::entries(&tables.state_data, s.actions_offset as usize)
+                    .filter_map(|(term, action)| term.map(|_| action)),
+            )
+        };
+        let position = branch.stack.pos;
+        let start = branch.stack.state();
+        let mut seen = HashSet::from([start]);
+        let mut path = vec![actions(start)];
+        while let Some(edges) = path.last_mut() {
+            let Some(edge) = edges.next() else {
+                path.pop();
+                continue;
+            };
+            self.work.spend(position, 1)?;
+            match edge.kind() {
+                ActionKind::Shift(next) if seen.insert(next) => path.push(actions(next)),
+                ActionKind::Reduce {
+                    term,
+                    depth,
+                    repeat: false,
+                    stay: false,
+                } => {
+                    let Some(depth) = usize::from(depth).checked_sub(path.len() - 1) else {
+                        continue;
+                    };
+                    if depth > 1
+                        && let Some(index) = branch.stack.frames.len().checked_sub(depth + 1)
+                        && self
+                            .parser
+                            .strict_goto(
+                                branch.stack.frames[index].state,
+                                term,
+                                position,
+                                self.work,
+                            )?
+                            .is_some()
+                    {
+                        return Ok(Some(crate::Action::reduction(term, depth as u16)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     fn keep(&self, branch: Branch, advanced: &mut Vec<Branch>) -> Result<(), ParseError> {
@@ -643,7 +732,7 @@ impl Recovery<'_, '_> {
                 return Ok(());
             }
         }
-        if advanced.len() == MAX_BRANCHES {
+        if !self.parser.cpp_recovery_profile && advanced.len() == MAX_BRANCHES {
             let (index, worst) = advanced
                 .iter()
                 .enumerate()

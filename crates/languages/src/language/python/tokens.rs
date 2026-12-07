@@ -86,19 +86,15 @@ impl Context {
 
 // Frames are immutable. Checkpoints restore the full context, and the
 // indentation read during a shift is part of the recorded input extent.
-pub(super) fn tracker(exact_units: bool) -> ContextTracker<Context> {
+pub(super) fn tracker() -> ContextTracker<Context> {
     ContextTracker::new(Context::default())
         .with_cold_hash(Context::hash)
         .with_shift(move |cx, term, stack, input| match term {
             INDENT => {
-                let end = stack.byte_offset();
-                let indent = if exact_units {
-                    // In unit mode the stack offset is the end of the shifted
-                    // span. An inserted indent has no text, even before spaces.
-                    count_indent_to(input, end)?
-                } else {
-                    count_indent(input)?
-                };
+                // Count only the shifted span. Recovery can insert a zero-width
+                // indent immediately before real spaces or tabs.
+                let end = input.position() + input.shifted_units(stack);
+                let indent = count_indent_to(input, end)?;
                 Ok(Some(cx.push(indent, 0)))
             }
             DEDENT => Ok(cx.pop()),

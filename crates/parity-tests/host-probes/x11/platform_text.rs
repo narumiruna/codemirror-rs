@@ -48,6 +48,7 @@ impl PaintProbe {
         text: &str,
         marked_selection: Option<Range<usize>>,
         mark: bool,
+        cx: &mut Context<Self>,
     ) -> bool {
         let state = self.setup.view().state();
         let Some(range) = replacement_range(state, replacement, self.marked.clone()) else {
@@ -80,12 +81,25 @@ impl PaintProbe {
         ) else {
             return false;
         };
-        let millis = u64::try_from(self.started.elapsed().as_millis()).unwrap();
+        let now = self.started.elapsed();
+        if mark
+            && self.marked.is_none()
+            && let Some(probe) = &mut self.completion
+        {
+            probe.composition_start();
+        }
+        let millis = u64::try_from(now.as_millis()).unwrap();
         self.setup
             .view_mut()
             .update(transaction.with_time(millis), (), |_| (None, ()))
             .unwrap();
         self.marked = (mark && !text.is_empty()).then_some(at..end);
+        if self.marked.is_none()
+            && let Some(probe) = &mut self.completion
+        {
+            probe.composition_end(now);
+        }
+        self.completion_after_event(cx);
         self.visual_selection = None;
         self.report(
             if mark { "preedit" } else { "commit" },
@@ -95,7 +109,7 @@ impl PaintProbe {
     }
 }
 
-fn byte_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+pub(super) fn byte_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     if range.start > range.end {
         return None;
     }
@@ -115,7 +129,7 @@ fn byte_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     Some(byte_at(range.start)?..byte_at(range.end)?)
 }
 
-fn utf16_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+pub(super) fn utf16_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let start = text.get(..range.start)?.encode_utf16().count();
     Some(start..start + text.get(range)?.encode_utf16().count())
 }
@@ -171,6 +185,10 @@ impl EntityInputHandler for PaintProbe {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked.take().is_some() {
+            if let Some(probe) = &mut self.completion {
+                probe.composition_end(self.started.elapsed());
+                self.completion_after_event(cx);
+            }
             cx.notify();
         }
     }
@@ -208,7 +226,7 @@ impl EntityInputHandler for PaintProbe {
             return;
         }
         if self.marked.is_some() {
-            if self.apply_composition(range, text, None, false) {
+            if self.apply_composition(range, text, None, false, cx) {
                 cx.notify();
             }
             return;
@@ -258,7 +276,7 @@ impl EntityInputHandler for PaintProbe {
         if self.typing
             && self.focus.is_focused(window)
             && !text.contains(['\r', '\n'])
-            && self.apply_composition(range, text, selection, true)
+            && self.apply_composition(range, text, selection, true, cx)
         {
             cx.notify();
         }

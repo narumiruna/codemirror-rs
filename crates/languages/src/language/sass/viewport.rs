@@ -29,9 +29,14 @@ pub(super) fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
+    previous: Option<(
+        &Arc<crate::language::lezer::session::UnitPrefix>,
+        &crate::utf16::ChangeDesc,
+    )>,
 ) -> Result<Option<Arc<SassUnitSyntax>>, ConfigurationError> {
-    let output = language
-        .viewport_job(text.to_units())
+    let mut job = language.viewport_job(text.to_units());
+    let seed = job.resume_published(previous);
+    let output = job
         .advance_prefix(target, rounds)
         .map_err(ConfigurationError::StrictSyntax)?;
     Ok(output.map(|output| {
@@ -41,6 +46,7 @@ pub(super) fn parse_prefix(
             output.tree,
             output.parsed_to,
             output.complete,
+            job.unit_prefix().or(seed),
         ))
     }))
 }
@@ -90,6 +96,9 @@ impl SassUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -102,13 +111,26 @@ impl SassUnitViewport {
     /// can scan a full token. Input setup and staging are outside the quota.
     /// A target beyond EOF does no work. Live errors are kept for the current
     /// revision without clearing earlier coverage. Staging errors are not kept.
-    /// An adjacent edit can retain only verified unread-tail live work.
+    /// An adjacent edit can retain a verified live frontier, or the first
+    /// eligible staged prefix of a completed job. Ready trees are not reused.
     pub fn ensure(
         &mut self,
         state: &EditorState,
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<SassUnitSyntax>>), SassUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .as_ref()
+            .and_then(|v| v.timed.as_ref())
+        {
+            if upto > state.text().len() {
+                return Ok((0, None));
+            }
+            return cx
+                .ensure(upto, rounds)
+                .map_err(SassUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -138,17 +160,18 @@ impl SassUnitViewport {
             let retained = self.binding.take().and_then(|mut live| {
                 let edits = revision.changes_from(&live.revision)?;
                 let (first, _) = edits.changed_ranges().next()?;
-                // Retain only live work before a verified unread tail.
-                (live.job.is_live()
-                    && live
-                        .job
-                        .rebind_unread_tail(state.text().to_units(), first.start))
-                .then_some(live.job)
+                live.job
+                    .rebind_unread_tail(state.text().to_units(), first.start)
+                    .then_some(live.job)
             });
             self.binding = Some(Binding {
                 revision: revision.clone(),
-                job: retained
-                    .unwrap_or_else(|| value.language.viewport_job(state.text().to_units())),
+                job: retained.unwrap_or_else(|| {
+                    value
+                        .language
+                        .viewport_job(state.text().to_units())
+                        .with_completed_prefix()
+                }),
                 ready: None,
                 error: None,
             });
@@ -179,6 +202,10 @@ impl SassUnitViewport {
                 out.tree,
                 out.parsed_to,
                 out.complete,
+                live.job
+                    .unit_prefix()
+                    .or_else(|| live.ready.as_ref().and_then(|s| s.prefix.clone()))
+                    .or_else(|| value.syntax.as_ref().and_then(|s| s.prefix.clone())),
             ))
         });
         if syntax.is_some() {
@@ -193,6 +220,19 @@ impl SassUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        if let Some(value) = attachment(state)?
+            && let Some(cx) = &value.timed
+            && let Some(syntax) = cx.ready()
+            && let Some(revision) = &value.revision
+        {
+            return Publication::plan(
+                &PUBLISH,
+                (revision, &syntax),
+                (Some(revision), value.syntax.as_ref()),
+                state.text().len(),
+                SassUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
@@ -236,7 +276,12 @@ impl ScheduledViewport for SassUnitViewport {
         Ok(attachment(state)?.and_then(|value| {
             let revision = value.revision.clone()?;
             Some(Status {
-                ready: self.ready(&revision).map(|s| s.coverage()),
+                ready: value
+                    .timed
+                    .as_ref()
+                    .and_then(|cx| cx.ready())
+                    .map(|s| s.coverage())
+                    .or_else(|| self.ready(&revision).map(|s| s.coverage())),
                 published: value.syntax.as_ref().map(|s| s.coverage()),
                 revision,
             })
@@ -261,7 +306,7 @@ impl ScheduledViewport for SassUnitViewport {
 /// Host-clock scheduling for an opt-in lossless Sass viewport. Forward each
 /// accepted external update, including focus and geometry, and deliver pending
 /// idle wakes. Use a new scheduler if the host replaces the view state.
-pub struct SassUnitClockScheduler(ClockScheduler<SassUnitViewport>);
+pub struct SassUnitClockScheduler(pub(in crate::language) ClockScheduler<SassUnitViewport>);
 
 impl SassUnitClockScheduler {
     /// Bind to a view and report initial work without parsing.
@@ -292,6 +337,15 @@ impl SassUnitClockScheduler {
     ) -> Result<Option<SassUnitIdleStep>, SassUnitViewportError> {
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
+                if let Some(cx) = attachment(state)
+                    .map_err(EditError::from)?
+                    .as_ref()
+                    .and_then(|v| v.timed.as_ref())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(SassUnitViewportError::Parse);
+                }
                 viewport
                     .ensure_with(state, target, |job, covered| {
                         let (mut step, used, exhausted) = slice.run(

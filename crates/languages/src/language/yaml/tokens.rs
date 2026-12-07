@@ -50,6 +50,7 @@ pub(super) struct Context {
     column: isize,
     kind: Kind,
     depth: usize,
+    pub(super) hash: i64,
 }
 
 impl PartialEq for Context {
@@ -92,6 +93,11 @@ impl Context {
             column,
             kind,
             depth: self.depth + 1,
+            // Match JS ToInt32 at both shifts in @lezer/yaml's Context.
+            hash: i64::from((self.hash as i32).wrapping_shl(9))
+                + column as i64
+                + i64::from((column as i32).wrapping_shl(4))
+                + kind as i64,
         })
     }
 }
@@ -102,6 +108,7 @@ pub(super) fn tracker() -> ContextTracker<Arc<Context>> {
         column: -1,
         kind: Kind::Top,
         depth: 0,
+        hash: -17,
     }))
     .with_shift(|cx, term, _, input| {
         let (column, kind) = match term {
@@ -124,15 +131,14 @@ pub(super) fn tracker() -> ContextTracker<Arc<Context>> {
         };
         Ok(Some(cx.push(column, kind)))
     })
-    .with_reduce(|cx, term, _, _| {
-        Ok(
-            if cx.kind == Kind::Flow && matches!(term, FLOW_SEQUENCE | FLOW_MAPPING) {
-                cx.parent.clone()
-            } else {
-                None
-            },
-        )
+    .with_reduce_term(|cx, term| {
+        if cx.kind == Kind::Flow && matches!(term, FLOW_SEQUENCE | FLOW_MAPPING) {
+            cx.parent.clone()
+        } else {
+            None
+        }
     })
+    .with_recovery_state_dedup()
 }
 
 pub(super) fn tokenizers() -> [Tokenizer; 6] {

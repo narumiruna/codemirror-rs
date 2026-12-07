@@ -25,6 +25,15 @@ export default function drive(chrome,args,url) {
         await key('Enter','Enter',13,'enter');
         await key('z','KeyZ',90,'z',2);
         await key('M','KeyM',77,'m',10);
+        await key('Home','Home',36,'home');
+        const button = await evaluate('lintOracle.actionButton()');
+        await page('Input.dispatchMouseEvent',{type:'mousePressed',...button,button:'left',clickCount:1});
+        await evaluate('lintOracle.report("lint-button")');
+        await page('Input.dispatchMouseEvent',{type:'mouseReleased',...button,button:'left',clickCount:1});
+        await evaluate('lintOracle.report("lint-click")');
+        await key('Enter','Enter',13,'enter');
+        await key('z','KeyZ',90,'z',2);
+        await key('M','KeyM',77,'m',10);
         await key('Escape','Escape',27,'escape');
         const point = await evaluate('lintOracle.hoverPoint()');
         await page('Input.dispatchMouseEvent',{type:'mouseMoved',...point});

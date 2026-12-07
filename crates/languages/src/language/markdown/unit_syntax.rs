@@ -19,7 +19,7 @@ use super::{
     HighlightSpan, HighlightTag, MarkdownDialect, MarkdownNode, MarkdownNodeKind, MarkdownUnitCode,
     MarkdownUnitCodeSelection, MarkdownUnitJson, MarkdownUnitPendingCode, Text,
     commands::{MarkupSource, MarkupSyntax},
-    highlight, markdown_data_facet_utf16, parse_root_with,
+    highlight, markdown_data_facet_utf16, parse_root_to,
     unit_code::CodeOverlays,
     unit_html::{MarkdownHtml, MarkdownUnitHtml},
 };
@@ -53,13 +53,15 @@ pub enum MarkdownSyntaxSource {
 pub struct MarkdownUnitSyntax {
     source: MarkdownSyntaxSource,
     dialect: MarkdownDialect,
+    pub(super) coverage: usize,
+    pub(super) revision: Arc<crate::language::unit_language::viewport::Revision>,
     // Entry i is the shadow UTF-8 byte offset for source unit boundary i.
     offsets: Arc<[usize]>,
     shadow: Text,
     root: Arc<MarkdownNode>,
     highlights: OnceLock<Highlights>,
     html: Option<Arc<HtmlOverlays>>,
-    code: Arc<CodeOverlays>,
+    pub(super) code: Arc<CodeOverlays>,
 }
 
 impl fmt::Debug for MarkdownUnitSyntax {
@@ -83,6 +85,15 @@ impl MarkdownUnitSyntax {
     pub fn parse_with_dialect(
         source: MarkdownSyntaxSource,
         dialect: MarkdownDialect,
+    ) -> Option<Self> {
+        Self::parse_to(source, dialect, usize::MAX, Arc::default())
+    }
+
+    pub(super) fn parse_to(
+        source: MarkdownSyntaxSource,
+        dialect: MarkdownDialect,
+        target: usize,
+        revision: Arc<crate::language::unit_language::viewport::Revision>,
     ) -> Option<Self> {
         let stored;
         let lines = match &source {
@@ -114,7 +125,13 @@ impl MarkdownUnitSyntax {
         }
         let refs = shadow.iter().map(String::as_str).collect::<Vec<_>>();
         let text = Text::from_lines(&refs);
-        let mut root = parse_root_with(&text, 0..text.len(), dialect, true);
+        let coverage = target.min(offsets.len() - 1);
+        let stop_line = if coverage == offsets.len() - 1 {
+            None
+        } else {
+            Some(text.line_at(offsets[coverage])?.range)
+        };
+        let mut root = parse_root_to(&text, 0..text.len(), dialect, stop_line);
         adjust_quote_list_starts(&mut root, &text);
         debug_assert_eq!(end, text.len());
         if !in_slice(&root, text.as_str(), &offsets, dialect) {
@@ -123,6 +140,8 @@ impl MarkdownUnitSyntax {
         Some(Self {
             source,
             dialect,
+            coverage,
+            revision,
             offsets: offsets.into(),
             shadow: text,
             root: Arc::new(root),
@@ -183,9 +202,29 @@ impl MarkdownUnitSyntax {
         mut self,
         selection: &MarkdownUnitCodeSelection,
         reuse: Option<(&Self, &utf16::ChangeDesc)>,
-    ) -> Self {
-        self.code = Arc::new(CodeOverlays::collect(&self, selection, reuse));
-        self
+        work: Option<&mut Vec<super::unit_code::CodeWork>>,
+    ) -> Result<Self, ConfigurationError> {
+        self.code = Arc::new(CodeOverlays::collect(&self, selection, reuse, work)?);
+        Ok(self)
+    }
+
+    pub(super) fn mount_result(
+        &mut self,
+        work: super::unit_code::CodeWork,
+        tree: super::unit_code::CodeOutput,
+    ) {
+        work.mount(
+            Arc::get_mut(&mut self.code).expect("unpublished mounts"),
+            tree,
+        );
+    }
+
+    /// Requested prefix in document UTF-16 units. A block or token may end later.
+    pub fn parsed_to(&self) -> usize {
+        self.coverage
+    }
+    pub(super) fn is_complete(&self) -> bool {
+        self.coverage == self.offsets.len() - 1
     }
 
     pub(super) fn top_level_block_at(
@@ -209,18 +248,22 @@ impl MarkdownUnitSyntax {
         ))
     }
 
-    pub(super) fn refresh_code(&self) -> Option<Self> {
-        let code = self.code.refresh(&self.source)?;
-        Some(Self {
+    pub(super) fn refresh_code(&self) -> Result<Option<Self>, ConfigurationError> {
+        let Some(code) = self.code.refresh(&self.source)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
             source: self.source.clone(),
             dialect: self.dialect,
+            coverage: self.coverage,
+            revision: self.revision.clone(),
             offsets: self.offsets.clone(),
             shadow: self.shadow.clone(),
             root: self.root.clone(),
             highlights: OnceLock::new(),
             html: self.html.clone(),
             code: Arc::new(code),
-        })
+        }))
     }
 
     /// Read fences whose parser was pending when this snapshot was published.

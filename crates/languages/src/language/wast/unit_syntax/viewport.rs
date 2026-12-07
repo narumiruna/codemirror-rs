@@ -1,9 +1,11 @@
+use crate::language::lezer::PrefixBudget;
+use codemirror_syntax::session::PhysicalFragments;
 use std::sync::Arc;
 
 use crate::{
     ConfigurationError, EditError,
     language::{
-        lezer::{LrParseOutput, LrParseStep, ParseError},
+        lezer::{LrParseOutput, LrParseStep, ParseError, session::UnitPrefix},
         unit_language::viewport::{Publication, Revision},
     },
     utf16::{EditorState, Text, Transaction, TransactionPlan},
@@ -15,16 +17,22 @@ use super::{ActiveWast, PUBLISH, WastUnitMode, WastUnitSyntax, attachment};
 mod clock;
 pub use clock::{WastUnitClockScheduler, WastUnitIdleClock, WastUnitIdleStep, WastUnitIdleWork};
 
-const INIT_TARGET: usize = 3_000;
+// The round adapter has no clock. Timed attachments use Timed::initial instead.
+const ROUND_INIT_TARGET: usize = 3_000;
 
 pub(super) fn initial_prefix(
     active: &ActiveWast,
     text: &Text,
 ) -> Result<Option<Arc<WastUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        WastUnitMode::StockViewport { .. } => {
-            parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
-        }
+        WastUnitMode::StockViewport(PrefixBudget::Rounds(_)) => parse_prefix(
+            active,
+            text,
+            text.len().min(ROUND_INIT_TARGET),
+            ROUND_INIT_TARGET + 1,
+            None,
+            &PhysicalFragments::default(),
+        ),
         _ => Ok(None),
     }
 }
@@ -32,10 +40,13 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveWast,
     text: &Text,
+    target: usize,
+    previous: Option<(&Arc<UnitPrefix>, &crate::utf16::ChangeDesc)>,
+    physical: &PhysicalFragments,
 ) -> Result<Option<Arc<WastUnitSyntax>>, ConfigurationError> {
     match active.mode {
-        WastUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
+        WastUnitMode::StockViewport(PrefixBudget::Rounds(edit_rounds)) => {
+            parse_prefix(active, text, target, edit_rounds, previous, physical)
         }
         _ => Ok(None),
     }
@@ -46,23 +57,41 @@ fn parse_prefix(
     text: &Text,
     target: usize,
     rounds: usize,
+    previous: Option<(&Arc<UnitPrefix>, &crate::utf16::ChangeDesc)>,
+    physical: &PhysicalFragments,
 ) -> Result<Option<Arc<WastUnitSyntax>>, ConfigurationError> {
-    let output = active
-        .language
-        .parse_job_utf16(text.to_units())
+    let mut job = active.language.parse_job_utf16(text.to_units());
+    let shared = use_physical(&mut job, physical);
+    let retained = (!shared)
+        .then(|| job.0.resume_published(previous))
+        .flatten();
+    let output = job
         .advance_prefix(target, rounds)
         .map_err(ConfigurationError::StrictSyntax)?;
-    Ok(output.map(|out| snapshot(active, text, out)))
+    Ok(output.map(|out| snapshot(active, text, out, job.0.unit_prefix().or(retained))))
 }
 
-fn snapshot(active: &ActiveWast, text: &Text, out: LrParseOutput) -> Arc<WastUnitSyntax> {
-    Arc::new(WastUnitSyntax::from_tree(
+fn use_physical(job: &mut WastUnitParseJob, fragments: &PhysicalFragments) -> bool {
+    let session = job.0.session();
+    session.track_fragment_objects();
+    session.use_physical_fragments(fragments)
+}
+
+fn snapshot(
+    active: &ActiveWast,
+    text: &Text,
+    out: LrParseOutput,
+    prefix: Option<Arc<UnitPrefix>>,
+) -> Arc<WastUnitSyntax> {
+    let mut syntax = WastUnitSyntax::from_tree(
         active.language.clone(),
         text,
         out.tree,
         out.parsed_to,
         out.complete,
-    ))
+    );
+    syntax.prefix = prefix;
+    Arc::new(syntax)
 }
 
 /// Failure to parse the live input or publish a ready snapshot.
@@ -84,7 +113,9 @@ pub struct WastUnitViewport {
 struct Binding {
     revision: Arc<Revision>,
     job: WastUnitParseJob,
+    fragments: PhysicalFragments,
     ready: Option<Arc<WastUnitSyntax>>,
+    restart_stage: bool,
     error: Option<ParseError>,
 }
 
@@ -98,6 +129,9 @@ impl WastUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -123,6 +157,14 @@ impl WastUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<WastUnitSyntax>>), WastUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|v| v.timed.clone())
+        {
+            return cx
+                .ensure(upto, rounds)
+                .map_err(WastUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -149,10 +191,16 @@ impl WastUnitViewport {
             if let Some(out) = value.syntax.as_ref().filter(|out| out.covers(upto)) {
                 return Ok((0, Some(out.clone())));
             }
+            let mut fresh = value
+                .active
+                .language
+                .parse_job_utf16(state.text().to_units());
+            let physical = use_physical(&mut fresh, &value.physical);
             let retained = self.binding.take().and_then(|mut live| {
                 let changes = revision.changes_from(&live.revision)?;
                 let (first, _) = changes.changed_ranges().next()?;
-                (live.error.is_none()
+                (!physical
+                    && live.error.is_none()
                     && live
                         .job
                         .rebind_unread_tail(state.text().to_units(), first.start))
@@ -161,12 +209,16 @@ impl WastUnitViewport {
             self.binding = Some(Binding {
                 revision: revision.clone(),
                 job: retained.unwrap_or_else(|| {
-                    value
-                        .active
-                        .language
-                        .parse_job_utf16(state.text().to_units())
+                    if !physical
+                        && let Some(prefix) = value.syntax.as_ref().and_then(|s| s.prefix.as_ref())
+                    {
+                        fresh.0.use_unit_prefix(prefix, state.text().len());
+                    }
+                    fresh
                 }),
+                fragments: value.physical.clone(),
                 ready: None,
+                restart_stage: false,
                 error: None,
             });
         }
@@ -183,6 +235,15 @@ impl WastUnitViewport {
         if let Some(error) = live.error {
             return Err(WastUnitViewportError::Parse(error));
         }
+        if std::mem::take(&mut live.restart_stage) {
+            let mut job = value
+                .active
+                .language
+                .parse_job_utf16(state.text().to_units());
+            if use_physical(&mut job, &live.fragments) {
+                live.job = job;
+            }
+        }
         let covered = live
             .ready
             .iter()
@@ -198,10 +259,21 @@ impl WastUnitViewport {
             }
             WastUnitViewportError::Parse(error)
         })?;
-        let syntax = step
-            .output
-            .map(|out| snapshot(&value.active, state.text(), out));
-        if syntax.is_some() {
+        let syntax = step.output.map(|out| {
+            let prefix = if matches!(value.active.mode, WastUnitMode::StockViewport(_)) {
+                live.job
+                    .0
+                    .unit_prefix()
+                    .or_else(|| live.ready.as_ref().and_then(|s| s.prefix.clone()))
+                    .or_else(|| value.syntax.as_ref().and_then(|s| s.prefix.clone()))
+            } else {
+                None
+            };
+            snapshot(&value.active, state.text(), out, prefix)
+        });
+        if let Some(s) = &syntax {
+            live.fragments = live.fragments.add_tree(s.tree.raw());
+            live.restart_stage = matches!(value.active.mode, WastUnitMode::StockViewport(_));
             live.ready.clone_from(&syntax);
         }
         Ok((step.rounds, syntax))
@@ -214,13 +286,21 @@ impl WastUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        if let (Some(cx), Some(revision)) = (&value.timed, &value.revision) {
+            return cx.plan(
+                &PUBLISH,
+                revision,
+                value.syntax.as_ref(),
+                WastUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
         let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
-        let Some(value) = attachment(state)? else {
             return Ok(None);
         };
         Publication::plan(

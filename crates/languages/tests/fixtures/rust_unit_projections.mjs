@@ -101,8 +101,27 @@ try {
     const repairedState = state.update({changes: {from: logicalStrict.offset, insert: '>'}}).state;
     const restored = logical(repairedState);
     assert(!restored.nodes.some(([, term]) => term === 0));
+    const text = state.doc.toString();
+    const byteAt = [0];
+    let bytes = 0;
+    for (const part of source.match(/\r\n|[^]/gu)) {
+        if (part.length === 2 && part !== '\r\n') byteAt.push(null);
+        bytes += Buffer.byteLength(part);
+        byteAt.push(bytes);
+    }
+    assert.equal(byteAt.length, text.length + 1);
+    const byteStages = [text.indexOf('{') - 1, text.indexOf('field') + 5,
+        text.indexOf('fn'), text.length].map(cut => {
+        const job = rustLanguage.parser.startParse(text);
+        if (cut < text.length) job.stopAt(cut);
+        let out;
+        while (!(out = job.advance())) {}
+        return {cut: byteAt[cut], nodes: nodes(out).map(([depth, term, name, from, to]) =>
+            [depth, term, name, byteAt[from], byteAt[to]])};
+    });
     console.log(JSON.stringify({kind: 'missing-closer-witness', source: units(source),
-        raw: expected, logical: logicalExpected, logicalStrict, restored}));
+        raw: expected, logical: logicalExpected, logicalStrict, restored, byteStages,
+        byteStrict: byteAt[logicalStrict.offset]}));
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

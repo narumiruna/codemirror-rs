@@ -47,14 +47,17 @@ type PublishedRootData =
 #[derive(Clone)]
 enum RootData {
     Installed(Option<LanguageFacet>),
-    Published(Arc<PublishedRootData>),
+    Published(Arc<PublishedRootData>, Arc<NumberTreeReader>),
 }
+
+type NumberTreeReader =
+    dyn Fn(&crate::utf16::numeric::EditorState) -> Option<&SyntaxTree> + Send + Sync;
 
 impl RootData {
     fn read(&self, state: &StateContext<'_>) -> Result<Option<LanguageFacet>, ConfigurationError> {
         match self {
             Self::Installed(facet) => Ok(facet.clone()),
-            Self::Published(read) => read(state),
+            Self::Published(read, _) => read(state),
         }
     }
 }
@@ -101,6 +104,7 @@ enum UnitLanguage {
         root_data: RootData,
     },
     Markdown(ActiveMarkdown),
+    Foreign(StateField<Option<Arc<SyntaxTree>>>),
     Sql(SqlLanguage, bool),
     Frontmatter,
 }
@@ -109,12 +113,60 @@ static ACTIVE: LazyLock<Facet<UnitLanguage, Option<UnitLanguage>>> = LazyLock::n
     Facet::new(|inputs: &[&UnitLanguage]| inputs.first().map(|value| (**value).clone()))
 });
 
+/// Whether a parser is registered in this Number snapshot. This checks only
+/// the active facet, without advancing or publishing any parser work.
+pub fn has_number_language(
+    state: &crate::utf16::numeric::EditorState,
+) -> Result<bool, ConfigurationError> {
+    Ok(state.facet(&ACTIVE)?.is_some())
+}
+
+/// Use only the winning parser's published field. A registration without
+/// a Number reader cannot be treated as the empty tree.
+pub(super) fn number_tree(
+    state: &crate::utf16::numeric::EditorState,
+) -> Result<Option<&SyntaxTree>, crate::EditError> {
+    match state.facet(&ACTIVE)?.as_ref() {
+        None => Ok(None),
+        Some(UnitLanguage::Native {
+            root_data: RootData::Published(_, reader),
+            ..
+        }) => Ok(reader(state)),
+        _ => Err(crate::EditError::InvalidSelection),
+    }
+}
+
 /// Install alongside the grammar's parser input, at the same precedence.
-pub(crate) fn register(kind: NativeLanguage, root_data: Option<&LanguageFacet>) -> Extension {
-    register_unit_language(UnitLanguage::Native {
-        kind,
-        root_data: RootData::Installed(root_data.cloned()),
-    })
+pub(crate) fn register(
+    kind: NativeLanguage,
+    root_data: Option<&LanguageFacet>,
+    input: Extension,
+) -> Extension {
+    register_unit_language(
+        UnitLanguage::Native {
+            kind,
+            root_data: RootData::Installed(root_data.cloned()),
+        },
+        input,
+        None,
+    )
+}
+
+/// A stock template worker uses a direct parser in independent documents.
+pub(super) fn register_direct_input(
+    kind: NativeLanguage,
+    root_data: Option<&LanguageFacet>,
+    input: Extension,
+    direct: Extension,
+) -> Extension {
+    register_unit_language(
+        UnitLanguage::Native {
+            kind,
+            root_data: RootData::Installed(root_data.cloned()),
+        },
+        input,
+        Some(direct),
+    )
 }
 
 /// Read root data from the winning parser's state field, not its private worker.
@@ -122,22 +174,31 @@ pub(super) fn register_published<T: Send + Sync + 'static>(
     kind: NativeLanguage,
     field: &'static StateField<Option<Arc<T>>>,
     tree: fn(&T) -> Option<&SyntaxTree>,
+    input: Extension,
+    direct_input: Extension,
 ) -> Extension {
-    register_unit_language(UnitLanguage::Native {
-        kind,
-        root_data: RootData::Published(Arc::new(move |state| {
-            let value = state.field(field)?;
-            Ok(value
-                .as_deref()
-                .and_then(Option::as_deref)
-                .and_then(tree)
-                .and_then(|tree| tree.root().node_type()?.data_facet().cloned()))
-        })),
-    })
+    register_unit_language(
+        UnitLanguage::Native {
+            kind,
+            root_data: RootData::Published(
+                Arc::new(move |state| {
+                    let value = state.field(field)?;
+                    Ok(value
+                        .as_deref()
+                        .and_then(Option::as_deref)
+                        .and_then(tree)
+                        .and_then(|tree| tree.root().node_type()?.data_facet().cloned()))
+                }),
+                Arc::new(move |state| tree(state.field(&field.reader())?.as_deref()?)),
+            ),
+        },
+        input,
+        Some(direct_input),
+    )
 }
 
 pub(super) fn register_markdown(parser: ActiveMarkdown) -> Extension {
-    register_unit_language(UnitLanguage::Markdown(parser))
+    register_unit_language(UnitLanguage::Markdown(parser), Extension::default(), None)
 }
 
 pub(super) fn active_markdown(
@@ -149,8 +210,13 @@ pub(super) fn active_markdown(
     })
 }
 
-pub(super) fn register_sql(language: SqlLanguage, strict: bool) -> Extension {
-    register_unit_language(UnitLanguage::Sql(language, strict))
+pub(super) fn register_sql(
+    language: SqlLanguage,
+    strict: bool,
+    mode: Extension,
+    direct: Extension,
+) -> Extension {
+    register_unit_language(UnitLanguage::Sql(language, strict), mode, Some(direct))
 }
 
 pub(super) fn active_sql(
@@ -162,17 +228,52 @@ pub(super) fn active_sql(
     })
 }
 
-pub(crate) fn register_frontmatter() -> Extension {
-    register_unit_language(UnitLanguage::Frontmatter)
+/// Register a field that publishes a caller's tree in document UTF-16 offsets.
+/// Direct Go completion queries can read this tree without running the parser.
+/// As with stock languages, the first parser in extension order wins. The field
+/// must return `None` before publication and must not retain stale document ranges.
+pub fn published_tree_extension_utf16(field: &StateField<Option<Arc<SyntaxTree>>>) -> Extension {
+    register_unit_language(UnitLanguage::Foreign(field.clone()), field.into(), None)
 }
 
-fn register_unit_language(language: UnitLanguage) -> Extension {
+pub(super) fn foreign_tree(
+    state: &EditorState,
+) -> Result<Option<Arc<SyntaxTree>>, ConfigurationError> {
+    match state.facet(&ACTIVE)?.as_ref() {
+        Some(UnitLanguage::Foreign(field)) => {
+            Ok(state.field(field)?.and_then(|value| (*value).clone()))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn register_frontmatter(input: Extension) -> Extension {
+    register_unit_language(UnitLanguage::Frontmatter, input, None)
+}
+
+// Only the winning parser and its direct input are used for an independent document.
+// Never install editor services, viewport jobs, user fields, or the merge itself.
+static INDEPENDENT: LazyLock<Facet<Extension, Option<Extension>>> = LazyLock::new(|| {
+    Facet::new(|inputs: &[&Extension]| inputs.first().map(|value| (**value).clone()))
+});
+
+pub(super) fn independent_parser(
+    state: &EditorState,
+) -> Result<Option<Extension>, ConfigurationError> {
+    Ok(state.facet(&INDEPENDENT)?.as_ref().clone())
+}
+
+fn register_unit_language(
+    language: UnitLanguage,
+    input: Extension,
+    direct: Option<Extension>,
+) -> Extension {
     // The pin shares its parse field across languages. Reserve every slot
     // so a language switch updates the winner on the edited text. Inactive
     // slots do not parse. A state without a language reserves no slots.
     static SYNTAX_FIELDS: LazyLock<Extension> = LazyLock::new(|| {
         Extension::group([
-            angular::unit_syntax_field(),
+            super::template_mixed::attachment::field(),
             cpp::unit_syntax_field(),
             css::unit_syntax_field(),
             go::unit_syntax_field(),
@@ -183,20 +284,19 @@ fn register_unit_language(language: UnitLanguage) -> Extension {
             less::unit_syntax_field(),
             lezer_grammar::unit_syntax_field(),
             markdown::unit_syntax_field(),
-            php::unit_syntax_field(),
             python::unit_syntax_field(),
             rust::unit_syntax_field(),
             sass::unit_syntax_field(),
             sql::unit_syntax_field(),
-            template_units::unit_syntax_field(),
-            vue::unit_syntax_field(),
             wast::unit_syntax_field(),
             xml::unit_syntax_field(),
             yaml::unit_syntax_field(),
             frontmatter::unit_syntax_field(),
         ])
     });
-    Extension::group([ACTIVE.of(language), SYNTAX_FIELDS.clone()])
+    let parser = Extension::group([ACTIVE.of(language), SYNTAX_FIELDS.clone()]);
+    let independent = Extension::group([parser.clone(), direct.unwrap_or_else(|| input.clone())]);
+    Extension::group([parser, input, INDEPENDENT.of(independent)])
 }
 
 pub(crate) fn frontmatter_is_active(state: &StateContext<'_>) -> Result<bool, ConfigurationError> {
@@ -278,7 +378,7 @@ pub(crate) fn is_active_at(
         Some(UnitLanguage::Markdown(_)) => {
             markdown_data_facet_at(&state.context(), position, side)?.as_ref() == Some(facet)
         }
-        Some(UnitLanguage::Sql(language, _)) => language.utf16_data_facet() == facet,
+        Some(UnitLanguage::Sql(language, _)) => language.effective_utf16_data() == Some(facet),
         Some(UnitLanguage::Frontmatter) => {
             frontmatter::yaml_frontmatter_syntax_utf16(state)?
                 .as_deref()
@@ -286,7 +386,7 @@ pub(crate) fn is_active_at(
                 .and_then(frontmatter::FrontmatterMount::data_facet)
                 == Some(facet)
         }
-        None => false,
+        Some(UnitLanguage::Foreign(_)) | None => false,
     })
 }
 
@@ -313,29 +413,17 @@ pub(crate) fn find_regions(
             if facet == html::html_language().data_facet() {
                 std::iter::once(0..state.text().len()).collect()
             } else {
-                angular_syntax_utf16(state)?
-                    .iter()
-                    .flat_map(|syntax| syntax.host().mounts())
-                    .filter(|mount| mount.data_facet() == Some(facet))
-                    .map(|mount| mount.range())
-                    .collect()
+                angular_syntax_utf16(state)?.map_or_else(Vec::new, |syntax| {
+                    html::mount_regions(syntax.host().mounts(), facet)
+                })
             }
         }
         Some(UnitLanguage::Native {
             kind: NativeLanguage::Html,
             ..
-        }) if matches!(
-            kind,
-            NativeLanguage::Css | NativeLanguage::Javascript(_) | NativeLanguage::Json
-        ) =>
-        {
-            html_syntax_utf16(state)?
-                .iter()
-                .flat_map(|syntax| syntax.mounts())
-                .filter(|mount| mount.data_facet() == Some(facet))
-                .map(|mount| mount.range())
-                .collect()
-        }
+        }) => html_syntax_utf16(state)?.map_or_else(Vec::new, |syntax| {
+            html::mount_regions(syntax.mounts(), facet)
+        }),
         Some(UnitLanguage::Markdown(_)) if kind == NativeLanguage::Markdown => {
             std::iter::once(0..state.text().len()).collect()
         }
@@ -347,15 +435,15 @@ pub(crate) fn find_regions(
             ..
         }) => php_syntax_utf16(state)?
             .as_deref()
-            .and_then(PhpUnitSyntax::html)
-            .map_or_else(Vec::new, |html| sparse_html_regions(&html.0, facet)),
+            .and_then(PhpUnitSyntax::base_overlay)
+            .map_or_else(Vec::new, |html| sparse_html_regions(&html.syntax, facet)),
         Some(UnitLanguage::Native {
             kind: NativeLanguage::Jinja | NativeLanguage::Liquid,
             ..
         }) => template_units::syntax_utf16(state)?
             .as_deref()
-            .and_then(TemplateUnitSyntax::html_overlay)
-            .map_or_else(Vec::new, |html| sparse_html_regions(&html.0, facet)),
+            .and_then(TemplateUnitSyntax::base_overlay)
+            .map_or_else(Vec::new, |html| sparse_html_regions(&html.syntax, facet)),
         Some(UnitLanguage::Native {
             kind: NativeLanguage::Vue,
             ..
@@ -365,12 +453,9 @@ pub(crate) fn find_regions(
         Some(UnitLanguage::Native {
             kind: NativeLanguage::Vue,
             ..
-        }) => vue_syntax_utf16(state)?
-            .iter()
-            .flat_map(|syntax| syntax.host().mounts())
-            .filter(|mount| mount.data_facet() == Some(facet))
-            .map(|mount| mount.range())
-            .collect(),
+        }) => vue_syntax_utf16(state)?.map_or_else(Vec::new, |syntax| {
+            html::mount_regions(syntax.host().mounts(), facet)
+        }),
         Some(UnitLanguage::Frontmatter) => frontmatter::yaml_frontmatter_syntax_utf16(state)?
             .iter()
             .flat_map(|syntax| syntax.mounts())
@@ -391,11 +476,7 @@ fn sparse_html_regions(html: &html::SparseHtml, facet: &LanguageFacet) -> Vec<Ra
     {
         return html.ranges.clone();
     }
-    html.mounts
-        .iter()
-        .filter(|mount| mount.data_facet() == Some(facet))
-        .map(|mount| mount.range())
-        .collect()
+    html::mount_regions(&html.mounts, facet)
 }
 
 fn markdown_regions(syntax: &MarkdownUnitSyntax, facet: &LanguageFacet) -> Vec<Range<usize>> {
@@ -569,7 +650,10 @@ pub(crate) fn metadata_provider() -> Extension {
             Some(UnitLanguage::Markdown(_)) => {
                 markdown_metadata(state, position, syntax_side, numeric_side)
             }
-            Some(UnitLanguage::Sql(language, _)) => language.utf16_data_facet().read_utf16(state),
+            Some(UnitLanguage::Sql(language, _)) => match language.effective_utf16_data() {
+                Some(facet) => facet.read_utf16(state),
+                None => Ok(Vec::new()),
+            },
             _ => return Vec::new(),
         };
         data.expect("typed unit language data")

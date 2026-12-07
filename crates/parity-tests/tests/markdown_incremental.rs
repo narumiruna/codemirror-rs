@@ -82,13 +82,13 @@ fn multiple_changes_match_full_parse_in_both_dialects() {
 }
 
 #[test]
-fn definitions_fall_back_and_invalid_ranges_are_rejected() {
+fn definition_edits_reuse_safe_boundaries_and_reject_invalid_ranges() {
     let source = "# A\n\n[title]: /old\n\n# B\n\n[title]\n\n# C\n\né\n";
     let at = source.find("old").unwrap();
     let changes = ChangeSet::single(Change::new(at..at + 3, "new-path")).unwrap();
     let doc = check(source, &changes, MarkdownDialect::Extended);
-    assert_eq!(doc.reused_blocks(), 0);
-    assert_eq!(doc.parsed_bytes(), doc.text().len());
+    assert_eq!(doc.reused_blocks(), 4);
+    assert!(doc.parsed_bytes() < doc.text().len());
     let middle = doc.text().as_str().find('é').unwrap() + 1;
     let invalid = ChangeSet::single(Change::new(middle..middle, "x")).unwrap();
     assert_eq!(doc.reparse(&invalid).unwrap_err(), EditError::InvalidRange);
@@ -96,7 +96,7 @@ fn definitions_fall_back_and_invalid_ranges_are_rejected() {
 
 #[test]
 fn bounded_reuse_matches_cold_parse_across_boundary_edits() {
-    let source = "# Keep\nParagraph.\n\n- list\n  continuation\n\n    code\n\n# Head\n\n| a |\n| - |\n| b |\n\n> quote\n> more\n\nAfter\n\n# Last\n\nTail\n";
+    let source = "# Keep\nParagraph.\n\n- list\n  continuation\n\n    code\n\n# Head\n\n| a |\n| - |\n| b |\n\n> quote\n> more\n\nAfter\n\n> [label\nlazy]:\n> /url(open\n> title\n> ---\n\n# Last\n\nTail\n";
     for at in 0..=source.len() {
         for insert in ["x", "\n", "\r\n", "    ", "---\n", "```\n"] {
             let changes = ChangeSet::single(Change::new(at..at, insert)).unwrap();

@@ -91,7 +91,7 @@ fn rejects_malformed_completions_without_a_partial_list() {
             "completion commitCharacters",
         ),
         (
-            r#"[{"label":"\ud800","documentation":{"kind":"html","value":"literal"}}]"#,
+            r#"[{"label":"\ud800","documentation":{"kind":42,"value":"literal"}}]"#,
             "CompletionItem.documentation",
         ),
         (

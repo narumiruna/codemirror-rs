@@ -22,7 +22,7 @@ pub use crate::language::unit_language::viewport::clock::Clock as CssUnitIdleClo
 /// After expiry, only a focused wake renews the pool. A blurred wake can use
 /// time that remains. A focused update that changes text or sets a selection
 /// adds 50 ms once. Detachment resets the pool.
-pub struct CssUnitClockScheduler(ClockScheduler<CssUnitViewport>);
+pub struct CssUnitClockScheduler(pub(in crate::language) ClockScheduler<CssUnitViewport>);
 
 impl CssUnitClockScheduler {
     /// Bind to the accepted view and report initial work without parsing.
@@ -63,6 +63,15 @@ impl CssUnitClockScheduler {
     ) -> Result<Option<CssUnitIdleStep>, CssUnitViewportError> {
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
+                if let Some(cx) = attachment(state)
+                    .map_err(EditError::from)?
+                    .as_ref()
+                    .and_then(|v| v.timed.as_ref())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(CssUnitViewportError::Parse);
+                }
                 viewport
                     .ensure_with(state, target, |job, covered| {
                         let (mut step, used, exhausted) = slice.run(
@@ -94,7 +103,12 @@ impl ScheduledViewport for CssUnitViewport {
         Ok(attachment(state)?.and_then(|value| {
             let revision = value.revision.clone()?;
             Some(Status {
-                ready: self.ready(&revision).map(|s| s.coverage()),
+                ready: value
+                    .timed
+                    .as_ref()
+                    .and_then(|cx| cx.ready())
+                    .map(|s| s.coverage())
+                    .or_else(|| self.ready(&revision).map(|s| s.coverage())),
                 published: value.syntax.as_ref().map(|s| s.coverage()),
                 revision,
             })

@@ -28,6 +28,12 @@ impl LanguageId {
 pub struct LanguageRootId(usize);
 
 impl LanguageRootId {
+    /// Stable process-local key for physical parser records.
+    #[doc(hidden)]
+    pub fn key(self) -> usize {
+        self.0
+    }
+
     /// Allocate a distinct identity for a syntax root.
     pub fn fresh() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

@@ -40,6 +40,11 @@ impl<T> RangeSet<T> {
         self.0.iter(from)
     }
 
+    /// Open a seekable iterator over this set in UTF-16 coordinates.
+    pub fn cursor(&self, from: usize) -> crate::RangeCursor<'_, T> {
+        self.0.cursor(from)
+    }
+
     /// Visit ranges that touch `from..=to` in layer order. Stop on `false`.
     pub fn between(&self, from: usize, to: usize, visit: impl FnMut(&UnitRange<T>) -> bool) {
         self.0.between(from, to, visit);
@@ -59,10 +64,7 @@ impl<T: RangeValue> RangeSet<T> {
     }
 
     /// Iterate over several sets. Each range includes its source set index.
-    pub fn iter_sets<'a>(
-        sets: &[&'a Self],
-        from: usize,
-    ) -> impl Iterator<Item = (usize, &'a UnitRange<T>)> + use<'a, T> {
+    pub fn iter_sets<'a>(sets: &[&'a Self], from: usize) -> crate::RangeCursor<'a, T> {
         OffsetSet::iter_sets(&offset_sets(sets), from)
     }
 
@@ -130,8 +132,19 @@ impl<T: RangeValue> RangeSet<T> {
     }
 
     /// Compare point ranges using CodeMirror's range-set equality check.
+    /// The default upper bound is 999,999,999 UTF-16 units.
     pub fn eq(old_sets: &[&Self], new_sets: &[&Self], from: usize, to: Option<usize>) -> bool {
-        OffsetSet::eq(&offset_sets(old_sets), &offset_sets(new_sets), from, to)
+        // In the pinned cursor, exhaustion and a boundary at Far compare equal.
+        // Keep the native terminating traversal for explicit bounds at or beyond Far.
+        const FAR: usize = 1_000_000_000;
+        let to = to.unwrap_or(FAR - 1);
+        OffsetSet::eq_with_terminal(
+            &offset_sets(old_sets),
+            &offset_sets(new_sets),
+            from,
+            Some(to),
+            (to < FAR).then_some(FAR),
+        )
     }
 }
 

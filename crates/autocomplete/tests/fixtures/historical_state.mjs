@@ -1,0 +1,12 @@
+import {EditorState,Compartment} from '@codemirror/state';
+import {EditorView} from '@codemirror/view';
+import {autocompletion,completionStatus,currentCompletions,selectedCompletionIndex,selectedCompletion,setSelectedCompletion,startCompletion,closeCompletion} from '@codemirror/autocomplete';
+const override=new Compartment();
+const v=new EditorView({parent:document.body,state:EditorState.create({extensions:[autocompletion(),override.of(autocompletion({override:[()=>({from:0,options:[{label:'one'},{label:'two'}],filter:false})]}))]})});
+const states=[v.state];startCompletion(v);states.push(v.state);await new Promise(r=>setTimeout(r,100));states.push(v.state);
+v.dispatch({effects:setSelectedCompletion(1)});states.push(v.state);
+const branch=v.state.update({effects:setSelectedCompletion(0)}).state;
+v.dispatch({effects:override.reconfigure(autocompletion({override:[()=>new Promise(()=>{})]}))});states.push(v.state);
+closeCompletion(v);states.push(v.state);v.destroy();states.push(branch);
+globalThis.nativeSupport=states.map(s=>[completionStatus(s)??'-',currentCompletions(s).map(c=>c.label).join(','),selectedCompletionIndex(s)??'-',selectedCompletion(s)?.label??'-'].join('|'));
+globalThis.nativeSupport.push('same-options '+(currentCompletions(states[2])===currentCompletions(branch)));

@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, num::NonZeroUsize};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    sync::{Arc, Weak},
+};
 
 use serde_json::{Map, Value, json};
 
@@ -44,7 +48,13 @@ pub struct RpcResolution {
 pub struct PendingRequests {
     next_id: Option<i32>,
     max_pending: NonZeroUsize,
-    pending: BTreeMap<RequestId, bool>,
+    pending: BTreeMap<RequestId, Pending>,
+}
+
+#[derive(Debug, Default)]
+struct Pending {
+    cancelled: bool,
+    params: Option<Weak<Value>>,
 }
 
 impl PendingRequests {
@@ -75,8 +85,31 @@ impl PendingRequests {
         let id = RequestId(self.next_id.ok_or(RpcError::RequestIdsExhausted)?);
         let message = RpcMessage::request(id.into(), method, params)?;
         self.next_id = id.get().checked_add(1);
-        self.pending.insert(id, false);
+        self.pending.insert(id, Pending::default());
         Ok((id, message))
+    }
+
+    fn request_with_params(
+        &mut self,
+        method: impl Into<String>,
+        params: Arc<Value>,
+    ) -> Result<(RequestId, RpcMessage), RpcError> {
+        let identity = Arc::downgrade(&params);
+        let (id, message) = self.request(method, Some(Arc::unwrap_or_clone(params)))?;
+        self.pending.get_mut(&id).unwrap().params = Some(identity);
+        Ok((id, message))
+    }
+
+    fn cancel_request(&mut self, params: &Arc<Value>) -> Option<(RequestId, RpcMessage)> {
+        let identity = Arc::downgrade(params);
+        let (&id, entry) = self.pending.iter_mut().find(|(_, entry)| {
+            entry
+                .params
+                .as_ref()
+                .is_some_and(|p| Weak::ptr_eq(p, &identity))
+        })?;
+        entry.cancelled = true;
+        Some((id, cancel_notification(id)))
     }
 
     /// Settle a request only if its numeric ID matches exactly. Unknown,
@@ -87,11 +120,11 @@ impl PendingRequests {
         outcome: Result<Value, ResponseError>,
     ) -> Result<RpcResolution, RpcError> {
         if let Some(request) = RequestId::from_response(id.as_ref())
-            && let Some(cancel_requested) = self.pending.remove(&request)
+            && let Some(entry) = self.pending.remove(&request)
         {
             return Ok(RpcResolution {
                 id: request,
-                cancel_requested,
+                cancel_requested: entry.cancelled,
                 outcome,
             });
         }
@@ -102,18 +135,15 @@ impl PendingRequests {
     /// settle the request. Send the returned `$/cancelRequest` notification;
     /// repeated calls for the same pending ID return `None`.
     pub fn cancel(&mut self, id: RequestId) -> Result<Option<RpcMessage>, RpcError> {
-        let cancelled = self
+        let entry = self
             .pending
             .get_mut(&id)
             .ok_or(RpcError::UnknownRequest(id))?;
-        if *cancelled {
+        if entry.cancelled {
             return Ok(None);
         }
-        *cancelled = true;
-        Ok(Some(RpcMessage::Notification {
-            method: "$/cancelRequest".into(),
-            params: Some(json!({"id": id.get()})),
-        }))
+        entry.cancelled = true;
+        Ok(Some(cancel_notification(id)))
     }
 
     /// Stop tracking one request locally. This does not send a message.
@@ -127,6 +157,13 @@ impl PendingRequests {
     /// Stop tracking all requests and return their IDs in issuance order.
     pub fn abort_all(&mut self) -> Vec<RequestId> {
         std::mem::take(&mut self.pending).into_keys().collect()
+    }
+}
+
+fn cancel_notification(id: RequestId) -> RpcMessage {
+    RpcMessage::Notification {
+        method: "$/cancelRequest".into(),
+        params: Some(json!({"id": id.get()})),
     }
 }
 
@@ -223,6 +260,23 @@ impl LspSession {
     ) -> Result<(RequestId, RpcMessage), RpcError> {
         self.require_ready()?;
         self.pending.request(method, params)
+    }
+
+    /// Admit a custom request whose object or array parameters have a local identity.
+    /// Send the returned message. Retain a clone of the `Arc` to cancel by identity.
+    pub fn request_with_params(
+        &mut self,
+        method: impl Into<String>,
+        params: Arc<Value>,
+    ) -> Result<(RequestId, RpcMessage), RpcError> {
+        self.require_ready()?;
+        self.pending.request_with_params(method, params)
+    }
+
+    /// `cancelRequest(params)`: notify for the first admitted request with the same
+    /// parameter object. Each call may notify, but only a reply or timeout settles it.
+    pub fn cancel_request(&mut self, params: &Arc<Value>) -> Option<(RequestId, RpcMessage)> {
+        self.pending.cancel_request(params)
     }
 
     pub fn notification(

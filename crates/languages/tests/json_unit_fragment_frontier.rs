@@ -92,7 +92,7 @@ fn replay(language: &JsonLanguage, fixture: &Value, edit_unread_tail: bool) -> V
     assert_eq!(edited.text().len(), 4097);
     assert_eq!(sample(&old), fixture["seed"]);
     assert_eq!(sample(&edit), fixture["edit"]);
-    assert!(old.tree().raw().has_incremental_state());
+    assert!(old.tree().raw().has_fragment_objects());
     assert!(!edit.tree().raw().has_incremental_state());
     let ticket = scheduler.idle_work().unwrap();
     let wake = scheduler
@@ -256,7 +256,7 @@ fn stale_warm_publication_does_not_cross_an_edit_or_language_replacement() {
 }
 
 #[test]
-fn filtered_edit_and_publication_do_not_authorize_the_warm_tree() {
+fn filtered_edit_stays_cold_and_accepted_noop_can_adopt_the_private_tree() {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -317,13 +317,16 @@ fn filtered_edit_and_publication_do_not_authorize_the_warm_tree() {
     scheduler.update(&geometry).unwrap();
     let ticket = scheduler.idle_work().unwrap();
     assert!(
-        !scheduler
+        scheduler
             .run_idle(&mut view, &ticket, 128)
             .unwrap()
             .unwrap()
             .published
     );
-    assert!(Arc::ptr_eq(&edited, &snapshot(view.state())));
+    let warm = snapshot(view.state());
+    assert!(!Arc::ptr_eq(&edited, &warm));
+    assert_eq!(warm.parsed_to(), 31);
+    assert!(object(warm.tree().raw()).shares_record(object(old.tree().raw())));
     let selection = EditorSelection::single(1, 1);
     let updated = view
         .dispatch(&[TransactionSpec {
@@ -332,13 +335,7 @@ fn filtered_edit_and_publication_do_not_authorize_the_warm_tree() {
         }])
         .unwrap();
     scheduler.update(&updated).unwrap();
-    let ticket = scheduler.idle_work().unwrap();
-    let retry = scheduler.run_idle(&mut view, &ticket, 0).unwrap().unwrap();
-    assert!(retry.published);
-    assert_eq!(retry.rounds, 0);
-    let warm = snapshot(view.state());
-    assert_eq!(warm.parsed_to(), 31);
-    assert!(object(warm.tree().raw()).shares_record(object(old.tree().raw())));
+    assert!(Arc::ptr_eq(&warm, &snapshot(view.state())));
 }
 
 #[test]

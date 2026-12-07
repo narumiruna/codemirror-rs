@@ -3,24 +3,23 @@
 //!
 //! Editor services and [`parse_raw`] use UTF-8 byte ranges. Use
 //! [`parse_raw_utf16`] for a direct parse of exact UTF-16 code units.
-//! The native LR runtime parses the pinned grammar tables and can reuse
-//! validated prefix checkpoints on the UTF-8 path. The editor attachment
-//! uses bounded LR recovery on malformed input, then a local parser if that fails.
+//! The native LR runtime parses the pinned grammar tables. The stock UTF-16
+//! extension stages parsing and reuses verified physical fragments across edits.
 //!
 //! Differences from upstream:
 //!
 //! - Use [`parse_raw`] or [`parse_raw_utf16`] for direct parsing. A
 //!   [language handle](crate::language_data::lezer_language) configures the
 //!   synchronous editor attachment. These are native APIs, not the JavaScript
-//!   `LRLanguage` or `LanguageSupport` APIs. They do not compile grammars or
-//!   schedule background parsing. An opt-in viewport attachment exposes covered
-//!   published syntax.
+//!   `LRLanguage` or `LanguageSupport` APIs. They do not compile grammars.
+//!   [Stock UTF-16 support](crate::language_data::lezer_extension_utf16) installs
+//!   the parse worker. The host supplies idle callbacks.
 //! - Strict parsing can resume from a verified prefix, including a prefix
 //!   retained after recovery, and replay supported shifted suffix decisions.
-//!   Each parse rebuilds the native node and highlight views. Recovery parses
-//!   from the start and does not reuse recovered nodes. The tree omits anonymous
-//!   repeat nodes and packed buffers. Configured grammar rows are available on
-//!   LR nodes. Bracket and indentation queries use the configured properties.
+//!   The byte document rebuilds its named node and highlight views. A failed
+//!   strict pass restarts recovery without its grafts. Direct LR trees expose
+//!   buffer membership on named nodes, not a JavaScript `TreeBuffer` object
+//!   graph. Bracket and indentation queries use the configured node properties.
 //! - Syntax and line queries recognize LF, CRLF, and lone CR by default. A
 //!   synchronous attachment with an explicit line separator keeps lone CR as
 //!   content. Original text and UTF-8 byte offsets do not change.
@@ -46,8 +45,8 @@ use super::{
     editor_line_policy::EditorLinePolicy,
     fold::fold_on_line,
     lezer::{
-        ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, NormalizedEdges,
-        ParseError, ReuseStats, StyleTags, StyledNode, SyntaxTree, select_tags,
+        ConfiguredHighlights, ISOLATE, LrPublication, NodeType, NodeTypes, ParseError, ReuseStats,
+        StyleTags, StyledNode, SyntaxTree, select_tags,
     },
     lezer::{indent, service_node::LrSyntaxNode},
     line_projection::editor_lines,
@@ -286,16 +285,33 @@ impl LezerDocument {
     }
 
     /// Apply byte edits and reparse. A valid prefix checkpoint and shifted
-    /// suffix decisions can be reused. Invalid edits leave this document
+    /// suffix decisions can be reused. A verified unchanged gap can supply a
+    /// complete body or parenthesized expression. Invalid edits leave this document
     /// unchanged. If recovery is needed, keep only the preceding strict prefix
     /// as a seed for a later strict reparse.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
+        if self.fragment_tree_utf16().is_some()
+            && let Ok((nodes, cache)) = lr::parse_physical_editor(
+                &text,
+                self.line_policy,
+                false,
+                self.published
+                    .as_deref()
+                    .map(|cache| (cache, &self.text, changes)),
+                [false; 2],
+            )
+        {
+            let mut doc = Self::from_nodes(text, nodes, Some(cache), self.line_policy);
+            doc.node_types = self.node_types.clone();
+            return Ok(doc);
+        }
         let reuse = self
             .published
             .as_deref()
-            .map(|cache| NormalizedEdges::new(&cache.tree, self.text.len(), changes));
+            .filter(|cache| !cache.unit_coordinates)
+            .map(|cache| (&cache.tree, &self.text, changes));
         let mut document = Self::parse_with_reuse(text, reuse, self.line_policy);
         document.node_types = self.node_types.clone();
         Ok(document)
@@ -307,6 +323,23 @@ impl LezerDocument {
         self.published
             .as_deref()
             .map_or_else(ReuseStats::default, |cache| cache.reuse)
+    }
+
+    /// The physical fragment tree of an editor attachment. Positions
+    /// count UTF-16 units in the parser's line-normalized input, not bytes.
+    #[doc(hidden)]
+    pub fn fragment_tree_utf16(&self) -> Option<&codemirror_syntax::SyntaxTree> {
+        self.published
+            .as_deref()
+            .filter(|c| c.unit_coordinates)
+            .map(|c| c.tree.raw())
+    }
+
+    /// Number of whole LR subtrees skipped by the byte checkpoint parser.
+    pub fn reused_subtrees(&self) -> usize {
+        self.published
+            .as_deref()
+            .map_or(0, |cache| cache.tree.raw().reused_subtrees())
     }
 
     /// Count the consuming token decisions reused in the shifted suffix.
@@ -321,17 +354,40 @@ impl LezerDocument {
         strict: bool,
         line_policy: EditorLinePolicy,
     ) -> Result<Self, ParseError> {
-        if strict {
-            let nodes = lr::parse_strict(&text, line_policy)?;
-            Ok(Self::from_nodes(text, nodes, None, line_policy))
-        } else {
-            Ok(Self::parse_with_reuse(text, None, line_policy))
+        match lr::parse_physical_editor(&text, line_policy, strict, None, [false; 2]) {
+            Ok((nodes, cache)) => Ok(Self::from_nodes(text, nodes, Some(cache), line_policy)),
+            Err(e) if strict => Err(e),
+            Err(_) => Ok(Self::parse_with_reuse(text, None, line_policy)),
         }
+    }
+
+    pub(crate) fn remount(&self, strict: bool, changes: &ChangeSet) -> Result<Self, ParseError> {
+        let previous = self
+            .published
+            .as_deref()
+            .map(|cache| (cache, &self.text, changes));
+        let (nodes, cache) =
+            lr::parse_physical_editor(&self.text, self.line_policy, strict, previous, [true; 2])?;
+        let mut next = Self::from_nodes(self.text.clone(), nodes, Some(cache), self.line_policy);
+        next.node_types = self.node_types.clone();
+        Ok(next)
+    }
+
+    pub(crate) fn strict_edit(&self, text: Text, changes: &ChangeSet) -> Result<Self, ParseError> {
+        let previous = self
+            .published
+            .as_deref()
+            .map(|cache| (cache, &self.text, changes));
+        let (nodes, cache) =
+            lr::parse_physical_editor(&text, self.line_policy, true, previous, [false; 2])?;
+        let mut next = Self::from_nodes(text, nodes, Some(cache), self.line_policy);
+        next.node_types = self.node_types.clone();
+        Ok(next)
     }
 
     fn parse_with_reuse(
         text: Text,
-        reuse: Option<NormalizedEdges<'_>>,
+        reuse: Option<(&SyntaxTree, &Text, &ChangeSet)>,
         line_policy: EditorLinePolicy,
     ) -> Self {
         let (nodes, published) = lr::parse(&text, reuse, line_policy);

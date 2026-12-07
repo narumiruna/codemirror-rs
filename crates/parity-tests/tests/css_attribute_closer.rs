@@ -120,7 +120,7 @@ fn removing_and_restoring_the_closer_matches_fresh_css() {
 }
 
 #[test]
-fn incomplete_attributes_and_oversize_headers_keep_local_recovery() {
+fn incomplete_attributes_recover_at_the_block_opener() {
     let large = |len| {
         format!(
             "a[data{}{{ color: red; }}",
@@ -128,10 +128,11 @@ fn incomplete_attributes_and_oversize_headers_keep_local_recovery() {
         )
     };
     for (source, at) in [
-        ("a[ { color: red; }", 2),
-        ("a[data= { color: red; }", 7),
+        ("a[ { color: red; }", 3),
+        ("a[data= { color: red; }", 23),
         (&large(4096), 4096),
-        (&large(4097), 6),
+        (&large(4097), 4097),
+        (&large(65_536), 65_536),
     ] {
         let doc = CssDocument::parse(Text::new(source));
         let attr = doc

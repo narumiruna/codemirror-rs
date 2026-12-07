@@ -72,8 +72,19 @@ try {
             const stages = (cutoffs ?? [invalid - 1, invalid, text.length]).map(at => [at, check(editor, at)]);
             console.log(JSON.stringify({name, strict, units: units(text), stages}));
         }
+        // Return one UTF-16 unit per chunk so a prefetched line or buffer does
+        // not hide which part of the tail the pinned tokenizer requested.
+        let readTo = 0;
+        const tracked = {length: source.length, lineChunks: false,
+            chunk(from) { readTo = Math.max(readTo, from + 1); return source.slice(from, from + 1); },
+            read(from, to) { readTo = Math.max(readTo, to); return source.slice(from, to); }};
+        const prefix = check(before, stop);
+        assert.deepEqual(snapshot(raw, tracked, stop), prefix);
+        const tail = source.indexOf('old');
+        assert(stop < readTo && readTo < tail);
+        const append = state([...lines, '']);
         console.log(JSON.stringify({name: 'edit', strict, before: units(source), after: units(after.doc.toString()),
-            stop, tail: source.indexOf('old'), prefix: check(before, stop), complete: check(after, after.doc.length)}));
+            stop, tail, readTo, prefix, appended: check(append, append.doc.length), complete: check(after, after.doc.length)}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

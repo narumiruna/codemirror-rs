@@ -31,10 +31,12 @@ mod unit_syntax;
 pub use completion::angular_extension;
 pub use parser::parse_raw_utf16;
 pub use unit_syntax::{
-    AngularUnitRegion, AngularUnitScript, AngularUnitSyntax, angular_syntax_utf16,
-    angular_utf16_extension,
+    AngularUnitRegion, AngularUnitScript, AngularUnitSyntax, angular_language_utf16_extension,
+    angular_syntax_utf16, angular_utf16_extension, angular_utf16_with_html_base,
 };
-pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
+pub(super) use unit_syntax::{
+    is_angular_attribute, region_grammar, region_kind, script_top, syntax_in_context,
+};
 
 pub const NAME: &str = "angular";
 pub const CLOSE_BRACKETS: [char; 3] = ['[', '{', '"'];

@@ -1,7 +1,5 @@
 use std::{cmp::Ordering, collections::HashMap, ops::Range};
 
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-
 use crate::{
     Change, ChangeSet, EditError, EditorState, LINE_SEPARATOR, RangeEdit, SelectionRange, Text,
     Transaction,
@@ -120,9 +118,9 @@ impl RankedCompletion<'_> {
     }
 }
 
-/// Filter and sort completion results. The default tie order follows common
-/// English identifier collation and retains source order for equal keys. It
-/// does not use the host locale. Use [`rank_completions_by`] for other orders.
+/// Filter and sort completion results. The default uses ICU root collation
+/// and retains source order for equal keys. Use [`rank_completions_by`] for
+/// the host's locale or another tie order.
 pub fn rank_completions<'a>(
     text: &Text,
     results: &[CompletionResult<'a>],
@@ -246,56 +244,7 @@ pub(super) fn rank<'a, S: AsRef<str>>(
 }
 
 pub(super) fn compare_completions(a: &Completion<'_>, b: &Completion<'_>) -> Ordering {
-    compare_sort_keys(a.sort_key(), b.sort_key())
-}
-
-fn compare_sort_keys(a: &str, b: &str) -> Ordering {
-    if a == b {
-        return Ordering::Equal;
-    }
-    if a.is_ascii() && b.is_ascii() {
-        return a
-            .chars()
-            .map(primary_weight)
-            .cmp(b.chars().map(primary_weight))
-            .then_with(|| {
-                a.bytes()
-                    .map(|byte| byte.is_ascii_uppercase())
-                    .cmp(b.bytes().map(|byte| byte.is_ascii_uppercase()))
-            });
-    }
-    let primary = |ch: &char| !is_combining_mark(*ch);
-    a.nfd()
-        .filter(primary)
-        .flat_map(char::to_lowercase)
-        .map(primary_weight)
-        .cmp(
-            b.nfd()
-                .filter(primary)
-                .flat_map(char::to_lowercase)
-                .map(primary_weight),
-        )
-        .then_with(|| {
-            a.nfd()
-                .flat_map(char::to_lowercase)
-                .cmp(b.nfd().flat_map(char::to_lowercase))
-        })
-        .then_with(|| a.nfd().map(case_weight).cmp(b.nfd().map(case_weight)))
-}
-
-fn primary_weight(ch: char) -> u32 {
-    const PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
-    if ch.is_ascii_alphanumeric() {
-        ch.to_ascii_lowercase() as u32
-    } else if let Some(index) = PUNCTUATION.bytes().position(|byte| char::from(byte) == ch) {
-        index as u32
-    } else {
-        ch as u32 + 128
-    }
-}
-
-fn case_weight(ch: char) -> (bool, char) {
-    (ch.is_uppercase(), ch)
+    super::collation::compare(a.sort_key(), b.sort_key())
 }
 
 struct SectionScore<'a> {

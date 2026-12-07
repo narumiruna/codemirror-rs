@@ -22,6 +22,14 @@ fn viewport_language() -> Extension {
     wast_language().viewport_extension().unwrap()
 }
 
+fn ensure_rounds() -> usize {
+    let rows: serde_json::Value = serde_json::from_str(include_str!(
+        "../../languages/tests/fixtures/wast_byte_rounds.json"
+    ))
+    .unwrap();
+    rows["ensure5000"].as_u64().unwrap() as usize
+}
+
 fn edit(insert: &str) -> Transaction {
     Transaction::new(ChangeSet::single(Change::new(0..0, insert)).unwrap())
 }
@@ -135,7 +143,10 @@ fn only_a_successful_publication_updates_fields_plugins_and_listeners() {
     events.lock().unwrap().clear();
     let old = view.state().clone();
     let ticket = view.wast_idle_work().unwrap();
-    let stage = view.ensure_wast_syntax_tree(5_000, 1_200).unwrap().unwrap();
+    let stage = view
+        .ensure_wast_syntax_tree(5_000, ensure_rounds())
+        .unwrap()
+        .unwrap();
     assert!(calls.lock().unwrap().is_empty());
     let commit_error = WastViewportError::Commit(ConfigurationError::InvalidFieldData.into());
     assert_eq!(view.force_wast_parsing(5_000, 0), Err(commit_error));
@@ -212,7 +223,10 @@ fn edits_and_reconfigure_replace_the_publication_in_one_view_update() {
     events.lock().unwrap().clear();
     let ticket = view.wast_idle_work().unwrap();
     let old = view.state().clone();
-    let stage = view.ensure_wast_syntax_tree(5_000, 1_200).unwrap().unwrap();
+    let stage = view
+        .ensure_wast_syntax_tree(5_000, ensure_rounds())
+        .unwrap()
+        .unwrap();
 
     let rejected = view.update(edit(")"), (), |post| {
         assert!(post.wast_syntax_tree(0).is_none());
@@ -295,7 +309,8 @@ fn publication_preserves_explicit_group_and_redo_metadata() {
         EditorView::new(EditorState::with_extensions(&doc[..], viewport_language()).unwrap());
     view.start_group();
     view.update(edit(";; first\n"), 10, |_| (None, 11)).unwrap();
-    assert!(view.force_wast_parsing(5_000, 1_300).unwrap());
+    // The work budget does not affect the history operation in this test.
+    assert!(view.force_wast_parsing(5_000, usize::MAX).unwrap());
     view.update(edit(";; second\n"), 11, |_| (None, 12))
         .unwrap();
     view.end_group();

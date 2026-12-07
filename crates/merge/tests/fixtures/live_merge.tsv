@@ -1,0 +1,162 @@
+exports	Change,Chunk,MergeView,acceptChunk,diff,getChunks,getOriginalDoc,goToNextChunk,goToPreviousChunk,mergeViewSiblings,originalDocChangeEffect,presentableDiff,rejectChunk,uncollapseUnchanged,unifiedMergeView,updateOriginalDoc
+plain	true	true
+plain-commands	RangeError	RangeError	RangeError	false	false
+pair	a	b	true	true
+start	0	60	60	0
+down	20	40	40	0
+edit-b	20	100	100	0
+far	380	40	40	1
+edit-a-far	380	80	80	-
+return	0	160	160	0
+offset-a	12	100	72	0	112	72
+offset-b	0	112	72	12	100	72
+unified	b	true	true
+unseen	-	-	-	false
+first-show	2770	["","OLD-18"]	accept,reject	false
+away	-	-	-	false
+remount	2777	["","OLD-18"]	accept,reject	true
+away-again	-	-	-	false
+rebuilt	2777	["REBUILT"]	accept,reject	false
+configured	false	false	0	dog
+options-null	[[97,13,98],[99,55296],[]]	true	true	true
+options-false	[[97,13,98],[99,55296],[]]	false	false	false
+virtual-cold	0	20	false	-	20	false	-
+virtual-measured	3040	120	true	80	20	true	80
+virtual-focused	3080	120	true	80	20	true	80
+virtual-blurred	3080	120	true	100	20	true	100
+virtual-retained	0	120	false	-	20	false	-
+estimate-a	36	27154	5146115	11960
+estimate-b	36	20000	3980000	11960
+split-initial	before|new|context|base|last	19	20	92	92	60
+split-collapsed	base|last	1	112	107	112	80
+split-remeasured	base|last	1	112	112	112	80
+split-expanded	base|last	-	80	100	100	-
+syntax-captured	"value"	rgb(152, 195, 121)	false
+syntax-remount	"value"	rgb(152, 195, 121)	true
+syntax-rebuilt	"fresh"	rgb(0, 0, 0)	false
+custom-cold	0
+custom-mount	accept,reject	true	true
+custom-away	false	ok	true	1
+custom-remap	4	2777	true
+custom-reject	true	OLD-180	1
+custom-accept	true	prefix	0
+custom-destroy	false
+custom-gap	2	true	2005	false
+revert-retain	1	true	false	true
+revert-flip	2	false	false
+revert-render-reset	3
+revert-activate	false	true	A
+diff-lazy	0	true
+peer-publication	false	true	true
+diff-window	[[1002,1002,55296,55296]]	1002	true
+diff-reset	1	1	true
+timeout-expired	false	1
+order-expired	false	true
+override-after-timeout	false
+timeout-removed	true	2
+order-removed	true	true
+clock-equal	1	[]	true
+clock-contained	1	[[0,0,0,4]]	true
+clock-override	0	[]	true
+clock-at-limit	12	[[0,100,0,100],[105,205,105,205]]	true
+clock-at-depth64	4	[[0,205,0,205]]	false
+clock-wrapped-limit	1	[[0,205,0,205]]	true
+partial-override	[[6,6],[6,7]]	0	0	3	0	4	2	2
+clipped-override	[[1,3000],[0,2001]]	0
+outside-display	-1	2
+standalone-limit	2	2
+editor-limit	1	1
+standalone-long	[[0,1400,0,1400],[1405,2805,1405,2805]]	true	2
+unchecked	9	2	9	0
+one-navigation	false	false
+single-pane-effect	true	false
+raw-effect	different	0
+inconsistent-effect	Different	1
+shared-widget	2	false	true
+shared-callback	true	A	B
+detached-edge	false	3	2	NEW-180
+detached-result	HEAD-B	TAIL-A
+signed-tail	[[0,0,0,3],[1,2,4,3]]	[[0,2,0,3]]
+paired-actions	RangeError	false	RangeError	false
+stock-publication	[["b",2,true,false],["a",1,false],["a",2,true,false],["b",1,false]]	true	true
+live-peer-during-update	[[true,false],[true,true],[true,false],[true,true]]
+retained-object	true	false	true	1
+empty-update	true
+filtered-publication	A	!A	0	true	1
+pair-append	A	!A	0	true	true	true	1
+pair-append-callbacks	[["filter","b","A","A","B",0,false,false],["update","b",2,"A","!A",0,false,true],["filter","a","A","A","!A",0,false,true],["update","a",1,"A","!A",0,true,true]]
+pair-append-continue	?A	!A	1	true	true	[[0,3,0,3]]	0
+pair-replace	A	!A	0	true	false	true	1
+pair-replace-callbacks	[["filter","b","A","A","B",0,false,false],["update","b",2,"A","!A",0,false,false],["filter","a","A","A","!A",0,false,false],["update","a",1,"A","!A",0,true,false]]
+pair-replace-continue	?A	!A	1	true	true	[[0,3,0,3]]	1
+pair-peer	!A	A	0	true	true	true	1
+pair-peer-callbacks	[["filter","b","A","A","B",0,false,false],["update","b",2,"A","A",0,false,true],["filter","a","A","A","A",0,false,true],["update","a",1,"!A","A",0,true,true]]
+pair-peer-continue	?!A	A	1	true	true	[[0,4,0,2]]	0
+pair-reenter	A	!A	0	true	true	true	1
+pair-reenter-callbacks	[["filter","b","A","A","B",0,false,false],["update","a",1,"A","B",0,false,false],["update","b",2,"A","!A",0,false,true],["filter","a","A","A","!A",0,false,true],["update","a",1,"A","!A",0,true,true]]
+pair-nested	1	1
+pair-reenter-continue	?A	!A	1	true	true	[[0,3,0,3]]	0
+pair-outside	0	[[5,9,5,10]]	true
+pair-outside-recovered	true	0
+pair-retained-window	true	true	2402	2400	2	1
+pair-rebuilt-window	false	[[0,2,0,2],[2400,2400,2400,2401]]
+pair-raw-initial	[[0,4,0,4]]	[[2,1,0,1]]	true
+pair-listener-dependent	true	!A	A	0
+dispatch-a-ordered	true	[["filter","a","B",[["A",0,false],["B",0,false]],0],["update","a",2,[["B",0,true],["B",0,false]],0],["filter","b","B",[["B",0,true],["B",0,false]],0],["update","b",1,[["B",0,true],["!B",0,true]],0]]	[["B",0,true],["!B",0,true]]	0
+dispatch-a-fail-target	RangeError	[["filter","a","B",[["A",0,false],["B",0,false]],0]]	[["A",0,false],["B",0,false]]	0
+dispatch-a-fail-peer	RangeError	[["filter","a","B",[["A",0,false],["B",0,false]],0],["update","a",2,[["B",0,true],["B",0,false]],0],["filter","b","B",[["B",0,true],["B",0,false]],0]]	[["B",0,true],["B",0,false]]	0
+dispatch-a-select-self	true	[["filter","a","B",[["A",0,false],["B",0,false]],0],["update","a",2,[["B",0,true],["B",0,false]],0],["update","a",1,[["B",1,true],["B",0,false]],0],["filter","b","B",[["B",1,true],["B",0,false]],0],["update","b",1,[["B",1,true],["B",0,true]],0]]	[["B",1,true],["B",0,true]]	0
+dispatch-a-edit-peer	true	[["filter","a","B",[["A",0,false],["B",0,false]],0],["update","a",2,[["B",0,true],["B",0,false]],0],["filter","b","?B",[["B",0,false],["B",0,false]],1],["update","b",2,[["B",0,false],["?B",0,true]],1],["filter","a","B",[["B",0,false],["?B",0,true]],1],["update","a",1,[["B",0,true],["?B",0,true]],1],["filter","b","?B",[["B",0,true],["?B",0,true]],1],["update","b",1,[["B",0,true],["?B",0,true]],1]]	[["B",0,true],["?B",0,true]]	1
+dispatch-a-listener-error	true	[["filter","a","B",[["A",0,false],["B",0,false]],0],["update","a",2,[["B",0,true],["B",0,false]],0],["caught","a"],["filter","b","B",[["B",0,true],["B",0,false]],0],["update","b",1,[["B",0,true],["B",0,true]],0]]	[["B",0,true],["B",0,true]]	0
+dispatch-b-ordered	true	[["filter","b","A",[["A",0,false],["B",0,false]],0],["update","b",2,[["A",0,false],["A",0,true]],0],["filter","a","A",[["A",0,false],["A",0,true]],0],["update","a",1,[["!A",0,true],["A",0,true]],0]]	[["!A",0,true],["A",0,true]]	0
+dispatch-b-fail-target	RangeError	[["filter","b","A",[["A",0,false],["B",0,false]],0]]	[["A",0,false],["B",0,false]]	0
+dispatch-b-fail-peer	RangeError	[["filter","b","A",[["A",0,false],["B",0,false]],0],["update","b",2,[["A",0,false],["A",0,true]],0],["filter","a","A",[["A",0,false],["A",0,true]],0]]	[["A",0,false],["A",0,true]]	0
+dispatch-b-select-self	true	[["filter","b","A",[["A",0,false],["B",0,false]],0],["update","b",2,[["A",0,false],["A",0,true]],0],["update","b",1,[["A",0,false],["A",1,true]],0],["filter","a","A",[["A",0,false],["A",1,true]],0],["update","a",1,[["A",0,true],["A",1,true]],0]]	[["A",0,true],["A",1,true]]	0
+dispatch-b-edit-peer	true	[["filter","b","A",[["A",0,false],["B",0,false]],0],["update","b",2,[["A",0,false],["A",0,true]],0],["filter","a","?A",[["A",0,false],["A",0,false]],1],["update","a",2,[["?A",0,true],["A",0,false]],1],["filter","b","A",[["?A",0,true],["A",0,false]],1],["update","b",1,[["?A",0,true],["A",0,true]],1],["filter","a","?A",[["?A",0,true],["A",0,true]],1],["update","a",1,[["?A",0,true],["A",0,true]],1]]	[["?A",0,true],["A",0,true]]	1
+dispatch-b-listener-error	true	[["filter","b","A",[["A",0,false],["B",0,false]],0],["update","b",2,[["A",0,false],["A",0,true]],0],["caught","b"],["filter","a","A",[["A",0,false],["A",0,true]],0],["update","a",1,[["A",0,true],["A",0,true]],0]]	[["A",0,true],["A",0,true]]	0
+field-order-success	true	[["user","b",0,"A","B"],["target","b",0,"A","B"],["listener","b",0,0,2],["peer","a",0,"A","A"],["listener","a",0,0,1]]	0	A	0	true	A	0	true
+field-order-fail-user	RangeError	[["user","b",0,"A","B"]]	0	A	0	false	B	0	false
+field-order-fail-target	RangeError	[["user","b",0,"A","B"],["target","b",0,"A","B"]]	0	A	0	false	B	0	false
+field-order-fail-peer	RangeError	[["user","b",0,"A","B"],["target","b",0,"A","B"],["listener","b",0,0,2],["peer","a",0,"A","A"]]	0	A	0	false	A	0	true
+field-order-reenter-user	RangeError	[["user","b",0,"A","B"],["selection","b",0,"A","B"],["listener","b",0,1,1]]	0	A	0	false	B	1	false
+field-order-reenter-target	true	[["user","b",0,"A","B"],["target","b",0,"A","B"],["selection","b",0,"A","B"],["listener","b",0,1,1],["listener","b",1,0,2],["peer","a",0,"A","A"],["listener","a",0,0,1]]	0	A	0	true	A	0	true
+field-order-reenter-peer	true	[["user","b",0,"A","B"],["target","b",0,"A","B"],["listener","b",0,0,2],["peer","a",0,"A","A"],["selection","a",0,"A","A"],["listener","a",0,1,1],["listener","a",1,0,1]]	0	A	0	true	A	0	true
+field-order-edit-target	RangeError	[["user","b",0,"A","B"],["target","b",0,"A","B"],["user","b",1,"A","B"],["target","b",1,"A","B"],["listener","b",0,0,2],["peer","a",1,"A","?B"],["listener","a",0,0,1]]	1	A	0	true	A	0	false
+field-continue-edit-target	[["A",true,0,1],["A",false,0,2]]	true	[["xA",true,0,2],["A",true,0,2]]	1
+field-order-edit-peer	true	[["user","b",0,"A","B"],["target","b",0,"A","B"],["listener","b",0,0,2],["peer","a",0,"A","A"],["user","a",1,"A","A"],["peer","a",1,"A","A"],["listener","a",0,0,2],["target","b",1,"?A","A"],["listener","b",0,0,1],["listener","a",0,0,1]]	1	A	0	false	A	0	true
+field-continue-edit-peer	[["A",false,0,2],["A",true,0,1]]	RangeError	[["xA",true,0,2],["A",false,0,1]]	1
+foreign-batch-first	RangeError	false	[]	B	true
+foreign-batch-last	RangeError	false	[[0,2,0,3]]	B	true
+constructor-filter-a	1	true	true	true	0	true	true	true
+constructor-filter-b	1	true	true	true	0	true	true	true
+filtered-paint-a	[[true,true],[false,false]]	[[true,true],[true,true]]
+filtered-paint-b	[[false,false],[true,true]]	[[false,true],[false,true]]
+pair-split-collapse	[[5],[6]]	[[5],[]]	false
+pair-recursive-target	RangeError	B	1	0	true
+ordered-control-b	true	!A	A	0	false
+ordered-control-a	true	B	!B	0	false
+paired-control-filter	true	A	!A	0	false
+paired-control-continue	false	true	?A	0
+outside-original-state	0	4
+outside-cold-mount	RangeError
+outside-bof-queries	0	b	true	0	4	0	1	true	LONG	true	true	RangeError	false	0	false	false	false
+outside-bof-acceptChunk	true	"B"	"B"	0	4	0	true
+outside-bof-rejectChunk	true	""	""	0	4	0	true
+outside-inner-queries	0	b	true	5	9	5	6	true	LONG	true	true	RangeError	true	5	false	false	false
+outside-inner-acceptChunk	RangeError	""	"keep\nB"	1	9	0	true
+outside-inner-rejectChunk	true	""	"keep\n"	1	9	0	true
+outside-saved-empty	true	true	4
+outside-length-mismatch	B-invisible	0	0	4
+outside-restored	true	true	0
+outside-update-window	RangeError	0	3001	true
+saved-original-effect	D
+filtered-command	true	B	1
+stock-navigation	true	2057	true	0
+original-identity	true	true	true
+constructor-host-a	[["a",0],["b",0],["a",1]]	[["a","RangeError"]]	[["a","RangeError"],["a","RangeError"]]	[["b",2],["a",1]]	A	A	0	true	true
+constructor-host-b	[["a",0],["b",0],["a",1]]	[["b","RangeError"]]	[["b","RangeError"],["b","RangeError"]]	[["b",2],["a",1]]	A	A	0	true	true
+frame-copy-a	[["a",0,true,true,false,false,[]],["a",1,false,false,false,true,[]],["b",0,true,true,false,false,[]],["a",1,true,true,false,false,[[1,0]]]]	[["b",2,true,false,true,false,[]],["a",1,false,false,false,false,[[1,0]]]]	!A	true
+frame-copy-b	[["a",0,true,true,false,false,[]],["a",1,false,false,false,true,[]],["b",0,true,true,false,false,[]],["b",1,true,true,false,false,[[1,20]]],["b",0,true,false,false,false,[[1,20]]]]	[["b",2,true,true,true,false,[[2,20]]],["a",1,false,false,false,false,[]]]	!A	true
+frame-listener-error	a0,window,b0,next-b0,a1,next-a1
+replayed-spacer-frame	[[false,8],[false,9]]
+mapped-eof-frame	[[false,8],[false,9],[true,9],[true,10]]

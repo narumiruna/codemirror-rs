@@ -1,0 +1,4 @@
+{"preset":"minimal","read":false,"trace":[["filter",2],["invert",0]],"outcome":true,"after":{"doc":"ab\ncd\nef\ngh\nij","selection":{"ranges":[{"anchor":1,"head":1}],"main":0}}}
+{"preset":"minimal","read":true,"trace":[["filter",2],["invert",2],["depth",1],["invert",0]],"outcome":true,"after":{"doc":"ab\ncd\nef\ngh\nij","selection":{"ranges":[{"anchor":1,"head":1}],"main":0}}}
+{"preset":"basic","read":false,"trace":[["filter",2],["invert",0]],"outcome":true,"after":{"doc":"ab\ncd\nef\ngh\nij","selection":{"ranges":[{"anchor":1,"head":1}],"main":0}}}
+{"preset":"basic","read":true,"trace":[["filter",2],["invert",2]],"outcome":"TypeError","after":{"doc":"ab\ncd\nef\ngh\nij","selection":{"ranges":[{"anchor":1,"head":1},{"anchor":7,"head":7},{"anchor":14,"head":14}],"main":2}}}

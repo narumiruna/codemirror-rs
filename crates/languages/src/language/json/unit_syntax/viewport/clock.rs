@@ -35,7 +35,7 @@ pub struct JsonUnitIdleClock<'a> {
 /// This shares [`super::JsonUnitScheduler`]'s targets, revision checks, and
 /// publication path. A round cap still bounds live work; clock checks cannot
 /// interrupt a round or its target staging. This is not browser timing parity.
-pub struct JsonUnitClockScheduler(ClockScheduler<JsonUnitViewport>);
+pub struct JsonUnitClockScheduler(pub(in crate::language) ClockScheduler<JsonUnitViewport>);
 
 impl JsonUnitClockScheduler {
     /// Bind to the accepted state and report initial work if needed. No clock
@@ -66,8 +66,9 @@ impl JsonUnitClockScheduler {
     ///
     /// The pool is charged for elapsed time through live work and target tree
     /// construction, not for the exhaustion close or dispatch. If exhausted,
-    /// attempt a frontier publication only after live progress, with the same
-    /// extra closing-round rule as [`super::JsonUnitScheduler::run_idle_to_budget_end`].
+    /// the timed worker closes at the observed position if it reaches prior
+    /// coverage. It can dispatch the existing tree without increasing coverage.
+    /// The round adapter keeps its separate extra closing-round rule.
     /// A slice, input, or round yield with time left does not close a pending
     /// target. Ready publication retries use no live rounds or pool time.
     pub fn run_idle(
@@ -84,20 +85,35 @@ impl JsonUnitClockScheduler {
         };
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
-                viewport
-                    .ensure_with(state, target, |job, covered| {
-                        let (mut step, used, exhausted) = slice.run(
-                            rounds,
-                            |quota| job.advance_viewport(target, quota),
-                            |step| (step.rounds, step.output.is_some()),
-                        )?;
-                        step.rounds = used;
-                        if exhausted {
-                            job.stage_exhausted(&mut step, covered)?;
-                        }
-                        Ok(step)
-                    })
-                    .map(|(used, tree)| (used, tree.is_some_and(|tree| tree.covers(target))))
+                if let Some(cx) = super::attachment(state)
+                    .map_err(EditError::from)?
+                    .and_then(|a| a.timed.clone())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(JsonUnitViewportError::Parse);
+                }
+                let mut refresh = false;
+                let (used, tree) = viewport.ensure_with(state, target, |job, covered| {
+                    let (mut step, used, exhausted) = slice.run(
+                        rounds,
+                        |quota| job.advance_viewport(target, quota),
+                        |step| (step.rounds, step.output.is_some()),
+                    )?;
+                    step.rounds = used;
+                    if exhausted {
+                        job.stage_exhausted(&mut step, covered)?;
+                        refresh = step.output.is_none();
+                    }
+                    Ok(step)
+                })?;
+                if refresh && let Some(live) = &viewport.binding {
+                    // The pinned worker dispatches setState on pool exhaustion
+                    // even when takeTree cannot advance the published tree.
+                    live.refresh
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok((used, tree.is_some_and(|tree| tree.covers(target))))
             })
     }
 }

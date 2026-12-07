@@ -1,15 +1,26 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+    any::Any,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{
     ConfigurationError, EditorState, Extension, Facet, StateContext, StateField,
-    view::{ViewPlugin, ViewPluginType, ViewUpdate, panels::get_panel},
+    view::{
+        EditorView, PluginContext, ViewPlugin, ViewPluginType, ViewUpdate,
+        panels::{PanelPlacement, get_panel},
+    },
 };
 
 use super::query_state::search_panel_id;
 
 /// A custom search panel instance. The view owns the instance and calls its
 /// lifecycle hooks. The host supplies content, input, and focus.
-pub trait SearchPanel: 'static {
+pub trait SearchPanel: Any {
+    /// The custom panel's side. `None` means bottom, independent of stock panel settings.
+    fn placement(&self) -> Option<PanelPlacement> {
+        None
+    }
+
     /// Called once after creation for the registered search panel.
     fn mount(&mut self) {}
 
@@ -20,7 +31,7 @@ pub trait SearchPanel: 'static {
     fn destroy(&mut self) {}
 }
 
-type Factory = Arc<dyn Fn(&EditorState) -> Box<dyn SearchPanel> + Send + Sync>;
+type Factory = Arc<dyn Fn(PluginContext<'_>) -> Box<dyn SearchPanel> + Send + Sync>;
 
 type FactoryConfig = Result<Option<Factory>, ConfigurationError>;
 static FACTORY: LazyLock<Facet<Factory, FactoryConfig>> = LazyLock::new(|| {
@@ -41,8 +52,7 @@ fn check_factory(state: &StateContext<'_>) -> Result<(), ConfigurationError> {
 
 /// Set the factory for the next search panel in a view. Reusing the same
 /// extension is allowed; conflicting factories reject the configuration.
-/// This does not install query state. Use
-/// [`super::extension`] to install it before opening a panel.
+/// This also installs query state.
 ///
 /// The factory receives the accepted open state. An open panel retains its
 /// instance and placement across configuration changes. A close and reopen
@@ -51,9 +61,20 @@ fn check_factory(state: &StateContext<'_>) -> Result<(), ConfigurationError> {
 pub fn search_panel_factory<P: SearchPanel>(
     create: impl Fn(&EditorState) -> P + Send + Sync + 'static,
 ) -> Extension {
+    search_panel_view_factory(move |context| create(context.state))
+}
+
+/// Construct one panel in its owning view after an open state is accepted.
+/// The context is borrowed only for construction. An open panel survives
+/// reconfiguration; closing or destroying the view destroys that instance.
+/// Read it from the owning view with [`get_search_panel`].
+pub fn search_panel_view_factory<P: SearchPanel>(
+    create: impl Fn(PluginContext<'_>) -> P + Send + Sync + 'static,
+) -> Extension {
     Extension::group([
-        FACTORY.of(Arc::new(move |state| Box::new(create(state)))),
+        FACTORY.of(Arc::new(move |context| Box::new(create(context)))),
         FACTORY_CONFIG.extension(),
+        super::query_state::search_installation(),
     ])
 }
 
@@ -68,26 +89,48 @@ pub(super) fn has_factory(state: &StateContext<'_>) -> Result<bool, Configuratio
 
 // Reuse the binding so that a factory or placement change cannot reset the
 // live view plugin. The search field provides this for both install paths.
-static LIFECYCLE: LazyLock<Extension> = LazyLock::new(|| {
-    ViewPluginType::define(|state, &()| {
-        let mut lifecycle = SearchPanelLifecycle(None);
-        if registered(state) {
-            lifecycle.mount(state);
+static TRACKER: LazyLock<ViewPluginType<(), SearchPanelLifecycle>> = LazyLock::new(|| {
+    ViewPluginType::define_with_context(|context, &()| {
+        let mut lifecycle = SearchPanelLifecycle {
+            instance: None,
+            host: context.host.clone(),
+            side: None,
+            regroup: false,
+        };
+        if registered(context.state) {
+            lifecycle.mount(context);
         }
         Ok(lifecycle)
     })
-    .of(())
 });
+static LIFECYCLE: LazyLock<Extension> = LazyLock::new(|| TRACKER.of(()));
+
+/// Borrow the live custom panel for rendering, not its configuration in state.
+pub fn get_search_panel<P: SearchPanel, M: Clone>(view: &EditorView<M>) -> Option<&P> {
+    let instance = view.plugin(&TRACKER)?.instance.as_deref()?;
+    (instance as &dyn Any).downcast_ref()
+}
+
+/// The side to render in this view. A custom panel can select its side at construction.
+pub fn mounted_search_panel_placement<M: Clone>(view: &EditorView<M>) -> Option<PanelPlacement> {
+    view.plugin(&TRACKER)?.side
+}
 
 pub(super) fn lifecycle() -> Extension {
     LIFECYCLE.clone()
 }
 
-struct SearchPanelLifecycle(Option<Box<dyn SearchPanel>>);
+struct SearchPanelLifecycle {
+    instance: Option<Box<dyn SearchPanel>>,
+    host: crate::view::ViewHost,
+    side: Option<PanelPlacement>,
+    regroup: bool,
+}
 
 impl SearchPanelLifecycle {
-    fn mount(&mut self, state: &EditorState) {
-        let factory = state
+    fn mount(&mut self, context: PluginContext<'_>) {
+        let factory = context
+            .state
             .context()
             .facet(&FACTORY)
             .expect("search panel factory facet");
@@ -96,27 +139,52 @@ impl SearchPanelLifecycle {
             .as_ref()
             .expect("valid search panel factory")
         {
-            let mut panel = create(state);
-            panel.mount();
-            self.0 = Some(panel);
+            self.instance = Some(create(context));
         }
+        self.place(context.state);
+        if let Some(panel) = &mut self.instance {
+            panel.mount();
+        }
+    }
+
+    fn place(&mut self, state: &EditorState) {
+        self.side = match &self.instance {
+            Some(panel) => Some(panel.placement().unwrap_or_default()),
+            None => get_panel(state, search_panel_id()).map(|p| p.placement()),
+        };
     }
 }
 
 impl ViewPlugin for SearchPanelLifecycle {
     fn update(&mut self, update: &ViewUpdate<'_>) {
+        use crate::view::panels::{Panel, active_panels};
+        // The pin tests registrations against the initial array, not the last array.
+        // Changing only a declared side does not change the constructors in that array.
+        if !self.regroup {
+            self.regroup = !active_panels(update.start_state)
+                .iter()
+                .map(Panel::id)
+                .eq(active_panels(update.state).iter().map(Panel::id));
+        }
         if !registered(update.state) {
             self.destroy();
-        } else if let Some(panel) = &mut self.0 {
-            panel.update(update);
-        } else if !registered(update.start_state) {
+        } else if self.side.is_none() {
+            let host = self.host.clone();
+            self.mount(PluginContext::from_update(update, &host));
+        } else {
             // A retained stock panel does not adopt a newly configured factory.
-            self.mount(update.state);
+            if let Some(panel) = &mut self.instance {
+                panel.update(update);
+            }
+            if self.regroup {
+                self.place(update.state);
+            }
         }
     }
 
     fn destroy(&mut self) {
-        if let Some(mut panel) = self.0.take() {
+        self.side = None;
+        if let Some(mut panel) = self.instance.take() {
             panel.destroy();
         }
     }

@@ -1,5 +1,6 @@
 // node crates/languages/tests/fixtures/less_utf16_viewport.mjs <local npm archives>
 import assert from 'node:assert/strict';
+import {stoppedTree} from './stylesheet_cutoff.mjs';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -146,6 +147,9 @@ try {
     const shared = [...buffers(syntaxTree(view.state))].some(child => priorChildren.has(child));
     emit({step: 'fragments', cold: prefix(coldEdit), warm: prefix(view.state), shared});
     assert(shared);
+    const cutoff = 309;
+    const stopped = stoppedTree(lessLanguage.parser, view.state.doc.toString(), cutoff);
+    emit({step: 'published prefix fork', prefix: [cutoff, stopped.length], nodes: fingerprint(stopped)});
     view.worker.destroy();
 
     const alternate = defineLanguageFacet({probe: 'alternate'});

@@ -303,7 +303,15 @@ pub(in crate::language) fn indentation(
     fallback: Option<usize>,
 ) -> Option<usize> {
     let pos = lines.position();
-    let node = root.resolve_at(pos, false).unfinished_before(pos);
+    let node = root.resolve_at(pos, false);
+    // When Markdown enters an XML overlay from its outer stack (not from
+    // the left of the caret), it does not descend into unfinished siblings.
+    let node = if matches!((root.syntax, root.coordinates), (Syntax::Xml(_), Coordinates::Mount(map)) if map.segment_at(pos, Assoc::Before).is_none())
+    {
+        node
+    } else {
+        node.unfinished_before(pos)
+    };
     let context = LrIndentContext {
         resolver: Resolver::Lr { root, fallback },
         node,
@@ -424,12 +432,7 @@ fn stylesheet_indentation(
     map: MarkdownSourceMap<'_>,
     lines: &IndentContext<'_>,
 ) -> Option<usize> {
-    match syntax {
-        NativeSyntax::Css(doc) => doc.indentation_in_markdown(map, lines),
-        NativeSyntax::Less(doc) => doc.indentation_in_markdown(map, lines),
-        NativeSyntax::Sass(doc) => doc.indentation_in_markdown(map, lines),
-        _ => None,
-    }
+    crate::language::stylesheet_indent::StylesheetIndent::mounted(lines, map).indentation(syntax)
 }
 
 impl NativeSyntax {

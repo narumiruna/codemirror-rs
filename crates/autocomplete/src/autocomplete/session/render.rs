@@ -104,7 +104,7 @@ impl DisplayedOption {
     }
 }
 
-pub(super) fn window_around(
+pub(crate) fn window_around(
     total: usize,
     selected: Option<usize>,
     limit: NonZeroUsize,

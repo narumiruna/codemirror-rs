@@ -13,7 +13,9 @@ use codemirror_rs::{
     theme_one_dark::{Color, completion_selection_colors, one_dark, tooltip_surface_colors},
     view::{keymap::KeyPlatform, selection_layers::SelectionGeometry, update_listener},
 };
-use gpui::{Context, MouseButton, Role, WeakEntity, Window, div, prelude::*, px, rgba};
+use gpui::{
+    Context, MouseButton, Role, ScrollHandle, WeakEntity, Window, div, prelude::*, px, rgba,
+};
 
 use crate::{
     PaintProbe,
@@ -25,16 +27,26 @@ const SOURCE: &str = "é a";
 const ROW: f32 = 24.;
 const WIDTH: f32 = 148.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    Keyboard,
+    Pointer,
+    Composition,
+}
+
 pub struct CompletionProbe {
     session: CompletionSession,
     updates: Arc<Mutex<Vec<(EditorState, Transaction)>>>,
     armed: Option<Duration>,
-    delayed: bool,
+    scene: Scene,
     held: Option<CompletionQuery>,
+    list_scroll: ScrollHandle,
+    revealed: Option<(usize, CompletionOptionId)>,
 }
 
 impl CompletionProbe {
-    pub fn start(delayed: bool) -> (SetupEditor<()>, Self) {
+    pub fn start(scene: Scene) -> (SetupEditor<()>, Self) {
+        let delayed = scene == Scene::Pointer;
         let updates = Arc::new(Mutex::new(Vec::new()));
         let sink = updates.clone();
         let ext = Extension::group([
@@ -61,6 +73,7 @@ impl CompletionProbe {
         .unwrap();
         let setup = basic_setup(state, KeyPlatform::Linux).unwrap();
         let mut config = CompletionConfig {
+            activate_on_typing: scene != Scene::Composition,
             interaction_delay: Duration::ZERO,
             ..CompletionConfig::default()
         };
@@ -81,16 +94,35 @@ impl CompletionProbe {
                 session,
                 updates,
                 armed: None,
-                delayed,
+                scene,
                 held: None,
+                list_scroll: ScrollHandle::new(),
+                revealed: None,
             },
         )
     }
 
+    pub fn composition_start(&mut self) {
+        self.session.composition_start();
+    }
+
+    pub fn composition_end(&mut self, now: Duration) {
+        self.observe(now);
+        self.session.composition_end(now);
+    }
+
     pub fn context(&mut self) -> SetupCompletion<'_> {
+        let visible_options = self.list_scroll.bounds_for_item(0).map_or(0, |first| {
+            let row = f32::from(first.size.height);
+            if row > 0. {
+                (f32::from(self.list_scroll.bounds().size.height) / row).floor() as usize
+            } else {
+                0
+            }
+        });
         SetupCompletion {
             session: &mut self.session,
-            visible_options: 3,
+            visible_options,
         }
     }
 
@@ -115,7 +147,7 @@ impl CompletionProbe {
     }
 
     pub fn is_delayed(&self) -> bool {
-        self.delayed
+        self.scene == Scene::Pointer
     }
 
     pub fn release(&mut self, now: Duration) {
@@ -135,10 +167,10 @@ impl CompletionProbe {
                 self.held = Some(query);
                 continue;
             }
-            let labels: &[&str] = if self.delayed {
+            let labels: &[&str] = if self.scene != Scene::Keyboard {
                 &["alpha", "alpine"]
             } else {
-                &["alpha", "alpine", "atom"]
+                &["alpha", "alpine", "amber", "angle", "apple", "atom"]
             };
             let mut result = SourceResult::new(
                 PREFIX,
@@ -148,8 +180,16 @@ impl CompletionProbe {
                     .map(CompletionItem::new)
                     .collect::<Vec<_>>(),
             )
-            .with_valid_for(|value, _, _| value.bytes().all(|byte| byte.is_ascii_lowercase()));
-            result.commit_characters = vec!['.'];
+            .with_valid_for({
+                let ime = self.scene == Scene::Composition;
+                move |value, _, _| ime || value.bytes().all(|byte| byte.is_ascii_lowercase())
+            });
+            if self.scene == Scene::Composition {
+                result.filter = false;
+                result.commit_characters = vec!['e', 'é'];
+            } else {
+                result.commit_characters = vec!['.'];
+            }
             self.session
                 .finish_query(&query, Some(result), now)
                 .unwrap();
@@ -173,7 +213,7 @@ impl CompletionProbe {
             })
             .collect::<Vec<_>>()
             .join(",");
-        if self.delayed {
+        if self.scene == Scene::Pointer {
             let region = popup
                 .as_ref()
                 .map_or("-", |popup| if popup.disabled { "stale" } else { "live" });
@@ -185,15 +225,32 @@ impl CompletionProbe {
     }
 
     pub fn list(
-        &self,
+        &mut self,
         state: &EditorState,
         layout: &mut Layout,
         entity: WeakEntity<PaintProbe>,
+        active_row: std::rc::Rc<std::cell::Cell<Option<accesskit::NodeId>>>,
     ) -> Option<impl IntoElement + use<>> {
-        let popup = self.session.popup()?;
+        let popup = self.session.popup();
+        let selected = popup.as_ref().and_then(|popup| {
+            popup
+                .rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.selected)
+                .map(|(i, row)| (i, row.id))
+        });
+        if selected != self.revealed {
+            if let Some((i, _)) = selected {
+                self.list_scroll.scroll_to_item(i);
+            }
+            self.revealed = selected;
+        }
+        let popup = popup?;
         let rect = layout.caret_rect(popup.anchor, Assoc::After)?;
         let regular = tooltip_surface_colors(state, Color::from_rgba32(0x0000_00ff));
         let active = completion_selection_colors(state, popup.disabled);
+        let selected = popup.rows.iter().position(|row| row.selected);
         let items = popup.rows.iter().map(|option| {
             let color = if option.selected { active } else { regular };
             let id = option.id;
@@ -207,6 +264,7 @@ impl CompletionProbe {
                 .child(option.item.label.clone())
                 .id(option.item.label.clone())
                 .role(Role::ListBoxOption)
+                .aria_label(option.item.label.clone())
                 .aria_selected(option.selected)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
@@ -218,10 +276,17 @@ impl CompletionProbe {
             .top(pixel(rect.bottom))
             .left(pixel(rect.left))
             .w(px(WIDTH))
+            .max_h(px(ROW * 4.))
             .children(items)
             .id("completion-list")
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
             .role(Role::ListBox)
-            .aria_label("Completions");
+            .aria_label("Completions")
+            .a11y_synthetic_children(move |tree| {
+                active_row
+                    .set(selected.and_then(|i| tree.parent_node().children().get(i).copied()));
+            });
         Some(list)
     }
 }

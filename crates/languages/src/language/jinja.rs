@@ -2,8 +2,8 @@
 //! The package contains its own grammar. See `docs/licenses/codemirror-lang-jinja.txt`.
 //!
 //! Ranges use UTF-8 bytes. The pinned Lezer tables create the Jinja tree.
-//! Strict LR parses can reuse prefix checkpoints. Bounded local repair can
-//! keep incomplete syntax but does not implement Lezer's full recovery.
+//! Strict LR parses can reuse prefix checkpoints. On a syntax error, bounded
+//! LR recovery keeps the template and its trailing HTML ranges together.
 //! The crate also provides template completion and a percent-brace transaction builder.
 
 use std::ops::Range;
@@ -20,17 +20,18 @@ pub(crate) mod completion;
 mod highlight;
 mod overlay;
 mod parser;
+pub(in crate::language) use parser::PARSER;
 mod services;
 mod tables;
 mod tokens;
 pub(super) mod unit_rows;
 
-mod percent_brace;
+pub(super) mod percent_brace;
 
 pub use super::template_completion_utf16::{
     TemplateUnitCompletionConfig, TemplateUnitProperties, jinja_completion_source_utf16,
-    jinja_completion_source_with_utf16, jinja_utf16_extension, jinja_utf16_with_completion,
-    jinja_utf16_with_html_base,
+    jinja_completion_source_with_utf16, jinja_utf16_extension, jinja_utf16_with_base_parser,
+    jinja_utf16_with_completion, jinja_utf16_with_html_base,
 };
 pub use super::template_html_overlay::TemplateHtmlOverlay;
 pub use super::template_units::{

@@ -1,5 +1,4 @@
-// Scanner hooks from @lezer/css 1.3.9, src/tokens.js. The local comment
-// group below implements the three rules from src/css.grammar.
+// Scanner hooks from @lezer/css 1.3.9, src/tokens.js.
 use super::super::lezer::{
     ExternalOptions, ExternalToken, ExternalTokenizer, ParseError, StackView, TokenInput, Tokenizer,
 };
@@ -121,29 +120,6 @@ pub(super) fn unit(input: &mut TokenInput<'_>, _: &StackView<'_>) -> ScanResult 
         return Ok(None);
     }
     Ok(Some(input.token(1)))
-}
-
-pub(super) fn comment(input: &mut TokenInput<'_>, _: &StackView<'_>) -> ScanResult {
-    let start = input.position();
-    loop {
-        let next = input.peek(0)?;
-        let end = next.is_none() || next == Some(42) && input.peek(1)? == Some(47);
-        if end || next == Some(10) {
-            let term = if input.position() > start {
-                156 // commentContent (the local group's else token)
-            } else if end {
-                if next.is_some() {
-                    input.advance(2)?;
-                }
-                158 // commentEnd
-            } else {
-                input.advance(1)?;
-                157 // commentLineBreak
-            };
-            return Ok(Some(input.token(term)));
-        }
-        input.advance(1)?;
-    }
 }
 
 pub(super) const COLOR_LENGTHS: [usize; 4] = [4, 5, 7, 9];

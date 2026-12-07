@@ -49,6 +49,7 @@ try {
     const nameStart = broken.lastIndexOf('😀');
     const invalid = '/*😀*/\r\npackage \ud800\r\nvar x = 1';
     const lone = invalid.indexOf('\ud800');
+    const repairs = 'package p\nvar x = 1\n' + ('var v = ' + 'f['.repeat(8) + '\n').repeat(32);
     for (const strict of [false, true]) {
         const raw = parser.configure({strict});
         const handle = goLanguage.configure({strict}).parser;
@@ -59,6 +60,7 @@ try {
         };
         for (const [name, source, cutoffs] of [
             ['empty', '', [0]],
+            ['repeated broken type arguments', repairs, [repairs.length]],
             ['semicolon context and token overrun', before,
                 [0, before.indexOf('\r') + 1, before.indexOf('++'), slash - 1, slash, split, split + 1,
                     before.indexOf('return') + 6, before.indexOf('}'), before.length - 1, before.length]],

@@ -12,53 +12,69 @@ use super::{
 type Scan = Result<Option<ExternalToken>, ParseError>;
 
 // Checkpoints and GLR branches share the immutable indentation chain.
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 pub(super) struct Context(Option<Arc<Indent>>);
 
-#[derive(Eq, PartialEq)]
 struct Indent {
     parent: Context,
     width: usize,
-    depth: u16,
+    hash: i64,
 }
 
-pub(super) fn byte_tracker() -> ContextTracker<Context> {
-    // Keep the byte document's existing recovery behavior.
-    tracker(|_, input| count_indent(input))
+impl PartialEq for Context {
+    fn eq(&self, other: &Self) -> bool {
+        let (mut a, mut b) = (self, other);
+        while let (Some(x), Some(y)) = (&a.0, &b.0) {
+            if Arc::ptr_eq(x, y) {
+                return true;
+            }
+            if x.width != y.width {
+                return false;
+            }
+            (a, b) = (&x.parent, &y.parent);
+        }
+        a.0.is_none() && b.0.is_none()
+    }
 }
 
-pub(super) fn unit_tracker() -> ContextTracker<Context> {
-    // A real indent spans from the input cursor to the stack position.
-    // An inserted indent has no width, even when the stack is still in a
-    // range gap and the input cursor has moved to the next selected range.
-    tracker(|stack, input| Ok(stack.byte_offset().saturating_sub(input.position())))
+impl Eq for Context {}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // Unlink a uniquely owned tail without using one call frame per indent.
+        let mut next = self.0.take();
+        while let Some(mut indent) = next.and_then(Arc::into_inner) {
+            next = indent.parent.0.take();
+        }
+    }
 }
 
-fn tracker(
-    width: impl Fn(&StackView<'_>, &mut TokenInput<'_>) -> Result<usize, ParseError>
-    + Send
-    + Sync
-    + 'static,
-) -> ContextTracker<Context> {
+pub(super) fn tracker() -> ContextTracker<Context> {
     ContextTracker::new(Context::default()).with_shift(move |cx, term, stack, input| {
         Ok(match term {
             INDENT => {
-                let depth = cx.0.as_ref().map_or(1, |indent| indent.depth + 1);
-                if depth > 256 {
-                    return Err(ParseError::LimitExceeded {
-                        offset: stack.byte_offset(),
-                    });
-                }
+                let width = input.shifted_units(stack);
+                // The pinned tracker applies JS ToInt32 before both shifts.
+                let parent = cx.0.as_ref().map_or(0, |p| p.hash as i32);
+                let hash = i64::from(parent.wrapping_mul(2).wrapping_shl(8))
+                    + width as i64
+                    + i64::from((width as i32).wrapping_shl(4));
                 Some(Context(Some(Arc::new(Indent {
                     parent: cx.clone(),
-                    width: width(stack, input)?,
-                    depth,
+                    // A real indent spans the input cursor through the shifted
+                    // token. An inserted indent has no width, including at gaps.
+                    width,
+                    hash,
                 }))))
             }
             DEDENT => cx.0.as_ref().map(|indent| indent.parent.clone()),
             _ => None,
         })
     })
+}
+
+pub(super) fn fragment_tracker() -> ContextTracker<Context> {
+    tracker().with_cold_hash(|cx| cx.0.as_ref().map_or(0, |p| p.hash))
 }
 
 pub(super) fn tokenizers(indented: bool) -> [Tokenizer; 13] {

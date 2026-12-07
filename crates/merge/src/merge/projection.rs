@@ -13,6 +13,11 @@ pub struct CollapseConfig {
     pub min_size: usize,
 }
 
+impl CollapseConfig {
+    /// Height in CSS pixels used by the pin until the host measures a collapsed widget.
+    pub const ESTIMATED_WIDGET_HEIGHT: f64 = 27.;
+}
+
 impl Default for CollapseConfig {
     fn default() -> Self {
         Self {

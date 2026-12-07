@@ -15,7 +15,9 @@ use super::{
     providers::{LintConfig, LintSource},
 };
 
-pub(super) type MarkerFilter = dyn Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Result<Vec<Arc<Diagnostic>>, ConfigurationError>
+/// A body marker filter in exact document units. Reuse its `Arc` when several
+/// configurations contribute the same callback.
+pub type MarkerFilter = dyn Fn(Vec<Arc<Diagnostic>>, &StateContext<'_>) -> Result<Vec<Arc<Diagnostic>>, ConfigurationError>
     + Send
     + Sync;
 

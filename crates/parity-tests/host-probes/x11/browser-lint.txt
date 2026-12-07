@@ -12,7 +12,13 @@ event=r text=aéb c猫d anchor=6 head=9 undo=1 lint panel=open focus=list count=
 event=enter text=aéb c猫d anchor=6 head=9 undo=1 lint panel=open focus=editor count=2 active=6..9 rows=[first,second] hover=-
 event=z text=aéb céd anchor=6 head=8 undo=0 lint panel=open focus=editor count=2 active=6..8 rows=[first,second] hover=-
 event=m text=aéb céd anchor=6 head=8 undo=0 lint panel=open focus=list count=2 active=6..8 rows=[first,second] hover=-
-event=escape text=aéb céd anchor=6 head=8 undo=0 lint panel=closed focus=editor count=2 active=- rows=[] hover=-
-event=lint-hover text=aéb céd anchor=6 head=8 undo=0 lint panel=closed focus=editor count=2 active=- rows=[] hover=first
-event=backspace text=aéb cd anchor=6 head=6 undo=1 lint panel=closed focus=editor count=1 active=- rows=[] hover=-
-event=z text=aéb céd anchor=6 head=8 undo=0 lint panel=closed focus=editor count=1 active=- rows=[] hover=-
+event=home text=aéb céd anchor=1 head=3 undo=0 lint panel=open focus=list count=2 active=1..3 rows=[first,second] hover=-
+event=lint-button text=aéb c猫d anchor=1 head=3 undo=1 lint panel=open focus=list count=2 active=1..3 rows=[first,second] hover=-
+event=lint-click text=aéb c猫d anchor=6 head=9 undo=1 lint panel=open focus=list count=2 active=6..9 rows=[first,second] hover=-
+event=enter text=aéb c猫d anchor=6 head=9 undo=1 lint panel=open focus=editor count=2 active=6..9 rows=[first,second] hover=-
+event=z text=aéb céd anchor=1 head=3 undo=0 lint panel=open focus=editor count=2 active=6..8 rows=[first,second] hover=-
+event=m text=aéb céd anchor=1 head=3 undo=0 lint panel=open focus=list count=2 active=6..8 rows=[first,second] hover=-
+event=escape text=aéb céd anchor=1 head=3 undo=0 lint panel=closed focus=editor count=2 active=- rows=[] hover=-
+event=lint-hover text=aéb céd anchor=1 head=3 undo=0 lint panel=closed focus=editor count=2 active=- rows=[] hover=first
+event=backspace text=ab céd anchor=1 head=1 undo=1 lint panel=closed focus=editor count=1 active=- rows=[] hover=-
+event=z text=aéb céd anchor=1 head=3 undo=0 lint panel=closed focus=editor count=1 active=- rows=[] hover=-

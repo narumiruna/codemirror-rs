@@ -293,6 +293,7 @@ fn extend_unfinished(path: &mut Vec<UnitNode<'_>>, position: usize) {
 
 impl IndentSyntax for YamlUnitFrontmatter {
     fn indentation(&self, context: &IndentContext<'_>, position: usize) -> Option<usize> {
+        (position <= self.wrapper.root().range().end).then_some(())?;
         indent_node(UnitNode::frontmatter(self), context, position)
     }
 
@@ -354,7 +355,7 @@ pub(in crate::language) fn indent_template(
         root: UnitNode::template(template),
         fallback: Some(0),
     }
-    .indentation(context, position, template.html_overlay().is_some())
+    .indentation(context, position, template.base_overlay().is_some())
 }
 
 pub(in crate::language) fn bracket_gap(tree: &SyntaxTree, pos: usize) -> Option<Range<usize>> {

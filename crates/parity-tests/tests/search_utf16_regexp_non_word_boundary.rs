@@ -67,31 +67,16 @@ fn zero_width_matches_keep_pinned_ranges_captures_and_replacement() {
 }
 
 #[test]
-fn pair_interior_matching_does_not_bypass_syntax_or_work_limits() {
+fn pair_interior_matching_preserves_syntax_checks_and_extends_work_bounds() {
     let doc = Text::from_lines(&[&[b'x' as u16, 0xd83d, 0xde00, b'a' as u16]]).unwrap();
     for pattern in [
-        r"\B+".into(),
-        r"\B{1}".into(),
-        r"[\B]".into(),
-        r"(?:\B|a){768,}".into(),
-        r"\B(?=a{1,})".into(),
-        r"(\B)(?:a|b){17}".into(),
-        r"(?:\B|a){16}".into(),
-        r"\B(a)?\2".into(),
-        r"\B(?<name>a)?\k<missing>".into(),
-        r"(\B\2)(a)|(\B)".into(),
-        r"(\B)\1+|(\B)".into(),
-        // The guarded source fits; the pair-lead branch exceeds the byte cap.
-        format!(r"(\B)\1|(\B)|{}", "a".repeat(280)),
-        // The guarded source fits; the pair-lead branch exceeds the work cap.
-        format!(r"(\B)(\1)|(\B)|(?:a{{16}}){{10}}{}", "a".repeat(30)),
-        format!(r"\B{}a{}", "(?:".repeat(13), ")".repeat(13)),
-        format!(r"\B{}", "a".repeat(383)),
-        // The source fits, but the extra pair-lead branch would exceed the size cap.
-        format!(r"\B|{}", "a".repeat(381)),
-        // This source's work fits, but there is not enough work left for the new branch.
-        format!(r"\B|(?:a{{16}}){{12}}{}", "a".repeat(35)),
-        format!(r"(?!.())|{}", "a".repeat(375)),
+        r"\B+",
+        r"\B{1}",
+        r"[\B]",
+        r"\B(?=a{1,})+",
+        r"\B(a)?\2",
+        r"\B(?<name>a)?\k<missing>",
+        r"(\B\3)(a)|\B",
     ] {
         let units: Vec<_> = pattern.encode_utf16().collect();
         assert!(
@@ -101,6 +86,23 @@ fn pair_interior_matching_does_not_bypass_syntax_or_work_limits() {
             ),
             "{pattern}"
         );
+    }
+
+    for pattern in [
+        r"(?:\B|a){768,}".into(),
+        r"(\B)(?:a|b){17}".into(),
+        r"(?:\B|a){16}".into(),
+        r"(\B)\1+|(\B)".into(),
+        format!(r"(\B)\1|(\B)|{}", "a".repeat(280)),
+        format!(r"(\B)(\1)|(\B)|(?:a{{16}}){{10}}{}", "a".repeat(30)),
+        format!(r"\B{}a{}", "(?:".repeat(13), ")".repeat(13)),
+        format!(r"\B{}", "a".repeat(383)),
+        format!(r"\B|{}", "a".repeat(381)),
+        format!(r"\B|(?:a{{16}}){{12}}{}", "a".repeat(35)),
+        format!(r"(?!.())|{}", "a".repeat(375)),
+    ] {
+        let units: Vec<_> = pattern.encode_utf16().collect();
+        assert!(RegExpCursor::new(&doc, &units).is_ok(), "{pattern}");
     }
 
     // A consuming `\B` pattern with similar work does not need the extra branch.

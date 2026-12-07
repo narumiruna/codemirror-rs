@@ -1,7 +1,10 @@
 use std::{ops::Range, sync::LazyLock};
 
 use crate::language::{
-    css::input::Input,
+    css::{
+        incremental::{self, Boundary, History},
+        input::Input,
+    },
     lezer::{
         ExternalOptions, ExternalToken, ExternalTokenizer, GrammarSpec, ParseError, Parser,
         SerializedTables,
@@ -17,7 +20,11 @@ use super::{
     tables,
 };
 
-pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(build_parser);
+pub(in crate::language) static PHYSICAL: LazyLock<Parser> =
+    LazyLock::new(|| build_parser().with_predecessor_unit_fragments());
+
+fn build_parser() -> Parser {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -83,7 +90,7 @@ pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
         ],
     )
     .expect("verified Less grammar tables")
-});
+}
 
 /// Parse a stylesheet from the original UTF-16 units, without line projection
 /// or surrogate replacement. Ranges and error offsets count units. The bare
@@ -113,8 +120,6 @@ pub fn parse_raw_utf16_ranges(
         .parse_lr_utf16_ranges(source, ranges, strict)
         .map(SyntaxTree::from_raw)
 }
-
-const MAX_GRAMMAR_RECOVERY_BYTES: usize = 64 * 1024;
 
 type ScanResult = Result<Option<ExternalToken>, ParseError>;
 
@@ -180,24 +185,14 @@ pub(super) fn parse_tree(source: &str) -> Result<SyntaxTree, ParseError> {
 pub(super) fn parse(
     source: &str,
     lone_cr_breaks: bool,
-    prefix: Option<(&SyntaxTree, usize)>,
-) -> (Vec<Node>, Option<SyntaxTree>) {
+    prefix: Option<(&History, usize)>,
+) -> (Vec<Node>, Option<History>) {
     let input = Input::new(source, lone_cr_breaks);
-    let fragment = prefix.map(|(tree, end)| input.fragment(tree, end));
     let byte = |at| input.byte(at);
-    let result = match PARSER.parse_incremental(&input.text, fragment) {
-        Ok(tree) => return (flatten(&tree, None, byte), Some(tree)),
-        Err(ParseError::Ambiguous { .. }) => PARSER.parse_glr(&input.text),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = &result
-        && let Some(nodes) = recover_attribute_closer(&input.text, error, byte)
-            .or_else(|| recover_nested_tag_escape(&input.text, error, byte))
-    {
-        return (nodes, None);
-    }
-    let nodes = match result {
-        Ok(tree) => flatten(&tree, None, byte),
+    let nodes = match incremental::parse(&input, &PARSER, Boundary::Rule, prefix, |tree| {
+        flatten(tree, None, byte)
+    }) {
+        Ok(result) => return result,
         Err(error) => match recovery::repair(&input.text, error) {
             Some((tree, repair)) => flatten(&tree, Some(&repair), byte),
             None => vec![
@@ -219,99 +214,6 @@ pub(super) fn parse(
         },
     };
     (nodes, None)
-}
-
-// Keep only one missing `]` at the start of a real ruleset block. The table
-// parser handles selectors, quotes, comments, and call literals as usual.
-fn recover_attribute_closer(
-    input: &str,
-    error: &ParseError,
-    byte: impl Fn(usize) -> usize,
-) -> Option<Vec<Node>> {
-    let ParseError::UnexpectedToken { offset, .. } = *error else {
-        return None;
-    };
-    if input.len() > MAX_GRAMMAR_RECOVERY_BYTES
-        || input.as_bytes().get(offset) != Some(&b'{')
-        || !input[..offset].contains('[')
-    {
-        return None;
-    }
-    let at = byte(offset);
-    let tree = PARSER.parse_recovering(input).ok()?;
-    let nodes = flatten(&tree, None, byte);
-    let mut errors = nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node.kind == Error);
-    let (id, error) = errors.next()?;
-    if error.range != (at..at) || errors.next().is_some() {
-        return None;
-    }
-    let selector = &nodes[error.parent?];
-    let block = nodes.get(id + 1)?;
-    let (&last, preceding) = selector.children.split_last()?;
-    let previous = preceding
-        .iter()
-        .rev()
-        .map(|&child| nodes[child].kind)
-        .find(|kind| !matches!(kind, Comment | LineComment))?;
-    // GLR can also end an attribute here when its name or match value is absent.
-    (selector.kind == AttributeSelector
-        && last == id
-        && !matches!(previous, OpenBracket | MatchOp)
-        && block.kind == Block
-        && block.range.start == at
-        && nodes[block.parent?].kind == RuleSet)
-        .then_some(nodes)
-}
-
-// The Less grammar rejects a hex escape at the end of a tag name. Keep
-// Lezer's single error inside that name when the nested rule is complete.
-fn recover_nested_tag_escape(
-    input: &str,
-    error: &ParseError,
-    byte: impl Fn(usize) -> usize,
-) -> Option<Vec<Node>> {
-    let ParseError::UnexpectedToken { offset, .. } = *error else {
-        return None;
-    };
-    if input.len() > MAX_GRAMMAR_RECOVERY_BYTES {
-        return None;
-    }
-    let hex = input.get(offset..)?.strip_prefix('\\')?;
-    let digits = hex
-        .bytes()
-        .take(6)
-        .take_while(u8::is_ascii_hexdigit)
-        .count();
-    if digits == 0 {
-        return None;
-    }
-    let escape = byte(offset)..byte(offset + 1 + digits);
-    let tree = PARSER.parse_recovering(input).ok()?;
-    let nodes = flatten(&tree, None, byte);
-    let mut errors = nodes.iter().filter(|node| node.kind == Error);
-    let error = errors.next()?;
-    if error.range != escape || errors.next().is_some() {
-        return None;
-    }
-    let tag = &nodes[error.parent?];
-    let selector = &nodes[tag.parent?];
-    let rule = &nodes[selector.parent?];
-    let block = &nodes[*rule.children.last()?];
-    (tag.kind == TagName
-        && tag.range.start < escape.start
-        && tag.range.end == escape.end
-        && selector.kind == TagSelector
-        && rule.kind == RuleSet
-        && nodes[rule.parent?].kind == Block
-        && block.kind == Block
-        && block
-            .children
-            .last()
-            .is_some_and(|&id| nodes[id].kind == CloseBrace))
-    .then_some(nodes)
 }
 
 enum Entry<'a> {
@@ -352,7 +254,8 @@ fn flatten(
         };
         let range = byte(range.start)..byte(range.end);
         if let Some(parent) = parent {
-            if kind == Error
+            if repair.is_some()
+                && kind == Error
                 && range.is_empty()
                 && nodes[parent]
                     .children
@@ -411,23 +314,4 @@ fn push_children<'a>(
         pending.push((Entry::Syntax(child), Some(parent)));
     }
     pending.extend(errors.map(|error| (Entry::Error(error.clone()), Some(parent))));
-}
-
-#[cfg(test)]
-#[test]
-fn nested_tag_escape_recovery_rejects_other_errors_and_contexts() {
-    for source in [
-        r"x\31 { color: red; }",
-        r".card { .x\31 { color: red; } }",
-        r".card { x\31 { color: red;",
-        r".card { x\31 { color: red; } y\32 { color: blue; } }",
-    ] {
-        let error = parse_tree(source).unwrap_err();
-        assert!(matches!(error, ParseError::UnexpectedToken { offset, .. }
-            if offset == source.find('\\').unwrap()));
-        assert!(
-            recover_nested_tag_escape(source, &error, std::convert::identity).is_none(),
-            "{source}"
-        );
-    }
 }

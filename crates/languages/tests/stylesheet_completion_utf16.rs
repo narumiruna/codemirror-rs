@@ -67,6 +67,28 @@ fn stock(name: &str) -> (Extension, &'static CompletionSource) {
     }
 }
 
+// The pinned query oracle calls forceParsing before reading the source.
+fn full(s: EditorState) -> EditorState {
+    use codemirror_languages::language::{
+        css::CssUnitViewport, less::LessUnitViewport, sass::SassUnitViewport,
+    };
+    let end = s.text().len();
+    CssUnitViewport::default()
+        .force(&s, end, usize::MAX)
+        .unwrap()
+        .or_else(|| {
+            LessUnitViewport::default()
+                .force(&s, end, usize::MAX)
+                .unwrap()
+        })
+        .or_else(|| {
+            SassUnitViewport::default()
+                .force(&s, end, usize::MAX)
+                .unwrap()
+        })
+        .map_or(s, |tr| tr.state)
+}
+
 fn options(result: &CompletionSourceResult) -> Value {
     json!(
         result
@@ -118,7 +140,7 @@ fn direct_stylesheet_completions_match_the_pinned_sources() {
         if row["styled"] == true {
             extension = Extension::group([extension, style.clone()]);
         }
-        let state = state(&lines, extension);
+        let state = full(state(&lines, extension));
         let pos: usize = serde_json::from_value(row["pos"].clone()).unwrap();
         let sources = completion_sources_at(&state, pos).unwrap();
         let [source] = sources.as_slice() else {
@@ -272,7 +294,7 @@ fn large_variable_options_follow_the_published_snapshot() {
             .iter()
             .map(|line| line.encode_utf16().collect())
             .collect();
-        let state = state(&input, bundle);
+        let state = full(state(&input, bundle));
         let sheet = sheet.join("\n");
         let declaration_at = sheet.find(&declaration).unwrap();
         let reference_at = sheet.rfind(&format!("{sigil}Tone")).unwrap();

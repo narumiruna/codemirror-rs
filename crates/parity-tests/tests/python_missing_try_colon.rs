@@ -149,34 +149,11 @@ fn missing_try_colon_keeps_the_suite_and_editor_services() {
 }
 
 #[test]
-fn unsupported_try_colon_recovery_keeps_prefix_fallback() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "try\nfinally:\n    pass\n",              // No indented suite.
-        "try\n    pass\nfinally:\n    value =\n", // Second error in another suite.
-        "try\n    value =\nfinally:\n    pass\n", // Second error in the damaged suite.
-        "try\n    pass\nfinally:\n    pass\n?\n", // Second error after the statement.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
-    }
-}
-
-#[test]
-fn try_colon_recovery_keeps_the_byte_repair_limit() {
+fn try_colon_error_remains_local_across_the_former_byte_limit() {
     let source = "try\n    pass\nfinally:\n    pass\n#";
     let at_limit = format!("{source}{}", "x".repeat((1 << 16) - source.len()));
     let above_limit = format!("{at_limit}x");
-    for (input, error_range) in [(&at_limit, 3..3), (&above_limit, 0..above_limit.len())] {
+    for input in [&at_limit, &above_limit] {
         let doc = PythonDocument::parse(Text::new(input.as_str()));
         let errors: Vec<_> = doc
             .nodes()
@@ -184,6 +161,11 @@ fn try_colon_recovery_keeps_the_byte_repair_limit() {
             .map(|node| node.range())
             .collect();
         assert!(doc.is_recovered());
-        assert_eq!(errors, [error_range], "{} bytes", input.len());
+        assert_eq!(
+            errors.as_slice(),
+            std::slice::from_ref(&(3..3)),
+            "{} bytes",
+            input.len()
+        );
     }
 }

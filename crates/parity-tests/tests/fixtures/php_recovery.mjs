@@ -46,6 +46,7 @@ try {
     }
 
     const cases = [
+        ['array-before-semicolon', true, 'echo 1;\n$x = [;', '$x = [', ']'],
         ['eof-semicolon', true, "echo 'é🙂'", null, ';'],
         ['eof-array', true, '$x = [\r\n  1,\r\n  2,\r\n', null, '];'],
         ['eof-block', true, 'if ($ok) {\r\n  echo "é $x";\r\n', null, '}'],

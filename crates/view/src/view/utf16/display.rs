@@ -11,6 +11,8 @@ use codemirror_state::{
 
 use super::decorations::{Decoration, DecorationKind, DecorationSet};
 
+pub mod blocks;
+pub mod geometry;
 pub mod wrappers;
 
 /// A line or block widget in display order. The range excludes any stored

@@ -1,0 +1,10 @@
+managed=initial text=🦀al head=4 rows=[] selected=0
+managed=show text=🦀al head=4 rows=[Bold code,return x] selected=0
+managed=dismiss text=🦀al head=4 rows=[] selected=0
+managed=discard text=🦀al head=4 rows=[] selected=0
+managed=show text=🦀al head=4 rows=[alpha(x),<b>literal</b> **plain**] selected=0
+managed=dismiss text=🦀al head=4 rows=[] selected=0
+managed=show text=🦀al head=4 rows=[alpha,alpine,Choice item\n│ • ☑ done\n• ☐ later\nname  link\na  https://cm.invalid/r\nlong cell  go] selected=0
+managed=select text=🦀al head=4 rows=[alpha,alpine,Host preview] selected=1
+managed=pick text=🦀alpine head=8 rows=[] selected=0
+managed=synced text=🦀alpine head=8 rows=[] selected=0

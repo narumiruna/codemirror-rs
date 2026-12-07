@@ -18,14 +18,17 @@ mod bracket_marks;
 mod brackets;
 mod fold;
 mod indent_input;
+pub mod parse_worker;
 
 pub use crate::indent_service::{IndentDecision, IndentStyle};
 pub use bracket_marks::{
     BracketMatchRender, BracketMatchingOptions, bracket_decorations, bracket_matching,
 };
 pub use brackets::{
-    BracketConfig, BracketMatch, BracketSyntax, bracket_near, bracket_syntax_provider,
-    match_brackets, match_brackets_with,
+    BracketConfig, BracketMatch, BracketSyntax, NumberBracketMatch, NumberBracketSyntax,
+    bracket_near, bracket_syntax_provider, bracket_syntax_provider_with_number,
+    has_number_bracket_provider, match_brackets, match_brackets_with, match_number_brackets,
+    match_number_brackets_with,
 };
 pub use fold::{
     FOLD_GUTTER_CLASS, Fold, FoldCommand, FoldGutterConfig, FoldGutterMarker, FoldGutterProjection,

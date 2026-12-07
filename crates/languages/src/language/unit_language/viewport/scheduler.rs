@@ -50,6 +50,10 @@ impl Status {
     }
 }
 
+pub(in crate::language) fn wake_input(update: &ViewUpdate) -> bool {
+    update.doc_changed() || update.selection_set() || (update.focus_changed() && update.focused())
+}
+
 fn covers(coverage: Option<Coverage>, upto: usize, len: usize) -> bool {
     coverage.is_some_and(|(end, complete)| upto <= end && (upto < len || complete))
 }
@@ -75,12 +79,31 @@ pub(crate) struct Scheduler<V> {
 
 impl<V: ScheduledViewport> Scheduler<V> {
     pub(crate) fn new(view: &EditorView) -> Result<Self, EditError> {
+        Self::for_view(view.state(), view.viewport().interval().end)
+    }
+
+    pub(crate) fn for_view(state: &EditorState, end: usize) -> Result<Self, EditError> {
+        Self::for_handoff(state, end, None, false)
+    }
+
+    // A retained host callback follows the replacement parser. Mint a new
+    // typed delivery ticket, but do not schedule another initial wake.
+    pub(super) fn for_handoff(
+        state: &EditorState,
+        end: usize,
+        previous: Option<(Arc<Revision>, bool)>,
+        input: bool,
+    ) -> Result<Self, EditError> {
+        let retained = previous.is_some();
+        let (revision, pending) = previous.map_or((None, None), |(r, queued)| {
+            (Some(r), queued.then(|| IdleWork(Arc::new(()))))
+        });
         let mut scheduler = Self {
             viewport: V::default(),
-            revision: None,
-            pending: None,
+            revision,
+            pending,
         };
-        scheduler.observe(view.state(), view.viewport().interval().end, false)?;
+        scheduler.observe(state, end, input, retained)?;
         Ok(scheduler)
     }
 
@@ -88,12 +111,17 @@ impl<V: ScheduledViewport> Scheduler<V> {
         self.observe(
             update.state(),
             update.viewport().interval().end,
-            update.doc_changed() || update.selection_set(),
+            wake_input(update),
+            true,
         )
     }
 
     pub(crate) fn idle_work(&self) -> Option<IdleWork> {
         self.pending.clone()
+    }
+
+    pub(crate) fn revision(&self) -> Option<&Arc<Revision>> {
+        self.revision.as_ref()
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -152,7 +180,9 @@ impl<V: ScheduledViewport> Scheduler<V> {
         let ahead = end.saturating_add(PARSE_AHEAD).min(len);
         let plan = self.viewport.publication_plan(state)?;
         let coverage = status.coverage();
-        if plan.is_none() && covers(coverage, ahead, len) {
+        // A private ensure may have reached EOF without publishing. The stock
+        // worker still runs its completion check and dispatches that tree.
+        if plan.is_none() && covers(status.published, ahead, len) {
             return Ok(None);
         }
 
@@ -201,15 +231,28 @@ impl<V: ScheduledViewport> Scheduler<V> {
         )))
     }
 
-    fn observe(&mut self, state: &EditorState, end: usize, input: bool) -> Result<(), EditError> {
+    fn observe(
+        &mut self,
+        state: &EditorState,
+        end: usize,
+        input: bool,
+        report_geometry: bool,
+    ) -> Result<(), EditError> {
         let Some(status) = self.viewport.status(state)? else {
             self.revision = None;
             self.pending = None;
             self.viewport = V::default();
             return Ok(());
         };
+        if report_geometry {
+            status.revision.report_view_end(end);
+        }
         let replaced = !self.observed(&status.revision);
-        if (replaced || input || end > status.coverage().map_or(0, |key| key.0))
+        // ParseWorker schedules on construction. A retained timed worker does
+        // not schedule just because its parser changed: an existing wake
+        // follows the new context, or an uncovered viewport/input wakes it.
+        let install = self.revision.is_none() || (replaced && !status.revision.timed);
+        if (install || input || end > status.coverage().map_or(0, |key| key.0))
             && !covers(status.published, state.text().len(), state.text().len())
         {
             self.request_wake();

@@ -77,11 +77,7 @@ fn replay_pinned_literal_commands_in_unit_coordinates() {
             assert_eq!(command.is_some(), !result.is_null(), "{context}");
             let Some(command) = command else { continue };
             let scroll = command.scroll_target().map(range);
-            assert_eq!(
-                command.transaction.scroll_into_view,
-                scroll.is_some(),
-                "{context}"
-            );
+            assert!(!command.transaction.scroll_into_view, "{context}");
             assert_eq!(
                 command.transaction.changes.length(),
                 state.text().len(),

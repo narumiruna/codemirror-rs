@@ -12,9 +12,11 @@ use super::vue_utf16_extension;
 /// [`vue_utf16_extension`] for syntax alone. This bundle does not install a
 /// completion session.
 pub fn vue_extension() -> Extension {
+    static BASE_SUPPORT: std::sync::LazyLock<Extension> =
+        std::sync::LazyLock::new(stock_completion_support);
     Extension::group([
         vue_utf16_extension(),
-        stock_completion_support(),
+        BASE_SUPPORT.clone(),
         template_tag_input_utf16(),
     ])
 }

@@ -1,7 +1,11 @@
 //! Native `mode/asn1` factory from `@codemirror/legacy-modes` 6.5.5.
 //! See `docs/licenses/codemirror-legacy-modes.txt`.
 
-use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{
     CommentTokens,
@@ -39,17 +43,18 @@ pub fn asn1(config: Asn1Config) -> Asn1 {
         config.modifier,
         config.access_types,
     ];
-    Asn1(std::array::from_fn(|i| {
+    Asn1(Arc::new(std::array::from_fn(|i| {
         lists[i].take().unwrap_or_else(|| {
             WORDS[i]
                 .split_ascii_whitespace()
                 .map(str::to_owned)
                 .collect()
         })
-    }))
+    })))
 }
 
-pub struct Asn1([HashSet<String>; 8]);
+#[derive(Clone)]
+pub struct Asn1(Arc<[HashSet<String>; 8]>);
 
 #[derive(Clone, Debug, Default)]
 pub struct Asn1State(Option<char>);
@@ -116,8 +121,14 @@ impl StreamParser for Asn1 {
                     stream.eat_while(|ch| matches!(ch, '|' | '^'));
                     "operator"
                 }
-                _ => {
+                ch => {
                     stream.eat_while(|ch| word(ch) || ch == '-');
+                    // The pin reads one UTF-16 unit, then an ASCII word tail.
+                    // Neither half of a supplementary prefix can match a Rust
+                    // vocabulary entry. Both tokens have the fallback style.
+                    if ch.len_utf16() == 2 {
+                        return Some(Cow::Borrowed("variableName"));
+                    }
                     let token = stream.current();
                     self.0
                         .iter()

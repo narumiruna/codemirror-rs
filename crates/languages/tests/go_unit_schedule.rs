@@ -111,20 +111,36 @@ fn edit_from_row(row: &Value, len: usize) -> ChangeSet {
 
 #[test]
 fn pinned_chromium_geometry_prefixes_and_idle_work() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let tick = Arc::new(AtomicU64::new(0));
+    let clock_tick = tick.clone();
+    let now = AtomicU64::new(0);
     let slot = Compartment::new();
     let mut view = editor(
         &stock_doc(),
-        slot.of(go_language().stock_viewport_extension_utf16(EDIT_ROUNDS)),
+        slot.of(go_language().timed_viewport_extension_utf16(move || {
+            let step = clock_tick.load(Relaxed);
+            now.fetch_add(step, Relaxed) + step
+        })),
     );
     view.set_viewport(row_viewport(&view, &row_for("mount")))
         .unwrap();
     let mut scheduler = GoUnitScheduler::new(&view).unwrap();
+    let mut donor: Option<Arc<GoUnitSyntax>> = None;
     for row in rows() {
         let step = row["step"].as_str().unwrap();
         if step.starts_with("configured ") {
             continue;
         }
         let previous = scheduler.idle_work();
+        tick.store(
+            if matches!(step, "accepted edit" | "edit before detach") {
+                21
+            } else {
+                0
+            },
+            Relaxed,
+        );
         match step {
             "mount" => assert_eq!(row["work"], json!([["state", 3000, true]])),
             "scroll while pending"
@@ -212,6 +228,10 @@ fn pinned_chromium_geometry_prefixes_and_idle_work() {
                             .unwrap();
                     }
                     assert_eq!(ran.published, done, "{step}");
+                    if step == "edited visible" {
+                        // The timed context counts the final stopAt closure as an advance.
+                        assert_eq!(json!(ran.rounds), row["stop"]["mapped"]["advances"]);
+                    }
                     assert_eq!(
                         row["transactions"],
                         if done {
@@ -240,12 +260,13 @@ fn pinned_chromium_geometry_prefixes_and_idle_work() {
             "{step}"
         );
         let published = syntax(view.state());
+        if step == "before edit" {
+            donor.clone_from(&published);
+        }
         let to: Option<usize> = serde_json::from_value(row["covered"].clone()).unwrap();
         let end: usize = serde_json::from_value(row["treeEnd"].clone()).unwrap();
-        let mut expected = to.map(|to| (to, end, to == len));
+        let expected = to.map(|to| (to, end, to == len));
         if step == "edited visible" {
-            // Compare native against the cold browser at the same cutoff.
-            // Mapped Tree objects make the actual browser root longer.
             let cold = &row["stop"]["cold"];
             let mapped = &row["stop"]["mapped"];
             assert_eq!(cold["shared"], 0);
@@ -254,7 +275,16 @@ fn pinned_chromium_geometry_prefixes_and_idle_work() {
             assert!(mapped["advances"].as_u64().unwrap() < cold["advances"].as_u64().unwrap());
             let cold_end = serde_json::from_value::<usize>(cold["end"].clone()).unwrap();
             assert!(cold_end < end);
-            expected.as_mut().unwrap().1 = cold_end;
+            let old = donor.as_ref().unwrap().tree().raw();
+            let shared = published
+                .as_ref()
+                .unwrap()
+                .tree()
+                .raw()
+                .wast_objects()
+                .filter(|o| o.term().is_some() && old.wast_objects().any(|p| o.same_object(&p)))
+                .count();
+            assert_eq!(json!(shared), mapped["shared"]);
         }
         assert_eq!(published.as_deref().map(coverage), expected, "{step}");
         if let Some(published) = published {

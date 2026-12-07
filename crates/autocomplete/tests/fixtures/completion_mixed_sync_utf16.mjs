@@ -86,9 +86,8 @@ async function run({autocompletion, completionPlugin, completionState, completio
             if (kind !== 'd') return result(id, call, kind);
             return new Promise(resolve => {
                 pending.push({id, call, context, resolve});
-                const request = pending.at(-1);
                 context.addEventListener('abort', () => {
-                    if (!request.delivered) events.push(`abort:${call}:${now}`);
+                    events.push(`abort:${call}:${now}`);
                 });
             });
         });
@@ -148,9 +147,8 @@ async function run({autocompletion, completionPlugin, completionState, completio
                 } else if (action === 'pick') {
                     handled = +acceptCompletion(view);
                 } else if (action === 'reply' || action === 'miss') {
-                    const request = pending[arg], {id, call, context, resolve} = request;
+                    const {id, call, context, resolve} = pending[arg];
                     events.push(`reply:${call}:${+context.aborted}`);
-                    request.delivered = true;
                     resolve(action === 'miss' ? null : result(id, call, 'd'));
                     // Nested microtasks can settle a sync retry started by publication.
                     await Promise.resolve();
@@ -168,9 +166,7 @@ async function run({autocompletion, completionPlugin, completionState, completio
                     }
                     return [publishedRanges.get(row), units(row.completion.label), row.match.join('.')].join(':');
                 });
-                const publish = (plugin.running.some(q => q.done !== undefined) || field.open?.disabled)
-                    ? timers.get(plugin.debounceAccept)?.due : undefined;
-                const due = [timers.get(plugin.debounceUpdate)?.due, publish].filter(x => x !== undefined);
+                const due = [...timers.values()].map(timer => timer.due);
                 emit(at, action, arg, due.length ? Math.min(...due) : '-', completionStatus(view.state) ?? 'inactive',
                     field.open ? field.open.disabled ? 'disabled' : 'ready' : '-',
                     selectedCompletionIndex(view.state) ?? '-', view.state.selection.main.head, units(view.state.sliceDoc()),

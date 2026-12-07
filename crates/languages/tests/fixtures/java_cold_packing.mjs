@@ -1,5 +1,6 @@
 // node crates/languages/tests/fixtures/java_cold_packing.mjs <offline-archive-root>
 import assert from 'node:assert/strict';
+import {coldStage} from '../../../parity-tests/tests/fixtures/cold_stage.mjs';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -12,13 +13,13 @@ try {
     const {javaLanguage} = await load('@codemirror/lang-java');
     assert.equal(pins.get('@lezer/java').version, '1.2.1');
     assert.equal(pins.get('@lezer/lr').version, '1.4.13');
-    function layout(tree, project = at => at) {
+    function layout(tree, project = at => at, partial = false) {
         const rows = [];
         let level = 0, maxDepth = 0;
         tree.iterate({enter(node) {
-            assert(!node.type.isError);
+            assert(partial || !node.type.isError);
             maxDepth = Math.max(maxDepth, level);
-            rows.push([level++, node.type.id, node.name, project(node.from), project(node.to), false]);
+            rows.push([level++, node.type.id, node.name, project(node.from), project(node.to), node.type.isError]);
         }, leave() { level--; }});
         let hash = 0xcbf29ce484222325n;
         for (const byte of Buffer.from(JSON.stringify(rows))) {
@@ -26,10 +27,10 @@ try {
         }
         return {maxDepth, nodes: rows.length, hash: hash.toString(16).padStart(16, '0')};
     }
-    for (const top of ['Program', 'ClassContent']) for (const [depth, fill, tail] of [
-        [2503, 1021, ''], [2503, 1020, ''], [2499, 1021, ''], [2503, 1021, '😀猫'],
+    for (const top of ['Program', 'ClassContent']) for (const [depth, fill, tail, fork] of [
+        [2503, 1021, ''], [2503, 1020, ''], [2499, 1021, ''], [2503, 1021, '😀猫'], [2503, 1021, '😀猫', 'void m(){ A<B> c; } '],
     ]) {
-        const body = 'Object f(){ return ' + '('.repeat(depth) + '"' + 'x'.repeat(fill) + tail +
+        const body = (fork ?? '') + 'Object f(){ return ' + '('.repeat(depth) + '"' + 'x'.repeat(fill) + tail +
             '"' + ')'.repeat(depth) + '; }';
         const input = top === 'Program' ? 'class C {' + body + '}' : body;
         const parser = javaLanguage.parser.configure({top, strict: true});
@@ -45,7 +46,8 @@ try {
             assert(!(prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff), 'node splits scalar');
             return Buffer.byteLength(input.slice(0, at));
         });
-        console.log(JSON.stringify({top, depth, fill, tail, ...layout(tree), byte, ranged: layout(rangedTree)}));
+        const staged = coldStage(parser, input, whole, ranges, layout, !!fork);
+        console.log(JSON.stringify({top, depth, fill, tail, fork, staged, ...layout(tree), byte, ranged: layout(rangedTree)}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

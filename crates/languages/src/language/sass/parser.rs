@@ -1,6 +1,9 @@
 use std::{ops::Range, sync::LazyLock};
 
-use crate::language::css::input::Input;
+use crate::language::css::{
+    incremental::{self, Boundary, History},
+    input::Input,
+};
 
 use super::{
     super::lezer::{GrammarSpec, ParseError, Parser, SerializedTables, Specializer, SyntaxTree},
@@ -8,17 +11,11 @@ use super::{
 };
 
 static SCSS: LazyLock<Parser> = LazyLock::new(|| parser(false, tables::TOP_RULE));
-static INDENTED_BYTES: LazyLock<Parser> = LazyLock::new(|| {
-    parser(true, tables::TOP_RULE).with_deterministic_context_tracker(tokens::byte_tracker())
-});
-static INDENTED_UNITS: LazyLock<Parser> = LazyLock::new(|| indented_units_parser(tables::TOP_RULE));
+static INDENTED: LazyLock<Parser> = LazyLock::new(|| indented_parser(tables::TOP_RULE));
 static SCSS_STYLES: LazyLock<Parser> = LazyLock::new(|| parser(false, tables::STYLES_RULE));
 static INDENTED_STYLES_UNITS: LazyLock<Parser> =
-    LazyLock::new(|| indented_units_parser(tables::STYLES_RULE));
+    LazyLock::new(|| indented_parser(tables::STYLES_RULE));
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| tables::NODE_NAMES.split(' ').collect());
-
-const MAX_PARSE_BYTES: usize = 1 << 20;
-const MAX_REPAIR_BYTES: usize = 64 * 1024;
 
 pub(super) fn name(term: u16) -> &'static str {
     NAMES[usize::from(term)]
@@ -80,17 +77,40 @@ pub fn parse_raw_utf16_ranges(
 pub(in crate::language) fn unit_parser(dialect: SassDialect, top: SassTop) -> &'static Parser {
     match (dialect, top) {
         (SassDialect::Scss, SassTop::Sheet) => &SCSS,
-        (SassDialect::Indented, SassTop::Sheet) => &INDENTED_UNITS,
+        (SassDialect::Indented, SassTop::Sheet) => &INDENTED,
         (SassDialect::Scss, SassTop::Styles) => &SCSS_STYLES,
         (SassDialect::Indented, SassTop::Styles) => &INDENTED_STYLES_UNITS,
     }
 }
 
-fn indented_units_parser(top_rule: [u16; 2]) -> Parser {
+pub(in crate::language) fn physical_parser(dialect: SassDialect, top: SassTop) -> &'static Parser {
+    static SHEET: LazyLock<Parser> =
+        LazyLock::new(|| parser(false, tables::TOP_RULE).with_predecessor_unit_fragments());
+    static STYLES: LazyLock<Parser> =
+        LazyLock::new(|| parser(false, tables::STYLES_RULE).with_predecessor_unit_fragments());
+    static INDENTED_SHEET: LazyLock<Parser> = LazyLock::new(|| {
+        parser(true, tables::TOP_RULE)
+            .with_indent_unit_fragments()
+            .with_deterministic_context_tracker(tokens::fragment_tracker())
+    });
+    static INDENTED_STYLES: LazyLock<Parser> = LazyLock::new(|| {
+        parser(true, tables::STYLES_RULE)
+            .with_indent_unit_fragments()
+            .with_deterministic_context_tracker(tokens::fragment_tracker())
+    });
+    match (dialect, top) {
+        (SassDialect::Scss, SassTop::Sheet) => &SHEET,
+        (SassDialect::Scss, SassTop::Styles) => &STYLES,
+        (SassDialect::Indented, SassTop::Sheet) => &INDENTED_SHEET,
+        (SassDialect::Indented, SassTop::Styles) => &INDENTED_STYLES,
+    }
+}
+
+fn indented_parser(top_rule: [u16; 2]) -> Parser {
     // The unit hook depends only on the immutable indentation chain and the
     // pre/post shift positions. Opt in to read tracking for live viewport jobs.
     // Direct raw parses still run without checkpoints.
-    parser(true, top_rule).with_deterministic_context_tracker(tokens::unit_tracker())
+    parser(true, top_rule).with_deterministic_context_tracker(tokens::tracker())
 }
 
 fn parser(indented: bool, top_rule: [u16; 2]) -> Parser {
@@ -125,18 +145,11 @@ pub(super) fn parse(
     source: &str,
     dialect: SassDialect,
     lone_cr_breaks: bool,
-    prefix: Option<(&SyntaxTree, usize)>,
-) -> (Vec<Node>, Option<SyntaxTree>) {
-    if source.len() > MAX_PARSE_BYTES {
-        return (materialize(None, 0, source.len(), |at| at), None);
-    }
+    prefix: Option<(&History, usize)>,
+) -> (Vec<Node>, Option<History>) {
     let input = Input::new(source, lone_cr_breaks);
-    let fragment = prefix.map(|(tree, end)| input.fragment(tree, end));
     let byte = |at| input.byte(at);
-    let parser = match dialect {
-        SassDialect::Scss => &*SCSS,
-        SassDialect::Indented => &*INDENTED_BYTES,
-    };
+    let parser = unit_parser(dialect, SassTop::Sheet);
     let parse = |text: &str| {
         parser.parse(text).or_else(|error| match error {
             ParseError::Ambiguous { .. } => parser.parse_glr(text),
@@ -144,214 +157,20 @@ pub(super) fn parse(
         })
     };
     let logical = input.text.as_ref();
-    let result = match parser.parse_incremental(logical, fragment) {
-        Ok(tree) => {
-            return (
-                materialize(Some(&tree), logical.len(), source.len(), byte),
-                Some(tree),
-            );
-        }
-        Err(ParseError::Ambiguous { .. }) => parser.parse_glr(logical),
-        Err(error) => Err(error),
+    let boundary = match dialect {
+        SassDialect::Scss => Boundary::Rule,
+        SassDialect::Indented => Boundary::Indented,
     };
-    let (tree, cutoff) = match result {
-        Ok(tree) => (Some(tree), logical.len()),
-        Err(ParseError::UnexpectedToken { offset, .. }) if logical.len() <= MAX_REPAIR_BYTES => {
-            if let Some(nodes) = recover_local(parser, logical, source.len(), offset, dialect, byte)
-            {
-                return (nodes, None);
-            }
+    let (tree, cutoff) = match incremental::parse(&input, parser, boundary, prefix, |tree| {
+        materialize(Some(tree), logical.len(), source.len(), byte)
+    }) {
+        Ok(result) => return result,
+        Err(ParseError::UnexpectedToken { offset, .. }) => {
             recover_prefix(logical, offset, dialect, parse)
         }
         Err(_) => (None, 0),
     };
     (materialize(tree.as_ref(), cutoff, source.len(), byte), None)
-}
-
-// Accept one insertion at the failure point. Other repairs use the prefix fallback.
-fn recover_local(
-    parser: &Parser,
-    input: &str,
-    len: usize,
-    offset: usize,
-    dialect: SassDialect,
-    byte: impl Fn(usize) -> usize,
-) -> Option<Vec<Node>> {
-    let delimiter = *input.as_bytes().get(offset)?;
-    let boundary = matches!(
-        (dialect, delimiter),
-        (SassDialect::Scss, b';' | b'}') | (SassDialect::Indented, b'\n')
-    );
-    if !boundary && !matches!(delimiter, b')' | b',') {
-        return None;
-    }
-    let tree = parser.parse_recovering(input).ok()?;
-    let nodes = materialize(Some(&tree), input.len(), len, &byte);
-    let span = byte(offset)..byte(offset + 1);
-    let mut errors = nodes.iter().enumerate().filter(|(_, node)| node.term == 0);
-    let (id, error) = errors.next()?;
-    let parent = error.parent?;
-    if error.range != (span.start..span.start)
-        || errors.next().is_some()
-        || nodes[parent].children.last() != Some(&id)
-    {
-        return None;
-    }
-    match name(nodes[parent].term) {
-        "BinaryExpression" => recover_operand(&nodes, id, parent, delimiter, span)?,
-        "Declaration" if dialect == SassDialect::Scss && boundary => {
-            recover_empty_declaration(&nodes, id, parent, delimiter, span)?;
-        }
-        _ if boundary => recover_closer(&nodes, id, &nodes[parent], delimiter, span)?,
-        _ => return None,
-    }
-    Some(nodes)
-}
-
-// A missing right operand must not consume the delimiter or the next item.
-fn recover_operand(
-    nodes: &[Node],
-    error: usize,
-    binary_id: usize,
-    delimiter: u8,
-    span: Range<usize>,
-) -> Option<()> {
-    let binary = &nodes[binary_id];
-    if binary.range.end != span.start
-        || binary
-            .children
-            .iter()
-            .rev()
-            .skip(1)
-            .map(|&child| name(nodes[child].term))
-            .find(|term| !matches!(*term, "Comment" | "LineComment"))
-            != Some("BinOp")
-    {
-        return None;
-    }
-    let container_id = binary.parent?;
-    let container = &nodes[container_id];
-    match (name(container.term), delimiter) {
-        ("ArgList", b')' | b',') | ("ParenthesizedValue", b')') => {
-            (keeps_delimiter(nodes, error, container_id, delimiter, &span)
-                && std::iter::successors(container.parent, |&id| nodes[id].parent)
-                    .any(|id| name(nodes[id].term) == "Declaration"))
-            .then_some(())
-        }
-        ("Declaration", _) => declaration_boundary(nodes, error, container, delimiter, span),
-        _ => None,
-    }
-}
-
-fn recover_empty_declaration(
-    nodes: &[Node],
-    error: usize,
-    declaration: usize,
-    delimiter: u8,
-    span: Range<usize>,
-) -> Option<()> {
-    let declaration = &nodes[declaration];
-    // Before the inserted marker, only the declaration name, colon, and
-    // comments can remain. Do not accept a repair of a partial value.
-    let (_, children) = declaration.children.split_last()?;
-    let mut content = children
-        .iter()
-        .map(|&id| name(nodes[id].term))
-        .filter(|term| !matches!(*term, "Comment" | "LineComment"));
-    if !matches!(
-        content.next(),
-        Some("PropertyName" | "VariableName" | "SassVariableName" | "Interpolation")
-    ) || content.next() != Some(":")
-        || content.next().is_some()
-    {
-        return None;
-    }
-    declaration_boundary(nodes, error, declaration, delimiter, span)
-}
-
-fn declaration_boundary(
-    nodes: &[Node],
-    error: usize,
-    declaration: &Node,
-    delimiter: u8,
-    span: Range<usize>,
-) -> Option<()> {
-    let list = declaration.parent?;
-    let list_name = name(nodes[list].term);
-    (declaration.range.end == span.start
-        && match delimiter {
-            b'}' => list_name == "Block" && keeps_delimiter(nodes, error, list, delimiter, &span),
-            b';' => {
-                matches!(list_name, "Block" | "StyleSheet")
-                    && keeps_delimiter(nodes, error, list, delimiter, &span)
-            }
-            // Newlines in indented Sass do not have visible syntax nodes.
-            b'\n' => matches!(list_name, "Block" | "StyleSheet"),
-            _ => false,
-        })
-    .then_some(())
-}
-
-fn keeps_delimiter(
-    nodes: &[Node],
-    error: usize,
-    parent: usize,
-    delimiter: u8,
-    span: &Range<usize>,
-) -> bool {
-    nodes.get(error + 1).is_some_and(|next| {
-        next.parent == Some(parent)
-            && name(next.term).as_bytes() == [delimiter]
-            && next.range == *span
-    })
-}
-
-// Accept one missing `)` at a declaration separator or a SCSS block closer.
-fn recover_closer(
-    nodes: &[Node],
-    error: usize,
-    group: &Node,
-    delimiter: u8,
-    span: Range<usize>,
-) -> Option<()> {
-    if delimiter == b'}' {
-        // The brace must remain as the actual block closer, not interpolation.
-        let close = nodes.get(error + 1)?;
-        if name(close.term) != "}"
-            || close.range != span
-            || name(nodes[close.parent?].term) != "Block"
-        {
-            return None;
-        }
-    }
-    let parent = &nodes[group.parent?];
-    let in_declaration = match name(group.term) {
-        "ArgList" if name(parent.term) == "CallExpression" => {
-            std::iter::successors(parent.parent, |&id| nodes[id].parent)
-                .any(|id| name(nodes[id].term) == "Declaration")
-        }
-        "ParenthesizedValue" => name(parent.term) == "Declaration",
-        "Map" => name(parent.term) == "Declaration" && map_can_close(nodes, group),
-        _ => false,
-    };
-    in_declaration.then_some(())
-}
-
-fn map_can_close(nodes: &[Node], map: &Node) -> bool {
-    // Skip the recovered closer and trivia. A pending key or colon still
-    // needs more than `)`. A string value has a colon just before it.
-    let mut items = map
-        .children
-        .iter()
-        .rev()
-        .skip(1)
-        .map(|&id| name(nodes[id].term))
-        .filter(|item| !matches!(*item, "Comment" | "LineComment"));
-    match items.next() {
-        Some(":" | ")") | None => false,
-        Some("StringLiteral") => items.next() == Some(":"),
-        Some(_) => true,
-    }
 }
 
 // Bounded local repair. Only append to a prefix, so no real source is removed

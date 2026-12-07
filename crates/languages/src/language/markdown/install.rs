@@ -224,6 +224,15 @@ fn install(host: MarkdownConfig, parser: Arc<MarkdownParserConfig>) -> Extension
         Extension::default()
     };
     Extension::group([
+        crate::language_data::independent_parser(|state, text| {
+            let context = state.context();
+            let config = context.facet(&CONFIG)?;
+            config
+                .as_ref()
+                .as_ref()
+                .map(|config| parse_text(&context, text, config))
+                .transpose()
+        }),
         CONFIG.of(InstalledConfig { host, parser }),
         DOCUMENT.extension(),
         keys,
@@ -244,8 +253,16 @@ fn parse(
     state: &StateContext<'_>,
     config: &InstalledConfig,
 ) -> Result<SupportedDocument, ConfigurationError> {
+    parse_text(state, state.text().clone(), config)
+}
+
+fn parse_text(
+    state: &StateContext<'_>,
+    text: crate::Text,
+    config: &InstalledConfig,
+) -> Result<SupportedDocument, ConfigurationError> {
     SupportedDocument::parse_markdown_with_mount_lines(
-        state.text().clone(),
+        text,
         StreamSettings::default(),
         Arc::clone(&config.parser),
         mount_line_policy(state)?,

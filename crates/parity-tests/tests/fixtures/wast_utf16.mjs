@@ -50,6 +50,10 @@ try {
         const parser = wastLanguage.configure({strict}).parser;
         for (const [name, source] of [
             ['empty', ''],
+            ['escaped quotes before a lone low surrogate and a valid string',
+                '"\\'.repeat(24) + 'x\udc00(ok "closed")'],
+            ['failed string ending on a lone high surrogate before a valid string',
+                '"a\\'.repeat(18) + 'x\ud800("ok")'],
             ['mixed endings and escaped lone surrogate', valid],
             ['raw sole CR in line comment', ';; 😀\r(hidden)\r\n (i32.const 0)'],
             ['lone high and low surrogates outside tokens', '(func \ud800 \udc00)'],

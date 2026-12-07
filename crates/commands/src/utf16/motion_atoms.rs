@@ -14,7 +14,13 @@ pub(super) struct MotionAtoms {
 impl MotionAtoms {
     pub(super) fn new(state: &EditorState) -> Result<Self, EditError> {
         let sets = state.facet(&ATOMIC_RANGES)?;
-        let length = state.text().len();
+        Self::from_sets(state.text().len(), sets)
+    }
+
+    pub(super) fn from_sets(
+        length: usize,
+        sets: Arc<Vec<RangeSet<AtomicRange>>>,
+    ) -> Result<Self, EditError> {
         if sets.iter().any(|set| set.end() > length) {
             return Err(EditError::InvalidRange);
         }

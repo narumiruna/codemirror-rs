@@ -7,7 +7,7 @@ use crate::{
     EditError, EditorState, StateEffectType, Text, Transaction, line_projection::EditorOffsets,
 };
 
-use super::{Action, Diagnostic, Severity, enable_lint};
+use super::{Action, Diagnostic, DiagnosticMessageRenderer, Severity, enable_lint};
 
 /// A source diagnostic in CodeMirror UTF-16 code units.
 /// Its actions use the current UTF-8 marker positions, not this range.
@@ -16,6 +16,7 @@ pub struct Utf16Diagnostic {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
+    pub render_message: Option<DiagnosticMessageRenderer>,
     pub source: Option<String>,
     pub mark_class: Option<String>,
     pub actions: Vec<Action>,
@@ -27,6 +28,7 @@ impl Utf16Diagnostic {
             range,
             severity,
             message: message.into(),
+            render_message: None,
             source: None,
             mark_class: None,
             actions: Vec::new(),
@@ -84,6 +86,7 @@ pub fn import_utf16_diagnostics(
                 range: bytes,
                 severity: diagnostic.severity,
                 message: diagnostic.message,
+                render_message: diagnostic.render_message,
                 source: diagnostic.source,
                 mark_class: diagnostic.mark_class,
                 actions: diagnostic.actions,

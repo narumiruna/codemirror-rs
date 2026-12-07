@@ -109,9 +109,11 @@ try {
     }
 
     for (const [name, part, repeat] of [
+        ['nested-errors', '(@', 2048],
         ['unclosed-comment', '(;', 256],
         ['unclosed-comment-crlf', '(;\r\n', 256],
         ['escaped-string', '"\\', 512],
+        ['escaped-string-long', '"\\', 2048],
     ]) {
         const source = part.repeat(repeat);
         const direct = records(parser.parse(source), source);

@@ -19,13 +19,22 @@ use super::{
     MatchMode,
     apply_utf16::{PickedCompletion, picked_completion},
     ranking::utf16::Completion,
-    session::{CompletionStatus, CompletionStep},
+    session::{CompletionStatus, CompletionStep, publication::PublicationTimers},
     session_utf16::{CompletionAction, CompletionRow, CompletionSession, prepare_action, project},
     source_utf16::{
         CompletionRequest, CompletionResultWithHooks, CompletionSource, CompletionSourceResult,
         CompletionSourceWithHooks, CompletionUpdateContext, DeferredCompletionSource,
     },
 };
+
+pub(super) mod selectors;
+
+struct SourceStep<'a> {
+    previous_pos: usize,
+    changes: &'a ChangeDesc,
+    selection_set: bool,
+    effects: &'a [StateEffect],
+}
 
 /// Activation and ranking settings for the UTF-16 source driver.
 #[derive(Clone, Copy, Debug)]
@@ -60,8 +69,9 @@ type Activate = Arc<dyn Fn(&PickedCompletion) -> bool + Send + Sync>;
 static ACTIVATE: LazyLock<Facet<Activate, Vec<Activate>>> = LazyLock::new(Facet::collect);
 
 /// Install a predicate for reopening completion after a pick. The session
-/// reads it from the accepted state and calls it once on an annotated
-/// `input.complete` step. A true result discards old results and queues
+/// reads it from the accepted state, once per provider on an annotated
+/// `input.complete` step and again when the query worker observes the step.
+/// A true result for a provider discards its old result and queues
 /// an implicit query even when typing activation is disabled.
 ///
 /// Clones of the same extension are equivalent. A session rejects distinct
@@ -89,7 +99,7 @@ type Clock = dyn Fn() -> Duration + Send + Sync;
 struct DeferredSync {
     interval: Duration,
     clock: Box<Clock>,
-    timer: Option<Timer>,
+    timers: PublicationTimers<Timer>,
 }
 
 // If deadlines tie, run the timer that was armed first.
@@ -131,6 +141,7 @@ enum Composition {
 /// Make a new session when replacing the view state without a transaction.
 pub struct CompletionSourceSession {
     state: EditorState,
+    base_config: CompletionSourceConfig,
     config: CompletionSourceConfig,
     compare: Box<Compare>,
     sources: Vec<Source>,
@@ -145,8 +156,10 @@ pub struct CompletionSourceSession {
     composition_restarts: VecDeque<Timer>,
     timer_order: u64,
     last_host_time: Duration,
+    pub(super) owner: Arc<()>,
     next_query: u64,
     ready: CompletionSession,
+    anchor: Option<usize>,
     shown_at: Option<Duration>,
     disabled: bool,
 }
@@ -162,13 +175,15 @@ struct Detached {
 }
 
 #[derive(Clone)]
-enum Callback {
+pub enum CompletionProvider {
     Sync(CompletionSource),
     SyncWithHooks(CompletionSourceWithHooks),
     Deferred(DeferredCompletionSource),
 }
 
-impl Callback {
+type Callback = CompletionProvider;
+
+impl CompletionProvider {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Sync(a), Self::Sync(b)) => Arc::ptr_eq(a, b),
@@ -234,7 +249,10 @@ impl Running {
 
     fn abort_for_edit(&self, update: &SourceUpdate, changes: &ChangeDesc) -> bool {
         update.kind == Interaction::Reset
-            || !changes.is_empty() && (!update.kind.simple() || self.abort_on_doc_change)
+            || !changes.is_empty()
+                && (!update.kind.simple()
+                    || self.abort_on_doc_change
+                    || self.request.abort_on_change())
     }
 
     fn observe_update(&mut self, update: &SourceUpdate, changes: &ChangeDesc) {
@@ -253,6 +271,7 @@ impl Drop for Running {
     }
 }
 
+#[derive(Clone)]
 struct Active {
     result: Arc<CompletionResultWithHooks>,
     range: Range<usize>,
@@ -282,6 +301,19 @@ struct SourceUpdate {
     activate: bool,
 }
 
+fn classify(
+    kind: Interaction,
+    typing: bool,
+    picked: Option<&PickedCompletion>,
+    callback: Option<&Activate>,
+) -> (Interaction, bool) {
+    if picked.is_some_and(|item| callback.is_some_and(|predicate| predicate(item))) {
+        (Interaction::Reset, true)
+    } else {
+        (kind, typing)
+    }
+}
+
 impl Phase {
     fn is_pending(&self) -> bool {
         match self {
@@ -308,15 +340,20 @@ impl Phase {
             }
         };
         if kind == Interaction::Reset {
+            if let Self::Running(running) = &self {
+                running.request.abort();
+            }
             return Ok(retry());
         }
         let mut active = match self {
             Self::Active(active) => active,
             Self::Running(mut running) => {
                 if kind == Interaction::Other && touches(pos..pos) {
+                    running.request.abort();
                     return Ok(retry());
                 }
                 if running.abort_for_edit(update, changes) {
+                    running.request.abort();
                     return Ok(running
                         .requested
                         .map_or_else(retry, |explicit| Self::Pending { explicit }));
@@ -393,17 +430,31 @@ impl CompletionSourceSession {
         compare: impl Fn(&Completion<'_>, &Completion<'_>) -> Ordering + Send + Sync + 'static,
     ) -> Result<Self, EditError> {
         activation(state)?;
-        Ok(Self {
+        let base_config = config;
+        let config = super::config_utf16::apply(state, config)?;
+        let mut session = Self::empty(state, base_config, config, Box::new(compare));
+        session.sources = callbacks(state)?
+            .into_iter()
+            .map(|callback| Source {
+                callback,
+                phase: Phase::Idle,
+            })
+            .collect();
+        Ok(session)
+    }
+
+    fn empty(
+        state: &EditorState,
+        base_config: CompletionSourceConfig,
+        config: CompletionSourceConfig,
+        compare: Box<Compare>,
+    ) -> Self {
+        Self {
             state: state.clone(),
+            base_config,
             config,
-            compare: Box::new(compare),
-            sources: callbacks(state)?
-                .into_iter()
-                .map(|callback| Source {
-                    callback,
-                    phase: Phase::Idle,
-                })
-                .collect(),
+            compare,
+            sources: Vec::new(),
             detached: Vec::new(),
             displayed_sources: Vec::new(),
             start_queued: false,
@@ -413,11 +464,13 @@ impl CompletionSourceSession {
             composition_restarts: VecDeque::new(),
             timer_order: 0,
             last_host_time: Duration::ZERO,
+            owner: Arc::new(()),
             next_query: 0,
             ready: CompletionSession::new(config.select_on_open),
+            anchor: None,
             shown_at: None,
             disabled: false,
-        })
+        }
     }
 
     /// Coordinate source replies using `update_sync_time` (100 ms by default
@@ -442,14 +495,25 @@ impl CompletionSourceSession {
         session.deferred_sync = Some(DeferredSync {
             interval: update_sync_time,
             clock: Box::new(clock),
-            timer: None,
+            timers: PublicationTimers::new(),
         });
         Ok(session)
+    }
+
+    pub(super) fn set_sync_interval(&mut self, interval: Duration) {
+        if let Some(sync) = &mut self.deferred_sync {
+            sync.interval = interval;
+        }
     }
 
     /// Whether this driver has observed the exact accepted editor snapshot.
     pub fn is_current(&self, state: &EditorState) -> bool {
         self.state.same_snapshot(state)
+    }
+
+    /// Whether the current ordered provider list is nonempty.
+    pub fn has_sources(&self) -> bool {
+        !self.sources.is_empty()
     }
 
     pub fn status(&self) -> CompletionStatus {
@@ -464,8 +528,7 @@ impl CompletionSourceSession {
 
     /// Enabled rows and picks for the current snapshot. A pending source can
     /// disable the list until the next batch. Use [`Self::displayed_rows`] and
-    /// [`Self::accept_pointer`] for retained rows. Read-only states can show
-    /// rows but cannot accept picks.
+    /// [`Self::accept_pointer`] for retained rows. Read-only states decline keyboard acceptance.
     pub fn ready(&self) -> Option<&CompletionSession> {
         (!self.disabled && self.ready.is_open_for(&self.state)).then_some(&self.ready)
     }
@@ -524,11 +587,34 @@ impl CompletionSourceSession {
         self.ready.rows()
     }
 
+    /// The global index painted as selected, including on a disabled dialog.
+    pub fn displayed_selection(&self) -> Option<usize> {
+        self.ready.selected_index()
+    }
+
+    /// Identity of the options used to build the rendered list. A disabled
+    /// list retains the previous identity until a result replaces it.
+    pub fn displayed_publication(&self) -> Option<&super::utf16::PublishedOptions> {
+        self.ready.publication()
+    }
+
+    /// Global row indices in the mounted list. Keep this window when the
+    /// selection is cleared or moves within it.
+    pub fn displayed_window(&self) -> Range<usize> {
+        self.ready.render_window()
+    }
+
+    /// UTF-16 tooltip position. Includes sources with no ranked options.
+    pub fn popup_anchor(&self) -> Option<usize> {
+        self.anchor
+    }
+
     /// Prepare a text pick for a displayed row without the keyboard delay.
     /// Use the row's original item and its source's current replacement range,
     /// even while the list is disabled and the result no longer lists that item.
     /// Decline if the row is no longer displayed, its source has no active
-    /// result, or the state is read-only or not the current snapshot.
+    /// result, or the state is not the current snapshot. Like the pinned row
+    /// listener, this explicit pointer action does not check the keyboard read-only policy.
     /// Apply the returned transaction and forward the accepted step as usual.
     pub fn accept_pointer<'a>(
         &self,
@@ -549,7 +635,7 @@ impl CompletionSourceSession {
         annotations: &[Annotation],
         resolve: impl FnOnce(&CompletionRow) -> Result<CompletionAction, EditError>,
     ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
-        if !self.is_current(state) || state.read_only() {
+        if !self.is_current(state) {
             return Ok(None);
         }
         let Some(index) = self
@@ -613,12 +699,16 @@ impl CompletionSourceSession {
             {
                 running.supersede(Some(explicit));
             } else {
+                if let Phase::Running(running) = &source.phase {
+                    running.request.abort();
+                }
                 source.phase = Phase::Pending { explicit };
             }
         }
         self.detached.retain_mut(|source| {
             let running = &mut source.running;
             if running.past_update_limit(now) {
+                running.request.abort();
                 return false;
             }
             running.supersede(None);
@@ -626,30 +716,48 @@ impl CompletionSourceSession {
         });
         self.disabled = !self.ready.rows().is_empty();
         self.schedule(now);
-        self.cancel_obsolete_publication();
         true
     }
 
-    /// Dismiss available or pending completion without canceling running work.
+    /// Dismiss available or pending completion using the supplied clock, or
+    /// the last reported host time. Only the slow-query update limit cancels work.
     /// Its reply cannot reopen the list. Drop the session to cancel requests
     /// that have not settled. If an explicit-start timer was canceled before
     /// it fired, the next batch still uses the 50 ms delay, but an implicit
     /// request stays implicit. A queued composition restart is not dismissed.
     pub fn close_completion(&mut self) -> bool {
+        let now = self
+            .deferred_sync
+            .as_ref()
+            .map_or(self.last_host_time, |sync| (sync.clock)());
+        self.close_completion_at(now)
+    }
+
+    /// Dismiss at a known time. Like other visible transactions, closing can
+    /// abort a query when it has seen 50 updates and is over one second old.
+    pub fn close_completion_at(&mut self, now: Duration) -> bool {
+        self.last_host_time = now;
         if self.status() == CompletionStatus::Inactive {
             return false;
         }
-        for running in self
-            .sources
-            .iter_mut()
-            .filter_map(|source| match &mut source.phase {
-                Phase::Running(running) => Some(running),
-                _ => None,
-            })
-            .chain(self.detached.iter_mut().map(|source| &mut source.running))
-        {
-            running.supersede(None);
+        let dismiss = |running: &mut Running| {
+            if running.past_update_limit(now) {
+                running.request.abort();
+                false
+            } else {
+                running.supersede(None);
+                true
+            }
+        };
+        for source in &mut self.sources {
+            if let Phase::Running(running) = &mut source.phase
+                && !dismiss(running)
+            {
+                source.phase = Phase::Idle;
+            }
         }
+        self.detached
+            .retain_mut(|source| dismiss(&mut source.running));
         self.dismiss();
         true
     }
@@ -665,6 +773,8 @@ impl CompletionSourceSession {
         let tr = step.transaction();
         let state = &tr.state;
         self.state = state.clone();
+        self.config = super::config_utf16::apply(state, self.base_config)?;
+        self.ready.select_on_open = self.config.select_on_open;
         let callback = match activation(state) {
             Ok(callback) => callback,
             Err(error) => {
@@ -673,13 +783,11 @@ impl CompletionSourceSession {
                 return Err(error);
             }
         };
-        let reactivate = tr.is_user_event("input.complete")
-            && tr
-                .annotation(picked_completion())
-                .is_some_and(|item| callback.as_ref().is_some_and(|predicate| predicate(item)));
-        let kind = if reactivate {
-            Interaction::Reset
-        } else if tr.is_user_event("input.type") {
+        let picked = tr
+            .is_user_event("input.complete")
+            .then(|| tr.annotation(picked_completion()))
+            .flatten();
+        let kind = if tr.is_user_event("input.type") {
             Interaction::Typing
         } else if tr.is_user_event("delete.backward") {
             Interaction::Backward
@@ -688,29 +796,46 @@ impl CompletionSourceSession {
         } else {
             Interaction::Other
         };
-        let activate = reactivate || kind == Interaction::Typing && self.config.activate_on_typing;
-        let result = self.update_sources(step, kind, activate, now);
+        let typing = kind == Interaction::Typing && self.config.activate_on_typing;
+        let result = self.update_sources(
+            &SourceStep {
+                previous_pos: cursor(step.start()),
+                changes: step.changes().desc(),
+                selection_set: step.selection_set(),
+                effects: &tr.effects,
+            },
+            kind,
+            || classify(kind, typing, picked, callback.as_ref()),
+            Some(now),
+        );
         if result.is_err() {
             self.cancel();
         }
-        result
+        result.map(|_| ())
     }
 
     fn update_sources(
         &mut self,
-        step: &TransactionStep,
+        step: &SourceStep<'_>,
         kind: Interaction,
-        activate: bool,
-        now: Duration,
-    ) -> Result<(), EditError> {
+        mut classify: impl FnMut() -> (Interaction, bool),
+        worker_time: Option<Duration>,
+    ) -> Result<bool, EditError> {
         let mut previous = std::mem::take(&mut self.sources);
         let callbacks = callbacks(&self.state)?;
-        let changes = step.changes().desc();
-        let update = SourceUpdate {
-            state: self.state.clone(),
-            previous_pos: cursor(step.start()),
-            kind,
-            activate,
+        let changes = step.changes;
+        self.anchor = self.anchor.map(|pos| map(changes, pos, Assoc::Before));
+        self.ready.render_limit =
+            super::display_utf16::display_settings(&self.state)?.max_rendered_options;
+        let state = self.state.clone();
+        let mut update = || {
+            let (kind, activate) = classify();
+            SourceUpdate {
+                state: state.clone(),
+                previous_pos: step.previous_pos,
+                kind,
+                activate,
+            }
         };
         let same_sources = same_callbacks(previous.iter().map(|s| &s.callback), callbacks.iter());
         let previous_results = active_results(&previous).cloned().collect::<Vec<_>>();
@@ -734,7 +859,7 @@ impl CompletionSourceSession {
                     Phase::Idle
                 };
             let was_idle = before.is_idle();
-            let phase = before.update(&update, changes)?;
+            let phase = before.update(&update(), changes)?;
             activated |= was_idle && phase.is_pending();
             self.sources.push(Source { callback, phase });
         }
@@ -747,7 +872,7 @@ impl CompletionSourceSession {
         let same_results = active_results(&self.sources)
             .map(Arc::as_ptr)
             .eq(previous_results.iter().map(Arc::as_ptr));
-        let rebuild = step.selection_set()
+        let rebuild = step.selection_set
             || !same_results
             || self.sources.iter().any(|s| {
                 matches!(&s.phase, Phase::Active(a) if changes.touches_range(a.range.clone()) != RangeTouch::None)
@@ -757,14 +882,10 @@ impl CompletionSourceSession {
             || !changes.is_empty()
             || activated
             || kind.simple() && !previous_results.is_empty();
-        if notify {
-            self.observe_update(step, &update, changes, now);
+        if notify && let Some(now) = worker_time {
+            self.observe_update(step, &update(), changes, now);
         }
-        let selection_effects = step
-            .transaction()
-            .effects
-            .iter()
-            .filter_map(|effect| effect.get(&SELECT));
+        let selection_effects = step.effects.iter().filter_map(|effect| effect.get(&SELECT));
         let selection_only = !notify && selection_effects.clone().next().is_some();
         let pending = self.pending();
         if pending && rebuild && !self.ready.rows().is_empty() {
@@ -777,7 +898,10 @@ impl CompletionSourceSession {
             // the pin would keep its previous dialog.
             let keep_clear =
                 !rebuild && !self.ready.rows().is_empty() && self.ready.selected_index().is_none();
-            self.publish(now)?;
+            self.publish_rows(
+                worker_time.unwrap_or_default(),
+                worker_time.is_none() || self.deferred_sync.is_some(),
+            )?;
             if keep_clear {
                 self.ready.set_selected_index(None);
             }
@@ -791,48 +915,67 @@ impl CompletionSourceSession {
                 selection_changed = true;
             }
         }
-        if selection_changed && !notify {
-            self.observe_update(step, &update, changes, now);
+        if selection_changed
+            && !notify
+            && let Some(now) = worker_time
+        {
+            self.observe_update(step, &update(), changes, now);
         }
-        self.cancel_obsolete_publication();
-        Ok(())
+        Ok(notify || selection_changed)
     }
 
     fn observe_update(
         &mut self,
-        step: &TransactionStep,
+        step: &SourceStep<'_>,
         update: &SourceUpdate,
         changes: &ChangeDesc,
         now: Duration,
     ) {
+        self.observe_running(Some((update, changes)), now);
+        self.schedule(now);
+        if self.composition != Composition::None {
+            if update.kind == Interaction::Typing {
+                self.composition = Composition::Typed;
+            } else if self.composition == Composition::Typed && step.selection_set {
+                self.composition = Composition::MovedAfterTyping;
+            }
+        }
+    }
+
+    // A visible publication counts as a transaction on every remaining query,
+    // but it does not change the text or caret to replay against its reply.
+    fn observe_running(&mut self, edit: Option<(&SourceUpdate, &ChangeDesc)>, now: Duration) {
+        let observe = |running: &mut Running| {
+            if let Some((update, changes)) = edit {
+                running.observe_update(update, changes);
+            } else {
+                running.updates_seen = running.updates_seen.saturating_add(1);
+            }
+        };
         for source in &mut self.sources {
             let Phase::Running(running) = &mut source.phase else {
                 continue;
             };
             if running.past_update_limit(now) {
+                running.request.abort();
                 source.phase = running
                     .requested
                     .map_or(Phase::Idle, |explicit| Phase::Pending { explicit });
             } else {
-                running.observe_update(update, changes);
+                observe(running);
             }
         }
         self.detached.retain_mut(|source| {
             let running = &mut source.running;
-            if running.abort_for_edit(update, changes) || running.past_update_limit(now) {
+            if edit.is_some_and(|(update, changes)| running.abort_for_edit(update, changes))
+                || running.past_update_limit(now)
+            {
+                running.request.abort();
                 return false;
             }
-            running.observe_update(update, changes);
+            observe(running);
             true
         });
-        self.schedule(now);
-        if self.composition != Composition::None {
-            if update.kind == Interaction::Typing {
-                self.composition = Composition::Typed;
-            } else if self.composition == Composition::Typed && step.selection_set() {
-                self.composition = Composition::MovedAfterTyping;
-            }
-        }
     }
 
     fn next_timer(&self) -> Option<Timer> {
@@ -862,6 +1005,7 @@ impl CompletionSourceSession {
             self.request_start(now, false);
             Ok(())
         } else if self.publication_timer() == Some(timer) {
+            self.deferred_sync.as_mut().unwrap().timers.fire(timer);
             self.flush_replies(now)
         } else {
             self.query_timer = None;
@@ -1011,7 +1155,7 @@ impl CompletionSourceSession {
 
     fn wait_for_replies(&mut self, now: Duration) -> bool {
         let waiting = self.running().any(|r| r.reply.is_none());
-        if waiting {
+        if waiting && !self.deferred_sync.as_ref().unwrap().timers.armed() {
             self.arm_publication(now);
         }
         waiting
@@ -1032,7 +1176,7 @@ impl CompletionSourceSession {
     }
 
     fn publish_reply_batch(&mut self, now: Duration) -> Result<(), EditError> {
-        self.deferred_sync.as_mut().unwrap().timer = None;
+        self.deferred_sync.as_mut().unwrap().timers.cancel_current();
         self.discard_detached_replies();
         let mut finished = self
             .sources
@@ -1051,6 +1195,7 @@ impl CompletionSourceSession {
         }
         if published || self.disabled {
             self.publish(now)?;
+            self.observe_running(None, now);
             // The pin dispatches a state update when it publishes, which
             // re-arms the separate debounce for any providers not yet started.
             self.schedule(now);
@@ -1088,6 +1233,7 @@ impl CompletionSourceSession {
                     Phase::Pending { explicit }
                 }
                 Some(explicit) => start_query(
+                    &self.owner,
                     &self.state,
                     &source.callback,
                     explicit,
@@ -1115,6 +1261,7 @@ impl CompletionSourceSession {
                 )?
             } else {
                 start_query(
+                    &self.owner,
                     &self.state,
                     &source.callback,
                     explicit,
@@ -1136,12 +1283,7 @@ impl CompletionSourceSession {
     // A selection-only effect changes no rows. Also retain existing custom
     // highlights when the update does not require a rebuild.
     fn rebind_rows(&mut self, selection_only: bool) -> bool {
-        if self.disabled
-            || self.ready.rows().is_empty()
-            || !selection_only && !self.sources.iter().any(|source| {
-                matches!(&source.phase, Phase::Active(active) if active.result.get_match.is_some())
-            })
-        {
+        if self.disabled || self.ready.rows().is_empty() {
             return false;
         }
         let ranges = self
@@ -1150,11 +1292,20 @@ impl CompletionSourceSession {
             .map(|origin| self.active_for(origin).map(|active| active.range.clone()))
             .collect::<Option<Vec<_>>>();
         let Some(ranges) = ranges else { return false };
-        self.ready.rebind(&self.state, ranges);
+        let renew_handles = !selection_only
+            && !self
+                .sources
+                .iter()
+                .any(|s| matches!(&s.phase, Phase::Active(a) if a.result.get_match.is_some()));
+        self.ready.rebind(&self.state, ranges, renew_handles);
         true
     }
 
     fn publish(&mut self, now: Duration) -> Result<(), EditError> {
+        self.publish_rows(now, self.deferred_sync.is_some())
+    }
+
+    fn publish_rows(&mut self, now: Duration, coordinated: bool) -> Result<(), EditError> {
         let (callbacks, results): (Vec<_>, Vec<_>) = self
             .sources
             .iter()
@@ -1167,24 +1318,29 @@ impl CompletionSourceSession {
             })
             .unzip();
         let pending = self.pending();
-        let retain = self.deferred_sync.is_some() && pending && !self.ready.rows().is_empty();
+        let retain = coordinated && pending && !self.ready.rows().is_empty();
         let mut origins = Vec::new();
+        let comparator = super::config_utf16::comparator(&self.state)?;
         let rows = project(
             &self.state,
             &results,
             self.config.match_mode,
             |index, item, found| callbacks[index].1.map(|get_match| get_match(item, found)),
-            &self.compare,
+            comparator.as_deref().unwrap_or(&*self.compare),
             |index| origins.push(callbacks[index].0.clone()),
         );
+        self.ready.render_limit =
+            super::display_utf16::display_settings(&self.state)?.max_rendered_options;
         let has_rows = self.ready.set_rows(&self.state, rows, retain)?;
         if has_rows || !retain {
             self.displayed_sources = origins;
         }
         self.disabled = retain && !has_rows;
         if has_rows {
+            self.anchor = results.iter().map(|r| r.range.start).min();
             self.shown_at.get_or_insert(now);
         } else if !self.disabled {
+            self.anchor = None;
             self.shown_at = None;
         }
         if !has_rows && !pending {
@@ -1194,25 +1350,17 @@ impl CompletionSourceSession {
     }
 
     fn publication_timer(&self) -> Option<Timer> {
-        self.deferred_sync.as_ref().and_then(|sync| sync.timer)
+        self.deferred_sync
+            .as_ref()
+            .and_then(|sync| sync.timers.next())
     }
 
     fn arm_publication(&mut self, now: Duration) {
         let sync = self.deferred_sync.as_mut().unwrap();
-        if sync.timer.is_none() {
-            sync.timer = Some(Timer::arm(
-                now.saturating_add(sync.interval),
-                &mut self.timer_order,
-            ));
-        }
-    }
-
-    fn cancel_obsolete_publication(&mut self) {
-        if self.publication_timer().is_some()
-            && !self.running().any(|r| self.disabled || r.reply.is_some())
-        {
-            self.deferred_sync.as_mut().unwrap().timer = None;
-        }
+        sync.timers.arm(Timer::arm(
+            now.saturating_add(sync.interval),
+            &mut self.timer_order,
+        ));
     }
 
     fn schedule(&mut self, now: Duration) {
@@ -1241,7 +1389,8 @@ impl CompletionSourceSession {
                 source.phase = Phase::Idle;
             }
         }
-        self.cancel_obsolete_publication();
+        // A pending publication timer survives dismissal. A later batch may
+        // settle before it fires and publish at the original deadline.
     }
 
     fn cancel(&mut self) {
@@ -1252,12 +1401,15 @@ impl CompletionSourceSession {
         for source in &mut self.sources {
             source.phase = Phase::Idle;
         }
-        self.cancel_obsolete_publication();
+        if let Some(sync) = &mut self.deferred_sync {
+            sync.timers = PublicationTimers::new();
+        }
     }
 
     fn clear_list(&mut self) {
         self.query_timer = None;
         self.ready.close();
+        self.anchor = None;
         self.displayed_sources.clear();
         self.shown_at = None;
         self.disabled = false;
@@ -1294,13 +1446,14 @@ fn result_range(
 }
 
 fn start_query(
+    owner: &Arc<()>,
     state: &EditorState,
     callback: &Callback,
     explicit: bool,
     now: Duration,
     next_query: &mut u64,
 ) -> Result<Phase, EditError> {
-    let request = CompletionRequest::new(state, cursor(state), explicit);
+    let request = CompletionRequest::new(state, cursor(state), explicit, owner.clone());
     let (reply, abort_on_doc_change) = match callback {
         Callback::Deferred(callback) => {
             (callback.0.start)(request.clone());
@@ -1323,7 +1476,29 @@ fn start_query(
     }))
 }
 
+type Overrides = Arc<[CompletionProvider]>;
+static OVERRIDE: LazyLock<Facet<Overrides, Vec<Overrides>>> = LazyLock::new(Facet::collect);
+
+/// Replace positional sources. An empty list suppresses all sources. Use the
+/// same list allocation for equivalent bindings in different extensions.
+pub fn override_completion_sources(sources: Arc<[CompletionProvider]>) -> Extension {
+    OVERRIDE.of(sources)
+}
+
+/// Use one deferred provider instead of positional language data. Removing
+/// this extension restores the positional providers on the next view update.
+pub fn override_deferred_completion_source(source: DeferredCompletionSource) -> Extension {
+    override_completion_sources(Arc::from([Callback::Deferred(source)]))
+}
+
 fn callbacks(state: &EditorState) -> Result<Vec<Callback>, EditError> {
+    let overrides = state.facet(&OVERRIDE)?;
+    if let Some(source) = overrides.first() {
+        if overrides.iter().any(|other| !Arc::ptr_eq(source, other)) {
+            return Err(ConfigurationError::InvalidFieldData.into());
+        }
+        return Ok(source.to_vec());
+    }
     let mut unique: Vec<Callback> = Vec::new();
     for data in state.language_data_objects(cursor(state), Assoc::Before)? {
         let callback = if let Some(sync) = data.get::<CompletionSource>("autocomplete") {
@@ -1363,7 +1538,7 @@ fn same_callbacks<'a>(
 }
 
 fn cursor(state: &EditorState) -> usize {
-    state.selection().main().head()
+    state.selection().main().from()
 }
 
 fn map(changes: &ChangeDesc, pos: usize, assoc: Assoc) -> usize {

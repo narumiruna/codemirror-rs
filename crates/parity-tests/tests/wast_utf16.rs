@@ -138,14 +138,20 @@ fn rebind_unread_wast_units_keeps_live_frontier_and_rows() {
 }
 
 #[test]
-fn exact_units_keep_the_wast_fork_work_limit() {
-    let source = "(@".repeat(2048);
-    let units: Vec<_> = source.encode_utf16().collect();
-    let expected = Some(ParseError::LimitExceeded { offset: 3339 });
-    assert_eq!(parse_raw_utf16(&units, false).err(), expected);
-    let mut job = wast_language().parse_job_utf16(units);
-    assert_eq!(one_round_at_a_time(&mut job, source.len()).err(), expected);
-    let closed = job.advance(source.len(), 1).unwrap();
-    assert_eq!((closed.rounds, closed.output_work), (0, 0));
-    assert!(closed.output.is_none());
+fn completed_unit_job_does_not_retain_a_previous_string_miss_after_repair() {
+    let source = "\"\\".repeat(2048);
+    let failed: Vec<_> = source.encode_utf16().collect();
+    let mut fixed = failed.clone();
+    fixed.extend([u16::from(b'x'), u16::from(b'"')]);
+    for (input, expected) in [(failed, "⚠"), (fixed, "String")] {
+        let len = input.len();
+        let mut job = wast_language().parse_job_utf16(input);
+        let out = job.advance(len, len + 2).unwrap().output.unwrap();
+        assert!(out.complete);
+        let leaf = out.tree.root().children().next().unwrap();
+        assert_eq!((leaf.name(), leaf.range()), (expected, 0..len));
+        let closed = job.advance(len, 1).unwrap();
+        assert_eq!((closed.rounds, closed.output_work), (0, 0));
+        assert!(closed.output.is_none());
+    }
 }

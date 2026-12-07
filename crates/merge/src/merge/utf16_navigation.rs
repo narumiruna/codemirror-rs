@@ -33,19 +33,31 @@ pub(super) fn move_by_chunk(
     side: Side,
     forward: bool,
 ) -> Result<Option<TransactionPlan>, EditError> {
-    if chunks.is_empty() {
+    move_by_range(state, chunks.len(), forward, |i| {
+        let r = chunks[i].range(side);
+        r.start as i64..r.end as i64
+    })
+}
+
+pub(super) fn move_by_range(
+    state: &EditorState,
+    len: usize,
+    forward: bool,
+    range: impl Fn(usize) -> std::ops::Range<i64>,
+) -> Result<Option<TransactionPlan>, EditError> {
+    if len == 0 {
         return Ok(None);
     }
-    let head = state.selection().main().head();
+    let head = state.selection().main().head() as i64;
     let mut index = 0;
-    for (i, chunk) in chunks.iter().enumerate().rev() {
-        let range = chunk.range(side);
+    for i in (0..len).rev() {
+        let range = range(i);
         if range.end < head {
             index = i + 1;
             break;
         }
         if range.start <= head {
-            if chunks.len() == 1 {
+            if len == 1 {
                 return Ok(None);
             }
             index = i + usize::from(forward);
@@ -53,9 +65,11 @@ pub(super) fn move_by_chunk(
         }
     }
     if !forward {
-        index += chunks.len() - 1;
+        index += len - 1;
     }
-    let range = chunks[index % chunks.len()].range(side);
+    let r = range(index % len);
+    let range = usize::try_from(r.start).map_err(|_| EditError::InvalidRange)?
+        ..usize::try_from(r.end).map_err(|_| EditError::InvalidRange)?;
     let mut plan = TransactionPlan::new(ChangeSet::of(state.text().len(), [])?);
     plan.selection = Some(EditorSelection::single(range.start, range.start));
     plan.annotations

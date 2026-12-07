@@ -1,12 +1,10 @@
 use crate::{ChangeDesc, Text, language_data::NativeLanguage};
 
 use super::{
-    super::{
-        lezer::{
-            LrParseOutput, LrParseStep, LrUnitParseJob, ParseError, SyntaxTree,
-            rebind_normalized_tail, session::RecoveringSession,
-        },
-        line_projection::{NormalizedInput, NormalizedOffsets},
+    super::lezer::{
+        LrParseOutput, LrParseStep, LrUnitParseJob, ParseError, SyntaxTree,
+        byte_fragments::{ByteFragments, Geometry},
+        session::RecoveringSession,
     },
     WastLinePolicy, WastNodeTypes,
     parser::PARSER,
@@ -22,11 +20,25 @@ mod tests;
 /// path or local fallback. It does not replace the configured language API.
 pub struct WastParseJob {
     text: Text,
-    offsets: NormalizedOffsets,
+    input: Input,
     session: RecoveringSession,
     node_types: WastNodeTypes,
     policy: WastLinePolicy,
     in_flight: bool,
+}
+
+enum Input {
+    Owned(Geometry),
+    Viewport(Box<ByteFragments>),
+}
+
+impl Input {
+    fn geometry(&self) -> &Geometry {
+        match self {
+            Self::Owned(geometry) => geometry,
+            Self::Viewport(physical) => &physical.geometry,
+        }
+    }
 }
 
 /// Result and work counts for one call to [`WastParseJob::advance`].
@@ -43,11 +55,14 @@ pub struct WastParseStep {
     pub output: Option<WastParseOutput>,
 }
 
-/// A WAST tree with node-type rows and original UTF-8 ranges. The tree has
-/// no incremental edit state.
+/// A WAST publication with configured node-type rows and original UTF-8 ranges.
+/// Only viewport jobs also return a physical tree for fragment reuse.
 #[derive(Debug)]
 pub struct WastParseOutput {
     pub tree: SyntaxTree,
+    /// The viewport's physical donor tree, in normalized UTF-16 coordinates.
+    /// The named tree above uses original bytes. Owned jobs do not retain donors.
+    pub fragment_tree_utf16: Option<Box<codemirror_syntax::SyntaxTree>>,
     /// Prefix coverage to publish. A token can take the root past this byte.
     pub parsed_to: usize,
     /// True only after the live parse has finished at real EOF.
@@ -67,19 +82,30 @@ impl WastParseJob {
         strict: bool,
         policy: WastLinePolicy,
     ) -> Self {
-        let NormalizedInput {
-            text: normalized,
-            offsets,
-        } = policy.input(&text);
-        let start = if strict {
-            RecoveringSession::new_wast_strict
-        } else {
-            RecoveringSession::new_wast
-        };
-        let session = start(PARSER.raw(), normalized.into_owned());
+        let (geometry, units) = Geometry::new(&text, policy);
+        let mut session = RecoveringSession::new_wast_units(PARSER.raw(), units, strict);
+        session.track_fragment_objects();
         Self {
             text,
-            offsets,
+            input: Input::Owned(geometry),
+            session,
+            node_types,
+            policy,
+            in_flight: false,
+        }
+    }
+
+    pub(crate) fn viewport(
+        text: Text,
+        node_types: WastNodeTypes,
+        strict: bool,
+        policy: WastLinePolicy,
+    ) -> Self {
+        let (physical, session) =
+            ByteFragments::new(NativeLanguage::Wast, &PARSER, &text, strict, policy);
+        Self {
+            text,
+            input: Input::Viewport(Box::new(physical)),
             session,
             node_types,
             policy,
@@ -88,24 +114,38 @@ impl WastParseJob {
     }
 
     pub(crate) fn rebind_tail(&mut self, text: &Text, changes: &ChangeDesc) -> bool {
-        let policy = self.policy;
-        rebind_normalized_tail(
-            &mut self.session,
-            &mut self.text,
-            &mut self.offsets,
-            text,
-            changes,
-            |source| policy.input(source),
-        )
+        match &mut self.input {
+            Input::Viewport(physical) => {
+                if !physical.rebind(&mut self.session, text, changes) {
+                    return false;
+                }
+                self.in_flight = false;
+            }
+            Input::Owned(old) => {
+                let Some((first, _)) = changes.changed_ranges().next() else {
+                    return false;
+                };
+                // An adjacent edit can join or split a stored CRLF pair.
+                let end =
+                    first.start - usize::from(self.text.as_str()[..first.start].ends_with('\r'));
+                let (next, units) = Geometry::new(text, self.policy);
+                let prefix = old.unit(end);
+                if prefix != next.unit(end) || !self.session.rebind_unread_unit_tail(units, prefix)
+                {
+                    return false;
+                }
+                *old = next;
+            }
+        }
+        self.text = text.clone();
+        true
     }
 
     /// Add normalized UTF-16 units to a raw byte position and map back to
     /// raw bytes. Return `None` at or beyond EOF or after the session ends.
     pub(crate) fn cutoff_after(&self, start: usize, units: usize) -> Option<usize> {
-        let start = self.offsets.normalized_byte(self.round_up(start));
-        self.session
-            .cutoff_after(start, units)
-            .map(|end| self.offsets.original_byte(end))
+        (start < self.text.len() && self.session.position().is_some())
+            .then(|| self.input.geometry().cutoff(self.round_up(start), units))
     }
 
     /// Raw byte coverage of unfinished work, not token overrun from a stage.
@@ -113,7 +153,11 @@ impl WastParseJob {
         if !self.in_flight {
             return None;
         }
-        Some(self.offsets.original_byte(self.session.position()?))
+        Some(self.input.geometry().byte(self.session.position()?))
+    }
+
+    pub(crate) fn can_rebind_complete(&self) -> bool {
+        matches!(&self.input, Input::Viewport(p) if !p.fragments.is_empty())
     }
 
     fn round_up(&self, upto: usize) -> usize {
@@ -135,11 +179,22 @@ impl WastParseJob {
     /// round or EOF finalization ends the job. Error offsets use raw bytes.
     pub fn advance(&mut self, upto: usize, rounds: usize) -> Result<WastParseStep, ParseError> {
         let upto = self.round_up(upto);
-        let original_byte = |at| self.offsets.original_byte(at);
+        if let Input::Viewport(physical) = &mut self.input {
+            physical.resume_stage(&mut self.session, &self.text);
+        }
+        let geometry = self.input.geometry();
+        // A deleted astral character can take two unit rounds. A byte
+        // publication cannot end between the halves of that character.
+        let astral = self
+            .text
+            .as_str()
+            .as_bytes()
+            .get(upto)
+            .is_some_and(|&b| b >= 0xf0);
         let advance = self
             .session
-            .advance(self.offsets.normalized_byte(upto), rounds)
-            .map_err(|error| error.map_offset(original_byte))?;
+            .advance(geometry.unit(upto) + usize::from(astral), rounds)
+            .map_err(|error| error.map_offset(|at| geometry.byte(at)))?;
         if advance.output.is_some() {
             self.in_flight = false;
         } else if advance.rounds != 0 {
@@ -147,13 +202,22 @@ impl WastParseJob {
         }
         let mut output_work = advance.output_work;
         let output = advance.output.map(|(mut tree, complete)| {
-            output_work += tree.project_glr_ranges(original_byte);
+            output_work += 2 * tree.node_count();
+            let projected = tree.projected_byte_view(|at| self.input.geometry().byte(at));
+            let fragment_tree_utf16 = match &mut self.input {
+                Input::Viewport(physical) => {
+                    physical.record(&tree, complete);
+                    Some(Box::new(tree))
+                }
+                Input::Owned(_) => None,
+            };
             let parsed_to = if complete { self.text.len() } else { upto };
             WastParseOutput {
-                tree: SyntaxTree::from_raw(tree).with_node_types(
+                tree: SyntaxTree::from_raw(projected).with_node_types(
                     crate::language_data::NativeLanguage::Wast,
                     self.node_types.0.clone(),
                 ),
+                fragment_tree_utf16,
                 parsed_to,
                 complete,
             }
@@ -168,7 +232,7 @@ impl WastParseJob {
 
 /// A caller-driven WAST parse over raw UTF-16 code units. The job does not
 /// publish syntax or save completed checkpoints.
-pub struct WastUnitParseJob(LrUnitParseJob);
+pub struct WastUnitParseJob(pub(super) LrUnitParseJob);
 
 impl WastUnitParseJob {
     pub(crate) fn with_config(source: Vec<u16>, rows: WastNodeTypes, strict: bool) -> Self {
@@ -176,7 +240,11 @@ impl WastUnitParseJob {
             source,
             rows.0,
             NativeLanguage::Wast,
-            |source| RecoveringSession::new_wast_units(PARSER.raw(), source, strict),
+            |source| {
+                let mut session = RecoveringSession::new_wast_units(PARSER.raw(), source, strict);
+                session.track_fragment_objects();
+                session
+            },
         ))
     }
 

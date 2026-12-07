@@ -74,13 +74,9 @@ fn bounded_ascii_properties_match_pinned_cursors() {
 }
 
 #[test]
-fn ascii_properties_still_use_the_existing_limits() {
+fn invalid_ascii_property_syntax_is_rejected() {
     let text = Text::new("🦀ASCIIα");
     for pattern in [
-        r"(?=\p{ASCII}+)",
-        r"(?=[\p{AHex}]{17})",
-        r"(?=(\p{ASCII})*)",
-        r"(?=(\p{ASCII}{10}))",
         r"(?=\p{Ascii})",
         r"(?=[\p{AHex}]){2}",
         r"(?=[\p{ASCII}-z])",

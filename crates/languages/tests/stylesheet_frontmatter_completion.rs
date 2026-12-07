@@ -70,94 +70,108 @@ fn check_fixtures(dialect: &str) {
         )
     });
     for fixture in records.filter(|row| row["dialect"] == dialect) {
-        let name = fixture["name"].as_str().unwrap();
-        let styles = fixture["top"] == "Styles";
-        let sources = match fixture["facet"].as_str().unwrap() {
-            "stock" => vec![],
-            "replaced" => {
-                let facet =
-                    LanguageFacet::new(Some(LanguageData::default().with("probe", "alternate")));
-                vec![LANGUAGE_DATA.add(move |node| node.is_top().then(|| Some(facet.clone())))]
-            }
-            "cleared" => vec![LANGUAGE_DATA.add(|node| node.is_top().then_some(None))],
-            _ => panic!("unknown facet"),
-        };
-        let (wrapper, support) = match dialect {
-            "css" => {
-                let css = css_language()
-                    .configure(styles.then_some(CssTop::Styles), None)
-                    .with_node_props(&sources);
-                (
-                    YamlUnitFrontmatterLanguage::new(move |input| css.parse_utf16(input)),
-                    css_completion_support(),
-                )
-            }
-            "less" => {
-                let less = less_language().with_node_props(&sources);
-                (
-                    YamlUnitFrontmatterLanguage::new(move |input| less.parse_utf16(input)),
-                    less_completion_support(),
-                )
-            }
-            "sass" | "scss" => {
-                let mode = if dialect == "scss" {
-                    SassDialect::Scss
-                } else {
-                    SassDialect::Indented
-                };
-                let sass = sass_language(mode)
-                    .configure(styles.then_some(SassTop::Styles), None)
-                    .with_node_props(&sources);
-                (
-                    YamlUnitFrontmatterLanguage::new(move |input| sass.parse_utf16(input)),
-                    sass_completion_support(),
-                )
-            }
-            _ => panic!("unknown dialect {dialect}"),
-        };
-        let lines: Vec<Vec<u16>> = serde_json::from_value(fixture["lines"].clone()).unwrap();
-        let state = state(
-            &lines,
-            Extension::group([
-                wrapper.extension(),
-                support,
-                CssPropertySnapshot::from_style_keys(&style_keys).extension(),
-            ]),
-        );
-        let source = match fixture["source"].as_str().unwrap() {
-            "custom" => &custom,
-            name => stock_source(name),
-        };
-        for query in fixture["queries"].as_array().unwrap() {
-            let pos: usize = serde_json::from_value(query["pos"].clone()).unwrap();
-            let registered = [
-                completion_sources_at(&state, pos).unwrap(),
-                state
-                    .language_data_at::<CompletionSource>("autocomplete", pos, Assoc::After)
-                    .unwrap(),
-            ];
-            for (actual, expected) in registered
-                .iter()
-                .zip(query["registered"].as_array().unwrap())
-            {
-                let expected = expected.as_array().unwrap();
-                assert_eq!(
-                    actual.len(),
-                    expected.len(),
-                    "{name} at {pos}: registered sources"
-                );
-                for (actual, kind) in actual.iter().zip(expected) {
-                    assert!(
-                        Arc::ptr_eq(actual, stock_source(kind.as_str().unwrap())),
-                        "{name} at {pos}: source identity"
-                    );
+        for incremental in [false, true] {
+            let name = fixture["name"].as_str().unwrap();
+            let styles = fixture["top"] == "Styles";
+            let sources = match fixture["facet"].as_str().unwrap() {
+                "stock" => vec![],
+                "replaced" => {
+                    let facet = LanguageFacet::new(Some(
+                        LanguageData::default().with("probe", "alternate"),
+                    ));
+                    vec![LANGUAGE_DATA.add(move |node| node.is_top().then(|| Some(facet.clone())))]
                 }
-            }
-            for (explicit, expected) in [false, true]
-                .into_iter()
-                .zip(query["results"].as_array().unwrap())
-            {
-                let actual = source(&state, pos, explicit).unwrap().map(|result| {
+                "cleared" => vec![LANGUAGE_DATA.add(|node| node.is_top().then_some(None))],
+                _ => panic!("unknown facet"),
+            };
+            let (wrapper, support) = match dialect {
+                "css" => {
+                    let css = css_language()
+                        .configure(styles.then_some(CssTop::Styles), None)
+                        .with_node_props(&sources);
+                    (
+                        if incremental {
+                            YamlUnitFrontmatterLanguage::with_css(css)
+                        } else {
+                            YamlUnitFrontmatterLanguage::new(move |input| css.parse_utf16(input))
+                        },
+                        css_completion_support(),
+                    )
+                }
+                "less" => {
+                    let less = less_language().with_node_props(&sources);
+                    (
+                        if incremental {
+                            YamlUnitFrontmatterLanguage::with_less(less)
+                        } else {
+                            YamlUnitFrontmatterLanguage::new(move |input| less.parse_utf16(input))
+                        },
+                        less_completion_support(),
+                    )
+                }
+                "sass" | "scss" => {
+                    let mode = if dialect == "scss" {
+                        SassDialect::Scss
+                    } else {
+                        SassDialect::Indented
+                    };
+                    let sass = sass_language(mode)
+                        .configure(styles.then_some(SassTop::Styles), None)
+                        .with_node_props(&sources);
+                    (
+                        if incremental {
+                            YamlUnitFrontmatterLanguage::with_sass(sass)
+                        } else {
+                            YamlUnitFrontmatterLanguage::new(move |input| sass.parse_utf16(input))
+                        },
+                        sass_completion_support(),
+                    )
+                }
+                _ => panic!("unknown dialect {dialect}"),
+            };
+            let lines: Vec<Vec<u16>> = serde_json::from_value(fixture["lines"].clone()).unwrap();
+            let state = state(
+                &lines,
+                Extension::group([
+                    wrapper.extension(),
+                    support,
+                    CssPropertySnapshot::from_style_keys(&style_keys).extension(),
+                ]),
+            );
+            let source = match fixture["source"].as_str().unwrap() {
+                "custom" => &custom,
+                name => stock_source(name),
+            };
+            for query in fixture["queries"].as_array().unwrap() {
+                let pos: usize = serde_json::from_value(query["pos"].clone()).unwrap();
+                let registered = [
+                    completion_sources_at(&state, pos).unwrap(),
+                    state
+                        .language_data_at::<CompletionSource>("autocomplete", pos, Assoc::After)
+                        .unwrap(),
+                ];
+                for (actual, expected) in registered
+                    .iter()
+                    .zip(query["registered"].as_array().unwrap())
+                {
+                    let expected = expected.as_array().unwrap();
+                    assert_eq!(
+                        actual.len(),
+                        expected.len(),
+                        "{name} at {pos}: registered sources"
+                    );
+                    for (actual, kind) in actual.iter().zip(expected) {
+                        assert!(
+                            Arc::ptr_eq(actual, stock_source(kind.as_str().unwrap())),
+                            "{name} at {pos}: source identity"
+                        );
+                    }
+                }
+                for (explicit, expected) in [false, true]
+                    .into_iter()
+                    .zip(query["results"].as_array().unwrap())
+                {
+                    let actual = source(&state, pos, explicit).unwrap().map(|result| {
                     assert_eq!(result.to, None);
                     assert!(result.filter);
                     let again = source(&state, pos, explicit).unwrap().unwrap();
@@ -170,11 +184,12 @@ fn check_fixtures(dialect: &str) {
                     let valid: Vec<_> = samples.iter().map(|sample| valid_for(sample, 0..sample.len(), &state)).collect();
                     json!({"from": result.from, "options": options, "valid": valid, "shared": Arc::ptr_eq(&result.options, &again.options)})
                 });
-                assert_eq!(
-                    &actual.unwrap_or(Value::Null),
-                    expected,
-                    "{name} at {pos} (explicit={explicit})"
-                );
+                    assert_eq!(
+                        &actual.unwrap_or(Value::Null),
+                        expected,
+                        "{name} at {pos} (explicit={explicit})"
+                    );
+                }
             }
         }
     }

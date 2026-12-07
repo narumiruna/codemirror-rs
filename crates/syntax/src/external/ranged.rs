@@ -66,6 +66,26 @@ impl<'a> RangedUnits<'a> {
         }
     }
 
+    pub(crate) fn raw_units(&self) -> &[u16] {
+        &self.source
+    }
+
+    pub(crate) fn holes(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        // Empty first or last ranges can preserve outer geometry without
+        // contributing units. Include their gaps in the donor's provenance.
+        let mut previous = 0;
+        let end = self.len();
+        self.ranges
+            .iter()
+            .map(|r| r.range.clone())
+            .chain(std::iter::once(end..end))
+            .filter_map(move |r| {
+                let gap = previous..r.start;
+                previous = r.end;
+                (!gap.is_empty()).then_some(gap)
+            })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.source.len()
     }
@@ -80,6 +100,18 @@ impl<'a> RangedUnits<'a> {
             .map_or(self.len(), |r| r.range.start.max(at))
     }
 
+    // Both sides of a gap map to the same offset in the selected units.
+    fn logical_offset(&self, at: usize) -> usize {
+        self.ranges.get(self.find(at)).map_or_else(
+            || self.ranges.last().map_or(0, Selection::units_end),
+            |r| r.units_before + at.saturating_sub(r.range.start),
+        )
+    }
+
+    pub(crate) fn selected_len(&self, span: &Range<usize>) -> usize {
+        self.logical_offset(span.end) - self.logical_offset(span.start)
+    }
+
     /// Translate a signed displacement in selected units, without visiting
     /// the gaps or walking across the intervening ranges. For a positive
     /// token end, stop at the left side of a seam. A backward end or a
@@ -88,11 +120,7 @@ impl<'a> RangedUnits<'a> {
         if offset == 0 {
             return (token_end || at < self.len()).then_some(at);
         }
-        let logical = self.ranges.get(self.find(at)).map_or_else(
-            || self.ranges.last().map_or(0, Selection::units_end),
-            |r| r.units_before + (at - r.range.start),
-        );
-        let target = logical.checked_add_signed(offset)?;
+        let target = self.logical_offset(at).checked_add_signed(offset)?;
         let left = token_end && offset > 0;
         let index = self
             .ranges
@@ -157,6 +185,10 @@ mod tests {
     fn lexeme_drops_only_gaps_and_preserves_exact_units() {
         let source = [0, 0xd800, 0xfffd, 1, 0xdc00, 0xfffd, 2, 0];
         let selected = RangedUnits::new(Cow::Borrowed(&source), &[1..2, 3..5, 6..7]).unwrap();
+        assert_eq!(selected.selected_len(&(4..5)), 0);
+        for span in [0..0, 0..1, 0..2, 0..4, 0..5, 0..6, 2..4, 5..6] {
+            assert_eq!(selected.selected_len(&span), selected.lexeme(span).len());
+        }
         assert!(matches!(selected.lexeme(2..4), Cow::Borrowed([1, 0xdc00])));
         assert_eq!(&*selected.lexeme(0..4), &[0xd800, 1, 0xdc00]); // Ends before the gap.
         assert_eq!(&*selected.lexeme(0..5), &[0xd800, 1, 0xdc00]); // Ends after the gap.

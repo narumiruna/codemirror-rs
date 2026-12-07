@@ -146,7 +146,7 @@ impl State {
                 return true;
             }
             // In upstream, the first UTF-16 unit of this scalar used the escape.
-            if ch.len_utf16() == 2 {
+            if stream.unit_width(ch) == 2 {
                 escaped = false;
             }
             if quote == '"' && stream.peek() == Some('$') && !escaped {

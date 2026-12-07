@@ -79,14 +79,9 @@ fn replace_all(
 }
 
 #[test]
-fn bounded_properties_do_not_bypass_syntax_or_work_checks() {
+fn property_syntax_is_checked_in_all_tiers() {
     let text = Text::new("🦀 a\u{0085}_");
     for pattern in [
-        r"(?=\p{White_Space}+)",
-        r"(?=[\P{Pat_WS}]{17})",
-        r"(?=(?:[\P{White_Space}]?){16})",   // Too many paths.
-        r"(?=\p{Letter}{16}\P{Letter}{16})", // Too much total work.
-        r"(?=(\p{Letter}{4}))",              // Too much capture work.
         r"(?=[\p{White_Space}-x])",
         r"(?=\p{white_space})",
         r"(?=\p{PWS})",

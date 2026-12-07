@@ -140,6 +140,17 @@ for (const [name, initial] of [['forward', [3, 6]], ['reverse', [6, 3]]]) {
     emit({op: 'remap', name, initial, json, raw: selected(raw, Number), ordered: selected(ordered, Number)});
 }
 
+{
+    const doc = '😀0123456789', ranges = [decorated(7, 8), decorated(11, 10)], main = 1;
+    const changes = [[6, 12, '漢😀']];
+    const state = make(doc, ranges, main).update({changes: edit(doc, changes)}).state;
+    const wire = state.selection.toJSON(), decoded = Selection.fromJSON(wire);
+    const again = state.changes({from: 4, insert: 'x'});
+    const next = applyBytes(doc, changes), toBytes = projection(applyBytes(next, [[6, 6, 'x']])).toBytes;
+    emit({op: 'coincident-wire', doc, ranges: ranges.map(r => [...r, false]), main, changes, next, wire,
+        raw: selected(state.selection.map(again), toBytes), decoded: selected(decoded.map(again), toBytes)});
+}
+
 const state = make(ascii, [[3, 6]]);
 const replacement = {from: 2, to: 8, insert: 'XYZ'};
 const expectation = (name, tx) => emit({op: 'api', name, selection: selected(tx.state.selection, Number)});

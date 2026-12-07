@@ -3,11 +3,10 @@
 use std::{ops::Range, sync::Arc};
 
 use super::{
-    Closure, MIN_GAP, MIN_LIVE_UNITS, OBJECT, Progress, Proof, ReadSource, STAGED_BUFFER_WIDTH,
-    STAGED_NARROW_WIDTH, Selection, SyntaxTree, Witnesses,
+    Closure, MIN_LIVE_UNITS, Progress, ReadSource, Selection, SyntaxTree, Witnesses,
     pack::{FIRST_REPEAT, Kind, Packing, Part},
 };
-use crate::{Parser, SyntaxNode, TreeFragment, external::Source, parse::Work};
+use crate::{Parser, SyntaxNode, external::Source, parse::Work};
 
 pub(crate) struct Projection<'a> {
     claim: &'a Closure,
@@ -67,7 +66,7 @@ impl<'a> Projection<'a> {
             close: Some(close),
             ..self.claim.clone()
         };
-        let proof = tree.prove_object(self.source, &claim, STAGED_NARROW_WIDTH, work)?;
+        let proof = tree.prove_object(self.source, &claim, 0, work)?;
         // Freeze the staged output, never the live arena. Each proof names
         // one closed interval in the same immutable block.
         tree.nodes.freeze();
@@ -110,7 +109,12 @@ impl SyntaxTree {
         // Direct lookup cannot enter a buffer. Match every named descendant
         // against the native winner, not just the outer span on the tape.
         let target = layout.direct_at(span.start, &layout.root.span, work)?;
-        if target.term() != Some(OBJECT) || target.span != span {
+        if target.term()
+            != self.json_recovery.as_ref()?.proofs[i]
+                .progress
+                .map(|p| p.term)
+            || target.span != span
+        {
             return None;
         }
         let mut actual = vec![SyntaxNode {
@@ -132,12 +136,33 @@ impl SyntaxTree {
         }
     }
 
-    /// Whether a native staged tree has an audited standalone JSON Object.
+    /// Whether a native staged tree has an audited standalone JSON container.
     #[doc(hidden)]
     pub fn has_staged_json_fragment(&self) -> bool {
         self.json_recovery.as_ref().is_some_and(|w| {
             w.packing.is_some() && w.proofs.iter().any(|proof| proof.staged_standalone)
         })
+    }
+
+    /// Only a scheduling hint. The source, old layout, and live entry state
+    /// are checked independently at the opening before staging can use it.
+    pub(crate) fn staged_opening(
+        &self,
+        (from, to): &(Range<usize>, Range<usize>),
+        target: usize,
+    ) -> Option<usize> {
+        if !to.contains(&target) {
+            return None;
+        }
+        let old = from.start.checked_add(target - to.start)?;
+        let proofs = &self.json_recovery.as_ref()?.proofs;
+        let i = proofs.partition_point(|p| p.span.end <= old);
+        let proof = proofs.get(i)?;
+        if !proof.staged_standalone || !proof.span.contains(&old) || proof.read_end > from.end {
+            return None;
+        }
+        to.start
+            .checked_add(proof.span.start.checked_sub(from.start)?)
     }
 
     pub(in crate::tree) fn discard_staged_json_closure(&mut self) {
@@ -181,110 +206,105 @@ fn match_records(part: &Part, actual: &mut Vec<SyntaxNode<'_>>, work: &Work) -> 
 }
 
 pub(crate) fn select_staged_json(
-    fragment: &TreeFragment<'_>,
+    fragments: crate::session::JsonFragmentSet<'_>,
     parser: &Parser,
     strict: bool,
     after: &Source<'_>,
     cutoff: usize,
     work: &Work,
-) -> Option<(StagedSelection, Option<StagedSelection>)> {
-    let old = fragment.tree;
+) -> Option<Vec<StagedSelection>> {
+    let old = fragments.tree;
     let w = old.json_recovery.as_ref()?;
     let pack = w.packing.as_ref()?;
-    let (from, to) = (&fragment.old_range, &fragment.new_range);
-    if !work.try_spend(1)
-        || !old.belongs_to(parser)
+    if !old.belongs_to(parser)
         || !Arc::ptr_eq(&w.config, parser.json_recovery_id.as_ref()?)
         || !matches!(after, Source::Units(_))
         || after.len() < MIN_LIVE_UNITS
-        // The preceding edit must be near the start. The short leading
-        // fragment cannot offer a standalone candidate before this gap.
-        || !(1..MIN_GAP).contains(&from.start)
-        || !(1..MIN_GAP).contains(&to.start)
-        || old.root().range() != (0..from.end)
-        || to.end >= after.len()
-        || from.len() != to.len()
-        || from.len() < MIN_GAP
     {
         return None;
     }
-    let map = |pos: usize| to.start + (pos - from.start);
-    let eligible = |p: &&Proof| {
-        p.staged_standalone
-            && p.progress.is_some_and(|progress| progress.strict == strict)
-            && from.start <= p.span.start
-            && p.read_end <= from.end
-    };
-    let proof = w
-        .proofs
-        .iter()
-        .filter(eligible)
-        .find(|p| map(p.span.start) == cutoff)?;
-    let safe = pack.open_window(from.clone(), work)?;
-    let select = |proof: &Proof| {
-        let target = pack.direct_at(proof.span.start, &safe, work)?;
-        let start = map(proof.span.start);
-        let read_end = map(proof.read_end);
-        if target.term() != Some(OBJECT)
-            || target.span != proof.span
-            || proof.read_end > safe.end
-            || !work.try_spend(proof.read_end - proof.span.start)
-            || !proof.source.matches(after, start..read_end)
+    let mut selected = Vec::new();
+    let (mut old_end, mut new_end) = (0, 0);
+    for (from, to) in fragments.gaps {
+        if !work.try_spend(1) {
+            return None;
+        }
+        if from.start < old_end
+            || to.start < new_end
+            || from.start > from.end
+            || to.start > to.end
+            || from.len() != to.len()
+            || from.end > old.root().range().end
+            || to.end > after.len()
         {
             return None;
         }
-        Some(StagedSelection {
-            entry: proof.entry,
-            progress: proof.progress?,
-            selection: Selection {
-                node: proof.node,
-                span: start..map(proof.span.end),
-                read_end,
-                exit: proof.exit,
-                records: proof.records.clone()?,
-                shift: isize::try_from(to.start)
-                    .ok()?
-                    .checked_sub(isize::try_from(from.start).ok()?)?,
-                work: proof.work,
-            },
-        })
-    };
-    if no_earlier_tree(&pack.root, &safe, proof.span.start, None, work) {
-        return Some((select(proof)?, None));
+        (old_end, new_end) = (from.end, to.end);
+        if to.start > cutoff {
+            break;
+        }
+        let safe = pack.fragment_window(from.clone(), from.start != 0 || to.start != 0, work)?;
+        let shift = isize::try_from(to.start)
+            .ok()?
+            .checked_sub(isize::try_from(from.start).ok()?)?;
+        let limit = from.start + (cutoff - to.start).min(from.len());
+        let mut covered = Vec::new();
+        for proof in &w.proofs {
+            if !work.try_spend(1) {
+                return None;
+            }
+            let progress = proof.progress?;
+            if !proof.staged_standalone
+                || progress.strict != strict
+                || proof.span.start < safe.start
+                || proof.span.start > limit
+                || proof.read_end > safe.end
+            {
+                continue;
+            }
+            let Some(target) = pack.direct_at(proof.span.start, &safe, work) else {
+                continue;
+            };
+            if target.term() != Some(progress.term) || target.span != proof.span {
+                continue;
+            }
+            let start = proof.span.start.checked_add_signed(shift)?;
+            let read_end = proof.read_end.checked_add_signed(shift)?;
+            if !work.try_spend(proof.read_end - proof.span.start)
+                || !proof.source.matches(after, start..read_end)
+            {
+                return None;
+            }
+            covered.push((progress.term, proof.span.clone()));
+            selected.push(StagedSelection {
+                entry: proof.entry,
+                progress,
+                selection: Selection {
+                    node: proof.node,
+                    span: start..proof.span.end.checked_add_signed(shift)?,
+                    read_end,
+                    exit: proof.exit,
+                    records: proof.records.clone()?,
+                    shift,
+                    work: proof.work,
+                },
+            });
+        }
+        if !no_earlier_tree(&pack.root, &safe, limit, &covered, work) {
+            return None;
+        }
     }
-    // Do not omit an earlier candidate. A later wide claim may use the
-    // narrow claim only if it is itself the first candidate in the gap and
-    // no other Tree could be selected before the later opening.
-    if proof.span.len() <= STAGED_BUFFER_WIDTH {
-        return None;
-    }
-    let earlier = w
-        .proofs
-        .iter()
-        .filter(eligible)
-        .find(|p| p.span.len() == STAGED_NARROW_WIDTH && p.read_end <= proof.span.start)?;
-    if !no_earlier_tree(&pack.root, &safe, earlier.span.start, None, work)
-        || !no_earlier_tree(
-            &pack.root,
-            &safe,
-            proof.span.start,
-            Some(&earlier.span),
-            work,
-        )
-    {
-        return None;
-    }
-    Some((select(proof)?, Some(select(earlier)?)))
+    (selected.last()?.selection.span.start == cutoff).then_some(selected)
 }
 
 // FragmentCursor cannot enter buffers. Decline any earlier standalone Tree
 // including a repeat that it could remember and reuse. After one verified
-// reuse the cursor passes that entire Object, including its descendants.
+// reuse the cursor passes that entire container, including its descendants.
 fn no_earlier_tree(
     parent: &Part,
     safe: &Range<usize>,
     start: usize,
-    reused: Option<&Range<usize>>,
+    reused: &[(u16, Range<usize>)],
     work: &Work,
 ) -> bool {
     for child in &parent.children {
@@ -296,7 +316,9 @@ fn no_earlier_tree(
         }
         if child.kind != Kind::Buffer
             && child.span.end >= safe.start
-            && !(reused == Some(&child.span) && child.term() == Some(OBJECT))
+            && !reused
+                .iter()
+                .any(|(term, span)| child.term() == Some(*term) && *span == child.span)
             && ((child.span.start >= safe.start && child.span.end <= safe.end)
                 || !no_earlier_tree(child, safe, start, reused, work))
         {
@@ -308,7 +330,7 @@ fn no_earlier_tree(
 
 impl SyntaxNode<'_> {
     /// Check this record's staged ordinary JSON closure against exact input
-    /// units at a mapped Object start. This checks only the saved read range
+    /// units at a mapped container start. This checks only the saved read range
     /// and parser identity, not open fragment edges or the live LR state.
     #[doc(hidden)]
     pub fn matches_staged_json_closure(

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::{
     Assoc, ConfigurationError,
     language::{
+        TemplateBaseOverlay,
         angular::{AngularUnitSyntax, angular_syntax_utf16},
         lezer::SyntaxNode,
         markdown::{MarkdownUnitHtml, MarkdownUnitSyntax, markdown_syntax_utf16},
@@ -78,20 +79,28 @@ impl SparseCompletionContext {
         state: &EditorState,
     ) -> Result<Option<Self>, ConfigurationError> {
         if let Some(php) = php_syntax_utf16(state)? {
-            return Ok(php.html().is_some().then_some(Self::Php(php)));
+            return Ok(php.base_overlay().is_some().then_some(Self::Php(php)));
         }
         Ok(template_units::syntax_utf16(state)?.and_then(|template| {
             template
-                .html_overlay()
+                .base_overlay()
                 .is_some()
                 .then_some(Self::Template(template))
         }))
     }
 
+    pub(in crate::language) fn base_before(&self, pos: usize) -> Option<&TemplateBaseOverlay> {
+        let base = match self {
+            Self::Php(php) => php.base_overlay()?,
+            Self::Template(template) => template.base_overlay()?,
+        };
+        base.contains(pos, Some(Assoc::Before)).then_some(base)
+    }
+
     fn html_before(&self, pos: usize) -> Option<&SparseHtml> {
         let html = match self {
-            Self::Php(php) => &php.html()?.0,
-            Self::Template(template) => &template.html_overlay()?.0,
+            Self::Php(php) => &php.html()?.syntax,
+            Self::Template(template) => &template.html_overlay()?.syntax,
         };
         html.contains(pos, Some(Assoc::Before)).then_some(html)
     }

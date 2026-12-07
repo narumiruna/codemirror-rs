@@ -137,24 +137,21 @@ impl LrConfig {
                 json::JsonParseJob::with_config(text, rows, self.strict, lone_cr_breaks).0
             }
             LrGrammar::Lezer => {
-                lezer_grammar::LezerParseJob::with_config(text, rows, self.strict, self.line_policy)
-                    .0
+                lezer_grammar::LezerParseJob::viewport(text, rows, self.strict, self.line_policy)
             }
-            LrGrammar::Xml => {
-                xml::XmlParseJob::configured(text, rows, self.strict, lone_cr_breaks).0
-            }
+            LrGrammar::Xml => xml::XmlParseJob::viewport(text, rows, self.strict, self.line_policy),
             LrGrammar::Yaml => {
                 yaml::YamlParseJob::configured(text, rows, self.strict, lone_cr_breaks).0
             }
             LrGrammar::Rust => {
-                rust::RustParseJob::configured(text, rows, self.strict, lone_cr_breaks).0
+                rust::RustParseJob::viewport(text, rows, self.strict, self.line_policy)
             }
             LrGrammar::Go => go::GoParseJob::configured(text, rows, self.strict, lone_cr_breaks).0,
             LrGrammar::Cpp => {
                 cpp::CppParseJob::configured(text, rows, self.strict, lone_cr_breaks).0
             }
             LrGrammar::Java(top) => {
-                java::JavaParseJob::configured(text, top, rows, self.strict, lone_cr_breaks).0
+                java::JavaParseJob::viewport(text, top, rows, self.strict, self.line_policy)
             }
         }
     }
@@ -305,10 +302,10 @@ impl LrLanguage {
         Some(json::JsonParseJob(self.config.viewport_job(text)))
     }
 
-    pub(super) fn json_unit_parse_job(&self, text: &crate::utf16::Text) -> json::JsonUnitParseJob {
+    pub(super) fn json_unit_parse_job(&self, units: Vec<u16>) -> json::JsonUnitParseJob {
         debug_assert!(self.config.grammar == LrGrammar::Json);
         json::JsonUnitParseJob::with_config(
-            text,
+            units,
             self.config.node_types.clone(),
             self.config.strict,
         )
@@ -330,7 +327,32 @@ impl LrLanguage {
 
     pub(super) fn lezer_parse_job(&self, text: Text) -> Option<lezer_grammar::LezerParseJob> {
         debug_assert!(self.config.grammar == LrGrammar::Lezer);
-        Some(lezer_grammar::LezerParseJob(self.config.viewport_job(text)))
+        Some(lezer_grammar::LezerParseJob::with_config(
+            text,
+            self.config.node_types.clone(),
+            self.config.strict,
+            self.config.line_policy,
+        ))
+    }
+
+    pub(super) fn mount_rows(&self) -> NodeTypes {
+        self.config.node_types.clone()
+    }
+
+    pub(super) fn go_mounted_job(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        fragments: &[crate::language::BodyFragment<'_>],
+    ) -> Result<crate::language::lezer::LrUnitParseJob, ParseError> {
+        debug_assert!(self.config.grammar == LrGrammar::Go);
+        go::GoUnitParseJob::mounted(
+            source,
+            ranges,
+            self.config.node_types.clone(),
+            self.config.strict,
+            fragments,
+        )
     }
 
     pub(super) fn lezer_unit_parse_job(
@@ -347,7 +369,16 @@ impl LrLanguage {
 
     pub(super) fn xml_parse_job(&self, text: Text) -> xml::XmlParseJob {
         debug_assert!(self.config.grammar == LrGrammar::Xml);
-        xml::XmlParseJob(self.config.viewport_job(text))
+        xml::XmlParseJob::configured(
+            text,
+            self.config.node_types.clone(),
+            self.config.strict,
+            self.config.lone_cr_breaks(),
+        )
+    }
+
+    pub(super) fn xml_mount_config(&self) -> (NodeTypes, bool) {
+        (self.config.node_types.clone(), self.config.strict)
     }
 
     pub(super) fn xml_unit_parse_job(&self, source: Vec<u16>) -> xml::XmlUnitParseJob {
@@ -371,16 +402,17 @@ impl LrLanguage {
 
     pub(super) fn rust_parse_job(&self, text: Text) -> rust::RustParseJob {
         debug_assert!(self.config.grammar == LrGrammar::Rust);
-        rust::RustParseJob(self.config.viewport_job(text))
-    }
-
-    pub(super) fn rust_unit_parse_job(&self, source: Vec<u16>) -> rust::RustUnitParseJob {
-        debug_assert!(self.config.grammar == LrGrammar::Rust);
-        rust::RustUnitParseJob::configured(
-            source,
+        rust::RustParseJob::configured(
+            text,
             self.config.node_types.clone(),
             self.config.strict,
+            self.config.lone_cr_breaks(),
         )
+    }
+
+    pub(super) fn rust_job_rows(&self) -> NodeTypes {
+        debug_assert!(self.config.grammar == LrGrammar::Rust);
+        self.config.node_types.clone()
     }
 
     pub(super) fn go_parse_job(&self, text: Text) -> go::GoParseJob {

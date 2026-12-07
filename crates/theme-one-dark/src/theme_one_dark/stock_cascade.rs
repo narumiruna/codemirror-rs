@@ -6,12 +6,16 @@ use codemirror_view::view::stock_paint::{
 
 use crate::{
     EditorState, Extension,
-    language::{HighlightLayer, HighlightPaintRoot, PaintModule},
+    language::{
+        HighlightLayer, HighlightPaintRoot, PaintModule,
+        language::brackets::FocusedBracketBackgrounds,
+    },
 };
 
 use super::{
-    Color, EditorSurfaceColors, FramedSurfaceStyle, MatchOutline, ONE_DARK_THEME, Stroke,
-    ViewColorProperty, ViewColorRole, install::tooltip_base, rgb, view_colors::ViewColors,
+    Color, EditorSurfaceColors, FramedSurfaceStyle, MatchOutline, MatchPaint, MatchPaintRole,
+    ONE_DARK_THEME, Stroke, ViewColorProperty, ViewColorRole, install::tooltip_base, rgb,
+    view_colors::ViewColors,
 };
 
 const FOLD_BORDER_COLOR: Color = rgb(0xdddddd);
@@ -192,7 +196,11 @@ pub(super) fn view_property(
         (NativeSelection, Background) => NativeSelectionFill,
         (Panel, Background) => PanelFill,
         (Panel, Foreground) => PanelText,
+        (TopPanel, Foreground) => TopPanelText,
+        (TopPanel, Background) => TopPanelFill,
         (TopPanel, BorderBottom) => TopPanelBottom,
+        (BottomPanel, Foreground) => BottomPanelText,
+        (BottomPanel, Background) => BottomPanelFill,
         (BottomPanel, BorderTop) => BottomPanelTop,
         (ActiveLine, Background) => ActiveLineFill,
         (FoldPlaceholder, Background) => FoldFill,
@@ -214,6 +222,7 @@ pub(super) fn view_property(
         (SelectedCompletion, Background) => CompletionFill,
         (SelectedCompletion, Foreground) => CompletionText,
         (ActiveLineGutter, Background) => ActiveLineGutterFill,
+        (ActiveLineGutter, Foreground) => ActiveLineGutterText,
         (Gutter, Background) => GutterFill,
         (Gutter, Foreground) => GutterText,
         (Gutter, BorderLeft) => GutterLeft,
@@ -298,7 +307,118 @@ pub(super) fn color_from(
     })
 }
 
-pub(super) fn find_outline(
+pub(super) fn bracket_role(role: MatchPaintRole) -> Option<(bool, bool)> {
+    use MatchPaintRole::*;
+    Some(match role {
+        MatchingBracket => (true, false),
+        NonmatchingBracket => (false, false),
+        FocusedMatchingBracket => (true, true),
+        FocusedNonmatchingBracket => (false, true),
+        _ => return None,
+    })
+}
+
+pub(super) fn match_layers(
+    role: MatchPaintRole,
+    paint: MatchPaint,
+) -> impl Iterator<Item = PaintLayer> {
+    use MatchPaintRole::*;
+    let property = match role {
+        SearchMatch => PaintProperty::FindFill,
+        SelectedSearchMatch => PaintProperty::SelectedFindFill,
+        SelectionMatch => PaintProperty::SelectionMatchFill,
+        _ => {
+            let (matched, focused) = bracket_role(role).unwrap();
+            bracket_fill_property(matched, focused)
+        }
+    };
+    let fill = paint.background.map(|color| color_layer(property, color));
+    let outline = paint.outline.map(|outline| {
+        let stroke = match outline {
+            MatchOutline::Hidden => None,
+            MatchOutline::Solid(stroke) => Some((stroke.width_px, stroke.color.rgba32())),
+        };
+        PaintLayer::View(match role {
+            SearchMatch | SelectedSearchMatch => {
+                ViewPaint::find_outline(role == SelectedSearchMatch, stroke)
+            }
+            SelectionMatch => ViewPaint::selection_match_outline(stroke),
+            _ => {
+                let (matched, focused) = bracket_role(role).unwrap();
+                ViewPaint::bracket_outline(matched, focused, stroke)
+            }
+        })
+    });
+    fill.into_iter().chain(outline)
+}
+
+fn bracket_fill_property(matched: bool, focused: bool) -> PaintProperty {
+    match (matched, focused) {
+        (true, false) => PaintProperty::MatchingBracketFill,
+        (false, false) => PaintProperty::NonmatchingBracketFill,
+        (true, true) => PaintProperty::FocusedMatchingBracketFill,
+        (false, true) => PaintProperty::FocusedNonmatchingBracketFill,
+    }
+}
+
+pub(super) fn find_paint(
+    modules: impl Iterator<Item = ViewPaint> + Clone,
+    selected: bool,
+    base: Option<Color>,
+) -> MatchPaint {
+    // The selected compound selector is more specific than either base rule.
+    let specific = if selected {
+        color_from(modules.clone(), PaintProperty::SelectedFindFill, None)
+    } else {
+        None
+    };
+    MatchPaint {
+        outline: find_outline(modules.clone(), selected),
+        background: specific.or_else(|| {
+            color_from(
+                modules,
+                PaintProperty::FindFill,
+                base.map(|c| (BasePaint::Find, c)),
+            )
+        }),
+    }
+}
+
+pub(super) fn selection_paint(
+    modules: impl Iterator<Item = ViewPaint> + Clone,
+    base: Option<Color>,
+) -> MatchPaint {
+    MatchPaint {
+        outline: selection_match_outline(modules.clone()),
+        background: color_from(
+            modules,
+            PaintProperty::SelectionMatchFill,
+            base.map(|c| (BasePaint::SelectionMatch, c)),
+        ),
+    }
+}
+
+pub(super) fn bracket_background(
+    modules: impl Iterator<Item = ViewPaint> + Clone,
+    matched: bool,
+    focused: bool,
+    local_focused: Option<Color>,
+) -> Option<Color> {
+    let general = || color_from(modules.clone(), bracket_fill_property(matched, false), None);
+    if !focused {
+        return general();
+    }
+    let stock = FocusedBracketBackgrounds::STOCK.get(matched);
+    color_from(
+        modules.clone(),
+        bracket_fill_property(matched, true),
+        stock.map(|c| (BasePaint::Brackets, c)),
+    )
+    .or(local_focused)
+    .or_else(general)
+}
+
+fn find_outline(
     paint: impl Iterator<Item = ViewPaint> + Clone,
     selected: bool,
 ) -> Option<MatchOutline> {
@@ -321,9 +441,7 @@ fn find_outline_at(
     })
 }
 
-pub(super) fn selection_match_outline(
-    mut paint: impl Iterator<Item = ViewPaint>,
-) -> Option<MatchOutline> {
+fn selection_match_outline(mut paint: impl Iterator<Item = ViewPaint>) -> Option<MatchOutline> {
     paint.find_map(|module| match module {
         ViewPaint::SelectionMatchOutline(rule) => Some(outline(rule.stroke)),
         _ => None,

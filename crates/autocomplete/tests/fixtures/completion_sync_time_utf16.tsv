@@ -78,9 +78,38 @@ case	reset	13	2
 49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
 50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
 51	reply	1	-	64	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:1:0
-52	move	-	-	-	inactive	-	2	78.d83d.de00.d800.7c.dc00.7a	-	abort:0:52
-53	reply	0	-	-	inactive	-	2	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:1
+52	move	-	-	64	inactive	-	2	78.d83d.de00.d800.7c.dc00.7a	-	abort:0:52,abort:1:52
+53	reply	0	-	64	inactive	-	2	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:1
 64	poll	-	-	-	inactive	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-
+case	disabled-overlap	200	3
+0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:2:2:50:5:1:78.d83d.de00.d800.7c.dc00.7a
+51	reply	0	-	251	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:0
+251	poll	-	-	-	pending	ready	5	78.d83d.de00.d800.7c.dc00.7a	2:5:de00.d800.7c.dc00.dc01.d810:0.4	-
+252	type	dc01	369	-	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	valid:0:0:2:6:6:de00.d800.7c.dc00.dc01
+360	reply	1	369	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	reply:1:0
+369	poll	-	-	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	call:3:0:369:6:1:78.d83d.de00.d800.7c.dc00.dc01.7a
+398	reply	2	-	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	reply:2:0
+400	reply	3	-	560	active	ready	6	78.d83d.de00.d800.7c.dc00.dc01.7a	2:6:de00.d800.7c.dc00.dc01.d810:0.5,2:6:de00.d800.7c.dc00.dc01.d811:0.5,2:6:de00.d800.7c.dc00.dc01.d812:0.5	reply:3:0,valid:1:1:2:6:6:de00.d800.7c.dc00.dc01,valid:2:2:2:6:6:de00.d800.7c.dc00.dc01
+401	start	-	451	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	-
+451	poll	-	-	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	call:4:0:451:6:1:78.d83d.de00.d800.7c.dc00.dc01.7a,call:5:1:451:6:1:78.d83d.de00.d800.7c.dc00.dc01.7a,call:6:2:451:6:1:78.d83d.de00.d800.7c.dc00.dc01.7a
+455	reply	4	-	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	reply:4:0
+559	poll	-	-	560	pending	disabled	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	-
+560	poll	-	-	-	pending	ready	6	78.d83d.de00.d800.7c.dc00.dc01.7a	2:6:de00.d800.7c.dc00.dc01.d810:0.5	-
+case	reset-overlap	200	2
+0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
+51	reply	0	-	251	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:0
+52	move	-	-	251	inactive	-	2	78.d83d.de00.d800.7c.dc00.7a	-	abort:0:52,abort:1:52
+53	start	-	103	251	pending	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-
+103	poll	-	-	251	pending	-	2	78.d83d.de00.d800.7c.dc00.7a	-	call:2:0:103:2:1:78.d83d.de00.d800.7c.dc00.7a,call:3:1:103:2:1:78.d83d.de00.d800.7c.dc00.7a
+104	reply	2	-	251	pending	-	2	78.d83d.de00.d800.7c.dc00.7a	-	reply:2:0
+105	reply	1	-	251	pending	-	2	78.d83d.de00.d800.7c.dc00.7a	-	reply:1:1
+250	poll	-	-	251	pending	-	2	78.d83d.de00.d800.7c.dc00.7a	-	-
+251	poll	-	-	-	pending	ready	2	78.d83d.de00.d800.7c.dc00.7a	2:2:de00.d800.7c.dc00.dc01.d810:0.0	-
+300	miss	3	-	-	active	ready	2	78.d83d.de00.d800.7c.dc00.7a	2:2:de00.d800.7c.dc00.dc01.d810:0.0	reply:3:0
 case	dismissed	13	2
 0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
 49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
@@ -99,6 +128,43 @@ case	dismissed-slow	13	2
 63	poll	-	-	64	inactive	-	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	-
 64	poll	-	-	-	inactive	-	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	valid:1:1:2:6:6:de00.d800.7c.dc00.dc01
 65	reply	0	-	-	inactive	-	6	78.d83d.de00.d800.7c.dc00.dc01.7a	-	reply:0:0,valid:0:0:2:6:6:de00.d800.7c.dc00.dc01
+case	publication-aborts	13	2
+0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
+60	back-steps	50	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+1040	miss	0	-	1053	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:0
+1053	poll	-	1170	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	abort:1:1053
+1054	reply	1	1170	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:1:1
+1170	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:2:1:1170:5:1:78.d83d.de00.d800.7c.dc00.7a
+1171	miss	2	-	-	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:2:0
+case	close-cutoff	13	2
+0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
+60	back-steps	50	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+1040	reply	0	-	1053	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:0
+1051	close	-	-	1053	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	abort:0:1051,abort:1:1051
+1052	reply	1	-	1053	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:1:1
+1053	poll	-	-	-	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+case	close-at-limit	13	2
+0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
+60	back-steps	50	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+1040	miss	0	-	1053	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:0
+1050	close	-	-	1053	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+1052	miss	1	-	-	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:1:0
+1053	poll	-	-	-	inactive	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+case	publication-counted	13	2
+0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+50	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	call:0:0:50:5:1:78.d83d.de00.d800.7c.dc00.7a,call:1:1:50:5:1:78.d83d.de00.d800.7c.dc00.7a
+60	back-steps	49	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+1040	miss	0	-	1053	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:0:0
+1053	poll	-	-	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
+1054	back-steps	1	1171	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	abort:1:1054
+1055	reply	1	1171	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	reply:1:1
 case	zero-time	0	2
 0	start	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
 49	poll	-	50	-	pending	-	5	78.d83d.de00.d800.7c.dc00.7a	-	-
