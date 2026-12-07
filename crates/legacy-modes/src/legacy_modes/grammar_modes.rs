@@ -73,11 +73,11 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> Option<i128> {
         match &self.0 {
             Scan::Dtd(state) => Some(state.indent(text_after, indent_unit)),
             Scan::NTriples => None,
-            Scan::Sparql(state) => Some(state.indent(text_after, indent_unit)),
+            Scan::Sparql(state) => Some(state.indent(text_after, indent_unit) as i128),
         }
     }
 }

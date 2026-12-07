@@ -96,8 +96,8 @@ fn basic_setup_projects_pinned_gutters_and_marks_with_layered_options() {
         ]),
     )
     .unwrap();
-    // A repeated Basic Setup does not duplicate any of its eight key groups.
-    assert_eq!(keymap_inputs(&state).unwrap().len(), 8);
+    // Repeated installation preserves the completion group and the one preset group.
+    assert_eq!(keymap_inputs(&state).unwrap().len(), 2);
     let mut view = EditorView::new(state);
     for name in [
         "multiple",

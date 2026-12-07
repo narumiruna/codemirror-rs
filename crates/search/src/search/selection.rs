@@ -5,21 +5,15 @@ use super::{
 };
 use crate::{
     Assoc, CharCategorizer, CharCategory, ConfigurationError, EditError, EditorSelection,
-    EditorState, Extension, Facet, MapMode, RangeSet, SelectionRange, StateEffectType, StateField,
-    Text, Transaction,
+    EditorState, Extension, Facet, RangeSet, SelectionRange, StateField, Text, Transaction,
     view::{MarkDecoration, SCROLL_INTO_VIEW, ScrollTarget, Viewport},
 };
 
 const MATCH_LIMIT: usize = 1000;
 const MAX_MARKED_SELECTION: usize = 200;
 
-/// A scroll request for the newly added occurrence. The byte position is in
-/// the resulting document. New hosts can use [`SCROLL_INTO_VIEW`] instead.
-pub static SCROLL_TO_OCCURRENCE: LazyLock<StateEffectType<usize>> = LazyLock::new(|| {
-    StateEffectType::with_mapping(|pos, changes| {
-        changes.map_pos(*pos, Assoc::Before, MapMode::Simple)
-    })
-});
+/// The standard reveal effect for the newly added occurrence.
+pub use crate::view::SCROLL_INTO_VIEW as SCROLL_TO_OCCURRENCE;
 
 /// Select all matches of the stored query, using the first match as primary.
 /// Return `None` when the search extension is absent, the query is invalid,
@@ -35,8 +29,10 @@ impl SearchQuery {
     /// count outside 1 through 1000.
     pub fn select_matches(&self, state: &EditorState) -> Option<Transaction> {
         let text = state.text();
-        let matches = self.in_state(state).cursor(0..text.len()).ok()?;
-        select_all_matches(matches.map(|found| found.range), MATCH_LIMIT, None)
+        let mut matches = self.cursor_in(text, 0..text.len(), self.pattern().ok()?, Some(state));
+        let ranges =
+            std::iter::from_fn(|| matches.try_next().transpose()).map(|hit| hit.map(|m| m.range));
+        select_all_matches(ranges, MATCH_LIMIT, None)
     }
 }
 
@@ -58,7 +54,7 @@ pub fn select_selection_matches(state: &EditorState) -> Option<Transaction> {
     select_all_matches(
         search
             .cursor(0..state.text().len(), &pattern)
-            .map(|found| found.range),
+            .map(|found| Ok(found.range)),
         MATCH_LIMIT + 1,
         Some(range.start),
     )
@@ -181,13 +177,14 @@ impl<'a> SelectionSearch<'a> {
 }
 
 fn select_all_matches(
-    matches: impl Iterator<Item = Range<usize>>,
+    matches: impl Iterator<Item = Result<Range<usize>, super::SearchError>>,
     limit: usize,
     primary_start: Option<usize>,
 ) -> Option<Transaction> {
     let mut ranges = Vec::new();
     let mut primary = 0;
     for found in matches {
+        let found = found.ok()?;
         if ranges.len() == limit {
             return None;
         }
@@ -264,10 +261,7 @@ pub fn select_next_occurrence(state: &EditorState) -> Option<Transaction> {
     Some(
         Transaction::default()
             .with_selection(selection)
-            .with_effects([
-                SCROLL_INTO_VIEW.of(ScrollTarget::at(end)),
-                SCROLL_TO_OCCURRENCE.of(end),
-            ]),
+            .with_effects([SCROLL_INTO_VIEW.of(ScrollTarget::at(end))]),
     )
 }
 

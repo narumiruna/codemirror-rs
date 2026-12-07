@@ -138,6 +138,68 @@ fn pinned_diff_timeout_restarts_for_each_update_window() {
 }
 
 #[test]
+fn stock_deadline_reads_and_raw_ranges_match_chromium() {
+    let fixture = include_str!("../../../tests/fixtures/live_merge.tsv");
+    let hard = |c: char| {
+        format!(
+            "{}-----{}",
+            c.to_string().repeat(100),
+            c.to_string().repeat(100)
+        )
+    };
+    let (a, b) = (hard('a'), hard('b'));
+    for (name, left, right, ticks) in [
+        ("equal", "q", "q", &[100][..]),
+        ("contained", "q", "xxxxq", &[100, 999]),
+        ("override", "A", "B", &[]),
+        ("at-limit", a.as_str(), b.as_str(), &[100, 105]),
+        ("at-depth64", &a, &b, &[100, 105, 105, 106]),
+        ("wrapped-limit", &a, &b, &[100]),
+    ] {
+        let reads = Cell::new(0);
+        let epoch = Instant::now();
+        let clock = || {
+            let i = reads.get();
+            reads.set(i + 1);
+            epoch + Duration::from_millis(ticks[i.min(ticks.len() - 1)])
+        };
+        let options = raw::DiffOptions {
+            search: if name == "wrapped-limit" {
+                DiffConfig {
+                    scan_limit: usize::try_from(1u64 << 32).unwrap_or(0),
+                }
+            } else {
+                DiffConfig::STANDALONE
+            },
+            timeout: Duration::from_millis(5),
+            diff_override: (name == "override").then_some(&|_, _| vec![]),
+        };
+        let changes = raw::diff_with_clock(
+            &left.encode_utf16().collect::<Vec<_>>(),
+            &right.encode_utf16().collect::<Vec<_>>(),
+            &options,
+            &clock,
+        );
+        let bounds: Vec<_> = changes
+            .iter()
+            .map(|c| [c.from_a, c.to_a, c.from_b, c.to_b])
+            .collect();
+        let row = format!(
+            "clock-{name}\t{}\t{}\t{}",
+            reads.get(),
+            json!(bounds),
+            raw::precise()
+        );
+        assert_eq!(
+            fixture
+                .lines()
+                .find(|r| r.starts_with(&format!("clock-{name}\t"))),
+            Some(row.as_str())
+        );
+    }
+}
+
+#[test]
 fn real_clock_handles_zero_and_large_timeouts() {
     let config = DiffConfig { scan_limit: 500 };
     let (a, mut b) = (Text::new("abcd"), Text::new("abdc"));

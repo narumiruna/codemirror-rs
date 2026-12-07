@@ -135,53 +135,53 @@ fn skipping_one_unrecognized_character_in_or_after_a_qualified_name_keeps_alias_
         assert_eq!(edited.reuse_stats(), Default::default(), "{name}");
         assert!(!original.is_recovered(), "{name}");
         assert!(!repaired.is_recovered(), "{name}");
-        assert_eq!(repaired.reuse_stats(), Default::default(), "{name}");
+        assert!(repaired.reuse_stats().resumed_at <= at, "{name}");
     }
 }
 
 #[test]
-fn unrecognized_character_retry_keeps_the_byte_cap_and_single_scalar_gate() {
+fn adjacent_unrecognized_characters_can_stay_in_the_qualified_path() {
     let source = "SELECT u.i\nFROM app. _ users u;";
     let padded = format!("{source}{}", " ".repeat(16 * 1024 - source.len()));
-    for (source, kept_path) in [
-        (padded.clone(), true),
-        (padded + " ", false),
-        ("SELECT u.i\nFROM app. _ _ users u;".into(), false),
-        ("SELECT u.i\nFROM app. __ users u;".into(), false),
-        ("SELECT u.i\nFROM app. _;".into(), false),
+    for (source, deleted, width) in [
+        (padded.clone(), true, 1),
+        (padded + " ", true, 1),
+        ("SELECT u.i\nFROM app. _ _ users u;".into(), true, 1),
+        ("SELECT u.i\nFROM app. __ users u;".into(), true, 2),
+        ("SELECT u.i\nFROM app. _;".into(), true, 1),
     ] {
         let at = source.find('_').unwrap();
         let doc = SqlDocument::parse(Text::new(source));
         assert!(doc.is_recovered());
-        let errors: Vec<_> = doc
+        let first = doc
             .nodes()
-            .filter(|node| node.kind() == SqlNodeKind::Error)
-            .collect();
-        if kept_path {
-            assert_eq!(errors.len(), 1);
-            assert_eq!(errors[0].range(), at..at + 1);
+            .find(|node| node.kind() == SqlNodeKind::Error)
+            .unwrap();
+        assert_eq!(first.range(), at..at + width);
+        if deleted {
             assert_eq!(
-                errors[0].parent().unwrap().kind(),
+                first.parent().unwrap().kind(),
                 SqlNodeKind::CompositeIdentifier
             );
-        } else {
-            assert!(errors.iter().any(|node| node.range() == (at..at)));
         }
     }
 }
 
 #[test]
-fn unknown_before_a_dot_respects_the_existing_recovery_limits() {
+fn unknown_before_a_dot_remains_in_the_path() {
     let source = "SELECT u.i\nFROM app _ .users u;";
     let padded = format!("{source}{}", " ".repeat(16 * 1024 - source.len()));
     for (source, parent) in [
         (padded.clone(), SqlNodeKind::CompositeIdentifier),
-        (padded + " ", SqlNodeKind::Statement),
+        (padded + " ", SqlNodeKind::CompositeIdentifier),
         (
             "SELECT u.i\nFROM app _ _ .users u;".into(),
-            SqlNodeKind::Statement,
+            SqlNodeKind::CompositeIdentifier,
         ),
-        ("SELECT u.i\nFROM app _ .;".into(), SqlNodeKind::Statement),
+        (
+            "SELECT u.i\nFROM app _ .;".into(),
+            SqlNodeKind::CompositeIdentifier,
+        ),
     ] {
         let at = source.find('_').unwrap();
         let doc = SqlDocument::parse(Text::new(source));
@@ -195,12 +195,12 @@ fn unknown_before_a_dot_respects_the_existing_recovery_limits() {
 }
 
 #[test]
-fn unknown_after_a_path_respects_the_existing_recovery_limits() {
+fn unknown_after_a_path_remains_in_the_path() {
     let source = "SELECT u.i\nFROM app.users _ u;";
     let padded = format!("{source:width$}", width = 16 * 1024);
     for (source, width, parent) in [
         (padded.clone(), 1, SqlNodeKind::CompositeIdentifier),
-        (padded + " ", 1, SqlNodeKind::Statement),
+        (padded + " ", 1, SqlNodeKind::CompositeIdentifier),
         (
             "SELECT u.i\nFROM users _ u;".into(),
             1,
@@ -209,12 +209,12 @@ fn unknown_after_a_path_respects_the_existing_recovery_limits() {
         (
             "SELECT u.i\nFROM app.users _ _ u;".into(),
             1,
-            SqlNodeKind::Statement,
+            SqlNodeKind::CompositeIdentifier,
         ),
         (
             "SELECT u.i\nFROM app.users __ u;".into(),
             2,
-            SqlNodeKind::Statement,
+            SqlNodeKind::CompositeIdentifier,
         ),
     ] {
         let at = source.find('_').unwrap();

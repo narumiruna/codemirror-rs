@@ -19,7 +19,8 @@ try {
     const jsx = javascript({jsx: true});
     const tsx = javascript({jsx: true, typescript: true});
     const tail = 'const n = 4; const m = 7;';
-    // `cold` is the expected native layout availability, not a pinned result.
+    // Require packed lookup for the designated cases. Compare any available
+    // native layout against the actual configured parser, including recovery.
     for (const [mode, {language, support}, strict, lines, cold] of [
         ['wast', wast, true, [';; lead', '', '(module  (data "😀") (func))', ';; end']],
         ['wast', wast, true, ['  (module (func) (func))']],
@@ -29,7 +30,7 @@ try {
         ['tsx', tsx, true, ['const node: T = <Panel attr="😀" />;', '  const n = 1;']],
         ['jsx', jsx, false, ['const el = <Panel label="😀" data={1}>text</Panel>;', tail], true],
         ['tsx', tsx, false, ['const el: T = <Panel label="😀" data={1}>text</Panel>;', tail], true],
-        ['tsx', tsx, false, ['const f = foo < bar > baz; const el = <Panel />;'], false],
+        ['tsx', tsx, false, ['const f = foo < bar > baz; const el = <Panel />;'], true],
         ['jsx', jsx, false, ['const n = (;', '  <Panel label="😀" />;'], false],
         ['js', javascript(), false, ['const el = "😀";', tail], false],
     ]) {
@@ -58,7 +59,10 @@ try {
             // Pinned data changes only when the resolved node or its language changes.
             if (JSON.stringify(results) !== JSON.stringify(samples.at(-1)?.[1])) samples.push([at, results]);
         }
-        console.log(JSON.stringify({mode, strict, lines: lines.map(units), sides: sides.map(value => Object.is(value, -0) ? '-0' : String(value)), samples, cold}));
+        const tree = cold == null ? null : withRule.parser.parse(state.doc.toString());
+        const names = tree ? Array.from({length: state.doc.length + 2}, (_, pos) =>
+            [-1, 0, 1].map(side => tree.resolve(pos, side).name)) : undefined;
+        console.log(JSON.stringify({mode, strict, names, lines: lines.map(units), sides: sides.map(value => Object.is(value, -0) ? '-0' : String(value)), samples, cold}));
     }
 } finally {
     rmSync(root, {recursive: true, force: true});

@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, ops::Range};
+use std::ops::Range;
 
 use crate::Assoc;
 
@@ -39,17 +39,14 @@ pub(super) fn foldable(
     line_end: usize,
 ) -> Option<Range<usize>> {
     doc.text().slice(line_start..line_end)?;
-    let liquid = doc
+    let outer = doc
         .path(line_end, true)
-        .filter_map(fold_range)
-        .find(|range| line_start <= range.start && range.start <= line_end && line_end < range.end);
-    let html = doc
-        .html()
-        .and_then(|html| html.foldable(line_start, line_end));
-    liquid
-        .into_iter()
-        .chain(html)
-        .min_by_key(|range| (range.start, Reverse(range.end)))
+        .filter_map(|node| Some((node.range(), fold_range(node)?)))
+        .find(|(_, fold)| (line_start..=line_end).contains(&fold.start) && line_end < fold.end);
+    match doc.html() {
+        Some(html) => html.foldable(line_start, line_end, outer),
+        None => outer.map(|(_, fold)| fold),
+    }
 }
 
 pub(super) fn indentation(

@@ -4,7 +4,7 @@ use std::{
 };
 
 use codemirror_rs::{
-    Assoc, LanguageData,
+    Assoc, ConfigurationError, EditError, LanguageData,
     autocomplete::utf16::completion_sources_at,
     language::{
         css::{CssLanguage, CssTop, css_language, css_syntax_utf16},
@@ -13,7 +13,7 @@ use codemirror_rs::{
             JavascriptLanguage, JavascriptOptions, javascript_language, javascript_syntax_utf16,
         },
         json::json_syntax_utf16,
-        lezer::{NodeProp, SyntaxNode, unit_highlight_snapshot},
+        lezer::{NodeProp, ParseError, SyntaxNode, unit_highlight_snapshot},
         markdown::{
             MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser,
             MarkdownUnitCodeResolver, MarkdownUnitSyntax, commonmark_utf16_extension,
@@ -141,7 +141,7 @@ impl Parsers {
     }
 }
 
-fn editor(doc: &Text, extension: Extension) -> EditorState {
+fn editor(doc: &Text, extension: Extension) -> Result<EditorState, EditError> {
     EditorState::new_with_extensions(
         TextInput::Text(doc),
         EditorSelection::single(0, 0),
@@ -153,7 +153,15 @@ fn editor(doc: &Text, extension: Extension) -> EditorState {
             html_language().utf16_data(LanguageData::default().with("codeProbe", "H")),
         ]),
     )
-    .unwrap()
+}
+
+fn assert_strict_error(error: EditError, expected: usize) {
+    match error {
+        EditError::Configuration(ConfigurationError::StrictSyntax(
+            ParseError::UnexpectedToken { offset, .. },
+        )) => assert_eq!(offset, expected),
+        other => panic!("expected a strict syntax error at {expected}, got {other:?}"),
+    }
 }
 
 fn node_rows(node: SyntaxNode<'_>, depth: usize, rows: &mut Vec<Value>) {
@@ -219,7 +227,8 @@ fn replay(callback: bool) {
                 }
                 name => extension(parsers.config(name)),
             };
-            let state = editor(&doc, install);
+            let label = format!("{} {name}", row["name"]);
+            let state = editor(&doc, install).unwrap_or_else(|err| panic!("{label}: {err:?}"));
             let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
             assert_eq!(state.text().to_lines(), doc.to_lines());
             assert!(css_syntax_utf16(&state).unwrap().is_none());
@@ -242,7 +251,6 @@ fn replay(callback: bool) {
                     "ranges": ranges.iter().cloned().map(bounds).collect::<Vec<_>>(), "nodes": nodes,
                     "marker": root.node_type().unwrap().prop(&parsers.marker)})
             }).collect();
-            let label = format!("{} {name}", row["name"]);
             assert_eq!(json!(overlays), variant["overlays"], "{label} overlays");
             let regions = [
                 css_language().find_regions_utf16(&state).unwrap(),
@@ -455,13 +463,8 @@ fn replay(callback: bool) {
             } else {
                 extension(config)
             };
-            let state = editor(&doc, install);
-            let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
-            assert_eq!(syntax.root().range(), 0..doc.len());
-            assert!(
-                syntax.code_overlays().is_empty(),
-                "{key} must not fall back on strict failure"
-            );
+            let error = editor(&doc, install).expect_err("strict parser must reject the document");
+            assert_strict_error(error, row["strictError"].as_u64().unwrap() as usize);
             if callback {
                 assert_eq!(
                     *calls.lock().unwrap(),
@@ -514,7 +517,7 @@ fn code_language_callback_lifecycle() {
         resolve.clone(),
         default.clone(),
     );
-    let mut state = editor(&doc, Extension::group([slot.of(setup), (&observer).into()]));
+    let mut state = editor(&doc, Extension::group([slot.of(setup), (&observer).into()])).unwrap();
     let markers = |syntax: &MarkdownUnitSyntax| {
         syntax
             .code_overlays()
@@ -649,7 +652,7 @@ fn code_language_callback_lifecycle() {
 }
 
 #[test]
-fn keeps_same_handles_and_publishes_edits_with_failed_siblings() {
+fn strict_edit_keeps_previous_snapshot_and_permissive_handles_accept_it() {
     let parsers = Parsers::new();
     let mut config = parsers.config("mixed");
     let mut rules = config.code_languages.to_vec();
@@ -670,7 +673,7 @@ fn keeps_same_handles_and_publishes_edits_with_failed_siblings() {
         .map(|line| line.encode_utf16().collect()),
     );
     let slot = Compartment::new();
-    let state = editor(&doc, slot.of(extension(config.clone())));
+    let state = editor(&doc, slot.of(extension(config.clone()))).unwrap();
     let original = markdown_syntax_utf16(&state).unwrap().unwrap();
     assert_eq!(original.code_overlays().len(), 3);
     let reconfigure = |state: &EditorState, install: Extension| {
@@ -707,20 +710,26 @@ fn keeps_same_handles_and_publishes_edits_with_failed_siblings() {
         )],
     )
     .unwrap();
-    let edited = same
-        .prepare_transaction(&[TransactionSpec {
-            changes: Some(TransactionChanges::Prepared(&change)),
-            ..Default::default()
-        }])
-        .unwrap()
-        .apply()
-        .unwrap()
-        .state;
+    let error = same
+        .update(&change, None)
+        .expect_err("strict edit must fail");
+    assert_strict_error(error, doc.line(2).unwrap().range.start + 4);
+    assert_eq!(same.text(), &doc);
+    assert!(Arc::ptr_eq(
+        &original,
+        &markdown_syntax_utf16(&same).unwrap().unwrap()
+    ));
+
+    let recovered = reconfigure(&same, extension(parsers.config("mixed")));
+    let edited = recovered.update(&change, None).unwrap().state;
     let after = markdown_syntax_utf16(&edited).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&original, &after));
     assert_eq!(after.root().range(), 0..edited.text().len());
-    assert_eq!(after.code_overlays().len(), 2);
-    assert_eq!(original.code_overlays().len(), 3);
-    assert!(script().find_regions_utf16(&edited).unwrap().is_empty());
+    assert_eq!(after.code_overlays().len(), 3);
+    assert_eq!(
+        script().find_regions_utf16(&edited).unwrap(),
+        vec![edited.text().line(2).unwrap().range]
+    );
     assert_eq!(
         css_language().find_regions_utf16(&edited).unwrap(),
         vec![edited.text().line(6).unwrap().range]
@@ -730,11 +739,7 @@ fn keeps_same_handles_and_publishes_edits_with_failed_siblings() {
         1
     );
 
-    let recovered = reconfigure(&edited, extension(parsers.config("mixed")));
-    let republished = markdown_syntax_utf16(&recovered).unwrap().unwrap();
-    assert!(!Arc::ptr_eq(&after, &republished));
-    assert_eq!(republished.code_overlays().len(), 3);
-    let default = reconfigure(&recovered, markdown_utf16_extension());
+    let default = reconfigure(&edited, markdown_utf16_extension());
     assert!(
         markdown_syntax_utf16(&default)
             .unwrap()

@@ -8,8 +8,9 @@ use crate::{
     language::{
         html::{
             HtmlLanguage, HtmlOptions, auto_close_tag_input_utf16, html_language,
-            utf16::stock_completion_support,
+            utf16::fresh_completion_support,
         },
+        template_html_overlay::{TemplateBase, UnitMountParser},
         unit_language,
     },
     language_data::NativeLanguage,
@@ -36,7 +37,8 @@ use super::{
 pub struct PhpLanguage {
     top: PhpTop,
     strict: bool,
-    html_base: Option<HtmlLanguage>,
+    stock_template: bool,
+    html_base: Option<TemplateBase>,
     rows: NodeTypes,
     metadata: Extension,
 }
@@ -47,6 +49,7 @@ pub fn php_language() -> &'static PhpLanguage {
     static LANGUAGE: LazyLock<PhpLanguage> = LazyLock::new(|| PhpLanguage {
         top: PhpTop::Template,
         strict: false,
+        stock_template: false,
         html_base: None,
         rows: stock_rows(),
         metadata: unit_language::metadata_provider(),
@@ -57,14 +60,13 @@ pub fn php_language() -> &'static PhpLanguage {
 /// Install the stock lossless PHP template, nested HTML parsers, completion
 /// sources, and HTML tag closing. The host drives completion and input.
 pub fn php_utf16_extension() -> Extension {
-    static SUPPORT: LazyLock<Extension> = LazyLock::new(|| {
-        Extension::group([
-            php_language().with_stock_html_overlay().utf16_extension(),
-            stock_completion_support(),
-            auto_close_tag_input_utf16(),
-        ])
-    });
-    SUPPORT.clone()
+    // php() configures a fresh Template parser. Reuse the returned extension
+    // to retain that parser across support-only changes.
+    Extension::group([
+        php_language().with_stock_html_overlay().utf16_extension(),
+        fresh_completion_support(),
+        auto_close_tag_input_utf16(),
+    ])
 }
 
 impl PhpLanguage {
@@ -72,6 +74,7 @@ impl PhpLanguage {
     /// The configured node rows do not change.
     pub fn configure(&self, top: Option<PhpTop>, strict: Option<bool>) -> Self {
         Self {
+            stock_template: false,
             top: top.unwrap_or(self.top),
             strict: strict.unwrap_or(self.strict),
             metadata: unit_language::metadata_provider(),
@@ -79,48 +82,85 @@ impl PhpLanguage {
         }
     }
 
-    /// Attach one stock HTML overlay to the lossless `Template` editor.
+    /// Attach one stock HTML overlay to text outside PHP code.
     /// All PHP `Text` ranges share a permissive HTML parse with closing-tag
     /// matching disabled. Stock CSS and script parsers mount inside HTML.
     /// The parser alone does not install their completion or input extensions.
-    /// This has no effect on `Program` or on direct [`Self::parse_utf16`] calls.
+    /// `Program` can also contain text after a closing PHP tag. Direct
+    /// [`Self::parse_utf16`] still returns the unmounted grammar tree.
     pub fn with_stock_html_overlay(&self) -> Self {
         let options = HtmlOptions {
             match_closing_tags: false,
             ..HtmlOptions::default()
         };
-        self.with_html_base(
+        let mut language = self.with_html_base(
             &html_language()
                 .configure(Some(options), None)
                 .with_stock_mounts(),
-        )
+        );
+        language.stock_template = self.same_configuration(php_language());
+        language
     }
 
     /// Mount a configured lossless HTML base on all `Text` ranges. The dialect,
     /// rows, and nested routes stay active through edits. A strict base or
     /// configured JSON child error rejects the state change. This does not
-    /// install support extensions or affect the `Program` root or raw parsing.
+    /// install support extensions or affect raw parsing.
     pub fn with_html_base(&self, base: &HtmlLanguage) -> Self {
         Self {
-            html_base: Some(base.clone()),
+            stock_template: false,
+            html_base: Some(TemplateBase::Html(base.clone())),
             metadata: unit_language::metadata_provider(),
             ..self.clone()
         }
     }
 
-    pub(super) fn html_base(&self) -> Option<&HtmlLanguage> {
-        self.html_base
-            .as_ref()
-            .filter(|_| self.top == PhpTop::Template)
+    /// Parse all selected PHP template text ranges together with a caller-supplied parser.
+    pub fn with_base_parser(&self, parser: UnitMountParser) -> Self {
+        Self {
+            stock_template: false,
+            html_base: Some(TemplateBase::Parser(parser)),
+            metadata: unit_language::metadata_provider(),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn base(&self) -> Option<&TemplateBase> {
+        self.html_base.as_ref()
     }
 
     /// Override node properties without changing the parse rules.
     pub fn with_node_props(&self, sources: &[NodePropSource]) -> Self {
         Self {
+            stock_template: false,
             rows: self.rows.extend(sources),
             metadata: unit_language::metadata_provider(),
             ..self.clone()
         }
+    }
+
+    /// Parser for a caller-driven mixed job using this top rule and base.
+    pub fn mixed_parser(&self) -> crate::language::TemplateMixedParser {
+        crate::language::TemplateMixedParser::outer(
+            (
+                self.top.parser().raw(),
+                self.rows.clone(),
+                NativeLanguage::Php,
+                self.strict,
+            ),
+            self.html_base.clone(),
+        )
+    }
+
+    /// Start a bounded outer parse with the selected top rule and node rows.
+    pub fn parse_job_utf16(&self, source: Vec<u16>) -> crate::language::TemplateUnitParseJob {
+        crate::language::TemplateUnitParseJob::new(
+            source,
+            self.top.parser(),
+            self.rows.clone(),
+            NativeLanguage::Php,
+            self.strict,
+        )
     }
 
     pub fn top(&self) -> PhpTop {
@@ -137,7 +177,9 @@ impl PhpLanguage {
         stock_facet()
     }
 
-    /// Attach synchronous PHP syntax to a lossless editor. Only the first unit
+    /// Attach PHP syntax to a lossless editor. The stock mounted template uses
+    /// [`crate::language::template_view_worker_utf16`]. Other configurations
+    /// parse synchronously and preserve strict validation. Only the first unit
     /// language in precedence order parses. The parser sees one LF per stored
     /// break; it does not normalize content units. A strict error rejects the
     /// state change. When replacing an attached unit language, the winner
@@ -178,7 +220,11 @@ impl PhpLanguage {
         unit_language::find_regions(state, NativeLanguage::Php, self.data_facet())
     }
 
-    pub(super) fn same_configuration(&self, other: &Self) -> bool {
+    pub(super) fn is_stock_template(&self) -> bool {
+        self.stock_template
+    }
+
+    pub(in crate::language) fn same_configuration(&self, other: &Self) -> bool {
         self.metadata == other.metadata
     }
 

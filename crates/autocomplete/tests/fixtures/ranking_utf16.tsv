@@ -1,6 +1,6 @@
 # @codemirror/autocomplete 6.20.4 sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==
 # @codemirror/state 6.7.6 sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==
-# Node v26.10.0, ICU 78.3, Unicode 17.0, locale en-US
+# Node v26.13.1, ICU 78.3, Unicode 17.0, locale en-US
 # String fields contain comma-separated hex UTF-16 units; - is absent, ~ is empty.
 # Compare rows give the pinned default collation classes for the keys in that case.
 
@@ -152,6 +152,129 @@ row	0	1	-100	-
 row	0	12	-100	-
 row	0	0	-100	-
 row	0	2	-100	-
+
+case	default collation preserves implicit weights and secondary ties	fuzzy	locale	~
+compare	d83d,de00	0
+compare	61,d800	1
+compare	41,d800	2
+compare	61,d800,301	3
+compare	e1,d800	4
+compare	61,301,d800	4
+compare	61,d801	5
+compare	66,66,69	6
+compare	fb03	7
+compare	66,69	8
+compare	fb01	9
+compare	fb01,301	10
+compare	f1	11
+compare	6e,303	11
+compare	73,73	12
+compare	df	13
+compare	d800,dc00	14
+compare	732b	15
+compare	378	16
+compare	d7ff	17
+compare	d800	18
+compare	d800,0	18
+compare	d800,301	19
+compare	d800,61	20
+compare	d800,41	21
+compare	d800,d800	22
+compare	d800,e000	23
+compare	d801	24
+compare	dbff	25
+compare	dc00	26
+compare	dfff	27
+compare	dfff,d800	28
+compare	dfff,e000	29
+compare	e000	30
+compare	e000,d800	31
+compare	e000,e000	32
+compare	e001	33
+compare	db80,dc00	34
+compare	fffd	35
+compare	ffff	36
+source	0	0	true
+option	d7ff	-	-	-	-	-	-	-	-	-
+option	d800	-	-	-	-	-	-	-	-	-
+option	d801	-	-	-	-	-	-	-	-	-
+option	dbff	-	-	-	-	-	-	-	-	-
+option	dc00	-	-	-	-	-	-	-	-	-
+option	dfff	-	-	-	-	-	-	-	-	-
+option	e000	-	-	-	-	-	-	-	-	-
+option	e001	-	-	-	-	-	-	-	-	-
+option	fffd	-	-	-	-	-	-	-	-	-
+option	ffff	-	-	-	-	-	-	-	-	-
+option	378	-	-	-	-	-	-	-	-	-
+option	db80,dc00	-	-	-	-	-	-	-	-	-
+option	732b	-	-	-	-	-	-	-	-	-
+option	fb03	-	-	-	-	-	-	-	-	-
+option	66,66,69	-	-	-	-	-	-	-	-	-
+option	df	-	-	-	-	-	-	-	-	-
+option	73,73	-	-	-	-	-	-	-	-	-
+option	fb01	-	-	-	-	-	-	-	-	-
+option	66,69	-	-	-	-	-	-	-	-	-
+option	fb01,301	-	-	-	-	-	-	-	-	-
+option	f1	-	-	-	-	-	-	-	-	-
+option	6e,303	-	-	-	-	-	-	-	-	-
+option	d800,dc00	-	-	-	-	-	-	-	-	-
+option	d83d,de00	-	-	-	-	-	-	-	-	-
+option	d800,301	-	-	-	-	-	-	-	-	-
+option	d800,41	-	-	-	-	-	-	-	-	-
+option	d800,61	-	-	-	-	-	-	-	-	-
+option	d800,0	-	-	-	-	-	-	-	-	-
+option	d800,d800	-	-	-	-	-	-	-	-	-
+option	e000,e000	-	-	-	-	-	-	-	-	-
+option	d800,e000	-	-	-	-	-	-	-	-	-
+option	e000,d800	-	-	-	-	-	-	-	-	-
+option	dfff,d800	-	-	-	-	-	-	-	-	-
+option	dfff,e000	-	-	-	-	-	-	-	-	-
+option	61,d800	-	-	-	-	-	-	-	-	-
+option	e1,d800	-	-	-	-	-	-	-	-	-
+option	41,d800	-	-	-	-	-	-	-	-	-
+option	61,d801	-	-	-	-	-	-	-	-	-
+option	61,301,d800	-	-	-	-	-	-	-	-	-
+option	61,d800,301	-	-	-	-	-	-	-	-	-
+row	0	23	-100	-
+row	0	34	-100	-
+row	0	36	-100	-
+row	0	39	-100	-
+row	0	35	-100	-
+row	0	38	-100	-
+row	0	37	-100	-
+row	0	14	-100	-
+row	0	13	-100	-
+row	0	18	-100	-
+row	0	17	-100	-
+row	0	19	-100	-
+row	0	20	-100	-
+row	0	21	-100	-
+row	0	16	-100	-
+row	0	15	-100	-
+row	0	22	-100	-
+row	0	12	-100	-
+row	0	10	-100	-
+row	0	0	-100	-
+row	0	1	-100	-
+row	0	27	-100	-
+row	0	24	-100	-
+row	0	26	-100	-
+row	0	25	-100	-
+row	0	28	-100	-
+row	0	30	-100	-
+row	0	2	-100	-
+row	0	3	-100	-
+row	0	4	-100	-
+row	0	5	-100	-
+row	0	32	-100	-
+row	0	33	-100	-
+row	0	6	-100	-
+row	0	31	-100	-
+row	0	29	-100	-
+row	0	7	-100	-
+row	0	11	-100	-
+row	0	8	-100	-
+row	0	9	-100	-
 
 case	custom comparator sees metadata only for tied scores	fuzzy	reverse-detail	76
 source	0	1	true

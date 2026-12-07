@@ -24,15 +24,6 @@ pub(super) fn reparse(
     changed: Range<usize>,
     dialect: MarkdownDialect,
 ) -> (Node, usize, usize) {
-    // The block parser stores link definitions in a document-wide map. A
-    // possible definition anywhere can affect which spans it reports.
-    if old_source.as_str().contains("]:") || source.as_str().contains("]:") {
-        return (
-            parse_root(source, 0..source.len(), dialect),
-            source.len(),
-            0,
-        );
-    }
     let first = old
         .children
         .partition_point(|node| node.range.end <= changed.start);

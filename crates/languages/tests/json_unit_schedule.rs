@@ -315,9 +315,9 @@ fn replay_pinned_chromium_schedule(stock: bool) {
         if let Some(syntax) = &syntax {
             assert_eq!(syntax.complete(), expected == Some(len), "{step}");
             assert_eq!(syntax.text(), view.state().text());
-            // The pin can reuse different fragments on later idle wakes.
-            // Compare the actual tree extent only for the synchronous slice.
-            if before_idle {
+            // The stock worker can consume a retained repeat past its target.
+            // The opt-in cold worker has no such donors.
+            if before_idle || stock {
                 assert_eq!(
                     json!(syntax.tree().root().range().end),
                     row["treeEnd"],

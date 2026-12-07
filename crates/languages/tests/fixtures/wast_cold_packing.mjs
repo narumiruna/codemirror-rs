@@ -15,12 +15,12 @@ try {
     assert.equal(pins.get('@lezer/common').version, '1.5.7');
     const parser = wastLanguage.parser.configure({strict: true});
 
-    function fingerprint(tree, project = at => at) {
+    function fingerprint(tree, project = at => at, partial = false) {
         const rows = [];
         let depth = 0, maxDepth = 0;
         tree.iterate({
             enter(node) {
-                assert(!node.type.isError);
+                assert(partial || !node.type.isError);
                 maxDepth = Math.max(maxDepth, depth);
                 rows.push([depth++, node.type.id, project(node.from), project(node.to)]);
             },
@@ -34,8 +34,9 @@ try {
 
     if (process.argv[3] === '--markdown') {
         const {markdown} = await load('@codemirror/lang-markdown');
-        const {IterMode, NodeProp} = await load('@lezer/common');
-        const mixed = markdown({codeLanguages: () => wastLanguage.configure({strict: true})}).language.parser;
+        const {IterMode, NodeProp, TreeFragment} = await load('@lezer/common');
+        const strict = wastLanguage.configure({strict: true});
+        const mixed = markdown({codeLanguages: () => strict}).language.parser;
         for (const [name, depth, quoted, breaks] of [
             ['contiguous deep fence', 2503, false, false],
             ['disjoint deep quote fence', 2503, true, true],
@@ -47,18 +48,29 @@ try {
                 : [opens + atom + closes];
             const fence = ['```wast', ...body, '```'];
             const lines = ['prefix', '', ...(quoted ? fence.map(line => '> ' + line) : fence)];
-            const tree = mixed.parse(lines.join('\n'));
-            let mounted;
-            tree.iterate({mode: IterMode.IgnoreMounts, enter(node) {
-                if (node.name !== 'FencedCode') return;
-                assert.equal(mounted, undefined);
-                const mount = node.tree.prop(NodeProp.mounted);
-                mounted = {len: mount.tree.length,
-                    ranges: mount.overlay.map(({from, to}) => [node.from + from, node.from + to]),
-                    ...fingerprint(mount.tree)};
-            }});
-            assert.equal(mounted.ranges.length, body.length);
-            console.log(JSON.stringify({name, depth, quoted, breaks, ...mounted}));
+            const doc = lines.join('\n');
+            function mounted(tree, partial = false) {
+                let result;
+                tree.iterate({mode: IterMode.IgnoreMounts, enter(node) {
+                    if (node.name !== 'FencedCode') return;
+                    assert.equal(result, undefined);
+                    const mount = node.tree.prop(NodeProp.mounted);
+                    result = {len: mount.tree.length,
+                        ranges: mount.overlay.map(({from, to}) => [node.from + from, node.from + to]),
+                        ...fingerprint(mount.tree, at => at, partial)};
+                }});
+                return result;
+            }
+            const cold = mounted(mixed.parse(doc));
+            assert.equal(cold.ranges.length, body.length);
+            const job = mixed.startParse(doc);
+            job.stopAt(3000);
+            let prefix;
+            while (!(prefix = job.advance())) {}
+            const initial = mounted(prefix, true);
+            assert(initial.len < cold.len);
+            const idle = mounted(mixed.parse(doc, TreeFragment.addTree(prefix, [], true)));
+            console.log(JSON.stringify({name, depth, quoted, breaks, ...cold, initial, idle}));
         }
     } else for (const [name, nesting, fill, extra] of [
         ['flattens beyond the build depth', 2503, 1021, []],
@@ -71,6 +83,11 @@ try {
             + String.fromCharCode(...extra) + '"' + ')'.repeat(nesting);
         const tree = parser.parse(source);
         assert.equal(tree.length, source.length);
+        const partial = parser.startParse(source);
+        partial.stopAt(source.length - 1);
+        let prefix;
+        while (!(prefix = partial.advance())) {}
+        assert.deepEqual(fingerprint(prefix), fingerprint(tree));
         const byte_hash = source.isWellFormed() ? fingerprint(tree, at => {
             const prev = source.charCodeAt(at - 1), next = source.charCodeAt(at);
             assert(!(prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff), 'node splits scalar');

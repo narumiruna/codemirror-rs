@@ -42,6 +42,52 @@ impl BracketSyntax for JsonUnitSyntax {
         // row. Quote input still needs a node inside the published tree.
         let resolve = |at, side| self.resolve(at, Some(side)).unwrap_or(0);
         let node = self.unit_node(resolve(pos, direction));
+        if let Some(found) = self.named_pair(node, pos as f64, direction, config) {
+            return Ok(Some(found));
+        }
+        match_brackets_with(state, pos, direction, config, |at| {
+            std::ptr::eq(self.row(resolve(at, Assoc::After)), node.node_type())
+        })
+    }
+}
+
+impl crate::language::utf16::NumberBracketSyntax for JsonUnitSyntax {
+    fn match_number(
+        &self,
+        s: &crate::utf16::numeric::StateSnapshot,
+        pos: f64,
+        direction: Assoc,
+    ) -> Result<Option<crate::language::utf16::NumberBracketMatch>, EditError> {
+        // A point outside the published tree resolves to the root, not to
+        // the token touching the document boundary.
+        let resolve = |p: f64, side| {
+            if p >= 0. && p.fract() == 0. && p <= s.text().length() {
+                self.resolve(p as usize, Some(side)).unwrap_or(0)
+            } else {
+                0
+            }
+        };
+        let node = self.unit_node(resolve(pos, direction));
+        if let Some(found) = self.named_pair(node, pos, direction, BracketConfig::default()) {
+            return Ok(Some(found.into()));
+        }
+        Ok(crate::language::utf16::match_number_brackets_with(
+            s,
+            pos,
+            direction,
+            |at| std::ptr::eq(self.row(resolve(at, Assoc::After)), node.node_type()),
+        ))
+    }
+}
+
+impl JsonUnitSyntax {
+    fn named_pair(
+        &self,
+        node: JsonUnitNode<'_>,
+        pos: f64,
+        direction: Assoc,
+        config: BracketConfig<'_>,
+    ) -> Option<BracketMatch> {
         let direction = match direction {
             Assoc::After => BracketDirection::Forward,
             Assoc::Before => BracketDirection::Backward,
@@ -58,8 +104,8 @@ impl BracketSyntax for JsonUnitSyntax {
                 continue;
             };
             let Some(start) = handle(token).filter(|range| match direction {
-                BracketDirection::Forward => range.contains(&pos),
-                BracketDirection::Backward => range.start < pos && pos <= range.end,
+                BracketDirection::Forward => range.start as f64 <= pos && pos < range.end as f64,
+                BracketDirection::Backward => (range.start as f64) < pos && pos <= range.end as f64,
             }) else {
                 continue;
             };
@@ -71,21 +117,15 @@ impl BracketSyntax for JsonUnitSyntax {
                 |sibling| (sibling.range(), sibling.node_type().name()),
                 |sibling, scan| mates(sibling, scan, pairs).is_some(),
             );
-            return Ok(Some(BracketMatch {
+            return Some(BracketMatch {
                 start,
                 end: found.and_then(|(node, matched)| {
                     handle(node).filter(|range| matched || !range.is_empty())
                 }),
                 matched: found.is_some_and(|(_, matched)| matched),
-            }));
+            });
         }
-        let direction = match direction {
-            BracketDirection::Forward => Assoc::After,
-            BracketDirection::Backward => Assoc::Before,
-        };
-        match_brackets_with(state, pos, direction, config, |at| {
-            std::ptr::eq(self.row(resolve(at, Assoc::After)), node.node_type())
-        })
+        None
     }
 }
 

@@ -61,10 +61,33 @@ fn fork_parser(branches: u16, second: u16, reads: usize) -> Parser {
         specializers: Box::new([]),
         dynamic_precedence: Box::new([]),
         context_tracker: None,
+        transitions: None,
         prune_recovery_frontier: false,
         go_glr_profile: false,
+        xml_recovery_profile: false,
+        cpp_recovery_profile: false,
+        packed_unit_output: false,
+        forward_unit_fragments: false,
+        fragment_lookbehind: crate::grammar::FragmentLookbehind::None,
+        lezer_recovery_stages: false,
+        buffer_length: crate::tree::cold::BUFFER,
         json_recovery_id: None,
     }
+}
+
+#[test]
+fn cpp_round_budget_charges_discarded_stack_copies() {
+    let parser = fork_parser(1, 1, 0).with_cpp_recovery();
+    let parse = Glr::new(&parser, SOURCE.into(), GlrMode::Recovering);
+    let branch = &parse.pending[0];
+    let cost = 1 + branch.stack.frames.fork_cost();
+    let local = Work::new(cost);
+    drop(branch.round_fork(&parse.work, Some(&local)).unwrap());
+    assert!(matches!(
+        branch.round_fork(&parse.work, Some(&local)),
+        Err(ParseError::LimitExceeded { offset: 0 })
+    ));
+    assert!(parse.work.remaining() > cost);
 }
 
 #[test]
@@ -269,8 +292,9 @@ fn stage_charges_only_reachable_records_and_restores_the_live_arena() {
     // and one copied edge. No charge or allocation for discarded records.
     for budget in [6, 7] {
         let work = Work::new(budget);
-        let staged =
-            tree.with_staged_output(&parser, 1, &work, &mut [None, None], |_| Ok((roots, None)));
+        let staged = tree.with_staged_output(&parser, 1, &work, &mut [None, None], |_, _| {
+            Ok((roots, None))
+        });
         assert_eq!(tree.node_count(), 10_001);
         if budget == 6 {
             assert_eq!(staged.unwrap_err(), ParseError::LimitExceeded { offset: 1 });
@@ -309,7 +333,7 @@ fn deferred_repeat_is_metered_and_flattened_in_staged_and_final_output() {
     };
     for budget in [135, 136, 136] {
         let work = Work::new(budget);
-        let result = tree.with_staged_output(&parser, 32, &work, &mut [None, None], |tree| {
+        let result = tree.with_staged_output(&parser, 32, &work, &mut [None, None], |tree, _| {
             let mut staged = roots;
             tree.reduce(&mut staged, base, repeat, 0..32, 32, &work)?;
             Ok((staged, None))
@@ -511,6 +535,7 @@ fn stage_does_not_transfer_a_claim_to_an_identical_object_record() {
         exit: 4,
         work: 1026,
         progress: Some(Progress {
+            term: 9,
             strict: true,
             entry_depth: 1,
             peak_depth: 3,
@@ -530,7 +555,7 @@ fn stage_does_not_transfer_a_claim_to_an_identical_object_record() {
     let stage = |tree: &mut TreeBuilder, claim: &Closure| {
         let mut projections = [Projection::new(claim, &source), None];
         let mut output = tree
-            .with_staged_output(&parser, 1026, &work, &mut projections, |_| {
+            .with_staged_output(&parser, 1026, &work, &mut projections, |_, _| {
                 Ok((winner, None))
             })
             .unwrap();
@@ -697,6 +722,32 @@ fn base_first_stack_comparison_meters_through_the_first_difference() {
         Err(ParseError::LimitExceeded { offset: 0 })
     );
     assert_eq!(equivalent(&b, 66, false), Ok(true));
+}
+
+#[test]
+fn go_state_hash_only_filters_candidates_for_exact_comparison() {
+    let parser = fork_parser(2, 1, 0).with_go_glr_profile();
+    let mut parse = Glr::new(&parser, SOURCE.into(), GlrMode::EditorStrict);
+    let mut a = parse.pending.pop_front().unwrap();
+    let mut b = a.clone();
+    a.stack.push(1, 0);
+    b.stack.push(2, 0);
+    for _ in 0..64 {
+        a.stack.push(1, 0);
+        b.stack.push(1, 0);
+    }
+    let equal = |b: &super::Branch, budget| {
+        a.equivalent(b, 0, &Work::new(budget), true, FrameComparison::TopFirst)
+    };
+    assert_eq!(equal(&b, 1), Ok(false));
+    // Force a collision. The differing state must still reject the branch.
+    b.stack.frames.last_mut().unwrap().prefix_hash = a.stack.frames.last().unwrap().prefix_hash;
+    assert_eq!(equal(&b, 1), Err(ParseError::LimitExceeded { offset: 0 }));
+    assert_eq!(equal(&b, 67), Ok(false));
+    let mut b = a.clone();
+    b.stack.frames[1].start = 1;
+    assert_eq!(equal(&b, 67), Ok(false));
+    assert_eq!(equal(&a, 67), Ok(true));
 }
 
 #[test]

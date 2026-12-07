@@ -5,10 +5,17 @@ use std::{ops::Range, rc::Rc};
 use super::UnitMatch;
 use crate::search::regexp::MAX_PATTERN_BYTES;
 
+mod copies;
+pub(super) use copies::CopyProgram;
+mod look;
+mod partitions;
+use partitions::Partitions;
 mod property_tables;
+pub(in crate::search) use look::Window;
+use look::{LookProgram, Table};
 mod syntax;
 
-use syntax::{Assertion, Atom, Expr};
+use syntax::{Assertion, Atom, Expr, Mode, Target};
 
 const MAX_SOURCE_UNITS: usize = MAX_PATTERN_BYTES;
 const MAX_INSTRUCTIONS: usize = 768;
@@ -21,35 +28,83 @@ enum Op {
     Accept,
     Reject,
     Consume(usize, Pc),
+    // Only the copy replay runs this instruction. An empty copy follows
+    // the epsilon edge so optional iterations still have to make progress.
+    Copy {
+        spans: Box<[(usize, usize)]>,
+        // Non-ASCII folded copies must respect each original boundary.
+        folded_members: Box<[usize]>,
+        folded: bool,
+        consuming: Pc,
+        empty: Pc,
+    },
     Assert(Assertion, Pc),
     Split(Pc, Pc),
     Save(usize, Pc),
     Clear(Range<usize>, Pc),
 }
 
-pub(super) struct Program {
+pub(in crate::search) struct Program {
+    pub(super) names: std::collections::HashMap<String, Vec<usize>>,
     code: Vec<Op>,
-    atoms: Vec<Atom>,
+    atoms: std::sync::Arc<[Atom]>,
     entry: Pc,
     slots: usize,
     uses_fold: bool,
     interior: Option<Slots>,
+    looks: Vec<LookProgram>,
 }
 
 impl Program {
     pub(super) fn compile(source: &[u16], ignore_case: bool) -> Option<Self> {
-        let parsed = syntax::parse(source, ignore_case)?;
-        let mut code = Code(vec![Op::Accept]);
+        Self::from_pattern(syntax::parse(source, ignore_case, Mode::Regular)?)
+    }
+
+    pub(super) fn ascii_rejection(source: &[u16], ignore_case: bool) -> Option<Self> {
+        Self::from_pattern(syntax::parse(source, ignore_case, Mode::AsciiSuperset)?)
+    }
+
+    fn from_pattern(parsed: syntax::Pattern) -> Option<Self> {
+        let mut remaining = MAX_INSTRUCTIONS;
+        let mut looks = Vec::new();
+        for look in parsed.looks {
+            let program = LookProgram::compile(look, remaining)?;
+            remaining -= program.len();
+            looks.push(program);
+        }
+        let mut program = Self::branch(
+            &parsed.body,
+            parsed.atoms.into(),
+            parsed.groups,
+            parsed.uses_fold,
+            looks,
+            remaining,
+        )?;
+        program.names = parsed.names;
+        Some(program)
+    }
+
+    fn branch(
+        body: &Expr,
+        atoms: std::sync::Arc<[Atom]>,
+        groups: usize,
+        uses_fold: bool,
+        looks: Vec<LookProgram>,
+        remaining: usize,
+    ) -> Option<Self> {
+        let mut code = Code::new(remaining, false)?;
         let end = code.emit(Op::Save(1, 0))?;
-        let body = code.lower(&parsed.body, end)?;
+        let body = code.lower(body, end)?;
         let entry = code.emit(Op::Save(0, body))?;
         let mut program = Self {
-            code: code.0,
-            atoms: parsed.atoms,
+            names: Default::default(),
+            code: code.ops,
+            atoms,
             entry,
-            slots: 2 * parsed.groups,
-            uses_fold: parsed.uses_fold,
+            slots: 2 * groups,
+            uses_fold,
             interior: None,
+            looks,
         };
         // No atom can consume at a pair interior. Neither surrogate half is
         // a word character, even with folding. Probe only the epsilon paths:
@@ -59,6 +114,7 @@ impl Program {
             &program.code,
             program.start(),
             Context::Interior,
+            &program.look_tables(&[], true, &mut || {}),
             &mut || {},
         );
         program.interior = closure
@@ -76,7 +132,17 @@ impl Program {
         }
     }
 
-    pub(super) fn find_from(&self, input: &[u16], offset: usize) -> Option<UnitMatch> {
+    pub(super) fn find_in_window(
+        &self,
+        input: &[u16],
+        offset: usize,
+        window: &mut Window,
+    ) -> Option<UnitMatch> {
+        self.scan(input, offset, window.tables(self, input), &mut || {})
+    }
+
+    #[cfg(test)]
+    fn find_from(&self, input: &[u16], offset: usize) -> Option<UnitMatch> {
         self.run(input, offset, &mut || {})
     }
 
@@ -89,7 +155,19 @@ impl Program {
         Point { raw, folded }
     }
 
+    #[cfg(test)]
     fn run(&self, input: &[u16], offset: usize, visit: &mut impl FnMut()) -> Option<UnitMatch> {
+        let tables = self.look_tables(input, false, visit);
+        self.scan(input, offset, &tables, visit)
+    }
+
+    fn scan(
+        &self,
+        input: &[u16],
+        offset: usize,
+        tables: &[Table],
+        visit: &mut impl FnMut(),
+    ) -> Option<UnitMatch> {
         // RegExpCursor handles Unicode lastIndex rewind and window cuts.
         let initial = self.start();
         let mut closure = Closure::new(self.code.len());
@@ -102,11 +180,11 @@ impl Program {
             let ctx = Context::At { pos, prev, next };
             closure.seen.fill(false);
             for thread in active.drain(..) {
-                closure.add(&self.code, thread, ctx, visit);
+                closure.add(&self.code, thread, ctx, tables, visit);
             }
             if saved.is_none() {
                 // Start a new match after every thread from earlier starts.
-                closure.add(&self.code, initial.clone(), ctx, visit);
+                closure.add(&self.code, initial.clone(), ctx, tables, visit);
             }
             for thread in closure.ready.drain(..) {
                 match self.code[thread.pc] {
@@ -158,24 +236,65 @@ impl Program {
     }
 }
 
-struct Code(Vec<Op>);
+struct Code {
+    ops: Vec<Op>,
+    limit: usize,
+    behind: bool,
+}
 
 impl Code {
+    fn new(limit: usize, behind: bool) -> Option<Self> {
+        (limit > 0).then(|| Self {
+            ops: vec![Op::Accept],
+            limit,
+            behind,
+        })
+    }
+
     fn emit(&mut self, op: Op) -> Option<Pc> {
-        let pc = self.0.len();
-        if pc == MAX_INSTRUCTIONS {
+        let pc = self.ops.len();
+        if pc == self.limit {
             return None;
         }
-        self.0.push(op);
+        self.ops.push(op);
         Some(pc)
     }
 
     fn lower(&mut self, expr: &Expr, mut next: Pc) -> Option<Pc> {
         match expr {
-            Expr::Sequence(parts) => parts
-                .iter()
-                .rev()
-                .try_fold(next, |next, part| self.lower(part, next)),
+            Expr::Sequence(parts) => {
+                let mut rest = parts.as_slice();
+                while let Some((last, prefix)) = rest.split_last() {
+                    if !self.behind
+                        && let Some((count, span, folded)) = copies::joined_suffix(rest)
+                    {
+                        next = self.emit(Op::Copy {
+                            spans: Box::new([span]),
+                            folded_members: if folded {
+                                rest[rest.len() - count..]
+                                    .iter()
+                                    .map(|r| {
+                                        let Expr::Reference(Target::Slots(g), _) = r else {
+                                            unreachable!()
+                                        };
+                                        g[0] * 2
+                                    })
+                                    .collect()
+                            } else {
+                                Box::new([])
+                            },
+                            folded,
+                            consuming: next,
+                            empty: next,
+                        })?;
+                        rest = &rest[..rest.len() - count];
+                    } else {
+                        next = self.lower(last, next)?;
+                        rest = prefix;
+                    }
+                }
+                Some(next)
+            }
             Expr::Alternatives(parts) => {
                 let mut branches = parts.iter().rev();
                 let last = self.lower(branches.next()?, next)?;
@@ -185,12 +304,21 @@ impl Code {
                 })
             }
             Expr::Capture(group, body) => {
-                let end = self.emit(Op::Save(2 * group + 1, next))?;
+                let reverse = usize::from(self.behind);
+                let end = self.emit(Op::Save(2 * group + 1 - reverse, next))?;
                 let body = self.lower(body, end)?;
-                self.emit(Op::Save(2 * group, body))
+                self.emit(Op::Save(2 * group + reverse, body))
             }
             Expr::Consume(atom) => self.emit(Op::Consume(*atom, next)),
             Expr::Assert(assertion) => self.emit(Op::Assert(*assertion, next)),
+            Expr::Reference(Target::Slots(groups), folded) => self.emit(Op::Copy {
+                spans: groups.iter().map(|g| (2 * g, 2 * g + 1)).collect(),
+                folded_members: Box::new([]),
+                folded: *folded,
+                consuming: next,
+                empty: next,
+            }),
+            Expr::Reference(..) | Expr::Look(_) => unreachable!("resolved during preparation"),
             Expr::Repeat {
                 body,
                 clear,
@@ -216,7 +344,7 @@ impl Code {
                     // Patch the loop head after lowering the optional body.
                     let head = self.emit(Op::Accept)?;
                     let body = self.optional_iteration(body, clear, head, nullable)?;
-                    self.0[head] = split(body);
+                    self.ops[head] = split(body);
                     next = head;
                 }
                 for _ in 0..*min {
@@ -240,7 +368,7 @@ impl Code {
         next: Pc,
         nullable: bool,
     ) -> Option<Pc> {
-        let first = self.0.len();
+        let first = self.ops.len();
         let body = self.iteration(expr, clear, next)?;
         if !nullable {
             return Some(body);
@@ -270,13 +398,26 @@ impl Code {
         if let Some(copy) = copies[index] {
             return Some(copy);
         }
-        let op = self.0[pc].clone();
+        let op = self.ops[pc].clone();
         let mut edge = |pc| self.guard_prefix(pc, exit, reject, first, copies);
         let guarded = match &op {
             Op::Split(a, b) => Op::Split(edge(*a)?, edge(*b)?),
             Op::Save(slot, next) => Op::Save(*slot, edge(*next)?),
             Op::Clear(slots, next) => Op::Clear(slots.clone(), edge(*next)?),
             Op::Assert(assertion, next) => Op::Assert(*assertion, edge(*next)?),
+            Op::Copy {
+                spans,
+                folded_members,
+                folded,
+                consuming,
+                empty,
+            } => Op::Copy {
+                spans: spans.clone(),
+                folded_members: folded_members.clone(),
+                folded: *folded,
+                consuming: *consuming,
+                empty: edge(*empty)?,
+            },
             Op::Consume(..) | Op::Reject => return Some(pc),
             Op::Accept => unreachable!("iteration can only leave through its continuation"),
         };
@@ -323,7 +464,14 @@ impl Closure {
         }
     }
 
-    fn add(&mut self, code: &[Op], thread: Thread, ctx: Context, visit: &mut impl FnMut()) {
+    fn add(
+        &mut self,
+        code: &[Op],
+        thread: Thread,
+        ctx: Context,
+        tables: &[Table],
+        visit: &mut impl FnMut(),
+    ) {
         self.stack.push(thread);
         while let Some(mut thread) = self.stack.pop() {
             // Captures are outputs, not conditions. At one position only the
@@ -349,12 +497,28 @@ impl Closure {
                     Rc::make_mut(&mut thread.slots)[slots.clone()].fill(None);
                     next
                 }
+                Op::Assert(Assertion::Look(id), next) => {
+                    let table = &tables[id];
+                    let Some(values) = table.at(ctx.pos()) else {
+                        continue;
+                    };
+                    if !values.is_empty() {
+                        for (slot, value) in Rc::make_mut(&mut thread.slots)[table.slots.clone()]
+                            .iter_mut()
+                            .zip(values)
+                        {
+                            *slot = look::position(*value);
+                        }
+                    }
+                    next
+                }
                 Op::Assert(assertion, next) => {
                     if !ctx.allows(assertion) {
                         continue;
                     }
                     next
                 }
+                Op::Copy { .. } => unreachable!("only present in the copy replay"),
                 Op::Reject => continue,
                 Op::Consume(..) | Op::Accept => {
                     self.ready.push(thread);
@@ -395,6 +559,21 @@ impl Context {
             return matches!(assertion, Assertion::Boundary { inverted: true, .. });
         };
         match assertion {
+            Assertion::Look(_) => unreachable!("lookaround uses the window table"),
+            Assertion::OutsidePair => true,
+            Assertion::AdjacentCopy { folded } => prev.zip(next).is_some_and(|(a, b)| {
+                if a.raw == b.raw {
+                    return true;
+                }
+                folded
+                    && a.raw <= 0xffff
+                    && b.raw <= 0xffff
+                    && codemirror_stream_parser::utf16::RegExp::folded_copy_eq(
+                        &[a.raw as u16],
+                        &[b.raw as u16],
+                        true,
+                    )
+            }),
             Assertion::Begin { multiline } => {
                 prev.is_none_or(|point| multiline && syntax::line_end(point.raw))
             }
@@ -416,6 +595,14 @@ impl Context {
 fn pair(high: u16, low: u16) -> Option<u32> {
     ((0xd800..=0xdbff).contains(&high) && (0xdc00..=0xdfff).contains(&low))
         .then(|| 0x10000 + (u32::from(high - 0xd800) << 10) + u32::from(low - 0xdc00))
+}
+
+fn inside_pair(input: &[u16], pos: usize) -> bool {
+    pos > 0
+        && matches!(
+            input.get(pos - 1..=pos),
+            Some([0xd800..=0xdbff, 0xdc00..=0xdfff])
+        )
 }
 
 fn point_at(input: &[u16], pos: usize) -> Option<u32> {
@@ -443,6 +630,61 @@ mod tests {
 
     fn program(pattern: &str) -> Program {
         Program::compile(&pattern.encode_utf16().collect::<Vec<_>>(), false).expect(pattern)
+    }
+
+    #[test]
+    fn rejection_program_keeps_real_matches_and_may_admit_false_positives() {
+        for (pattern, subjects) in [
+            (r"^(a+)(?i:\1)$", &["aa", "aaaAAA"][..]),
+            (r"^(?:(a)|(b))+\1\2$", &["abb", "baa"]),
+            (r"^(?<s>a+)(\k<s>b)\2$", &["aabab", "aaaabaab"]),
+        ] {
+            let source: Vec<_> = pattern.encode_utf16().collect();
+            let proof = Program::ascii_rejection(&source, false).unwrap();
+            let mut exact = codemirror_stream_parser::utf16::RegExp::new(pattern, "mu").unwrap();
+            for subject in subjects {
+                let text: Vec<_> = subject.encode_utf16().collect();
+                assert!(exact.try_test(&text).unwrap(), "{pattern} {subject}");
+                assert!(proof.find_from(&text, 0).is_some(), "{pattern} {subject}");
+            }
+        }
+        let source = r"^(a|aa)+(b|c)\2$".encode_utf16().collect::<Vec<_>>();
+        let proof = Program::ascii_rejection(&source, false).unwrap();
+        assert!(proof.find_from(&[97, 98, 99], 0).is_none());
+        assert!(proof.find_from(&[97, 98, 98], 0).is_some());
+        let look = r"^(a+)(?!\1)$".encode_utf16().collect::<Vec<_>>();
+        assert!(Program::ascii_rejection(&look, false).is_none());
+    }
+
+    #[test]
+    fn adjacent_scalar_copies_reject_in_linear_work_including_wide_windows() {
+        for (body, tail, copy, equal, unequal) in [
+            ("a", "(b|c)", r"\2", "bb", "bc"),
+            ("α", "(?<v>β|π)", r"(?i:\k<v>)", "βΒ", "βΠ"),
+            ("😀", "(.)", r"\2", "😃😃", "😃😄"),
+        ] {
+            let p = program(&format!(r"^({body}|{body}{body})+{tail}{copy}$"));
+            for (end, matches) in [(equal, true), (unequal, false)] {
+                let input: Vec<_> = format!("{}{end}", body.repeat(12288))
+                    .encode_utf16()
+                    .collect();
+                let mut visits = 0;
+                let result = p.run(&input, 0, &mut || visits += 1);
+                assert!(visits <= p.code.len() * (input.len() + 1));
+                assert_eq!(result.is_some(), matches);
+                if let Some(hit) = result {
+                    let at = input.len() - end.encode_utf16().count();
+                    assert_eq!(hit.range, 0..input.len());
+                    assert_eq!(
+                        hit.captures,
+                        [
+                            Some(at - body.encode_utf16().count()..at),
+                            Some(at..at + (input.len() - at) / 2)
+                        ]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -521,6 +763,29 @@ mod tests {
             assert!(visits > previous * 3);
             previous = visits;
         }
+    }
+
+    #[test]
+    fn nested_assertions_share_the_instruction_budget_and_linear_visit_bound() {
+        for pattern in ["(?=(?<=a*)(?:(a)|(aa))*z).", "(?<!((?=a*)a|aa)*z)a+z"] {
+            let vm = program(pattern);
+            let size = vm.code.len() + vm.looks.iter().map(LookProgram::len).sum::<usize>();
+            let mut previous = 0;
+            for n in [512, 1024, 2048, 4096] {
+                let mut visits = 0;
+                assert!(vm.run(&vec![97; n], 0, &mut || visits += 1).is_none());
+                assert!((n..=size * (n + 1)).contains(&visits));
+                assert!(previous == 0 || visits <= previous * 2);
+                previous = visits;
+            }
+        }
+        assert!(
+            Program::compile(
+                &"(?=a{400})(?<=b{400})c+".encode_utf16().collect::<Vec<_>>(),
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]

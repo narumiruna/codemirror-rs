@@ -47,17 +47,35 @@ try {
     const range = node => [node.from, node.to];
     assert.deepEqual(range(retained), range(app(seed)).map(at => at + extra));
     // Upstream leaves a margin at the edit seam before sharing a nested App.
-    let old = app(seed), next = retained, shared = false;
-    for (let i = 0; i < 100; i++) {
-        if (old.tree && old.tree === next.tree) {
-            assert.deepEqual(range(next), range(old).map(at => at + extra));
-            shared = true;
-            break;
+    function firstShared(old, next, shift) {
+        for (let i = 0; old && next; i++) {
+            if (old.tree && old.tree === next.tree) {
+                assert.deepEqual(range(next), range(old).map(at => at + shift));
+                return i;
+            }
+            old = old.getChild('App');
+            next = next.getChild('App');
         }
-        old = old.getChild('App');
-        next = next.getChild('App');
+        return null;
     }
-    assert.ok(shared);
+    const sharedDepth = firstShared(app(seed), retained, extra);
+    const restoredDepth = firstShared(app(seed), app(tree(undo(wrapped, start))), 0);
+    const later = edit(before, start + 32), laterTree = tree(later);
+    let laterApp = app(laterTree);
+    for (let i = 0; i < extra; i++) laterApp = laterApp.getChild('App');
+    const splitDepth = firstShared(app(seed), laterApp, extra);
+    assert.notEqual(sharedDepth, null);
+    assert.notEqual(restoredDepth, null);
+    assert.notEqual(splitDepth, null);
+    // Move one opening wrapper inside the previously retained App. A
+    // second edit must still find the deeper Trees in that retained object.
+    const shiftInner = wrapped.update({changes:[
+        {from:start, to:start + 1},
+        {from:start + extra + 64, insert:'('}
+    ]}).state;
+    const secondTree = tree(shiftInner);
+    const secondDepth = firstShared(app(hot), app(secondTree), 0);
+    assert.notEqual(secondDepth, null);
 
     function rows(tree) {
         let depth = 0;
@@ -73,6 +91,14 @@ try {
         for (const byte of Buffer.from(JSON.stringify(rows))) hash = Math.imul(hash ^ byte, 16777619);
         return {nodes: rows.length, errors: rows.filter(([, name]) => name === '⚠').length,
             hash: hash >>> 0, leaf: rows.find(([, name]) => name === 'String')};
+    }
+    function packing(tree) {
+        let depth = 0, hash = 2166136261;
+        tree.iterate({enter(n) {
+            for (const word of [depth++, n.type.id, n.from, n.to, Number(!n.tree)])
+                hash = Math.imul(hash ^ word, 16777619);
+        }, leave() { depth--; }});
+        return hash >>> 0;
     }
     const seedRows = rows(seed), hotRows = rows(hot), coldRows = rows(tree(cold));
     assert.equal(snapshot(seedRows).errors, 0);
@@ -107,8 +133,10 @@ try {
 
     const units = text => Array.from({length: text.length}, (_, i) => text.charCodeAt(i));
     console.log(JSON.stringify({prefix: prefix.map(units),
-        body: body.map(units), depth, extra, start, strictOffset,
+        body: body.map(units), depth, extra, start, strictOffset, sharedDepth, restoredDepth, splitDepth, splitWarm: snapshot(rows(laterTree)),
         seedApp: range(app(seed)), retainedApp: range(retained),
+        packing: [seed, hot, tree(undo(wrapped, start)), laterTree, secondTree].map(packing),
+        secondDepth, secondRows:snapshot(rows(secondTree)),
         before: snapshot(seedRows), wrapped: snapshot(hotRows), cold: snapshot(coldRows), strictWarm}));
 } finally {
     Date.now = realNow;

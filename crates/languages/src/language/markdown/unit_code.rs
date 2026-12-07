@@ -45,7 +45,7 @@ pub enum MarkdownUnitCodeParser {
     Javascript(JavascriptLanguage),
     Json(JsonLanguage),
     /// Parse Lezer grammar files with the handle's node properties and strictness.
-    /// A strict failure omits the overlay without using the default.
+    /// A live strict error reports its original document position.
     Lezer(LezerLanguage),
     /// Parse a Less stylesheet with the configured node rows and strictness.
     Less(LessLanguage),
@@ -55,20 +55,27 @@ pub enum MarkdownUnitCodeParser {
     /// A failed parse omits the overlay without using the default.
     Python(PythonLanguage),
     /// Parse Rust with the handle's node properties and strictness.
-    /// A strict failure omits the overlay without using the default.
+    /// A live strict error reports its original document position.
     Rust(RustLanguage),
     /// Parse SCSS or indented Sass with the configured top, rows, and strictness.
     Sass(SassLanguage),
+    /// Use this SQL dialect's tokenizer, configured node rows and parser wrappers.
+    Sql(crate::language::sql::SqlLanguage),
     /// Parse WAT or WAST with the handle's node properties and strictness.
-    /// A strict failure omits the overlay without using the default.
+    /// Report a strict syntax error at its document offset.
     Wast(WastLanguage),
     /// Parse XML with the handle's node properties and strictness.
-    /// A strict failure omits the overlay without using the default.
+    /// Report a strict syntax error at its document offset.
     Xml(XmlLanguage),
     /// Parse YAML with the handle's node properties and strictness.
     /// A strict failure omits the overlay without using the default.
     Yaml(YamlLanguage),
 }
+
+mod mounted;
+mod sql;
+use mounted::mounted_fragments;
+mod wast_xml;
 
 impl PartialEq for MarkdownUnitCodeParser {
     fn eq(&self, other: &Self) -> bool {
@@ -84,6 +91,7 @@ impl PartialEq for MarkdownUnitCodeParser {
             (Self::Python(a), Self::Python(b)) => a.same_configuration(b),
             (Self::Rust(a), Self::Rust(b)) => a == b,
             (Self::Sass(a), Self::Sass(b)) => a.same_configuration(b),
+            (Self::Sql(a), Self::Sql(b)) => a.same_configuration(b),
             (Self::Wast(a), Self::Wast(b)) => a == b,
             (Self::Xml(a), Self::Xml(b)) => a == b,
             (Self::Yaml(a), Self::Yaml(b)) => a == b,
@@ -95,6 +103,32 @@ impl PartialEq for MarkdownUnitCodeParser {
 impl Eq for MarkdownUnitCodeParser {}
 
 impl MarkdownUnitCodeParser {
+    fn mounted_result(
+        &self,
+        result: Result<SyntaxTree, ParseError>,
+    ) -> Result<Option<Arc<SyntaxTree>>, ConfigurationError> {
+        match result {
+            Err(error @ ParseError::UnexpectedToken { .. }) if self.rejects_syntax_error() => {
+                Err(ConfigurationError::StrictSyntax(error))
+            }
+            other => Ok(other.ok().map(Arc::new)),
+        }
+    }
+
+    fn rejects_syntax_error(&self) -> bool {
+        match self {
+            Self::Cpp(language) => language.is_strict(),
+            Self::Go(language) => language.is_strict(),
+            Self::Javascript(language) => language.is_strict(),
+            Self::Json(language) => language.is_strict(),
+            Self::Lezer(language) => language.is_strict(),
+            Self::Java(language) => language.is_strict(),
+            Self::Rust(language) => language.is_strict(),
+            Self::Wast(_) | Self::Xml(_) | Self::Css(_) | Self::Less(_) | Self::Sass(_) => true,
+            _ => false,
+        }
+    }
+
     fn parse(&self, units: &[u16], ranges: &[Range<usize>]) -> Result<SyntaxTree, ParseError> {
         match self {
             Self::Cpp(language) => language.parse_utf16_ranges(units, ranges),
@@ -105,13 +139,14 @@ impl MarkdownUnitCodeParser {
             Self::Python(language) => language.parse_markdown_utf16(units, ranges),
             Self::Rust(language) => language.parse_utf16_ranges(units, ranges),
             Self::Sass(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Sql(language) => language.parse_utf16_ranges(units, ranges, false),
             Self::Javascript(language) => {
                 language.parse_top_utf16_ranges(JavascriptTop::Script, units, ranges)
             }
             Self::Json(language) => language.parse_utf16_ranges(units, ranges),
             Self::Lezer(language) => language.parse_utf16_ranges(units, ranges),
             Self::Wast(language) => language.parse_utf16_ranges(units, ranges),
-            Self::Xml(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Xml(language) => language.parse_mount(units, ranges, &[]),
             Self::Yaml(language) => language.parse_utf16_ranges(units, ranges),
         }
     }
@@ -238,6 +273,32 @@ impl PartialEq for MarkdownUnitCodeSelection {
 impl Eq for MarkdownUnitCodeSelection {}
 
 impl MarkdownUnitCodeSelection {
+    pub(super) fn stages_code(&self) -> bool {
+        match self {
+            Self::Rules(config) => config
+                .code_languages
+                .iter()
+                .map(|(_, p)| p)
+                .chain(config.default_code_language.iter())
+                .any(|p| {
+                    matches!(
+                        p,
+                        MarkdownUnitCodeParser::Go(_)
+                            | MarkdownUnitCodeParser::Lezer(_)
+                            | MarkdownUnitCodeParser::Cpp(_)
+                            | MarkdownUnitCodeParser::Java(_)
+                            | MarkdownUnitCodeParser::Json(_)
+                            | MarkdownUnitCodeParser::Rust(_)
+                            | MarkdownUnitCodeParser::Sql(_)
+                            | MarkdownUnitCodeParser::Wast(_)
+                            | MarkdownUnitCodeParser::Xml(_)
+                    )
+                }),
+            Self::Resolve { .. } => true,
+            Self::Deferred { .. } => false,
+        }
+    }
+
     fn select(&self, info: Option<&[u16]>) -> Option<MarkdownUnitCodeChoice> {
         // The pin tests the info before running /\S*/, which can return an empty word.
         let word = info.filter(|info| !info.is_empty()).and_then(|info| {
@@ -310,7 +371,7 @@ struct CodeOverlay {
     host: Range<usize>,
     ranges: Vec<Range<usize>>,
     tree: Arc<SyntaxTree>,
-    wast: Option<WastLanguage>,
+    parser: MarkdownUnitCodeParser,
     completion: CodeCompletion,
 }
 
@@ -366,6 +427,8 @@ pub(super) struct CodeOverlays {
     pub(super) code: Vec<MarkdownUnitCode>,
     pub(super) json: Vec<MarkdownUnitJson>,
     pub(super) pending: Vec<MarkdownUnitPendingCode>,
+    declined: Vec<Range<usize>>,
+    sql: HashMap<usize, sql::Fence>,
 }
 
 impl CodeOverlays {
@@ -373,23 +436,22 @@ impl CodeOverlays {
         syntax: &MarkdownUnitSyntax,
         selection: &MarkdownUnitCodeSelection,
         reuse: Option<(&MarkdownUnitSyntax, &ChangeDesc)>,
-    ) -> Self {
+        mut work: Option<&mut Vec<CodeWork>>,
+    ) -> Result<Self, ConfigurationError> {
         use MarkdownNodeKind::{CodeBlock, CodeInfo, CodeText, FencedCode};
 
         let mut nodes = vec![syntax.root()];
         let mut result = Self::default();
         let mut source = None;
+        let mut sql_input = None;
+        let mount_previous = reuse;
         let reuse = reuse
             .filter(|(previous, _)| {
-                matches!(selection, MarkdownUnitCodeSelection::Deferred { .. })
-                    && previous.pending_code_overlays().is_empty()
-                    && previous
-                        .code_overlays()
-                        .iter()
-                        .any(|code| code.0.wast.is_some())
+                previous.pending_code_overlays().is_empty()
+                    && (!previous.code_overlays().is_empty() || !previous.code.declined.is_empty())
             })
             .map(|(previous, changes)| {
-                WastReuse::new(
+                BlockReuse::new(
                     previous,
                     changes,
                     source.get_or_insert_with(|| units(syntax.source())),
@@ -397,9 +459,41 @@ impl CodeOverlays {
             });
         let mut loaded = HashMap::new();
         while let Some(node) = nodes.pop() {
+            if !syntax.is_complete() && node.range().start >= syntax.coverage {
+                continue;
+            }
             let kind = node.kind();
             if !matches!(kind, FencedCode | CodeBlock) {
                 nodes.extend(node.children().rev());
+                continue;
+            }
+            let ranges = node
+                .children()
+                .filter(|child| child.kind() == CodeText)
+                .map(|child| child.range())
+                // parseMixed visits a whole CodeText that starts before its
+                // stop, but does not visit a later segment after a quote mark.
+                .filter(|range| !range.is_empty() && range.start < syntax.coverage)
+                .collect::<Vec<_>>();
+            let host = node.range();
+            if let Some(reuse) = &reuse
+                && host.end <= syntax.coverage
+                && let Some(decision) =
+                    reuse.selection(syntax, &host, &ranges, kind, source.as_deref().unwrap())
+            {
+                match decision {
+                    PreviousSelection::Mounted(old) => {
+                        if let Some(seed) = reuse.previous.code.sql.get(&old.host.start) {
+                            result.sql.insert(host.start, seed.clone());
+                        }
+                        result.mount(&old.parser, kind, host, ranges, Some(old.tree.clone()))
+                    }
+                    PreviousSelection::Declined => result.declined.push(host),
+                }
+                continue;
+            }
+            if let Some(old) = wast_xml::unchanged(mount_previous, syntax, &host, &ranges, kind) {
+                result.mount(&old.parser, kind, host, ranges, Some(old.tree.clone()));
                 continue;
             }
             let info = node
@@ -407,15 +501,9 @@ impl CodeOverlays {
                 .find(|child| child.kind() == CodeInfo)
                 .map(|info| &source.get_or_insert_with(|| units(syntax.source()))[info.range()]);
             let Some(choice) = selection.select(info) else {
+                result.declined.push(host);
                 continue;
             };
-            let ranges = node
-                .children()
-                .filter(|child| child.kind() == CodeText)
-                .map(|child| child.range())
-                .filter(|range| !range.is_empty())
-                .collect::<Vec<_>>();
-            let host = node.range();
             let parser = match choice {
                 MarkdownUnitCodeChoice::Ready(parser) => parser,
                 MarkdownUnitCodeChoice::Load(load) => {
@@ -440,20 +528,205 @@ impl CodeOverlays {
             };
             if !ranges.is_empty() {
                 let input = source.get_or_insert_with(|| units(syntax.source()));
-                let tree = match (&reuse, &parser) {
-                    (Some(reuse), MarkdownUnitCodeParser::Wast(language)) => {
-                        reuse.tree(syntax, language, &host, &ranges, kind, input)
+                if let MarkdownUnitCodeParser::Sql(language) = &parser {
+                    let fragments =
+                        mounted_fragments(mount_previous, &parser, &host, &ranges, kind);
+                    let seeds = mount_previous.map(|(old, _)| &old.code.sql);
+                    let stop = (syntax.coverage < input.len()).then_some(syntax.coverage);
+                    let mut job = sql::Job::start(
+                        language,
+                        &ranges,
+                        input,
+                        stop,
+                        &mut sql_input,
+                        seeds,
+                        &fragments,
+                    )
+                    .map_err(ConfigurationError::StrictSyntax)?;
+                    if let Some(work) = work.as_deref_mut() {
+                        work.push(CodeWork {
+                            parser,
+                            kind,
+                            host,
+                            ranges,
+                            stop: syntax.coverage,
+                            job: CodeJob::Sql(job),
+                        });
+                        continue;
                     }
-                    _ => None,
+                    let seed = job
+                        .advance(usize::MAX)
+                        .map_err(ConfigurationError::StrictSyntax)?
+                        .1
+                        .expect("unlimited SQL parse");
+                    let tree = seed.output.tree.clone();
+                    result.sql.insert(host.start, seed);
+                    result.mount(&parser, kind, host, ranges, Some(tree));
+                    continue;
                 }
-                .or_else(|| parser.parse(input, &ranges).ok().map(Arc::new));
+                let style = match &parser {
+                    MarkdownUnitCodeParser::Css(l) => Some(l.physical_grammar()),
+                    MarkdownUnitCodeParser::Less(l) => Some(l.physical_grammar()),
+                    MarkdownUnitCodeParser::Sass(l) => Some(l.physical_grammar()),
+                    _ => None,
+                };
+                if let Some(style) = style {
+                    let fragments =
+                        mounted_fragments(mount_previous, &parser, &host, &ranges, kind);
+                    let origin = ranges[0].start;
+                    let stop = syntax.coverage.saturating_sub(origin);
+                    let mut job =
+                        crate::language::css::timed::mounted_job(style, input, &ranges, &fragments)
+                            .map_err(ConfigurationError::StrictSyntax)?;
+                    if let Some(work) = work.as_deref_mut() {
+                        work.push(CodeWork {
+                            stop,
+                            parser,
+                            kind,
+                            host,
+                            ranges,
+                            job: CodeJob::Stylesheet(job),
+                        });
+                    } else {
+                        let parsed = job
+                            .advance(stop, usize::MAX)
+                            .map(|s| s.output.expect("unlimited stylesheet parse").tree)
+                            .map_err(|e| e.map_offset(|at| at + origin));
+                        result.mount(&parser, kind, host, ranges, parser.mounted_result(parsed)?);
+                    }
+                    continue;
+                }
+                if let MarkdownUnitCodeParser::Go(language) = &parser {
+                    let fragments =
+                        mounted_fragments(mount_previous, &parser, &host, &ranges, kind);
+                    let origin = ranges[0].start;
+                    let stop = syntax.coverage.saturating_sub(origin);
+                    let mut job = language
+                        .mounted_job(input, &ranges, &fragments)
+                        .map_err(ConfigurationError::StrictSyntax)?;
+                    if let Some(work) = work.as_deref_mut() {
+                        work.push(CodeWork {
+                            stop,
+                            parser,
+                            kind,
+                            host,
+                            ranges,
+                            job: CodeJob::Go(job),
+                        });
+                        continue;
+                    }
+                    let parsed = job
+                        .advance(stop, usize::MAX)
+                        .map(|s| s.output.expect("unlimited Go parse").tree)
+                        .map_err(|e| e.map_offset(|at| at + origin));
+                    result.mount(&parser, kind, host, ranges, parser.mounted_result(parsed)?);
+                    continue;
+                }
+                if matches!(
+                    &parser,
+                    MarkdownUnitCodeParser::Wast(_) | MarkdownUnitCodeParser::Xml(_)
+                ) {
+                    let fragments =
+                        mounted_fragments(mount_previous, &parser, &host, &ranges, kind);
+                    if let Some(work) = work.as_deref_mut() {
+                        let job = wast_xml::job(&parser, input, &ranges, &fragments)
+                            .map_err(ConfigurationError::StrictSyntax)?;
+                        work.push(CodeWork {
+                            stop: syntax.coverage.saturating_sub(ranges[0].start),
+                            parser,
+                            kind,
+                            host,
+                            ranges,
+                            job: CodeJob::WastXml(job),
+                        });
+                        continue;
+                    }
+                    let parsed = match &parser {
+                        MarkdownUnitCodeParser::Xml(p) => p.parse_mount(input, &ranges, &fragments),
+                        MarkdownUnitCodeParser::Wast(p) => {
+                            p.parse_mount(input, &ranges, &fragments)
+                        }
+                        _ => unreachable!(),
+                    };
+                    result.mount(&parser, kind, host, ranges, parser.mounted_result(parsed)?);
+                    continue;
+                }
+                if matches!(
+                    &parser,
+                    MarkdownUnitCodeParser::Lezer(_)
+                        | MarkdownUnitCodeParser::Cpp(_)
+                        | MarkdownUnitCodeParser::Java(_)
+                        | MarkdownUnitCodeParser::Json(_)
+                        | MarkdownUnitCodeParser::Rust(_)
+                ) {
+                    let fragments =
+                        mounted_fragments(mount_previous, &parser, &host, &ranges, kind);
+                    let gaps =
+                        crate::language::body_fragments::physical_gaps(&fragments, ranges[0].start);
+                    let job = match &parser {
+                        MarkdownUnitCodeParser::Lezer(lang) => {
+                            lang.ranged_job(input, &ranges).map(|mut job| {
+                                job.use_mounted_fragments(gaps);
+                                CodeJob::Lezer(job)
+                            })
+                        }
+                        MarkdownUnitCodeParser::Cpp(lang) => lang
+                            .parse_job_utf16_ranges(input.to_vec(), &ranges)
+                            .map(|mut job| {
+                                job.use_mounted_fragments(gaps);
+                                CodeJob::Cpp(job)
+                            }),
+                        MarkdownUnitCodeParser::Java(lang) => lang
+                            .parse_job_utf16_ranges(input.to_vec(), &ranges)
+                            .map(|mut job| {
+                                job.use_mounted_fragments(gaps);
+                                CodeJob::Java(job)
+                            }),
+                        MarkdownUnitCodeParser::Rust(lang) => lang
+                            .parse_job_utf16_ranges(input.to_vec(), &ranges)
+                            .map(|mut job| {
+                                job.use_mounted_fragments(gaps);
+                                CodeJob::Rust(job)
+                            }),
+                        MarkdownUnitCodeParser::Json(lang) => lang
+                            .parse_job_utf16_ranges(input.to_vec(), &ranges)
+                            .map(|mut job| {
+                                job.use_mounted_fragments(gaps);
+                                CodeJob::Json(job)
+                            }),
+                        _ => unreachable!(),
+                    };
+                    let mut task = CodeWork {
+                        stop: syntax.coverage.saturating_sub(ranges[0].start),
+                        parser,
+                        host,
+                        ranges,
+                        kind,
+                        job: job.map_err(ConfigurationError::StrictSyntax)?,
+                    };
+                    if let Some(work) = work.as_deref_mut() {
+                        work.push(task);
+                    } else {
+                        match task.advance(usize::MAX) {
+                            Ok(step) => {
+                                task.mount(&mut result, step.output.expect("complete code mount"))
+                            }
+                            Err(error) => task.check_error(error)?,
+                        }
+                    }
+                    continue;
+                }
+                let tree = parser.mounted_result(parser.parse(input, &ranges))?;
                 result.mount(&parser, kind, host, ranges, tree);
             }
         }
-        result
+        Ok(result)
     }
 
-    pub(super) fn refresh(&self, source: &MarkdownSyntaxSource) -> Option<Self> {
+    pub(super) fn refresh(
+        &self,
+        source: &MarkdownSyntaxSource,
+    ) -> Result<Option<Self>, ConfigurationError> {
         let mut ready = HashMap::new();
         for fence in &self.pending {
             ready
@@ -461,22 +734,44 @@ impl CodeOverlays {
                 .or_insert_with(|| fence.load.support());
         }
         if ready.values().all(Option::is_none) {
-            return None;
+            return Ok(None);
         }
         let mut result = Self {
             code: self.code.clone(),
             json: self.json.clone(),
             pending: Vec::new(),
+            declined: self.declined.clone(),
+            sql: self.sql.clone(),
         };
         let mut input = None;
+        let mut sql_input = None;
         for fence in &self.pending {
             match &ready[&Arc::as_ptr(&fence.load)] {
                 Some(parser) => {
                     if !fence.ranges.is_empty() {
-                        let tree = parser
-                            .parse(input.get_or_insert_with(|| units(source)), &fence.ranges)
-                            .ok()
-                            .map(Arc::new);
+                        let input = input.get_or_insert_with(|| units(source));
+                        let tree = if let MarkdownUnitCodeParser::Sql(language) = parser.as_ref() {
+                            let mut job = sql::Job::start(
+                                language,
+                                &fence.ranges,
+                                input,
+                                None,
+                                &mut sql_input,
+                                None,
+                                &[],
+                            )
+                            .map_err(ConfigurationError::StrictSyntax)?;
+                            let seed = job
+                                .advance(usize::MAX)
+                                .map_err(ConfigurationError::StrictSyntax)?
+                                .1
+                                .expect("unlimited SQL parse");
+                            let tree = seed.output.tree.clone();
+                            result.sql.insert(fence.host.start, seed);
+                            Some(tree)
+                        } else {
+                            parser.mounted_result(parser.parse(input, &fence.ranges))?
+                        };
                         result.mount(
                             parser,
                             fence.kind,
@@ -495,7 +790,7 @@ impl CodeOverlays {
         result
             .json
             .sort_unstable_by_key(|overlay| overlay.host_range().start);
-        Some(result)
+        Ok(Some(result))
     }
 
     fn mount(
@@ -511,17 +806,15 @@ impl CodeOverlays {
             return;
         };
         use MarkdownUnitCodeParser::{
-            Cpp, Css, Go, Java, Javascript, Json, Less, Lezer, Python, Rust, Sass, Wast, Xml, Yaml,
+            Cpp, Css, Go, Java, Javascript, Json, Less, Lezer, Python, Rust, Sass, Sql, Wast, Xml,
+            Yaml,
         };
         let overlay = MarkdownUnitCode(Arc::new(CodeOverlay {
             kind,
             host,
             ranges,
             tree,
-            wast: match parser {
-                Wast(language) => Some(language.clone()),
-                _ => None,
-            },
+            parser: parser.clone(),
             completion: match parser {
                 Css(_) | Less(_) | Sass(_) => CodeCompletion::Stylesheet(OnceLock::new()),
                 Javascript(language) => CodeCompletion::Javascript {
@@ -530,24 +823,113 @@ impl CodeOverlays {
                 },
                 Python(_) => CodeCompletion::Python(PythonScopes::default()),
                 Xml(_) => CodeCompletion::Xml,
-                Cpp(_) | Go(_) | Java(_) | Json(_) | Lezer(_) | Rust(_) | Wast(_) | Yaml(_) => {
-                    CodeCompletion::None
-                }
+                Cpp(_) | Go(_) | Java(_) | Json(_) | Lezer(_) | Rust(_) | Sql(_) | Wast(_)
+                | Yaml(_) => CodeCompletion::None,
             },
         }));
         if matches!(parser, Json(_)) {
-            self.json.push(MarkdownUnitJson(overlay.clone()));
+            let index = self
+                .json
+                .partition_point(|prior| prior.host_range().start < overlay.0.host.start);
+            self.json.insert(index, MarkdownUnitJson(overlay.clone()));
         }
-        self.code.push(overlay);
+        let index = self
+            .code
+            .partition_point(|prior| prior.0.host.start < overlay.0.host.start);
+        self.code.insert(index, overlay);
     }
 }
 
-struct WastReuse<'a> {
+pub(super) struct CodeWork {
+    parser: MarkdownUnitCodeParser,
+    kind: MarkdownNodeKind,
+    host: Range<usize>,
+    ranges: Vec<Range<usize>>,
+    stop: usize,
+    job: CodeJob,
+}
+pub(super) enum CodeOutput {
+    Tree(Arc<SyntaxTree>),
+    Sql(sql::Fence),
+}
+
+pub(super) struct CodeStep {
+    pub(super) rounds: usize,
+    pub(super) output: Option<CodeOutput>,
+}
+
+enum CodeJob {
+    Go(crate::language::lezer::LrUnitParseJob),
+    WastXml(crate::language::lezer::LrUnitParseJob),
+    Stylesheet(crate::language::lezer::LrUnitParseJob),
+    Sql(sql::Job),
+    Lezer(crate::language::lezer_grammar::LezerUnitParseJob),
+    Json(crate::language::json::JsonUnitParseJob),
+    Cpp(crate::language::cpp::CppUnitParseJob),
+    Java(crate::language::java::JavaUnitParseJob),
+    Rust(crate::language::rust::RustUnitParseJob),
+}
+impl CodeWork {
+    pub(super) fn advance(&mut self, rounds: usize) -> Result<CodeStep, ParseError> {
+        let step = match &mut self.job {
+            CodeJob::Sql(job) => {
+                let (rounds, result) = job.advance(rounds)?;
+                return Ok(CodeStep {
+                    rounds,
+                    output: result.map(CodeOutput::Sql),
+                });
+            }
+            CodeJob::Go(job) | CodeJob::WastXml(job) | CodeJob::Stylesheet(job) => job
+                .advance(self.stop, rounds)
+                .map_err(|error| error.map_offset(|at| at + self.ranges[0].start)),
+            CodeJob::Lezer(job) => job
+                .advance(self.stop, rounds)
+                .map_err(|error| error.map_offset(|at| at + self.ranges[0].start)),
+            CodeJob::Json(job) => job.advance(self.stop, rounds),
+            CodeJob::Cpp(job) => job.advance(self.stop, rounds),
+            CodeJob::Java(job) => job.advance(self.stop, rounds),
+            CodeJob::Rust(job) => job.advance(self.stop, rounds),
+        }?;
+        Ok(CodeStep {
+            rounds: step.rounds,
+            output: step.output.map(|o| CodeOutput::Tree(Arc::new(o.tree))),
+        })
+    }
+
+    pub(super) fn check_error(&self, error: ParseError) -> Result<(), ConfigurationError> {
+        if matches!(self.job, CodeJob::Sql(_))
+            || self.parser.rejects_syntax_error()
+                && matches!(error, ParseError::UnexpectedToken { .. })
+        {
+            Err(ConfigurationError::StrictSyntax(error))
+        } else {
+            Ok(())
+        }
+    }
+    pub(super) fn mount(self, overlays: &mut CodeOverlays, output: CodeOutput) {
+        let tree = match output {
+            CodeOutput::Sql(seed) => {
+                let tree = seed.output.tree.clone();
+                overlays.sql.insert(self.host.start, seed);
+                tree
+            }
+            CodeOutput::Tree(tree) => tree,
+        };
+        overlays.mount(&self.parser, self.kind, self.host, self.ranges, Some(tree));
+    }
+}
+
+enum PreviousSelection<'a> {
+    Mounted(&'a CodeOverlay),
+    Declined,
+}
+
+struct BlockReuse<'a> {
     previous: &'a MarkdownUnitSyntax,
     gaps: Vec<(Range<usize>, Range<usize>)>,
 }
 
-impl<'a> WastReuse<'a> {
+impl<'a> BlockReuse<'a> {
     fn new(previous: &'a MarkdownUnitSyntax, changes: &ChangeDesc, input: &[u16]) -> Self {
         let gaps = changes
             .gaps()
@@ -569,15 +951,14 @@ impl<'a> WastReuse<'a> {
         Self { previous, gaps }
     }
 
-    fn tree(
+    fn selection(
         &self,
         syntax: &MarkdownUnitSyntax,
-        language: &WastLanguage,
         host: &Range<usize>,
         ranges: &[Range<usize>],
         kind: MarkdownNodeKind,
         input: &[u16],
-    ) -> Option<Arc<SyntaxTree>> {
+    ) -> Option<PreviousSelection<'_>> {
         use MarkdownNodeKind::{Blockquote, FencedCode};
         let (outer_kind, outer) = syntax.top_level_block_at(host.start)?;
         if !matches!(outer_kind, Blockquote | FencedCode) {
@@ -604,6 +985,16 @@ impl<'a> WastReuse<'a> {
         if self.previous.top_level_block_at(old_host.start) != Some((outer_kind, map(&outer))) {
             return None;
         }
+        if old_host.end > self.previous.coverage {
+            return None;
+        }
+        let declined = &self.previous.code.declined;
+        if declined
+            .binary_search_by_key(&old_host.start, |r| r.start)
+            .is_ok_and(|i| declined[i] == old_host)
+        {
+            return Some(PreviousSelection::Declined);
+        }
         let codes = self.previous.code_overlays();
         let index = codes
             .binary_search_by_key(&old_host.start, |code| code.0.host.start)
@@ -611,9 +1002,8 @@ impl<'a> WastReuse<'a> {
         let code = &codes[index].0;
         (code.kind == kind
             && code.host == old_host
-            && code.wast.as_ref() == Some(language)
             && ranges.iter().map(map).eq(code.ranges.iter().cloned()))
-        .then(|| code.tree.clone())
+        .then_some(PreviousSelection::Mounted(code))
     }
 }
 

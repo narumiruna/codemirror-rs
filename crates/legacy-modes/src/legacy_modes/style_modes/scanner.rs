@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use super::{LegacyCssHookToken, LegacyCssTokenHook, LegacyCssTokenKind, js_space};
+use super::{
+    LegacyCssHookToken, LegacyCssParserState, LegacyCssStateHook, LegacyCssTokenHook,
+    LegacyCssTokenKind, factory::StateContinuation, js_space,
+};
 use crate::stream_parser::StringStream;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -48,6 +51,7 @@ enum Continuation {
     String(char),
     Parenthesized,
     Hook(fn(&mut StringStream<'_>) -> LegacyCssHookToken),
+    Stateful(StateContinuation),
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +60,7 @@ pub(super) enum Hooks<'a> {
     Scss,
     Less,
     Custom(&'a BTreeMap<char, LegacyCssTokenHook>),
+    Stateful(&'a BTreeMap<char, LegacyCssStateHook>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,6 +76,7 @@ impl Scanner {
         &mut self,
         hooks: Hooks<'_>,
         stream: &mut StringStream<'_>,
+        state: &mut LegacyCssParserState,
     ) -> Option<Token> {
         let token = match self.continuation {
             Some(Continuation::Comment) => self.comment(stream),
@@ -87,18 +93,27 @@ impl Scanner {
                 let token = next(stream);
                 self.hook_token(token, stream)
             }
+            Some(Continuation::Stateful(next)) => {
+                let token = next(stream, state);
+                self.hook_token(token, stream)
+            }
             None if stream.eat_space() => return None,
-            None => self.base(hooks, stream),
+            None => self.base(hooks, stream, state),
         };
         self.previous = token.0;
         Some(token)
     }
 
-    fn base(&mut self, hooks: Hooks<'_>, stream: &mut StringStream<'_>) -> Token {
+    fn base(
+        &mut self,
+        hooks: Hooks<'_>,
+        stream: &mut StringStream<'_>,
+        state: &mut LegacyCssParserState,
+    ) -> Token {
         let Some(ch) = stream.next() else {
             return Token(Kind::Other, None);
         };
-        if let Some(token) = self.hook(hooks, ch, stream) {
+        if let Some(token) = self.hook(hooks, ch, stream, state) {
             return token;
         }
         match ch {
@@ -164,15 +179,26 @@ impl Scanner {
         }
     }
 
-    fn hook(&mut self, hooks: Hooks<'_>, ch: char, stream: &mut StringStream<'_>) -> Option<Token> {
+    fn hook(
+        &mut self,
+        hooks: Hooks<'_>,
+        ch: char,
+        stream: &mut StringStream<'_>,
+        state: &mut LegacyCssParserState,
+    ) -> Option<Token> {
         match (hooks, ch) {
+            (Hooks::Stateful(hooks), ch) => {
+                hooks.get(&ch)?(stream, state).map(|token| self.hook_token(token, stream))
+            }
             (Hooks::Custom(hooks), ch) => {
                 let hook = hooks.get(&ch)?;
                 let start = stream.pos();
                 match hook(stream) {
                     Some(token) if stream.pos() >= start => Some(self.hook_token(token, stream)),
                     _ => {
-                        stream.set_pos(start).unwrap();
+                        if stream.pos() < start {
+                            stream.set_pos(start).unwrap();
+                        }
                         None
                     }
                 }
@@ -206,8 +232,12 @@ impl Scanner {
     }
 
     fn hook_token(&mut self, token: LegacyCssHookToken, stream: &StringStream<'_>) -> Token {
-        self.continuation = token.continuation().map(Continuation::Hook);
+        self.continuation = token
+            .state_continuation
+            .map(Continuation::Stateful)
+            .or_else(|| token.continuation().map(Continuation::Hook));
         let kind = match token.kind {
+            LegacyCssTokenKind::Previous => self.previous,
             LegacyCssTokenKind::Other => Kind::Other,
             LegacyCssTokenKind::Comment => Kind::Comment,
             LegacyCssTokenKind::AtRule => at_rule_kind(stream.current()),

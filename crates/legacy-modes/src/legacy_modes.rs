@@ -3,7 +3,8 @@
 //!
 //! This module provides native counterparts for all 144 concrete mode exports,
 //! the CSS keyword table, and the seven factory exports.
-//! Token positions use UTF-8 byte offsets and do not split scalars. The TOML
+//! The byte API does not split scalars. [`LegacyMode::parse_utf16`] uses a
+//! separate unit cursor and accepts stored lines with unpaired surrogates. The TOML
 //! scanner advances through line separators inside strings instead of stalling.
 
 use std::{borrow::Cow, sync::LazyLock};
@@ -24,12 +25,15 @@ mod compiled_modes;
 mod config_modes;
 mod data_modes;
 mod diff;
+mod exports;
+pub use exports::{LegacyExport, LegacyFactory};
 mod functional_modes;
 mod general_modes;
 mod grammar_modes;
 mod hdl_modes;
 mod historical_modes;
 mod http;
+mod lexer_patterns;
 mod lisp_modes;
 mod markup_modes;
 mod modern_streams;
@@ -47,24 +51,31 @@ mod template_streams;
 mod terminal_modes;
 mod toml;
 mod typeset_modes;
+pub use lexer_patterns::{LegacyClikePatterns, LegacyPattern, LegacyPythonPatterns};
+mod unit_document;
+mod unit_input;
+pub use unit_document::{LegacyRenderSpan, LegacyUnitDocument, LegacyUnitError, LegacyUnitToken};
 mod vendor_modes;
 mod web_modes;
 
 pub use clike::{
-    LegacyClike, LegacyClikeConfig, LegacyClikeHook, LegacyClikeHookResult,
-    LegacyClikeIndentContext, LegacyClikeIndentHook, LegacyClikeIndentKind, LegacyClikeState,
-    LegacyClikeTokenHook, LegacyClikeWords, clike,
+    LegacyClike, LegacyClikeCallbacks, LegacyClikeConfig, LegacyClikeContext, LegacyClikeHook,
+    LegacyClikeHookResult, LegacyClikeIndentContext, LegacyClikeIndentHook, LegacyClikeIndentKind,
+    LegacyClikeLineType, LegacyClikeState, LegacyClikeTokenHook, LegacyClikeTokenizer,
+    LegacyClikeWords, clike,
 };
 pub use script_modes::python_factory::{
-    LegacyPython, LegacyPythonConfig, LegacyPythonState, mk_python,
+    LegacyPython, LegacyPythonConfig, LegacyPythonState, mk_python, try_mk_python,
 };
 pub use sql_modes::{
-    LegacySql, LegacySqlConfig, LegacySqlHook, LegacySqlHookResult, LegacySqlState,
-    LegacySqlSupport, sql,
+    LegacySql, LegacySqlConfig, LegacySqlContext, LegacySqlHook, LegacySqlHookResult,
+    LegacySqlPattern, LegacySqlState, LegacySqlStateHook, LegacySqlSupport, LegacySqlTokenizer,
+    sql,
 };
 pub use style_modes::{
-    CSS_KEYWORDS, CssKeywords, LegacyCss, LegacyCssConfig, LegacyCssHookToken,
-    LegacyCssKeywordOverrides, LegacyCssState, LegacyCssTokenHook, LegacyCssTokenKind, mk_css,
+    CSS_KEYWORDS, CssKeywords, LegacyCss, LegacyCssConfig, LegacyCssFrame, LegacyCssHookToken,
+    LegacyCssKeywordOverrides, LegacyCssParserState, LegacyCssPhase, LegacyCssState,
+    LegacyCssStateHook, LegacyCssTokenHook, LegacyCssTokenKind, mk_css,
 };
 pub use web_modes::xml_factory::{LegacyXml, LegacyXmlConfig, LegacyXmlState, mk_xml};
 
@@ -408,7 +419,10 @@ impl LegacyMode {
             .find(|mode| mode.names() == (name, export))
     }
 
-    /// Get the native stream language with the mode's upstream language data.
+    /// Get the byte stream language with the mode's upstream language data.
+    /// CMake and simple-mode lexers cannot emit a byte token when its style
+    /// changes inside a scalar. Use [`Self::render`] for exact unit highlights
+    /// rather than recovering from `NoProgress` by moving the byte cursor.
     pub fn language(self) -> &'static StreamLanguage<Self> {
         static LANGUAGES: LazyLock<[StreamLanguage<LegacyMode>; LegacyMode::ALL.len()]> =
             LazyLock::new(|| {
@@ -793,7 +807,7 @@ impl StreamParser for LegacyMode {
             (Self::Properties, State::Properties(state)) => state.token(stream),
             (Self::Protobuf, State::Protobuf) => protobuf::token(stream),
             (Self::Toml, State::Toml(state)) => state.token(stream),
-            (mode, State::Clike(state)) if *mode == state.mode() => state.token(stream),
+            (mode, State::Clike(state)) if *mode == state.mode() => return state.token(stream),
             (mode, State::Build(state)) if *mode == state.mode() => state.token(stream),
             (mode, State::Science(state)) if *mode == state.mode() => state.token(stream),
             (mode, State::Web(state)) if *mode == state.mode() => state.token(stream),
@@ -829,27 +843,49 @@ impl StreamParser for LegacyMode {
     }
 
     fn indent(&self, state: &LegacyState, text_after: &str, indent_unit: usize) -> Option<usize> {
+        self.indent_signed(state, text_after, indent_unit)
+            .map(|n| n.clamp(0, usize::MAX as i128) as usize)
+    }
+
+    fn indent_signed(
+        &self,
+        state: &LegacyState,
+        text_after: &str,
+        indent_unit: usize,
+    ) -> Option<i128> {
         match &state.0 {
-            State::Clike(state) if *self == state.mode() => state.indent(text_after, indent_unit),
+            State::Clike(state) if *self == state.mode() => {
+                return state.indent(text_after, indent_unit);
+            }
             State::Build(state) if *self == state.mode() => state.indent(text_after, indent_unit),
-            State::Science(state) if *self == state.mode() => state.indent(text_after, indent_unit),
+            State::Science(state) if *self == state.mode() => {
+                return state.indent(text_after, indent_unit);
+            }
             State::Web(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Functional(state) if *self == state.mode() => {
                 state.indent(text_after, indent_unit)
             }
-            State::Script(state) if *self == state.mode() => state.indent(text_after, indent_unit),
+            State::Script(state) if *self == state.mode() => {
+                return state.indent(text_after, indent_unit);
+            }
             State::Data(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Style(state) if *self == state.mode() => state.indent(text_after, indent_unit),
-            State::Classic(state) if *self == state.mode() => state.indent(text_after, indent_unit),
+            State::Classic(state) if *self == state.mode() => {
+                return state.indent(text_after, indent_unit);
+            }
             State::Lisp(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Compiled(state) if *self == state.mode() => {
-                state.indent(text_after, indent_unit)
+                return state.indent(text_after, indent_unit);
             }
-            State::Config(state) if *self == state.mode() => state.indent(text_after, indent_unit),
-            State::Grammar(state) if *self == state.mode() => state.indent(text_after, indent_unit),
+            State::Config(state) if *self == state.mode() => {
+                return state.indent(text_after, indent_unit);
+            }
+            State::Grammar(state) if *self == state.mode() => {
+                return state.indent(text_after, indent_unit);
+            }
             State::Hdl(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Terminal(state) if *self == state.mode() => {
-                state.indent(text_after, indent_unit)
+                return state.indent(text_after, indent_unit);
             }
             State::ModernStream(state) if *self == state.mode() => {
                 state.indent(text_after, indent_unit)
@@ -859,11 +895,11 @@ impl StreamParser for LegacyMode {
             State::Numeric(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Vendor(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Historical(state) if *self == state.mode() => {
-                state.indent(text_after, indent_unit)
+                return state.indent(text_after, indent_unit);
             }
             State::General(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::Presentation(state) if *self == state.mode() => {
-                state.indent(text_after, indent_unit)
+                return state.indent(text_after, indent_unit);
             }
             State::Typeset(state) if *self == state.mode() => state.indent(text_after, indent_unit),
             State::TemplateStreams(state) if *self == state.mode() => {
@@ -875,6 +911,7 @@ impl StreamParser for LegacyMode {
             }
             _ => None,
         }
+        .map(|n| n as i128)
     }
 
     fn blank_line(&self, state: &mut LegacyState, indent_unit: usize) {

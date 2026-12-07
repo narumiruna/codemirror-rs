@@ -125,7 +125,7 @@ fn aliases(text: &Text, statement: SyntaxNode<'_>) -> Option<Vec<(Vec<u16>, Path
         let keyword = if node.name() == "Keyword" {
             // The parser's keyword table can include Unicode in a custom dialect.
             Some(
-                String::from_utf16(&id_name(text, node)?)
+                String::from_utf16(&text.iter_units(node.range()).ok()?.collect::<Vec<_>>())
                     .unwrap_or_default()
                     .to_lowercase(),
             )
@@ -177,14 +177,8 @@ fn aliases(text: &Text, statement: SyntaxNode<'_>) -> Option<Vec<(Vec<u16>, Path
                 }
             }
         }
-        previous = matches!(
-            node.name(),
-            "Identifier" | "QuotedIdentifier" | "CompositeIdentifier"
-        )
-        .then_some(node);
+        previous = node.name().ends_with("Identifier").then_some(node);
     }
-    aliases.sort_by_cached_key(|(name, _)| {
-        String::from_utf16(name).map_or(u32::MAX, |name| super::object_key_order(&name))
-    });
+    aliases.sort_by_cached_key(|(name, _)| super::object_key_order(name.iter().copied()));
     Some(aliases)
 }

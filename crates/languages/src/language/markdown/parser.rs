@@ -1,11 +1,12 @@
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, RefDefs, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag};
 
 use super::{MarkdownDialect, MarkdownNode as Node, MarkdownNodeKind::*, inline, table};
 
 mod html;
 mod ordered;
+mod references;
 
 #[derive(Clone, Copy)]
 struct BlockContent<'a> {
@@ -13,17 +14,13 @@ struct BlockContent<'a> {
     tables: bool,
 }
 
-pub(super) fn parse(
-    source: &str,
-    inline_source: &str,
-    dialect: MarkdownDialect,
-    utf16: bool,
-) -> Node {
+pub(super) fn parse(source: &str, inline_source: &str, dialect: MarkdownDialect) -> Node {
     let content = BlockContent {
         original: inline_source,
         tables: dialect == MarkdownDialect::Extended,
     };
-    let mut parser = Parser::new(source).into_offset_iter();
+    let input = block_input(source);
+    let mut parser = Parser::new(&input).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &[]);
     let tabs = if source.contains(">\t") {
         quote_list_tabs(source, &root)
@@ -31,18 +28,20 @@ pub(super) fn parse(
         Vec::new()
     };
     let (mut root, mut recovery) = if tabs.is_empty() {
-        recover_tree(source, root, content, parser.reference_definitions(), &[])
+        recover_tree(source, root, content)
     } else {
         parse_projected(source, content, &tabs, &[], &[], &[])
     };
-    let mut block_edits = std::mem::take(&mut recovery.item_gaps);
+    let mut block_edits = std::mem::take(&mut recovery.block_edits);
     if !block_edits.is_empty() {
         (root, recovery) = parse_projected(source, content, &tabs, &[], &[], &block_edits);
     }
     // Collect all visible reference breaks in one pass and apply them in a
     // second pass. Do not reparse repeatedly: each pass scans the whole input.
     let breaks = std::mem::take(&mut recovery.reference_breaks);
-    if !breaks.is_empty() {
+    let restart = !breaks.is_empty() || !recovery.lazy_markers.is_empty();
+    block_edits.append(&mut recovery.lazy_markers);
+    if restart {
         (root, recovery) = parse_projected(source, content, &tabs, &breaks, &[], &block_edits);
     }
     let html = html::edits(source, inline_source, &root);
@@ -50,21 +49,18 @@ pub(super) fn parse(
         block_edits.extend(html);
         (root, recovery) = parse_projected(source, content, &tabs, &breaks, &[], &block_edits);
     }
-    if utf16 {
-        let interruptions = ordered::interruptions(source, &root);
-        if !interruptions.is_empty() {
-            let parse_ordered = |edits: &[_]| {
-                parse_projected(source, content, &tabs, &breaks, &interruptions, edits)
-            };
-            let (mut candidate, mut projected) = parse_ordered(&block_edits);
-            // An inserted paragraph break can expose a new empty item.
-            if !projected.item_gaps.is_empty() {
-                block_edits.append(&mut projected.item_gaps);
-                (candidate, projected) = parse_ordered(&block_edits);
-            }
-            if ordered::recognized(&candidate, &interruptions) {
-                (root, recovery) = (candidate, projected);
-            }
+    let interruptions = ordered::interruptions(source, &root);
+    if !interruptions.is_empty() {
+        let parse_ordered =
+            |edits: &[_]| parse_projected(source, content, &tabs, &breaks, &interruptions, edits);
+        let (mut candidate, mut projected) = parse_ordered(&block_edits);
+        // An inserted paragraph break can expose a new empty item.
+        if !projected.block_edits.is_empty() {
+            block_edits.append(&mut projected.block_edits);
+            (candidate, projected) = parse_ordered(&block_edits);
+        }
+        if ordered::recognized(&candidate, &interruptions) {
+            (root, recovery) = (candidate, projected);
         }
     }
     recovery.marks.sort_unstable();
@@ -141,6 +137,43 @@ fn trim_quoted_list_ends(source: &str, node: &mut Node) -> bool {
     false
 }
 
+// Pulldown removes definitions and exposes only the first span for each label.
+// Keep them in their containing leaf instead. This substitution preserves byte
+// offsets and is used only for block events, never for text or inline syntax.
+// A stopped parse completes its current leaf block, not every child of an
+// open list or quote. Only build native syntax and mounts up to that boundary.
+pub(super) fn block_line_end(source: &str, line: Range<usize>) -> usize {
+    let input = block_input(source);
+    let mut end = line.end;
+    for (event, range) in Parser::new(&input).into_offset_iter() {
+        if range.start > line.end {
+            break;
+        }
+        if range.end > line.start
+            && block_event(&event)
+            && !matches!(
+                event,
+                Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item)
+            )
+        {
+            end = end.max(range.end.saturating_sub(1));
+            break;
+        }
+    }
+    source.as_bytes()[end..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(source.len(), |n| end + n + 1)
+}
+
+fn block_input(source: &str) -> Cow<'_, str> {
+    if source.contains("]:") {
+        Cow::Owned(source.replace("]:", "];"))
+    } else {
+        Cow::Borrowed(source)
+    }
+}
+
 fn parse_projected(
     source: &str,
     content: BlockContent<'_>,
@@ -150,15 +183,10 @@ fn parse_projected(
     block_edits: &[(usize, BlockEdit)],
 ) -> (Node, BlockRecovery) {
     let (projected, offsets) = project_blocks(source, tabs, breaks, interruptions, block_edits);
-    let mut parser = Parser::new(&projected).into_offset_iter();
+    let input = block_input(&projected);
+    let mut parser = Parser::new(&input).into_offset_iter();
     let root = parse_blocks(source, &mut parser, &offsets);
-    recover_tree(
-        source,
-        root,
-        content,
-        parser.reference_definitions(),
-        &offsets,
-    )
+    recover_tree(source, root, content)
 }
 
 fn parse_blocks(
@@ -262,48 +290,14 @@ fn parse_blocks(
 #[derive(Default)]
 struct BlockRecovery {
     marks: Vec<usize>,
-    item_gaps: Vec<(usize, BlockEdit)>,
+    block_edits: Vec<(usize, BlockEdit)>,
     reference_breaks: Vec<ReferenceBreak>,
+    lazy_markers: Vec<(usize, BlockEdit)>,
 }
 
-fn recover_tree(
-    source: &str,
-    mut root: Node,
-    content: BlockContent<'_>,
-    definitions: &RefDefs<'_>,
-    offsets: &[BlockOffset],
-) -> (Node, BlockRecovery) {
-    for (_, def) in definitions.iter() {
-        let range =
-            original_offset(offsets, def.span.start)..original_offset(offsets, def.span.end);
-        let text = &source[range.clone()];
-        let contexts = if text.contains('\n') && text.contains('>') {
-            reference_contexts(source, &mut root, range.start)
-        } else {
-            Vec::new()
-        };
-        if let Some(mut definition) = reference_definition(source, range.clone(), &contexts) {
-            let end = line_end(source, definition.range.end);
-            definition.range.end = end;
-            inject(&mut root, definition);
-            if end + 1 < range.end {
-                let start = skip_indent(source, prefix(source, end + 1, &contexts).pos);
-                if start < range.end {
-                    inject(&mut root, Node::leaf(Paragraph, start..range.end));
-                }
-            }
-        }
-    }
+fn recover_tree(source: &str, mut root: Node, content: BlockContent<'_>) -> (Node, BlockRecovery) {
     let mut recovery = BlockRecovery::default();
-    blocks(
-        source,
-        &mut root,
-        &mut Vec::new(),
-        &mut recovery,
-        content,
-        definitions,
-        offsets,
-    );
+    blocks(source, &mut root, &mut Vec::new(), &mut recovery, content);
     (root, recovery)
 }
 
@@ -373,9 +367,10 @@ struct ReferenceBreak {
 enum BlockEdit {
     BlankLine(usize),
     RemoveBlankItemGap(usize),
+    DedentQuote(usize),
     ExpandTab(usize),
     OrderedStart(usize),
-    Html { len: usize, byte: u8 },
+    Replace { len: usize, byte: u8 },
     HtmlContinuation(usize),
 }
 
@@ -415,6 +410,11 @@ fn project_blocks(
                 text.push('\n');
                 at
             }
+            BlockEdit::DedentQuote(end) => {
+                text.push(' ');
+                removed_until = end;
+                end
+            }
             BlockEdit::RemoveBlankItemGap(end) => {
                 removed_until = end;
                 end
@@ -431,7 +431,7 @@ fn project_blocks(
                 start = at + digits;
                 continue;
             }
-            BlockEdit::Html { len, byte } => {
+            BlockEdit::Replace { len, byte } => {
                 text.push(char::from(byte));
                 if len == 1 {
                     start = at + 1;
@@ -775,7 +775,7 @@ pub(super) fn column(source: &str, line: usize, to: usize) -> usize {
 }
 
 fn prefix(source: &str, line: usize, contexts: &[Context]) -> Prefix {
-    scan_prefix(source, line, contexts, None)
+    scan_prefix(source, line, contexts, None, None)
 }
 
 fn scan_prefix(
@@ -783,6 +783,7 @@ fn scan_prefix(
     line: usize,
     contexts: &[Context],
     blank_end: Option<usize>,
+    mut dedent: Option<&mut Vec<(usize, BlockEdit)>>,
 ) -> Prefix {
     let mut pos = line;
     let mut indent = 0;
@@ -803,6 +804,14 @@ fn scan_prefix(
                         complete: false,
                         unmatched: unmatched.or(Some(pos)),
                     };
+                }
+                if next != start
+                    && complete
+                    && next > pos
+                    && let Some(edits) = dedent.as_mut()
+                    && column(source, line, next) >= indent + 4
+                {
+                    edits.push((pos, BlockEdit::DedentQuote(next)));
                 }
                 quote = Some(next);
                 pos = next + 1;
@@ -861,242 +870,33 @@ fn scan_prefix(
     }
 }
 
+// Pulldown can read a deeply indented continuation marker as lazy prose.
+// Expose the marker to its block parser so a blank line ends an inline link
+// and an underline ends a heading. Only change a run inside an existing leaf.
+// Once the run ends, a subsequent indented marker might open a different block.
+fn dedent_quote_run(
+    source: &str,
+    leaf: &Node,
+    contexts: &[Context],
+    edits: &mut Vec<(usize, BlockEdit)>,
+) {
+    let mut line = line_end(source, leaf.range.start) + 1;
+    let first = edits.len();
+    while line < leaf.range.end {
+        let count = edits.len();
+        scan_prefix(source, line, contexts, None, Some(edits));
+        if count > first && count == edits.len() {
+            break;
+        }
+        line = line_end(source, line) + 1;
+    }
+}
+
 fn container_context(source: &str, node: &mut Node, contexts: &[Context]) -> Option<Context> {
     match node.kind {
         Blockquote => Some(Context::Quote(node.range.start)),
         ListItem => list_item_context(source, node, contexts),
         _ => None,
-    }
-}
-
-fn reference_contexts(source: &str, mut node: &mut Node, start: usize) -> Vec<Context> {
-    let mut contexts = Vec::new();
-    loop {
-        if let Some(context) = container_context(source, node, &contexts) {
-            contexts.push(context);
-        }
-        let i = node
-            .children
-            .partition_point(|child| child.range.end <= start);
-        let Some(child) = node
-            .children
-            .get_mut(i)
-            .filter(|child| child.range.contains(&start))
-        else {
-            return contexts;
-        };
-        node = child;
-    }
-}
-
-fn reference_definition(source: &str, range: Range<usize>, contexts: &[Context]) -> Option<Node> {
-    // Pulldown reports the span in the original text, including quote prefixes
-    // on continuation lines. Lezer parses the definition after blanking the
-    // prefixes. Leave literal `>` in the definition's content alone.
-    if !contexts
-        .iter()
-        .any(|context| matches!(context, Context::Quote(_)))
-    {
-        return inline::definition(source, range);
-    }
-    let mut text = source.as_bytes()[range.clone()].to_vec();
-    let mut line = line_end(source, range.start) + 1;
-    while line < range.end {
-        let end = prefix(source, line, contexts).pos.min(range.end);
-        text[line - range.start..end - range.start].fill(b' ');
-        line = line_end(source, line) + 1;
-    }
-    let text = std::str::from_utf8(&text).expect("container prefixes are ASCII");
-    let mut node = inline::definition(text, 0..text.len())?;
-    node.shift(range.start as isize);
-    Some(node)
-}
-
-/// Pulldown consumes all definitions but stores only the first span per label.
-/// Recover duplicates with a label and destination on the same line. A title
-/// can occupy the next line if it has the full quote and list prefix.
-fn recover_references(
-    source: &str,
-    node: &mut Node,
-    contexts: &[Context],
-    definitions: &RefDefs,
-    offsets: &[BlockOffset],
-) {
-    if definitions.iter().next().is_none() {
-        return;
-    }
-    let mut recovered = Vec::new();
-    let mut start = node.range.start;
-    for range in node
-        .children
-        .iter()
-        .map(|child| child.range.clone())
-        .chain(std::iter::once(node.range.end..node.range.end))
-    {
-        if start < range.start && source[start..range.start].contains('[') {
-            let len = recovered.len();
-            if !reference_gap(
-                source,
-                start..range.start,
-                contexts,
-                definitions,
-                offsets,
-                &mut recovered,
-            ) {
-                recovered.truncate(len);
-            }
-        }
-        start = start.max(range.end);
-    }
-    if !recovered.is_empty() {
-        node.children.extend(recovered);
-        node.children.sort_by_key(|child| child.range.start);
-    }
-}
-
-fn reference_gap(
-    source: &str,
-    gap: Range<usize>,
-    contexts: &[Context],
-    definitions: &RefDefs,
-    offsets: &[BlockOffset],
-    recovered: &mut Vec<Node>,
-) -> bool {
-    let mut line = line_start(source, gap.start);
-    while line < gap.end {
-        let mut end = line_end(source, line);
-        if end > gap.end {
-            break;
-        }
-        let base = prefix(source, line, contexts);
-        let start = skip_indent(source, base.pos);
-        if start >= gap.start && start < end {
-            if !base.complete
-                || source.as_bytes()[start] != b'['
-                || column(source, line, start) - base.indent >= 4
-            {
-                return false;
-            }
-            let parser = Parser::new(&source[start..end]);
-            let Some((label, def)) = parser.reference_definitions().iter().next() else {
-                return false;
-            };
-            if !definitions
-                .get(label)
-                .is_some_and(|first| original_offset(offsets, first.span.start) < start)
-            {
-                return false;
-            }
-            let Some(mut node) = inline::definition(source, start..start + def.span.end) else {
-                return false;
-            };
-            if skip_indent(source, node.range.end) != end {
-                return false;
-            }
-            node.range.end = end;
-            if let Some(with_title) =
-                reference_with_next_line_title(source, start, end + 1, gap.end, contexts)
-            {
-                end = with_title.range.end;
-                node = with_title;
-            }
-            recovered.push(node);
-        }
-        line = end + 1;
-    }
-    // Commit the gap only if every nonblank line was part of a definition.
-    // A line that looks like a definition can be inside a multiline title.
-    true
-}
-
-fn reference_with_next_line_title(
-    source: &str,
-    start: usize,
-    line: usize,
-    limit: usize,
-    contexts: &[Context],
-) -> Option<Node> {
-    if line >= limit {
-        return None;
-    }
-    let end = line_end(source, line);
-    if end > limit {
-        return None;
-    }
-    let base = prefix(source, line, contexts);
-    let title_start = skip_indent(source, base.pos);
-    if !base.complete
-        || title_start >= end
-        || !matches!(source.as_bytes()[title_start], b'\'' | b'"' | b'(')
-    {
-        return None;
-    }
-    // Reuse the definition parser, which blanks quote markers without changing
-    // byte offsets. The title must fill this line, not start on the first line.
-    let mut node = reference_definition(source, start..end, contexts)?;
-    let title = node.children.last()?;
-    if title.kind != LinkTitle
-        || title.range.start != title_start
-        || skip_indent(source, title.range.end) != end
-    {
-        return None;
-    }
-    node.range.end = end;
-    Some(node)
-}
-
-// Pulldown rejects an open parenthesis in a bare reference destination.
-// Lezer accepts it at the end of the destination, even without a closing `)`.
-fn recover_unclosed_reference(
-    source: &str,
-    mut paragraph: Node,
-    contexts: &[Context],
-    children: &mut Vec<Node>,
-) {
-    let mut recovered = false;
-    while source.as_bytes().get(paragraph.range.start) == Some(&b'[') {
-        let start = paragraph.range.start;
-        let end = line_end(source, start).min(paragraph.range.end);
-        let range = start..end;
-        let definition = if recovered {
-            inline::definition(source, range)
-        } else {
-            inline::definition_with_unclosed_destination(source, range)
-        };
-        let Some(mut definition) =
-            definition.filter(|node| skip_indent(source, node.range.end) == end)
-        else {
-            break;
-        };
-        definition.range.end = end;
-        if let Some(with_title) =
-            reference_with_next_line_title(source, start, end + 1, paragraph.range.end, contexts)
-        {
-            definition = with_title;
-        }
-        let end = definition.range.end;
-        children.push(definition);
-        if end >= paragraph.range.end {
-            return;
-        }
-        let line = end + 1;
-        let base = prefix(source, line, contexts);
-        paragraph.range.start = skip_indent(source, base.pos).min(paragraph.range.end);
-        recovered = true;
-        if !base.complete
-            || paragraph.range.is_empty()
-            || column(source, line, paragraph.range.start) - base.indent >= 4
-        {
-            break;
-        }
-    }
-    if !paragraph.range.is_empty() {
-        if recovered {
-            paragraph
-                .children
-                .retain(|child| child.range.start >= paragraph.range.start);
-        }
-        children.push(paragraph);
     }
 }
 
@@ -1172,8 +972,6 @@ fn blocks(
     contexts: &mut Vec<Context>,
     recovery: &mut BlockRecovery,
     content: BlockContent<'_>,
-    definitions: &RefDefs,
-    offsets: &[BlockOffset],
 ) {
     let context = container_context(source, node, contexts);
     if let Some(context) = context {
@@ -1198,43 +996,17 @@ fn blocks(
         }
     }
     if matches!(node.kind, Document | Blockquote | ListItem) {
-        recover_references(source, node, contexts, definitions, offsets);
-        let candidate = |child: &Node| {
-            child.kind == Paragraph && source.as_bytes().get(child.range.start) == Some(&b'[')
-        };
-        if node.children.iter().any(candidate) {
-            let original = std::mem::take(&mut node.children);
-            node.children = Vec::with_capacity(original.len());
-            for child in original {
-                if candidate(&child) {
-                    recover_unclosed_reference(source, child, contexts, &mut node.children);
-                } else {
-                    node.children.push(child);
+        if contexts
+            .iter()
+            .any(|context| matches!(context, Context::Quote(_)))
+        {
+            for leaf in &node.children {
+                if matches!(leaf.kind, Paragraph | SetextHeading1 | SetextHeading2) {
+                    dedent_quote_run(source, leaf, contexts, &mut recovery.block_edits);
                 }
             }
         }
-        if !contexts.is_empty() {
-            for pair in node.children.windows(2) {
-                let (reference, following) = (&pair[0], &pair[1]);
-                let line = reference.range.end + 1;
-                if reference.kind == LinkReference
-                    && matches!(
-                        following.kind,
-                        Paragraph | LinkReference | SetextHeading1 | SetextHeading2
-                    )
-                    && line == line_start(source, following.range.start)
-                    && let Some(prefix_end) = prefix(source, line, contexts).unmatched
-                {
-                    // Lezer starts a new leaf after a definition. Pulldown
-                    // accepts this line as lazy text and can turn it into a
-                    // Setext heading. Insert a virtual blank line with just
-                    // the surviving prefix to restart block parsing there.
-                    recovery
-                        .reference_breaks
-                        .push(ReferenceBreak { line, prefix_end });
-                }
-            }
-        }
+        references::recover(source, node, contexts, &mut recovery.reference_breaks);
     }
     if node.kind == FencedCode {
         fenced(source, node, contexts);
@@ -1264,18 +1036,13 @@ fn blocks(
             .collect();
     }
     for child in &mut node.children {
-        blocks(
-            source,
-            child,
-            contexts,
-            recovery,
-            content,
-            definitions,
-            offsets,
-        );
+        blocks(source, child, contexts, recovery, content);
+    }
+    if matches!(node.kind, Document | Blockquote | ListItem) {
+        ordered::lazy_markers(source, node, contexts, &mut recovery.lazy_markers);
     }
     if node.kind == ListItem && context.is_some() {
-        blank_item_gap(source, node, contexts, &mut recovery.item_gaps);
+        blank_item_gap(source, node, contexts, &mut recovery.block_edits);
     }
     if let Some(last) = node.children.last() {
         node.range.end = node.range.end.max(last.range.end);
@@ -1438,7 +1205,7 @@ fn blank_item_gap(
         [opener] if opener.kind == CodeBlock && opener.range.end == end => true,
         _ => return, // Pulldown already gave the item a continuation.
     };
-    let opener = scan_prefix(source, line, contexts, Some(end));
+    let opener = scan_prefix(source, line, contexts, Some(end), None);
     // Lezer counts columns for the opening indent but compares them with
     // the line length. Bullets use >=; ordered items use ==.
     let blank_first_line = if source.as_bytes()[mark.range.start].is_ascii_digit() {
@@ -1453,7 +1220,7 @@ fn blank_item_gap(
     let mut next = gap;
     while next < source.len() {
         let end = line_end(source, next);
-        let base = scan_prefix(source, next, contexts, Some(end));
+        let base = scan_prefix(source, next, contexts, Some(end), None);
         if base.unmatched.is_some() {
             return;
         }
@@ -1489,7 +1256,7 @@ fn blank_item_gap(
 fn blank_code_lines(source: &str, mut line: usize, limit: usize, contexts: &[Context]) -> bool {
     while line < limit {
         let end = line_end(source, line);
-        let base = scan_prefix(source, line, contexts, Some(end));
+        let base = scan_prefix(source, line, contexts, Some(end), None);
         if base.unmatched.is_some() || skip_indent(source, base.pos) != end {
             return false;
         }

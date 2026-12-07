@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock};
 use codemirror_view::{
     gutters::GutterSide,
     panels::PanelPlacement,
-    stock_paint::{BasePaint, PAINT_LAYERS, PaintLayer, PaintProperty, ViewPaint},
+    stock_paint::{PAINT_LAYERS, PaintLayer, PaintProperty, ViewPaint},
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     ArrowBorderColors, ButtonStyle, Color, EditorSurfaceColors, FoldPlaceholderFrame,
-    FramedSurfaceStyle, GutterStyle, LintPanelRowStyle, MatchOutline, MatchPaint, MatchPaintRole,
+    FramedSurfaceStyle, GutterStyle, LintPanelRowStyle, MatchPaint, MatchPaintRole,
     ONE_DARK_HIGHLIGHT_STYLE, ONE_DARK_THEME, Stroke, SurfaceStyle, TRANSPARENT, TooltipFrame,
     TooltipStyle, ViewColorProperty, ViewColorRole, ViewStyle,
     match_styles::MatchStyles,
@@ -282,7 +282,11 @@ pub fn lint_active_range_background(state: &EditorState) -> Color {
 /// Use [`gutter_style_in_root`] for shared paint order.
 #[must_use]
 pub fn gutter_style(state: &EditorState, side: GutterSide) -> GutterStyle {
-    gutter_style_from(state, side, local_view(&layers(state)))
+    gutter_style_from(
+        dark_appearance_enabled(state),
+        side,
+        local_view(&layers(state)),
+    )
 }
 
 /// Like [`gutter_style`], but use mounted root order for wrapper fill and text,
@@ -298,19 +302,22 @@ pub fn gutter_style_in_root(
     state: &EditorState,
     side: GutterSide,
 ) -> GutterStyle {
-    gutter_style_from(state, side, mounted_view(root, &layers(state)))
+    gutter_style_from(
+        dark_appearance_enabled(state),
+        side,
+        mounted_view(root, &layers(state)),
+    )
 }
 
-fn gutter_style_from(
-    state: &EditorState,
+pub(super) fn gutter_style_from(
+    dark: bool,
     side: GutterSide,
     paint: impl Iterator<Item = ViewPaint> + Clone,
 ) -> GutterStyle {
-    use PaintProperty::{ActiveLineGutterFill, GutterFill, GutterLeft, GutterRight, GutterText};
-    use ViewColorProperty::Foreground;
-    use ViewColorRole::ActiveLineGutter;
+    use PaintProperty::{
+        ActiveLineGutterFill, ActiveLineGutterText, GutterFill, GutterLeft, GutterRight, GutterText,
+    };
 
-    let dark = dark_appearance_enabled(state);
     let (foreground, background, active_background) = if dark {
         (0xcccccc, 0x333338, 0x222227)
     } else {
@@ -330,7 +337,8 @@ fn gutter_style_from(
             background: color(GutterFill, background),
         },
         active_line: SurfaceStyle {
-            foreground: view_color(state, ActiveLineGutter, Foreground).unwrap_or(foreground),
+            foreground: stock_cascade::color_from(paint.clone(), ActiveLineGutterText, None)
+                .unwrap_or(foreground),
             background: color(ActiveLineGutterFill, active_background),
         },
         border_left: (!dark && side == GutterSide::After).then(|| separator(GutterLeft)),
@@ -374,7 +382,7 @@ pub fn fold_placeholder_frame(state: &EditorState) -> FoldPlaceholderFrame {
     fold_frame(stock_cascade::local_view(&stock_cascade::layers(state)))
 }
 
-fn fold_frame(paint: impl Iterator<Item = ViewPaint> + Clone) -> FoldPlaceholderFrame {
+pub(super) fn fold_frame(paint: impl Iterator<Item = ViewPaint> + Clone) -> FoldPlaceholderFrame {
     use PaintProperty::{FoldBottom, FoldLeft, FoldRight, FoldTop};
 
     let style = stock_cascade::fold_style(paint.clone());
@@ -407,31 +415,46 @@ fn fold_frame(paint: impl Iterator<Item = ViewPaint> + Clone) -> FoldPlaceholder
 /// create a panel. Use [`text_field_style`] for stock text fields inside it.
 #[must_use]
 pub fn panel_style(state: &EditorState, placement: PanelPlacement) -> FramedSurfaceStyle {
-    panel_style_from(state, placement, local_view(&layers(state)))
+    panel_style_with(state, placement, local_view(&layers(state)))
 }
 
 /// Like [`panel_style`], but use the mounted root order for the panel surface
 /// and the connecting edge's color. Border width still follows this editor's
-/// appearance and theme. Host-only placed surface overrides remain local.
+/// appearance and theme. Placed surface declarations outrank general ones.
 #[must_use]
 pub fn panel_style_in_root(
     root: &HighlightPaintRoot<'_>,
     state: &EditorState,
     placement: PanelPlacement,
 ) -> FramedSurfaceStyle {
-    panel_style_from(state, placement, mounted_view(root, &layers(state)))
+    panel_style_with(state, placement, mounted_view(root, &layers(state)))
 }
 
-fn panel_style_from(
+fn panel_style_with(
     state: &EditorState,
+    placement: PanelPlacement,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> FramedSurfaceStyle {
+    let config = state.context().facet(&VIEW).expect("static view facet");
+    panel_style_from(
+        dark_appearance_enabled(state),
+        config.one_dark,
+        &config.colors,
+        placement,
+        paint,
+    )
+}
+
+pub(super) fn panel_style_from(
+    dark: bool,
+    one_dark: bool,
+    colors: &ViewColors,
     placement: PanelPlacement,
     paint: impl Iterator<Item = ViewPaint> + Clone,
 ) -> FramedSurfaceStyle {
     use ViewColorProperty::{Background, BorderBottom, BorderTop, Foreground};
     use ViewColorRole::{BottomPanel, TopPanel};
 
-    let config = state.context().facet(&VIEW).expect("static view facet");
-    let dark = dark_appearance_enabled(state);
     let (foreground, background) = if dark {
         (0xffffff, 0x333338)
     } else {
@@ -442,7 +465,7 @@ fn panel_style_from(
         PanelPlacement::Top => (TopPanel, BorderBottom, stock.top_border),
         PanelPlacement::Bottom => (BottomPanel, BorderTop, stock.bottom_border),
     };
-    let border = if config.one_dark {
+    let border = if one_dark {
         Some(one_dark_border)
     } else {
         (!dark).then_some(Stroke {
@@ -450,8 +473,7 @@ fn panel_style_from(
             color: rgb(0xdddddd),
         })
     };
-    let color =
-        |property| stock_cascade::declared_color(&config.colors, paint.clone(), role, property);
+    let color = |property| stock_cascade::declared_color(colors, paint.clone(), role, property);
     FramedSurfaceStyle {
         foreground: color(Foreground).unwrap_or(rgb(foreground)),
         background: color(Background).unwrap_or(rgb(background)),
@@ -473,7 +495,10 @@ fn panel_style_from(
 /// does not create or lay out fields, or model direct CSS overrides on them.
 #[must_use]
 pub fn text_field_style(state: &EditorState, parent: SurfaceStyle) -> FramedSurfaceStyle {
-    let dark = dark_appearance_enabled(state);
+    text_field_style_from(dark_appearance_enabled(state), parent)
+}
+
+pub(super) fn text_field_style_from(dark: bool, parent: SurfaceStyle) -> FramedSurfaceStyle {
     FramedSurfaceStyle {
         foreground: parent.foreground,
         background: if dark {
@@ -528,7 +553,11 @@ pub fn button_style(
 /// Use [`completion_selection_colors`] for the selected row.
 #[must_use]
 pub fn tooltip_surface_colors(state: &EditorState, inherited_foreground: Color) -> SurfaceStyle {
-    tooltip_surface(state, inherited_foreground, local_view(&layers(state)))
+    tooltip_surface(
+        dark_appearance_enabled(state),
+        inherited_foreground,
+        local_view(&layers(state)),
+    )
 }
 
 /// Like [`tooltip_surface_colors`], but use the shared order in `root` for
@@ -540,25 +569,24 @@ pub fn tooltip_surface_colors_in_root(
     inherited_foreground: Color,
 ) -> SurfaceStyle {
     tooltip_surface(
-        state,
+        dark_appearance_enabled(state),
         inherited_foreground,
-        shared_view(root, &layers(state)),
+        mounted_view(root, &layers(state)),
     )
 }
 
-fn tooltip_surface(
-    state: &EditorState,
+pub(super) fn tooltip_surface(
+    dark: bool,
     inherited_foreground: Color,
     paint: impl Iterator<Item = ViewPaint> + Clone,
 ) -> SurfaceStyle {
-    let dark = dark_appearance_enabled(state);
     let color = |property| stock_cascade::view_color(paint.clone(), dark, property, false);
     SurfaceStyle {
         foreground: color(PaintProperty::TooltipText).unwrap_or_else(|| {
             if dark {
                 rgb(0xffffff)
             } else {
-                view_color(state, ViewColorRole::Editor, ViewColorProperty::Foreground)
+                stock_cascade::color_from(paint.clone(), PaintProperty::EditorText, None)
                     .unwrap_or(inherited_foreground)
             }
         }),
@@ -596,7 +624,7 @@ pub fn completion_selection_colors_in_root(
     )
 }
 
-fn completion_selection(
+pub(super) fn completion_selection(
     dark: bool,
     disabled: bool,
     paint: impl Iterator<Item = ViewPaint> + Clone,
@@ -629,7 +657,10 @@ pub fn tooltip_frame_in_root(root: &HighlightPaintRoot<'_>, state: &EditorState)
     )
 }
 
-fn tooltip_frame_from(dark: bool, paint: impl Iterator<Item = ViewPaint> + Clone) -> TooltipFrame {
+pub(super) fn tooltip_frame_from(
+    dark: bool,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> TooltipFrame {
     use PaintProperty::{TooltipBottom, TooltipLeft, TooltipRight, TooltipTop};
 
     let border = tooltip_base(dark).border;
@@ -682,7 +713,10 @@ pub fn tooltip_style_in_root(root: &HighlightPaintRoot<'_>, state: &EditorState)
     )
 }
 
-fn tooltip_style_from(dark: bool, paint: impl Iterator<Item = ViewPaint> + Clone) -> TooltipStyle {
+pub(super) fn tooltip_style_from(
+    dark: bool,
+    paint: impl Iterator<Item = ViewPaint> + Clone,
+) -> TooltipStyle {
     use PaintProperty::*;
 
     let base = tooltip_base(dark);
@@ -735,72 +769,18 @@ pub(super) fn tooltip_base(dark: bool) -> TooltipStyle {
 /// property and role in extension precedence order wins. More specific
 /// roles still override the general ones for properties they set.
 pub fn override_match_paint(role: MatchPaintRole, paint: MatchPaint) -> Extension {
-    use MatchPaintRole::*;
-
-    let outline_stroke = |outline| match outline {
-        MatchOutline::Hidden => None,
-        MatchOutline::Solid(stroke) => Some((stroke.width_px, stroke.color.rgba32())),
-    };
-    let fill_property = match role {
-        SearchMatch => Some(PaintProperty::FindFill),
-        SelectedSearchMatch => Some(PaintProperty::SelectedFindFill),
-        SelectionMatch => Some(PaintProperty::SelectionMatchFill),
-        _ => None,
-    };
-    if let Some(property) = fill_property {
-        let fill = paint
-            .background
-            .map(|fill| stock_cascade::declaration(property, fill));
-        let outline = paint.outline.map(|outline| {
-            let stroke = outline_stroke(outline);
-            let module = if role == SelectionMatch {
-                ViewPaint::selection_match_outline(stroke)
-            } else {
-                ViewPaint::find_outline(role == SelectedSearchMatch, stroke)
-            };
-            PAINT_LAYERS.of(PaintLayer::View(module))
-        });
-        return Extension::group(fill.into_iter().chain(outline));
-    }
-    let (matched, focused) = match role {
-        MatchingBracket => (true, false),
-        NonmatchingBracket => (false, false),
-        FocusedMatchingBracket => (true, true),
-        FocusedNonmatchingBracket => (false, true),
-        _ => unreachable!("not a bracket role"),
-    };
-    let declaration = VIEW.of(ViewLayer::MatchPaint(role, paint));
-    let fill = paint.background.map(|fill| {
-        let module = stock_cascade::declaration(bracket_fill_property(matched, focused), fill);
-        if focused {
-            Extension::group([
-                FOCUSED_BRACKET_BACKGROUNDS.of(FocusedBracketBackgrounds {
-                    matching: matched.then_some(fill),
-                    nonmatching: (!matched).then_some(fill),
-                }),
-                module,
-            ])
-        } else {
-            module
+    let layers = stock_cascade::match_layers(role, paint).map(|layer| PAINT_LAYERS.of(layer));
+    let mut local = Vec::new();
+    if let Some((matched, focused)) = stock_cascade::bracket_role(role) {
+        local.push(VIEW.of(ViewLayer::MatchPaint(role, paint)));
+        if focused && let Some(fill) = paint.background {
+            local.push(FOCUSED_BRACKET_BACKGROUNDS.of(FocusedBracketBackgrounds {
+                matching: matched.then_some(fill),
+                nonmatching: (!matched).then_some(fill),
+            }));
         }
-    });
-    let outline = paint.outline.map(|outline| {
-        PAINT_LAYERS.of(PaintLayer::View(ViewPaint::bracket_outline(
-            matched,
-            focused,
-            outline_stroke(outline),
-        )))
-    });
-    Extension::group(std::iter::once(declaration).chain(fill).chain(outline))
-}
-
-fn bracket_fill_property(matched: bool, focused: bool) -> PaintProperty {
-    match (matched, focused) {
-        (true, false) => PaintProperty::MatchingBracketFill,
-        (false, false) => PaintProperty::NonmatchingBracketFill,
-        (true, true) => PaintProperty::FocusedMatchingBracketFill,
-        (false, true) => PaintProperty::FocusedNonmatchingBracketFill,
     }
+    Extension::group(local.into_iter().chain(layers))
 }
 
 /// Read the installed One Dark and host paint for a mark. For a selected
@@ -811,72 +791,20 @@ fn bracket_fill_property(matched: bool, focused: bool) -> PaintProperty {
 /// Use [`search_match_paint`], [`selection_match_paint`], and [`bracket_match_paint`]
 /// to include the base paint of stock marks.
 pub fn match_paint(state: &EditorState, role: MatchPaintRole) -> MatchPaint {
-    resolve_match_paint(state, role, false, local_view(&layers(state)))
-}
-
-fn resolve_match_paint(
-    state: &EditorState,
-    role: MatchPaintRole,
-    stock: bool,
-    modules: impl Iterator<Item = ViewPaint> + Clone,
-) -> MatchPaint {
     use MatchPaintRole::*;
-    let mut paint = state
-        .context()
-        .facet(&VIEW)
-        .expect("static view facet")
-        .matches
-        .resolve(role);
-    paint.outline = match role {
+    let paint = layers(state);
+    match role {
         SearchMatch | SelectedSearchMatch => {
-            stock_cascade::find_outline(modules.clone(), role == SelectedSearchMatch)
+            stock_cascade::find_paint(local_view(&paint), role == SelectedSearchMatch, None)
         }
-        SelectionMatch => stock_cascade::selection_match_outline(modules.clone()),
-        _ => paint.outline,
-    };
-    if paint.background.is_none() {
-        paint.background = match role {
-            SearchMatch | SelectedSearchMatch => {
-                let selected = role == SelectedSearchMatch;
-                // Only One Dark and typed overrides use the more specific
-                // compound selector. Both base Find selectors have the
-                // specificity of the ordinary rule.
-                if selected
-                    && let Some(fill) = stock_cascade::color_from(
-                        modules.clone(),
-                        PaintProperty::SelectedFindFill,
-                        None,
-                    )
-                {
-                    Some(fill)
-                } else {
-                    stock_cascade::color_from(
-                        modules,
-                        PaintProperty::FindFill,
-                        stock.then(|| {
-                            (
-                                BasePaint::Find,
-                                stock_cascade::find_background(
-                                    dark_appearance_enabled(state),
-                                    selected,
-                                ),
-                            )
-                        }),
-                    )
-                }
-            }
-            SelectionMatch => stock_cascade::color_from(
-                modules,
-                PaintProperty::SelectionMatchFill,
-                stock.then_some((
-                    BasePaint::SelectionMatch,
-                    stock_cascade::SELECTION_MATCH_BACKGROUND,
-                )),
-            ),
-            _ => None,
-        };
+        SelectionMatch => stock_cascade::selection_paint(local_view(&paint), None),
+        _ => state
+            .context()
+            .facet(&VIEW)
+            .expect("static view facet")
+            .matches
+            .resolve(role),
     }
-    paint
 }
 
 /// Resolve the paint of an existing stock Find mark. Pass `selected` when
@@ -890,7 +818,11 @@ fn resolve_match_paint(
 /// open the Find panel, produce marks, or decide which matches are selected.
 #[must_use]
 pub fn search_match_paint(state: &EditorState, selected: bool) -> MatchPaint {
-    search_match(state, selected, local_view(&layers(state)))
+    search_match(
+        dark_appearance_enabled(state),
+        selected,
+        local_view(&layers(state)),
+    )
 }
 
 /// Like [`search_match_paint`], but use the shared order in `root` for
@@ -902,27 +834,22 @@ pub fn search_match_paint_in_root(
     state: &EditorState,
     selected: bool,
 ) -> MatchPaint {
-    search_match(state, selected, shared_view(root, &layers(state)))
+    search_match(
+        dark_appearance_enabled(state),
+        selected,
+        shared_view(root, &layers(state)),
+    )
 }
 
-fn search_match(
-    state: &EditorState,
+pub(super) fn search_match(
+    dark: bool,
     selected: bool,
     modules: impl Iterator<Item = ViewPaint> + Clone,
 ) -> MatchPaint {
-    let role = if selected {
-        MatchPaintRole::SelectedSearchMatch
-    } else {
-        MatchPaintRole::SearchMatch
-    };
-    let declared = resolve_match_paint(state, role, true, modules);
-    let background = declared.background.unwrap_or_else(|| {
-        stock_cascade::find_background(dark_appearance_enabled(state), selected)
-    });
-    MatchPaint {
-        background: Some(background),
-        ..declared
-    }
+    let stock = stock_cascade::find_background(dark, selected);
+    let mut paint = stock_cascade::find_paint(modules, selected, Some(stock));
+    paint.background = paint.background.or(Some(stock));
+    paint
 }
 
 /// Resolve the paint of an existing stock selection-match fragment.
@@ -933,7 +860,7 @@ fn search_match(
 /// The host chooses the fragments; this query does not split ranges or draw marks.
 #[must_use]
 pub fn selection_match_paint(state: &EditorState, inside_find: bool) -> MatchPaint {
-    selection_match(state, inside_find, local_view(&layers(state)))
+    selection_match(inside_find, local_view(&layers(state)))
 }
 
 /// Like [`selection_match_paint`], but use the shared order in `root` for
@@ -945,26 +872,21 @@ pub fn selection_match_paint_in_root(
     state: &EditorState,
     inside_find: bool,
 ) -> MatchPaint {
-    selection_match(state, inside_find, shared_view(root, &layers(state)))
+    selection_match(inside_find, shared_view(root, &layers(state)))
 }
 
-fn selection_match(
-    state: &EditorState,
+pub(super) fn selection_match(
     inside_find: bool,
     modules: impl Iterator<Item = ViewPaint> + Clone,
 ) -> MatchPaint {
-    let declared = resolve_match_paint(state, MatchPaintRole::SelectionMatch, true, modules);
-    let background = if inside_find {
-        TRANSPARENT
+    let stock = stock_cascade::SELECTION_MATCH_BACKGROUND;
+    let mut paint = stock_cascade::selection_paint(modules, Some(stock));
+    paint.background = if inside_find {
+        Some(TRANSPARENT)
     } else {
-        declared
-            .background
-            .unwrap_or(stock_cascade::SELECTION_MATCH_BACKGROUND)
+        paint.background.or(Some(stock))
     };
-    MatchPaint {
-        background: Some(background),
-        ..declared
-    }
+    paint
 }
 
 /// Resolve the paint of an existing stock bracket mark. Pass `matched` for
@@ -973,17 +895,24 @@ fn selection_match(
 /// With focus, the first focused background declaration wins, including
 /// stock bracket matching at lowest precedence. A general outline still
 /// applies unless a focused declaration changes or hides it. Without focus,
-/// only general declarations apply. If no extension supplies a focused fill,
-/// use the stock color, even for a host-supplied bracket mark.
+/// only general declarations apply. Without a focused rule, a general fill
+/// still applies. A host-supplied mark has no fill if neither rule is present.
 /// This query does not produce bracket marks or set focus.
 #[must_use]
 pub fn bracket_match_paint(state: &EditorState, matched: bool, focused: bool) -> MatchPaint {
+    use MatchPaintRole::*;
+    let role = match (matched, focused) {
+        (true, true) => FocusedMatchingBracket,
+        (false, true) => FocusedNonmatchingBracket,
+        (true, false) => MatchingBracket,
+        (false, false) => NonmatchingBracket,
+    };
     let context = state.context();
     let mut paint = context
         .facet(&VIEW)
         .expect("static view facet")
         .matches
-        .resolve_bracket(matched, focused);
+        .resolve(role);
     if focused {
         paint.background = context
             .facet(&FOCUSED_BRACKET_BACKGROUNDS)
@@ -1004,20 +933,17 @@ pub fn bracket_match_paint_in_root(
     matched: bool,
     focused: bool,
 ) -> MatchPaint {
-    let mut paint = bracket_match_paint(state, matched, focused);
     let layers = layers(state);
-    let stock = FocusedBracketBackgrounds::STOCK
-        .get(matched)
-        .filter(|_| focused)
-        .map(|fill| (BasePaint::Brackets, fill));
-    paint.background = stock_cascade::color_from(
-        shared_view(root, &layers),
-        bracket_fill_property(matched, focused),
-        stock,
-    )
-    .or(paint.background);
-    paint.outline = stock_cascade::bracket_outline(mounted_view(root, &layers), matched, focused);
-    paint
+    let modules = mounted_view(root, &layers);
+    let local_focused = state
+        .context()
+        .facet(&FOCUSED_BRACKET_BACKGROUNDS)
+        .expect("static bracket facet")
+        .get(matched);
+    MatchPaint {
+        outline: stock_cascade::bracket_outline(modules.clone(), matched, focused),
+        background: stock_cascade::bracket_background(modules, matched, focused, local_focused),
+    }
 }
 
 /// Read the installed stock One Dark roles. Use [`editor_surface_colors`],
@@ -1110,7 +1036,7 @@ pub fn highlight_configuration(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Compartment, Transaction};
+    use codemirror_state::{Compartment, Transaction};
 
     use super::*;
 

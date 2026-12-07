@@ -80,7 +80,11 @@ try {
         for (const top of ['Script', 'SingleExpression']) {
             const strict = parser.configure({top, dialect: flags, strict: true});
             const recovering = parser.configure({top, dialect: flags, strict: false});
-            for (const {name, expr, script} of cases) {
+            const forkRecovery = dialect === 'tsx' && top === 'SingleExpression' ? [{
+                name: 'nested generic calls with a missing decorator name',
+                expr: '/*😀*/ ' + 'f<T>('.repeat(16) + '@' + ')'.repeat(16),
+            }] : [];
+            for (const {name, expr, script} of [...cases, ...forkRecovery]) {
                 const source = top === 'Script' ? script ?? `const v = ${expr};` : expr;
                 const units = source.split('').map(ch => ch.charCodeAt(0));
                 console.log(JSON.stringify({dialect, top, name, units,

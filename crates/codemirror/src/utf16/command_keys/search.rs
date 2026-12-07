@@ -54,7 +54,7 @@ pub(super) fn run(
                 ReplaceAll => QueryCommand::ReplaceAll,
                 _ => unreachable!(),
             };
-            match command.run(state, input)? {
+            match command.run(view, input)? {
                 QueryCommandResult::Unhandled => return Ok(None),
                 QueryCommandResult::OpenPanel(plan) => {
                     return open(plan, was_open, input, state, view, now).map(Some);

@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 use regex::Regex;
 
-use super::{State, common_data, indent_trigger};
+use super::{LegacyClikeContext, LegacyClikeState, common_data, indent_trigger};
 use crate::{
     language::{LanguageData, StreamLanguage},
     stream_parser::{StreamParser, StringStream},
@@ -11,8 +11,8 @@ use crate::{
 /// Case-sensitive word membership for the configurable C-like parser.
 #[derive(Clone, Debug)]
 pub enum LegacyClikeWords {
-    /// Literal words. Autocomplete keeps their order and ignores duplicates
-    /// within this list.
+    /// Literal keys. Autocomplete follows JS Object.keys order: array index
+    /// keys first, then the other keys in insertion order, without duplicates.
     List(Vec<String>),
     /// Test a whole token. Predicates do not contribute autocomplete entries.
     Predicate(fn(&str) -> bool),
@@ -40,15 +40,24 @@ impl LegacyClikeWords {
             Self::Predicate(_) => &[],
         };
         let mut seen = HashSet::new();
-        words
+        let mut keys: Vec<_> = words
             .iter()
             .map(String::as_str)
-            .filter(move |word| seen.insert(*word))
+            .filter(|word| seen.insert(*word))
+            .collect();
+        // 2^32 - 1 and strings with leading zeroes are not array indices.
+        keys.sort_by_key(|s| {
+            s.parse::<u32>()
+                .ok()
+                .filter(|n| *n != u32::MAX && n.to_string() == *s)
+                .unwrap_or(u32::MAX)
+        });
+        keys.into_iter()
     }
 }
 
 /// Result of a character hook or a post-token hook.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LegacyClikeHookResult {
     /// Use the base scanner or keep the existing token style.
     Continue,
@@ -56,27 +65,69 @@ pub enum LegacyClikeHookResult {
     Unstyled,
     /// Return the given style.
     Style(&'static str),
+    /// Return a style computed from this token or saved parser state.
+    Owned(String),
 }
 
 impl LegacyClikeHookResult {
-    pub(super) fn style(self, fallback: Option<&'static str>) -> Option<&'static str> {
+    pub(super) fn style(self, fallback: Option<Cow<'static, str>>) -> Option<Cow<'static, str>> {
         match self {
             Self::Continue => fallback,
             Self::Unstyled => None,
-            Self::Style(style) => Some(style),
+            Self::Style(style) => Some(Cow::Borrowed(style)),
+            Self::Owned(style) => Some(Cow::Owned(style)),
         }
     }
 }
 
 /// Scan a token after the leading character. Do not change the token start.
-/// The cursor resets to its position after that character on `Continue`.
+/// On `Continue`, the base scanner resumes at the hook's cursor.
 /// A handled token must include the leading character.
 pub type LegacyClikeHook = fn(&mut StringStream<'_>) -> LegacyClikeHookResult;
 
 /// Change a token's style after the definition check. As upstream, this does
 /// not run for whitespace or tokens already classified as `comment` or `meta`.
-pub type LegacyClikeTokenHook =
-    fn(&StringStream<'_>, Option<&'static str>) -> LegacyClikeHookResult;
+pub type LegacyClikeTokenHook = fn(&StringStream<'_>, Option<&str>) -> LegacyClikeHookResult;
+
+/// State-aware counterparts of `hooks[ch]`, `hooks.token`, and `hooks.indent`.
+/// The callback object belongs to the configuration. Store document-dependent
+/// data in `state`, not in the callback object: edits can resume a saved line.
+/// The live callback cursor reads original UTF-16 units, including lone halves.
+/// Do not replace the line or change the token start.
+pub trait LegacyClikeCallbacks: std::fmt::Debug + Send + Sync {
+    /// Called just after the leading character. Continue at the returned cursor.
+    fn character(
+        &self,
+        _ch: u16,
+        _stream: &mut codemirror_stream_parser::utf16::StringStream<'_>,
+        _state: &mut LegacyClikeState,
+    ) -> LegacyClikeHookResult {
+        LegacyClikeHookResult::Continue
+    }
+
+    /// Called after context and definition detection, before `styleDefs` and
+    /// before updating `prev_token`. `Continue` means JS `undefined`, not null.
+    fn token(
+        &self,
+        _stream: &mut codemirror_stream_parser::utf16::StringStream<'_>,
+        _state: &mut LegacyClikeState,
+        _style: Option<&str>,
+    ) -> LegacyClikeHookResult {
+        LegacyClikeHookResult::Continue
+    }
+
+    /// `context` is the selected indent context. It need not be the top of
+    /// the state's stack. Zero and negative results are valid overrides.
+    fn indent(
+        &self,
+        _state: &LegacyClikeState,
+        _context: &LegacyClikeContext,
+        _text_after: &[u16],
+        _unit: usize,
+    ) -> Option<i128> {
+        None
+    }
+}
 
 /// The context selected for an indentation query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,6 +175,8 @@ pub struct LegacyClikeConfig {
     pub def_keywords: LegacyClikeWords,
     /// Test otherwise unclassified words for the `builtin` style, before `atoms`.
     pub is_reserved_identifier: Option<fn(&str) -> bool>,
+    /// ECMAScript overrides. Each supplied field takes precedence over its Rust regex.
+    pub patterns: Option<Arc<crate::legacy_modes::LegacyClikePatterns>>,
     pub is_punctuation_char: Option<Regex>,
     pub number_start: Option<Regex>,
     pub number: Option<Regex>,
@@ -156,6 +209,8 @@ pub struct LegacyClikeConfig {
     /// Leading-character hooks. The first hook for a character is used.
     pub hooks: Vec<(char, LegacyClikeHook)>,
     pub token_hook: Option<LegacyClikeTokenHook>,
+    /// Full hook interface. When set, this replaces the three shorthand hooks.
+    pub callbacks: Option<Arc<dyn LegacyClikeCallbacks>>,
     /// Override indentation after context selection and before built-in rules, including Allman.
     pub indent_hook: Option<LegacyClikeIndentHook>,
     /// Add or replace entries in the default language data.
@@ -178,6 +233,7 @@ impl LegacyClikeConfig {
         block_keywords: LegacyClikeWords::EMPTY,
         def_keywords: LegacyClikeWords::EMPTY,
         is_reserved_identifier: None,
+        patterns: None,
         is_punctuation_char: None,
         number_start: None,
         number: None,
@@ -195,6 +251,7 @@ impl LegacyClikeConfig {
         allman_indentation: false,
         hooks: Vec::new(),
         token_hook: None,
+        callbacks: None,
         indent_hook: None,
         language_data: None,
     };
@@ -203,20 +260,17 @@ impl LegacyClikeConfig {
 /// Build a Rust stream parser based on `@codemirror/legacy-modes/mode/clike`.
 /// This does not register a new concrete [`super::LegacyMode`].
 ///
-/// There is no JavaScript coercion, object-key ordering, regex state, or mutable
-/// parser state in hooks. Hooks cannot replace the continuation scanner or
-/// change punctuation or context. The indent hook sees only the selected
-/// context, not the full parser state. Namespace separators are literals, not
-/// patterns. Empty number matches are ignored to keep the scanner moving.
-/// Token ranges use UTF-8 bytes. Delimiter alignment uses tab-expanded UTF-16
-/// columns. Negative indentation is clamped to zero.
+/// [`LegacyClikeCallbacks`] receives the live parser state. Namespace separators
+/// are literals, not patterns. Use `patterns` for ECMAScript regular expressions.
+/// The byte scanner ignores empty number matches. `indent_signed` retains
+/// negative results; `indent` clamps them to an editor column.
 pub fn clike(config: LegacyClikeConfig) -> LegacyClike {
     LegacyClike(Arc::new(config))
 }
 
 /// A configurable legacy C-like stream parser.
 #[derive(Clone, Debug)]
-pub struct LegacyClike(Arc<LegacyClikeConfig>);
+pub struct LegacyClike(pub(super) Arc<LegacyClikeConfig>);
 
 impl LegacyClike {
     /// Get a stream language with the comment markers, indentation trigger,
@@ -245,10 +299,6 @@ impl LegacyClike {
     }
 }
 
-/// A checkpoint in a configurable C-like stream. Use it with its parser.
-#[derive(Clone, Debug)]
-pub struct LegacyClikeState(State);
-
 impl StreamParser for LegacyClike {
     type State = LegacyClikeState;
 
@@ -257,7 +307,7 @@ impl StreamParser for LegacyClike {
     }
 
     fn start_state(&self, indent_unit: usize) -> Self::State {
-        LegacyClikeState(State::for_mode(None, indent_unit))
+        LegacyClikeState::for_mode(None, indent_unit)
     }
 
     fn token(
@@ -265,10 +315,30 @@ impl StreamParser for LegacyClike {
         stream: &mut StringStream<'_>,
         state: &mut Self::State,
     ) -> Option<Cow<'_, str>> {
-        state.0.token_with(stream, &self.0).map(Cow::Borrowed)
+        if state.blocked {
+            return None;
+        }
+        if stream.has_unit_scalars()
+            || (self.0.patterns.is_none()
+                && self.0.callbacks.is_none()
+                && !matches!(state.scan, Some(super::Scan::Callback(_))))
+        {
+            return state.token_with(stream, &self.0);
+        }
+        self.byte_callback_token(stream, state)
     }
 
     fn indent(&self, state: &Self::State, text_after: &str, indent_unit: usize) -> Option<usize> {
-        state.0.indent_with(text_after, indent_unit, &self.0)
+        self.indent_signed(state, text_after, indent_unit)
+            .map(|n| n.clamp(0, usize::MAX as i128) as usize)
+    }
+
+    fn indent_signed(
+        &self,
+        state: &Self::State,
+        text_after: &str,
+        indent_unit: usize,
+    ) -> Option<i128> {
+        state.indent_with(text_after, indent_unit, &self.0)
     }
 }

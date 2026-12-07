@@ -129,9 +129,7 @@ fn indentation_at(
     if geometry.map.is_some() {
         return None;
     }
-    if doc.root().children().next_back().is_some_and(|last| {
-        last.name() == "⚠" && !last.range().is_empty() && last.range().start <= position
-    }) {
+    if doc.fallback_start.is_some_and(|start| start <= position) {
         return fallback_indent(cx, trimmed);
     }
     Some(0)
@@ -295,7 +293,8 @@ fn delimited(
     closed: bool,
 ) -> Option<usize> {
     let mut children = node.children();
-    if let Some(open) = children.next() {
+    let start = geometry.range(node).start;
+    if let Some(open) = children.find(|child| geometry.range(*child).end > start) {
         // Preserve the standalone rule. The pinned mounted LR walk can
         // return a different wrapper for the last child and align to it.
         if geometry.map.is_none() {

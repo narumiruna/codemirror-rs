@@ -8,6 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+codemirror-history.workspace = true
 codemirror-language.workspace = true
 codemirror-state.workspace = true
 codemirror-view.workspace = true

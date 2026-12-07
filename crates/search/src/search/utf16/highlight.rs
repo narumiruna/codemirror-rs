@@ -55,12 +55,15 @@ pub fn highlight_search_matches(
             end = next.end;
         }
         let scan = range.start.saturating_sub(margin)..end.saturating_add(margin).min(len);
-        result.extend(query.cursor(state, scan)?.map(|hit| SearchHighlight {
-            selected: state.selection().ranges().iter().any(|selection| {
-                selection.from() == hit.range.start && selection.to() == hit.range.end
-            }),
-            range: hit.range,
-        }));
+        let mut cursor = query.cursor(state, scan)?;
+        while let Some(hit) = cursor.try_next()? {
+            result.push(SearchHighlight {
+                selected: state.selection().ranges().iter().any(|selection| {
+                    selection.from() == hit.range.start && selection.to() == hit.range.end
+                }),
+                range: hit.range,
+            });
+        }
     }
     Ok(result)
 }
@@ -87,7 +90,11 @@ static MATCH_CONFIG: LazyLock<StateField<HighlightSelectionOptions>> = LazyLock:
 /// and caps, and OR the cursor flags. Conflicting explicit `whole_words`
 /// values reject the configuration.
 pub fn selection_match_extension(config: SelectionMatchConfig) -> Extension {
-    Extension::group([MATCH_OPTIONS.of(config), (&*MATCH_CONFIG).into()])
+    Extension::group([
+        MATCH_OPTIONS.of(config),
+        (&*MATCH_CONFIG).into(),
+        codemirror_view::view::stock_paint::BasePaint::SelectionMatch.extension_utf16(),
+    ])
 }
 
 /// Read the merged selection-match options, or `None` if not installed.

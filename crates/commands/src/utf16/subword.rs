@@ -70,7 +70,9 @@ fn visual_subword(
     let atoms = MotionAtoms::new(state)?;
     move_selection(state, direction, extend, |range| {
         let mut scan = Scan::new(state, range, direction);
-        let target = geometry.move_by_char(range, direction, &mut |units| scan.take(units));
+        let target = geometry.move_by_char(range, direction, &mut |units| {
+            scan.take(units, |pos| lookahead(state, pos))
+        });
         let target = atoms.skip_walk(range, target)?;
         let linear = match direction {
             Assoc::Before => range.from().checked_sub(scan.steps),
@@ -84,7 +86,15 @@ fn visual_subword(
                 && units.iter().any(|&unit| unit >= 0x4e00)
                 && let Some(boundary) = geometry.word_boundary(&units, direction)
             {
-                let at = from
+                // Segment the slice in document order, but add the offset to
+                // the command's directional head. These bases can differ
+                // inside a bidi run when extending a nonempty range.
+                let base = if direction == Assoc::After {
+                    range.head()
+                } else {
+                    target.head()
+                };
+                let at = base
                     .checked_add(boundary)
                     .ok_or(EditError::InvalidSelection)?;
                 if boundary == 0 || boundary >= units.len() || at > state.text().len() {
@@ -108,11 +118,10 @@ enum Category {
     WordPunctuation,
 }
 
-struct Scan<'a> {
-    state: &'a EditorState,
+pub(super) struct Scan {
     categorizer: CharCategorizer,
     forward: bool,
-    ahead: usize,
+    ahead: f64,
     category: Category,
     saw_upper: bool,
     saw_lower: bool,
@@ -120,14 +129,19 @@ struct Scan<'a> {
     steps: usize,
 }
 
-impl<'a> Scan<'a> {
-    fn new(state: &'a EditorState, range: SelectionRange, direction: Assoc) -> Self {
-        // The pin resolves word rules and starts lookahead at `from`, not `head`.
+impl Scan {
+    fn new(state: &EditorState, range: SelectionRange, direction: Assoc) -> Self {
+        Self::at(
+            state.char_categorizer(range.from()),
+            range.from() as f64,
+            direction,
+        )
+    }
+    pub(super) fn at(categorizer: CharCategorizer, from: f64, direction: Assoc) -> Self {
         Self {
-            state,
-            categorizer: state.char_categorizer(range.from()),
+            categorizer,
             forward: direction == Assoc::After,
-            ahead: range.from(),
+            ahead: from,
             category: Category::Normal(CharCategory::Space),
             saw_upper: false,
             saw_lower: false,
@@ -136,7 +150,14 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn take(&mut self, cluster: &[u16]) -> bool {
+    pub(super) fn word_steps(&self) -> Option<usize> {
+        (self.category == Category::Normal(CharCategory::Word)).then_some(self.steps)
+    }
+    pub(super) fn take(
+        &mut self,
+        cluster: &[u16],
+        lookahead: impl FnOnce(f64) -> Vec<u16>,
+    ) -> bool {
         use Category::{Normal, WordPunctuation};
         use CharCategory::{Space, Word};
 
@@ -144,7 +165,7 @@ impl<'a> Scan<'a> {
             return false;
         }
         if self.forward {
-            self.ahead = self.ahead.saturating_add(cluster.len());
+            self.ahead += cluster.len() as f64;
         }
         let current = match self.categorizer.category(cluster) {
             Word if cluster.first().is_some_and(|&unit| unit < 128)
@@ -171,12 +192,8 @@ impl<'a> Scan<'a> {
                 }
                 self.done = true;
             } else {
-                if self.forward && self.saw_upper && self.ahead < self.state.text().len() {
-                    // Even a half of a pair or the output separator can be the lookahead.
-                    let next = self
-                        .state
-                        .slice_doc(self.ahead..self.ahead + 1)
-                        .expect("one unit within the document");
+                if self.forward && self.saw_upper {
+                    let next = lookahead(self.ahead);
                     if self.categorizer.category(&next) == Word && is_lowercase_form(&next) {
                         return false;
                     }
@@ -196,8 +213,17 @@ fn move_subword(
 ) -> Result<SelectionRange, EditError> {
     let mut scan = Scan::new(state, range, direction);
     move_while(state.text(), range, direction, |cluster| {
-        Ok(scan.take(cluster))
+        Ok(scan.take(cluster, |pos| lookahead(state, pos)))
     })
+}
+
+fn lookahead(state: &EditorState, pos: f64) -> Vec<u16> {
+    let at = pos as usize;
+    if at < state.text().len() {
+        state.slice_doc(at..at + 1).expect("one unit")
+    } else {
+        Vec::new()
+    }
 }
 
 fn is_ascii_alphanumeric(unit: u16) -> bool {

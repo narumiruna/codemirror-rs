@@ -244,7 +244,7 @@ fn main() {
         for field in [
             r#""processId":null"#,
             r#""rootUri":null"#,
-            r#""snippetSupport":false"#,
+            r#""snippetSupport":true"#,
         ] {
             assert!(initialize.contains(field), "{initialize}");
         }

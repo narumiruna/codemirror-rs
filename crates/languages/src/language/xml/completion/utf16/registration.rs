@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+mod info;
+pub use info::{XmlInfoCallback, XmlInfoSlot, XmlSchemaSource, xml_schema_source_with_info};
+
 use crate::{
     LanguageData,
     autocomplete::utf16::{CompletionSource, CompletionSourceResult, PickedCompletion},
@@ -22,7 +25,10 @@ use super::{
 /// parser. This source does not install a parser or read a schema from the
 /// document or file system.
 pub fn xml_schema_source(schema: XmlSchema<'_>) -> CompletionSource {
-    let schema = OwnedSchema::new(schema);
+    source(OwnedSchema::new(schema))
+}
+
+fn source(schema: OwnedSchema) -> CompletionSource {
     Arc::new(move |state, position, explicit| {
         schema.with_schema(|view| {
             Ok(query(state, position, explicit, view, |choice| {
@@ -43,14 +49,18 @@ pub fn xml_schema_source(schema: XmlSchema<'_>) -> CompletionSource {
     })
 }
 
-/// Install synchronous XML and one owned schema source, as in stock `xml()`.
-/// When enabled, tag closing uses the host's ordinary view input route. This
-/// does not start a completion session or install a viewport worker.
+/// Install the stock XML parser worker and one owned schema source. Initial
+/// work targets 3,000 units. An edit can publish a partial tree. Tag input
+/// and schema queries use that publication until the host delivers idle work.
+/// This does not start a completion session.
 pub fn xml_extension(schema: XmlSchema<'_>, close_tags: bool) -> Extension {
+    install(xml_schema_source(schema), close_tags)
+}
+
+fn install(source: CompletionSource, close_tags: bool) -> Extension {
     let language = xml_language();
-    let source = xml_schema_source(schema);
     Extension::group([
-        language.utf16_extension(),
+        language.stock_extension_utf16(),
         language.utf16_data(LanguageData::default().with("autocomplete", source)),
         if close_tags {
             auto_close_tag_input_utf16()
@@ -213,7 +223,12 @@ impl Attribute {
                 values
                     .iter()
                     .copied()
-                    .map(|value| pick(value_completion(value)))
+                    .map(|value| match value {
+                        XmlValue::Shared(item) if item.label.first() == Some(&super::QUOTE) => {
+                            item.clone()
+                        }
+                        other => pick(value_completion(other)),
+                    })
                     .collect()
             }),
             global: spec.global,

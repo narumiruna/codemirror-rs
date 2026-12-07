@@ -136,10 +136,26 @@ pub struct Utf16ServerDiagnostic {
 /// empty batch clears the diagnostics.
 #[derive(Debug)]
 pub struct Utf16DiagnosticPublication {
+    target: super::Utf16DocumentId,
+    edit_guard: Arc<()>,
     pub uri: String,
     /// The synchronized version that supplied the range coordinates.
     pub version: i32,
     pub diagnostics: Vec<Arc<batch::Diagnostic>>,
+}
+
+impl Utf16DiagnosticPublication {
+    /// The attachment for which the ranges were resolved.
+    pub fn target(&self) -> &super::Utf16DocumentId {
+        &self.target
+    }
+    /// Recheck the captured draft after obtaining update permission. Even an
+    /// edit followed by undo invalidates ranges computed before that edit.
+    pub fn is_current(&self, workspace: &Utf16DocumentWorkspace) -> bool {
+        workspace.file(&self.target).is_some_and(|file| {
+            file.version() == self.version && Arc::ptr_eq(file.edit_guard(), &self.edit_guard)
+        })
+    }
 }
 
 /// Resolve a typed `textDocument/publishDiagnostics` batch. Ignore an unknown
@@ -237,6 +253,8 @@ fn publication_utf16(
         })
         .collect::<Result<_, LspError>>()?;
     Ok(Utf16DiagnosticPublication {
+        target: file.active_id().clone(),
+        edit_guard: file.edit_guard().clone(),
         uri: file.id().uri().into(),
         version: file.version(),
         diagnostics,

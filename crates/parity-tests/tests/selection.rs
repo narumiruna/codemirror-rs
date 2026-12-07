@@ -4,7 +4,7 @@
 
 use codemirror_rs::{
     ALLOW_MULTIPLE_SELECTIONS, Assoc, Change, ChangeSet, EditError, EditorSelection, EditorState,
-    RangeEdit, SelectionRange, SerializationError, Transaction, TransactionCoordinates,
+    RangeEdit, SelectionRange, SerializationError, Text, Transaction, TransactionCoordinates,
     collab::{CollabConfig, Update, collab, get_synced_version, receive_updates, sendable_updates},
 };
 use serde_json::{Value, json};
@@ -145,12 +145,13 @@ fn check_map(case: &Value) {
 }
 
 #[test]
-fn crossing_matches_pinned_endpoints_and_keeps_native_selection_invariants() {
+fn crossing_matches_pinned_endpoints_merges_and_remaps() {
     for line in include_str!("fixtures/selection_crossing.jsonl").lines() {
         let case: Value = serde_json::from_str(line).unwrap();
         match case["op"].as_str().unwrap() {
             "map" => check_crossing_map(&case),
             "remap" => check_remap(&case),
+            "coincident-wire" => check_coincident_wire(&case),
             "api" => check_transaction_mapping(&case),
             "collab" => check_remote_replacement(&case),
             "history" => (), // Covered by history_mapping.rs.
@@ -173,32 +174,13 @@ fn check_crossing_map(case: &Value) {
             (range.map(&desc).unwrap(), bare),
             (range.map_with_assoc(&desc, Assoc::After).unwrap(), after),
         ] {
-            // Preserve mapped endpoint roles, but never expose reversed bounds.
             let (from, to) = (position(&expected[2]), position(&expected[3]));
+            assert_eq!((mapped.from(), mapped.to()), (from, to), "{case}");
             assert_eq!(mapped.range(), from.min(to)..from.max(to), "{case}");
             assert_eq!(snapshot(mapped), pinned_range(expected), "{case}");
         }
     }
-    let expected = |key| {
-        // CodeMirror normalizes by the raw bounds. Rust merges coincident
-        // spans and the cursor at an upper bound. The main index follows the
-        // merged span or shifts if the primary range is after it.
-        let name = case["name"].as_str().unwrap();
-        if name.starts_with("coincident-spans-") || name == "touching-span-and-cursor" {
-            let first = if name == "touching-span-and-cursor" {
-                2
-            } else {
-                1
-            };
-            let main = if case["main"] == 3 { 2 } else { 1 };
-            return json!({"main": main, "ranges": [
-                [0, first, -1, null, null, false],
-                [2, 5, -1, null, null, false],
-                [6, 7, -1, null, null, false]
-            ]});
-        }
-        pinned_selection(&case[key])
-    };
+    let expected = |key: &str| pinned_selection(&case[key]);
     assert_eq!(
         selection_snapshot(&selection.map_desc(&desc).unwrap()),
         expected("mapped"),
@@ -226,6 +208,23 @@ fn check_crossing_map(case: &Value) {
     );
 }
 
+fn check_coincident_wire(case: &Value) {
+    let next = Text::new(case["next"].as_str().unwrap());
+    let mapped = input_selection(case).map(&fixture_changes(case));
+    let wire = mapped.to_utf16_json(&next).unwrap();
+    assert_eq!(wire, case["wire"]);
+    let decoded = EditorSelection::from_utf16_json(&wire, &next).unwrap();
+    assert_eq!(mapped.to_json(), decoded.to_json());
+    assert_eq!(decoded.to_utf16_json(&next).unwrap(), wire);
+    let again = ChangeSet::single(Change::new(6..6, "x")).unwrap();
+    for (selection, expected) in [(mapped, "raw"), (decoded, "decoded")] {
+        assert_eq!(
+            selection_snapshot(&selection.map(&again)),
+            pinned_selection(&case[expected])
+        );
+    }
+}
+
 fn check_remap(case: &Value) {
     let replace = ChangeSet::single(Change::new(2..8, "XYZ"))
         .unwrap()
@@ -240,8 +239,7 @@ fn check_remap(case: &Value) {
             .map_desc(&replace)
             .unwrap();
     assert_eq!(selection.to_json(), case["json"]);
-    // Subsequent edits map the ordered span inward, like CodeMirror after
-    // JSON decoding. Native mapping keeps the stored association, unlike JSON.
+    // JSON stores anchor and head, not the original direction flag.
     let decoded = EditorSelection::from_json(&case["json"]).unwrap();
     let mapped = selection.map_desc(&insert).unwrap();
     let ordered = decoded.map_desc(&insert).unwrap();
@@ -249,9 +247,7 @@ fn check_remap(case: &Value) {
         selection_snapshot(&ordered),
         pinned_selection(&case["ordered"])
     );
-    assert_eq!(mapped, ordered);
-    assert_eq!(mapped.main().assoc(), selection.main().assoc());
-    assert_ne!(selection_snapshot(&mapped), pinned_selection(&case["raw"]));
+    assert_eq!(selection_snapshot(&mapped), pinned_selection(&case["raw"]));
 }
 
 fn check_transaction_mapping(case: &Value) {

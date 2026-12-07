@@ -153,9 +153,7 @@ impl LrPublication {
         Some((doc, output))
     }
 
-    pub(in crate::language) fn go_document(
-        state: &EditorState,
-    ) -> Option<(&GoDocument, &LrParseOutput)> {
+    pub(crate) fn go_document(state: &EditorState) -> Option<(&GoDocument, &LrParseOutput)> {
         let (NativeSyntax::Go(doc), output) =
             Self::editor_syntax_for(state, Some(NativeLanguage::Go))?
         else {

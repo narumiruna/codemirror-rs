@@ -155,12 +155,9 @@ try {
         to <= at ? to : to + invalid.length]);
     assert.equal(run(rawStrict, source, ranges).offset, at + 5);
     assert.throws(() => complete(editor(broken)), {name: 'SyntaxError', message: `No parse at ${at + 5}`});
-    // A strict inner failure throws upstream. Capture the native host policy
-    // by disabling only that one mount, not by using the default instead.
-    const omit = markdown({codeLanguages: word => word === 'styled' ? styled : word === 'other' ? xml : null});
-    emit({kind: 'state', name: 'strict omission', edit: [at, at, units(invalid)],
-        failedRanges: ranges, error: at + 5, ...capture(complete(editor(broken, omit)))});
-    emit({kind: 'state', name: 'strict repair', edit: [at, at + invalid.length, []], ...capture(state)});
+    emit({kind: 'state', name: 'strict rejection', edit: [at, at, units(invalid)], error: at + 5});
+    emit({kind: 'state', name: 'valid after rejection', edit: [at, at, [32]],
+        ...capture(complete(state.update({changes:{from:at, insert:' '}}).state))});
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

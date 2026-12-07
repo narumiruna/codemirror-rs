@@ -13,6 +13,8 @@ use crate::{
 
 use super::{Cow, Glr, GlrMode, Source};
 
+pub(super) mod bodies;
+
 const SPACE: u16 = 179;
 const INSERTED_SEMI: u16 = 177;
 const BLOCK_COMMENT_CONTENT: u16 = 181;
@@ -73,12 +75,14 @@ impl Parser {
                 })
                 // Lezer's pushStackDedup compares positions and LR states, not
                 // semicolon contexts. Equal scores keep the earlier repair.
+                // The stock tracker is strict but uses Lezer's default hash.
+                .with_cold_hash(|_| 0)
                 .with_recovery_state_dedup(),
         )
     }
 
     /// Parse raw UTF-16 with the stock Go hooks and GLR profile.
-    /// Strict ordinary parses can use the pinned packed output. The stock
+    /// Ordinary parses can use the pinned packed output. The stock
     /// context hash is zero; its EOF marker does not change named geometry.
     /// Panics if this parser does not use those hooks and immutable specializers.
     #[doc(hidden)]
@@ -101,18 +105,22 @@ impl Parser {
         ranges: &[Range<usize>],
         strict: bool,
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_unit_ranges(source, ranges, self.go_unit_mode(strict), |parse| {
+        self.parse_unit_ranges(source, ranges, self.go_unit_mode(strict), false, |parse| {
             parse.enable_cold_strict_units();
         })
     }
 
+    pub(super) fn stock_go_context(&self) -> bool {
+        self.go_glr_profile
+            && self
+                .context_tracker
+                .as_ref()
+                .is_some_and(|tracker| tracker.start.get::<SemicolonContext>().is_some())
+    }
+
     pub(super) fn go_unit_mode(&self, strict: bool) -> GlrMode {
         assert!(
-            self.go_glr_profile
-                && self
-                    .context_tracker
-                    .as_ref()
-                    .is_some_and(|tracker| { tracker.start.get::<SemicolonContext>().is_some() })
+            self.stock_go_context()
                 && self.specializers.iter().all(|s| s.is_context_free())
                 && self.tokenizers.len() == TOKENIZERS.len()
                 && self
@@ -136,6 +144,68 @@ impl Parser {
             GlrMode::Recovering
         }
     }
+}
+
+// Stock Go has no long-buffer pruning rule on the native frontier. Group
+// possible LR equals by their state hash, then verify frames and context.
+// Keep the higher score and record count, or the later branch on a tie,
+// exactly as the pairwise prune does. Survivors stay in arrival order.
+pub(super) fn prune_frontier(
+    branches: &mut Vec<super::Branch>,
+    pos: usize,
+    work: &super::Work,
+) -> Result<(), ParseError> {
+    const CAP: usize = super::EDITOR_MAX_BRANCHES;
+    const BUCKETS: usize = 64;
+    const {
+        assert!(CAP <= u64::BITS as usize);
+    }
+    debug_assert!(branches.len() <= CAP);
+    if branches.len() < 2 {
+        return Ok(());
+    }
+    let mut first = [CAP; BUCKETS];
+    let mut next = [CAP; CAP];
+    let mut winners = [0; CAP];
+    let mut losers = 0u64;
+    for (i, b) in branches.iter().enumerate() {
+        work.spend(pos, 1)?;
+        let frame = b.stack.frames.last().unwrap();
+        let hash = frame.prefix_hash.wrapping_mul(16777619) ^ u32::from(frame.state);
+        let slot = (hash as usize) % BUCKETS;
+        let mut key = first[slot];
+        loop {
+            if key == CAP {
+                next[i] = first[slot];
+                first[slot] = i;
+                winners[i] = i;
+                break;
+            }
+            let winner = winners[key];
+            let a = &branches[winner];
+            if a.equivalent(b, pos, work, true, super::FrameComparison::TopFirst)? {
+                let loser = if (a.score, a.records) > (b.score, b.records) {
+                    i
+                } else {
+                    winners[key] = i;
+                    winner
+                };
+                losers |= 1 << loser;
+                break;
+            }
+            key = next[key];
+        }
+    }
+    if losers != 0 {
+        work.spend(pos, branches.len())?;
+        let mut mask = 1u64;
+        branches.retain(|_| {
+            let keep = losers & mask == 0;
+            mask <<= 1;
+            keep
+        });
+    }
+    Ok(())
 }
 
 fn semicolon(
@@ -212,6 +282,45 @@ mod tests {
             |_, _| unreachable!("arbitrary hook must not run on units"),
         ));
         parser
+    }
+
+    #[test]
+    fn hashed_frontier_preserves_ties_and_collisions_in_arrival_order() {
+        let parser = parser_with_non_stock_scanner();
+        let parse = Glr::with_source(
+            &parser,
+            Source::Units(Cow::Borrowed(&[])),
+            GlrMode::EditorStrict,
+        );
+        let work = Work::for_test(100_000);
+        let make = || {
+            (0..36usize)
+                .map(|i| {
+                    let mut branch = parse.pending[0].fork(&work).unwrap();
+                    // States 64 apart have the same bucket. Within a state, starts
+                    // remain significant, even with the same state-prefix hash.
+                    branch.stack.push(1 + (i % 3) as u16 * 64, i % 2);
+                    branch.score = if i % 3 == 0 { 0 } else { (i % 5) as i64 };
+                    branch.records = if i % 3 == 0 { 0 } else { i % 4 };
+                    branch.lookahead = i;
+                    branch
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut expected = make();
+        let mut actual = make();
+        super::super::prune_branches(
+            &mut expected,
+            0,
+            &work,
+            super::super::FrameComparison::TopFirst,
+        )
+        .unwrap();
+        prune_frontier(&mut actual, 0, &work).unwrap();
+        assert_eq!(
+            actual.iter().map(|b| b.lookahead).collect::<Vec<_>>(),
+            expected.iter().map(|b| b.lookahead).collect::<Vec<_>>()
+        );
     }
 
     #[test]

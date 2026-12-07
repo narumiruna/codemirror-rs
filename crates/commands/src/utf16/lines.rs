@@ -248,8 +248,13 @@ pub(super) fn selected_blocks(state: &EditorState) -> Result<Vec<LineBlock>, Edi
         let line_at = |pos| text.line_at(pos).ok_or(EditError::InvalidSelection);
         let start = line_at(range.from())?.range.start;
         let mut last = line_at(range.to())?;
-        if range.from() < range.to() && range.to() == last.range.start {
-            last = line_at(range.to() - 1)?;
+        if !range.is_empty() && range.to() == last.range.start {
+            last = line_at(
+                range
+                    .to()
+                    .checked_sub(1)
+                    .ok_or(EditError::InvalidSelection)?,
+            )?;
         }
         let end = last.range.end;
         if let Some(block) = blocks.last_mut()
@@ -272,7 +277,11 @@ pub(super) fn reparse_with_break(
     lines: Range<usize>,
     break_at_end: bool,
 ) -> Result<Text, EditError> {
-    let content = state.text().slice_units(lines, &[u16::from(b'\n')])?;
+    // Text.slice treats a reversed pair (possible after unordered wire
+    // ranges coalesce into one block) as empty at the starting offset.
+    let content = state
+        .text()
+        .slice_units(lines.start..lines.end.max(lines.start), &[u16::from(b'\n')])?;
     let separator = state.line_break().iter().copied();
     let units: Vec<_> = if break_at_end {
         content.into_iter().chain(separator).collect()

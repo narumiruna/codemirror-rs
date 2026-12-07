@@ -99,7 +99,7 @@ fn stale_and_malformed_replies_do_not_produce_a_display_plan() {
             "ParameterInformation.label",
         ),
         (
-            r#"{"signatures":[{"label":"f()","documentation":{"kind":"html","value":"x"}}]}"#,
+            r#"{"signatures":[{"label":"f()","documentation":{"kind":42,"value":"x"}}]}"#,
             "MarkupContent.kind",
         ),
         (r#"{"signatures":[{"label":"\u00zz"}]}"#, "SignatureHelp"),

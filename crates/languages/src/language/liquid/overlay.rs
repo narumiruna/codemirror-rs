@@ -124,6 +124,11 @@ impl LiquidHtmlMount {
         }))
     }
 
+    pub(super) fn tag_name_before(&self, source: usize) -> Option<usize> {
+        let name = self.document.tag_name_before(self.to_html(source)?)?;
+        self.to_source(name.start, Assoc::After)
+    }
+
     // Collapse gaps to their shared boundary. Used for covering or clipping queries,
     // not for projections of individual source positions.
     fn compact_offset(&self, position: usize) -> usize {
@@ -157,11 +162,17 @@ impl LiquidHtmlMount {
         }
     }
 
-    pub(super) fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+    pub(super) fn foldable(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        outer: Option<(Range<usize>, Range<usize>)>,
+    ) -> Option<Range<usize>> {
         projected_html_fold(
             &self.document,
             line_start..line_end,
             self.compact_offset(line_start)..self.compact_offset(line_end),
+            outer,
             |at, side| self.to_source(at, side),
         )
     }

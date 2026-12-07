@@ -86,9 +86,9 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         match &self.0 {
-            Scan::R(state) => Some(state.indent(text_after, unit)),
+            Scan::R(state) => Some(state.indent(text_after, unit) as i128),
             Scan::Julia(state) => Some(state.indent(text_after, unit)),
             Scan::Lua(state) => Some(state.indent(text_after, unit)),
             Scan::Perl(_) => None,

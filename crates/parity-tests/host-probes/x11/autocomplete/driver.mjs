@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {setTimeout as delay} from 'node:timers/promises';
+import {driveBrowser} from '../browser-driver.mjs';
+export default (chrome,args,url)=>driveBrowser(chrome,args,url,async({page,ready,evaluate})=>{
+  assert.equal((await page('Browser.getVersion')).product,'Chrome/159.0.8154.6'); await ready('completionScene');
+  const key=async(key,code,windowsVirtualKeyCode,modifiers=0,text)=>{for(const type of ['keyDown','keyUp'])await page('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode,modifiers,...type==='keyDown'&&text&&{text}})};
+  const sample=()=>evaluate('completionScene.sample()'); const open=async()=>{await key(' ','Space',32,2);await delay(300)};
+  const paint=async()=>{await delay(100);const {data}=await page('Page.captureScreenshot',{format:'png'});await evaluate(`completionScene.pixels('${data}')`)};
+  const ax=async()=>{const {nodes}=await page('Accessibility.getFullAXTree'); const editor=nodes.find(n=>n.role?.value==='textbox'), list=nodes.find(n=>n.role?.value==='listbox');
+    const prop=(n,k)=>n.properties?.find(p=>p.name===k)?.value;const ids=(n,k)=>(prop(n,k)?.relatedNodes??[]).map(x=>x.backendDOMNodeId);
+    assert.deepEqual(ids(editor,'controls'),list?[list.backendDOMNodeId]:[]);const rows=list?nodes.filter(n=>n.role.value==='option'&&list.childIds.includes(n.nodeId)):[];
+    const sel=rows.find(n=>prop(n,'selected')?.value);assert.deepEqual(ids(editor,'activedescendant'),sel?[sel.backendDOMNodeId]:[]);
+    const s=`ax ${editor.value.value} controls=${list?.name.value??'-'} rows=${rows.map(n=>n.name.value).join(',')} selected=${sel?.name.value??'-'} description=${sel?.description?.value??'-'}`;await evaluate(`completionScene.report(${JSON.stringify(s)})`);
+  };
+  await sample(); await open();await sample();await paint();await ax();
+  await key('ArrowDown','ArrowDown',40);await sample();await key('ArrowDown','ArrowDown',40);await delay(80);await key('ArrowDown','ArrowDown',40);await delay(80);await evaluate('completionScene.resolve()');await delay(40);await sample();await paint();await ax();await evaluate('completionScene.infoEvents()');
+  await evaluate('completionScene.readOnly()');await key('Enter','Enter',13);await sample();
+  const [x,y]=await evaluate('completionScene.selected()');for(const type of ['mousePressed','mouseReleased'])await page('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1});
+  await sample();await evaluate('completionScene.infoEvents()');await open();await key('.','Period',190,0,'.');await delay(150);await sample();await evaluate('completionScene.readOnly()');await open();await key('.','Period',190,0,'.');await delay(300);await sample();await ax();
+  await open();await key('ArrowDown','ArrowDown',40);await page('Input.imeSetComposition',{text:'´',selectionStart:1,selectionEnd:1});await ax();
+  await page('Input.insertText',{text:'é'});await ax();await key('e','KeyE',69,0,'e');await delay(200);await sample();
+  await open();await evaluate('completionScene.disable()');await delay(200);await sample();await paint();await ax();
+  for(const type of ['mousePressed','mouseReleased'])await page('Input.dispatchMouseEvent',{type,x:442,y:177,button:'left',clickCount:1});await delay(150);await sample();await evaluate('completionScene.absent()');await ax();await evaluate('completionScene.finish()');
+});

@@ -129,13 +129,23 @@ impl<T> Arena<T> {
         &mut self.tail
     }
 
-    pub(super) fn is_frozen_block(&self, range: &Range<usize>) -> bool {
-        let i = self
-            .blocks
-            .partition_point(|block| block.start < range.start);
-        self.blocks
-            .get(i)
-            .is_some_and(|block| block.start == range.start && block.end() == range.end)
+    // Isolate reusable intervals in the as-yet-unfrozen tail. A later
+    // snapshot can then drop the unrelated records between two intervals.
+    pub(super) fn freeze_at(&mut self, mut boundaries: Vec<usize>) -> usize {
+        let mut start = self.tail_start();
+        boundaries.retain(|&end| start < end && end < self.len());
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        if !boundaries.is_empty() {
+            let mut tail = mem::take(&mut self.tail).into_iter();
+            for end in boundaries {
+                self.tail = tail.by_ref().take(end - start).collect();
+                self.freeze();
+                start = end;
+            }
+            self.tail = tail.collect();
+        }
+        self.freeze()
     }
 
     // Isolate a closed range after GLR compaction, never in a live builder.

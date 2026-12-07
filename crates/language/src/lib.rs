@@ -28,7 +28,8 @@ pub use indent::{IndentContext, IndentOptions};
 pub use language_facet::LanguageFacet;
 pub use language_id::{LanguageId, LanguageRootId};
 pub use parse_service::{
-    ParseJob, ParseRequest, ParseService, ParseSkip, ParseSnapshot, ParseStep, whole_document,
+    ParseJob, ParseRequest, ParseService, ParseSkip, ParseSnapshot, ParseStep, incremental_lr,
+    viewport_lr, whole_document,
 };
 pub use stream::{
     HighlightSpan, StreamDocument, StreamLanguage, StreamSettings, StreamUpdateError,

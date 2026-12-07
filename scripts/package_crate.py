@@ -132,7 +132,12 @@ def copy_sources(source, target, module_names, component=None, manifest_dir=None
         raise ValueError(f"Expected a library-only package: {source}")
     shutil.copytree(source / "src", target / "src")
     exported_macros = set() if component else None
-    for path in (target / "src").rglob("*.rs"):
+    sources = list((target / "src").rglob("*.rs"))
+    support = Path("tests/support")
+    if component and (source / support).is_dir():
+        shutil.copytree(source / support, target / support)
+        sources.extend((target / support).rglob("*.rs"))
+    for path in sources:
         contents = path.read_text(encoding="utf-8")
         rewritten = module_source(
             contents, module_names, component, manifest_dir, exported_macros=exported_macros
@@ -197,9 +202,17 @@ def prepared_crate(root):
             copy_sources(
                 root / path, component, modules, name, f"components/{path.name}"
             )
+            if path == Path("vendor/perex"):
+                shutil.copyfile(root / path / "PROVENANCE.md", component / "PROVENANCE.md")
+                shutil.copytree(root / path / "third_party", component / "third_party")
             entries.append(
                 f'#[path = "{path.name}/src/lib.rs"]\npub(crate) mod {name};\n'
             )
+        # The languages unit tests include this parity fixture by relative path.
+        fixture = Path("parity-tests/tests/fixtures/deep_glr.jsonl")
+        destination = crate / "components" / fixture
+        destination.parent.mkdir(parents=True)
+        shutil.copyfile(root / "crates" / fixture, destination)
         (crate / "components/mod.rs").write_text("".join(entries), encoding="utf-8")
         with (crate / "src/lib.rs").open("a", encoding="utf-8") as entry:
             # Private modules retain exports used only by workspace consumers.

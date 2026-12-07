@@ -166,7 +166,9 @@ impl SourceResult {
     }
 
     pub(super) fn valid_in(&self, state: &EditorState, range: Range<usize>) -> bool {
-        let Some(check) = self.valid_for.as_ref().filter(|_| self.filter) else {
+        // Filtering controls ranking. The query driver still calls a supplied
+        // validity check on an unfiltered result, as in the pinned runtime.
+        let Some(check) = &self.valid_for else {
             return false;
         };
         state

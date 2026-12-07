@@ -114,7 +114,7 @@ fn semicolon_edit_fresh_parse_and_repair_match_pinned_services() {
 }
 
 #[test]
-fn other_malformed_inputs_keep_native_statement_boundaries() {
+fn group_recovery_keeps_pinned_statement_boundaries() {
     for (source, expected) in [
         (
             "SELECT (u.i;\nFROM users u;",
@@ -126,7 +126,7 @@ fn other_malformed_inputs_keep_native_statement_boundaries() {
         ),
         (
             "SELECT (u.;)\nFROM users u;",
-            vec!["SELECT (u.;", "FROM users u;"],
+            vec!["SELECT (u.;)\nFROM users u;"],
         ),
         (
             "SELECT (1; 2;)\nSELECT 3;",
@@ -134,7 +134,7 @@ fn other_malformed_inputs_keep_native_statement_boundaries() {
         ),
         (
             "SELECT (u.i;)\nFROM users u; SELECT (2",
-            vec!["SELECT (u.i;", "FROM users u;", "SELECT (2"],
+            vec!["SELECT (u.i;)\nFROM users u;", "SELECT (2"],
         ),
     ] {
         let doc = SqlDocument::parse(Text::new(source));
@@ -149,25 +149,30 @@ fn other_malformed_inputs_keep_native_statement_boundaries() {
             .find(|node| matches!(node.kind(), SqlNodeKind::Parens | SqlNodeKind::Braces))
             .unwrap();
         let last = group.children().next_back().unwrap();
-        assert_eq!(last.kind(), SqlNodeKind::Error, "{source}");
-        let at = source.find(';').unwrap();
-        assert_eq!(last.range(), at..at, "{source}");
+        if group.range().end > source.find(';').unwrap() + 1 {
+            assert_eq!(last.kind(), SqlNodeKind::CloseParen, "{source}");
+            assert_eq!(doc.text().slice(last.range()), Some(")"));
+        } else {
+            assert_eq!(last.kind(), SqlNodeKind::Error, "{source}");
+            let at = source.find(';').unwrap();
+            assert_eq!(last.range(), at..at, "{source}");
+        }
     }
 }
 
 #[test]
-fn oversized_input_uses_native_recovery() {
+fn long_input_keeps_the_statement_across_a_deleted_semicolon() {
     let source = format!("SELECT (u.i;){}\nFROM users u;", " ".repeat(20_000));
-    let doc = SqlDocument::parse(Text::new(source));
+    let doc = SqlDocument::parse(Text::new(&source));
     assert!(matches!(
         doc.parse_error(),
         Some(ParseError::UnexpectedToken { offset: 11, .. })
     ));
-    assert_eq!(statements(&doc), ["SELECT (u.i;", "FROM users u;"]);
+    assert_eq!(statements(&doc), [source]);
 }
 
 #[test]
-fn repairing_recovered_input_does_not_reuse_a_prefix() {
+fn repairing_recovered_input_reuses_only_the_validated_strict_prefix() {
     let language = SqlDialect::StandardSql.language();
     let prefix = "SELECT 1;\n".repeat(192);
     let source = format!("{prefix}SELECT (u.i)\nFROM users u;");
@@ -189,5 +194,7 @@ fn repairing_recovered_input_does_not_reuse_a_prefix() {
     let repaired = language.reparse(&recovered, &edit(at, at + 1, "")).unwrap();
     assert!(!repaired.is_recovered());
     assert_eq!(repaired.text().as_str(), source);
-    assert_eq!(repaired.reuse_stats(), Default::default());
+    let reuse = repaired.reuse_stats();
+    assert!(reuse.resumed_at > prefix.len() / 2 && reuse.resumed_at <= at);
+    assert!(reuse.nodes_reused > 0);
 }

@@ -1,0 +1,16 @@
+[package]
+name = "codemirror-native-lsp-docs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT AND Unicode-3.0"
+
+[workspace]
+
+[dependencies]
+accesskit = "=0.24.1"
+codemirror-rs = { path = "../../codemirror" }
+gpui = { package = "gpui-fast", version = "=0.1.13", default-features = false }
+
+[profile.dev]
+debug = 0

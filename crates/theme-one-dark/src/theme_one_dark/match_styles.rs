@@ -1,5 +1,3 @@
-use codemirror_language::language::brackets::FocusedBracketBackgrounds;
-
 use super::{Color, ONE_DARK_THEME, Stroke};
 
 /// Select a match mark. For focus-specific bracket marks, use a `Focused`
@@ -75,37 +73,9 @@ impl MatchStyles {
     }
 
     pub(super) fn resolve(&self, role: MatchPaintRole) -> MatchPaint {
-        self.resolve_with_fallback(role, MatchPaint::default())
-    }
-
-    pub(super) fn resolve_bracket(&self, matched: bool, focused: bool) -> MatchPaint {
         use MatchPaintRole::*;
 
-        let (role, background) = match (matched, focused) {
-            (true, false) => (MatchingBracket, None),
-            (false, false) => (NonmatchingBracket, None),
-            (true, true) => (
-                FocusedMatchingBracket,
-                FocusedBracketBackgrounds::STOCK.matching,
-            ),
-            (false, true) => (
-                FocusedNonmatchingBracket,
-                FocusedBracketBackgrounds::STOCK.nonmatching,
-            ),
-        };
-        self.resolve_with_fallback(
-            role,
-            MatchPaint {
-                background,
-                outline: None,
-            },
-        )
-    }
-
-    fn resolve_with_fallback(&self, role: MatchPaintRole, fallback: MatchPaint) -> MatchPaint {
-        use MatchPaintRole::*;
-
-        let paint = self.0[role as usize].or(fallback);
+        let paint = self.0[role as usize];
         // A more specific rule wins for each property before precedence
         // decides between declarations for the same rule.
         let base = match role {

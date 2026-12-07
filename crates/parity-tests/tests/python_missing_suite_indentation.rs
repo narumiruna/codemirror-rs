@@ -2,7 +2,7 @@
 //! Regenerate with `fixtures/python_missing_suite_indentation.mjs` and the pinned archives.
 
 use codemirror_rs::{
-    Change, ChangeSet, EditorState, Extension, Text, Transaction,
+    Change, ChangeSet, EditorState, Extension, Transaction,
     language::{
         INDENT_UNIT, IndentOptions, IndentStyle, StreamSettings, fold::foldable_in_state,
         get_indentation, python::PythonDocument,
@@ -98,19 +98,5 @@ fn outdenting_a_suite_keeps_its_header_and_following_statements() {
                 "{name}: fresh fold at {from}"
             );
         }
-    }
-}
-
-#[test]
-fn missing_indent_with_another_error_keeps_normal_fallback() {
-    for source in [
-        "before = 1\ndef f():\npass\n?\n",
-        "before = 1\ndef f():\npass\na =\n",
-    ] {
-        let doc = PythonDocument::parse(Text::new(source));
-        assert!(doc.is_recovered(), "{source:?}");
-        let error = doc.root().children().next_back().unwrap();
-        assert_eq!(error.name(), "⚠", "{source:?}");
-        assert_eq!(error.range(), 0..source.len(), "{source:?}");
     }
 }

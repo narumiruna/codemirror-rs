@@ -1,6 +1,9 @@
 use std::{
     cell::Cell,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 use codemirror_languages::{
@@ -124,13 +127,19 @@ fn scripted_wake(
 }
 
 #[test]
-fn replays_stock_clock_branches_without_using_stock_closure() {
+fn replays_stock_clock_budget_and_exhaustion_closure() {
     let source: Vec<_> = ("@top Main { ".to_owned() + &"Item ".repeat(80) + "}\nItem { 'x' } // ")
         .encode_utf16()
         .chain([0xd800, 0xd83d, 0xde00])
         .collect();
     let slot = Compartment::new();
+    let effects = Arc::new(AtomicUsize::new(0));
+    let timed = |lang: &codemirror_languages::language_data::LezerLanguage| {
+        let clock = std::sync::atomic::AtomicU64::new(0);
+        lang.timed_viewport_extension_utf16(move || clock.fetch_add(21, Ordering::Relaxed))
+    };
     let create = || {
+        let effects = effects.clone();
         let hooks = StateConfig::default()
             .with_change_filter(|state, plan| {
                 if plan.changes.desc().new_length() > state.text().len() {
@@ -139,8 +148,11 @@ fn replays_stock_clock_branches_without_using_stock_closure() {
                     ChangePermission::Allow
                 }
             })
-            .with_candidate_filter(|candidate| {
+            .with_candidate_filter(move |candidate| {
                 let mut plan = candidate.plan().clone();
+                if !plan.effects.is_empty() {
+                    effects.fetch_add(1, Ordering::Relaxed);
+                }
                 if plan.selection.as_ref() == Some(&EditorSelection::single(2, 2)) {
                     plan.selection = None;
                     Ok(CandidateFilterResult::Replace(plan))
@@ -150,22 +162,17 @@ fn replays_stock_clock_branches_without_using_stock_closure() {
             });
         let view = editor(
             &source,
-            Extension::group([
-                slot.of(lezer_language().viewport_extension_utf16()),
-                hooks.into(),
-            ]),
+            Extension::group([slot.of(timed(lezer_language())), hooks.into()]),
         );
         let scheduler = LezerUnitClockScheduler::new(&view).unwrap();
         (view, scheduler)
     };
     let (mut view, mut scheduler) = create();
-    let mut expected_native = None;
     for line in include_str!("fixtures/lezer_idle_clock.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         if name == "input-interrupt" {
             (view, scheduler) = create();
-            expected_native = None;
         }
         if let Some(report) = view.set_focus(row["focused"].as_bool().unwrap()).unwrap() {
             assert!(!report.doc_changed() && !report.selection_set());
@@ -217,18 +224,15 @@ fn replays_stock_clock_branches_without_using_stock_closure() {
                         .unwrap(),
                     None
                 );
-                expected_native = None;
             }
             scheduler.update(&report).unwrap();
         }
         let extension = match name {
-            "replacement-blocked" => Some(
-                lezer_language()
-                    .configure(None, Some("replacement"))
-                    .viewport_extension_utf16(),
-            ),
+            "replacement-blocked" => Some(timed(
+                &lezer_language().configure(None, Some("replacement")),
+            )),
             "detached" => Some(Extension::default()),
-            "reattached-blurred" => Some(lezer_language().viewport_extension_utf16()),
+            "reattached-blurred" => Some(timed(lezer_language())),
             _ => None,
         };
         if let Some(extension) = extension {
@@ -256,49 +260,38 @@ fn replays_stock_clock_branches_without_using_stock_closure() {
             if name == "replacement-blocked" {
                 assert_eq!(scheduler.idle_work(), ticket);
             }
-            expected_native = None;
         }
+        effects.store(0, Ordering::Relaxed);
         let step = row["now"]
             .is_number()
             .then(|| scripted_wake(&mut scheduler, &mut view, &row))
             .flatten();
+        if let Some(publications) = row["publications"].as_u64() {
+            assert_eq!(
+                effects.load(Ordering::Relaxed) as u64,
+                publications,
+                "{name} dispatches"
+            );
+        }
         let syntax = lezer_syntax_utf16(view.state()).unwrap();
         let coverage = syntax
             .as_ref()
             .map(|s| (s.parsed_to(), s.tree().root().range().end));
-        println!("{name}: {step:?} {coverage:?}");
-        let staged = match name {
-            "exhaustion" => {
-                // Stock closed its live parse at 12, reported 12, and returned
-                // a tree ending at 16. Native stages at 11 without another round.
-                assert_eq!(row["closeAt"], 12);
-                assert_eq!(row["coverage"], 12);
-                assert_eq!(row["closeRounds"], 2);
-                assert_eq!(row["treeEnd"], 16);
-                assert!(row["frontier"].is_null());
-                Some((11, 12))
-            }
-            "selection-spends-bonus" => {
-                // Stock dispatches even though its restarted parser is behind
-                // published coverage. Native resumes its retained live frontier.
-                assert_eq!(row["publications"], 1);
-                assert_eq!(row["closeRounds"], 0);
-                assert_eq!(row["coverage"], 12);
-                Some((20, 21))
-            }
-            "spend-last-ms" | "expired-blurred-exhaustion" => Some((8, 9)),
-            "edit-spends-bonus" => Some((11, 12)),
-            _ => None,
-        };
+        let staged = (row["closeRounds"].as_u64().unwrap_or(0) > 0).then(|| {
+            (
+                row["coverage"].as_u64().unwrap() as usize,
+                row["treeEnd"].as_u64().unwrap() as usize,
+            )
+        });
         assert_eq!(
             step.is_some_and(|s| s.published),
             staged.is_some(),
             "{name}"
         );
-        if staged.is_some() {
-            expected_native = staged;
-        }
-        assert_eq!(coverage, expected_native, "{name}");
+        let pinned = row["coverage"]
+            .as_u64()
+            .map(|pos| (pos as usize, row["treeEnd"].as_u64().unwrap() as usize));
+        assert_eq!(coverage, pinned, "{name}");
         if let Some(syntax) = syntax {
             assert!(!syntax.complete());
             assert_eq!(syntax.text(), view.state().text());
@@ -307,7 +300,7 @@ fn replays_stock_clock_branches_without_using_stock_closure() {
 }
 
 #[test]
-fn zero_rounds_or_redundant_coverage_cannot_stage_on_exhaustion() {
+fn exhaustion_closes_at_the_current_frontier_but_requires_a_live_round() {
     let source: Vec<_> = "@top Main { Item }\nItem { 'x' }".encode_utf16().collect();
     for rounds in [0, 1] {
         let mut view = editor(&source, lezer_language().viewport_extension_utf16());
@@ -339,8 +332,8 @@ fn zero_rounds_or_redundant_coverage_cannot_stage_on_exhaustion() {
             .unwrap();
         assert_eq!(ran.rounds, rounds);
         assert_eq!(pending, rounds);
-        assert!(!ran.published);
-        assert!(view.state().same_snapshot(&initial));
+        assert_eq!(ran.published, rounds != 0);
+        assert_eq!(view.state().same_snapshot(&initial), rounds == 0);
     }
 }
 

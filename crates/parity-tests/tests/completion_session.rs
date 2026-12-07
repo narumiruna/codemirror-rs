@@ -659,7 +659,7 @@ fn custom_accept_uses_only_current_options_after_the_interaction_delay() {
 }
 
 #[test]
-fn read_only_state_never_accepts_or_commits() {
+fn read_only_state_declines_keyboard_accept_but_allows_listener_picks() {
     let locked = EditorState::with_extensions("", READ_ONLY.of(true)).unwrap();
     let mut session = CompletionSession::new(&locked, CompletionConfig::default(), [A]);
     session.start(true, at(0));
@@ -669,16 +669,14 @@ fn read_only_state_never_accepts_or_commits() {
     session.finish_query(&query, Some(result), at(60)).unwrap();
     let id = session.options().unwrap()[0].id;
     assert!(session.accept(id, at(500)).unwrap().is_none());
-    assert!(session.commit(id, '(').unwrap().is_none());
+    for pick in [session.commit(id, '('), session.accept_pointer(id)] {
+        let mut state = locked.clone();
+        state.update(pick.unwrap().unwrap()).unwrap();
+        assert_eq!(state.text().as_str(), "foo");
+    }
     assert_eq!(
         session
             .accept_with(id, at(500), |_, _| -> Result<(), _> { panic!("read-only") })
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        session
-            .accept_pointer_with(id, |_, _| -> Result<(), _> { panic!("read-only") })
             .unwrap(),
         None
     );

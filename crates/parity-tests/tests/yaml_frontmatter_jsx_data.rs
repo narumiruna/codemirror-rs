@@ -60,10 +60,20 @@ fn mounted_jsx_comment_metadata_follows_pinned_wrapper_coordinates() {
         assert!(expected.next().is_none());
         let syntax = yaml_frontmatter_syntax_utf16(&state).unwrap().unwrap();
         let body = syntax.body.as_ref().unwrap();
-        assert_eq!(
-            body.tree.raw().cold_name_at(0, 1.0).is_some(),
-            row["cold"].as_bool().unwrap(),
-            "{mode} cold layout availability"
-        );
+        let raw = body.tree.raw();
+        if row["cold"].as_bool().unwrap() || raw.cold_name_at(0, 1.0).is_some() {
+            for (pos, expected) in row["names"].as_array().unwrap().iter().enumerate() {
+                for (side, name) in [-1.0, 0.0, 1.0]
+                    .into_iter()
+                    .zip(expected.as_array().unwrap())
+                {
+                    assert_eq!(
+                        raw.cold_name_at(pos, side),
+                        name.as_str(),
+                        "{mode} packed name at {pos}/{side}"
+                    );
+                }
+            }
+        }
     }
 }

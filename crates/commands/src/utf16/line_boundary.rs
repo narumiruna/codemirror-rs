@@ -26,6 +26,82 @@ pub trait LineBoundaryGeometry {
     ) -> Option<SelectionRange>;
 }
 
+/// Use measured row edges when each stored line is one text block. On a
+/// wrapped move, query the host with the unit position whose row to use and
+/// the logical direction. The host resolves that direction in its layout and
+/// returns the edge caret's unit offset and association. A caret associated
+/// before its head queries the preceding unit, but never the preceding line.
+/// Return `None` from the callback when no row is measured; in that case use
+/// the full block edge. Do not use this adapter for folds or widget blocks.
+pub fn wrapped_text_geometry<'a>(
+    state: &'a EditorState,
+    row_edge: impl FnMut(usize, Assoc) -> Option<(usize, Assoc)> + 'a,
+) -> impl LineBoundaryGeometry + 'a {
+    wrapped_block_geometry(
+        state,
+        |head| Some(state.text().line_at(head)?.range),
+        row_edge,
+    )
+}
+
+/// Like [`wrapped_text_geometry`], but query the displayed text block, not
+/// the stored line. An inline fold can join several stored lines. Both block
+/// endpoints and returned hits are document offsets, not visible indices.
+/// The host must measure the actual inline runs, including widgets. Use a
+/// custom [`LineBoundaryGeometry`] for composite blocks with block widgets.
+pub fn wrapped_block_geometry<'a>(
+    state: &'a EditorState,
+    block_at: impl FnMut(usize) -> Option<Range<usize>> + 'a,
+    row_edge: impl FnMut(usize, Assoc) -> Option<(usize, Assoc)> + 'a,
+) -> impl LineBoundaryGeometry + 'a {
+    WrappedBlock {
+        length: state.text().len(),
+        block_at,
+        row_edge,
+    }
+}
+
+struct WrappedBlock<B, F> {
+    length: usize,
+    block_at: B,
+    row_edge: F,
+}
+
+impl<B, F> LineBoundaryGeometry for WrappedBlock<B, F>
+where
+    B: FnMut(usize) -> Option<Range<usize>>,
+    F: FnMut(usize, Assoc) -> Option<(usize, Assoc)>,
+{
+    fn line_block_at(&mut self, head: usize) -> Option<Range<usize>> {
+        (self.block_at)(head)
+            .filter(|block| block.start <= head && head <= block.end && block.end <= self.length)
+    }
+
+    fn move_to_boundary(
+        &mut self,
+        range: SelectionRange,
+        direction: Assoc,
+        wrap: bool,
+    ) -> Option<SelectionRange> {
+        let head = range.head();
+        let block = self.line_block_at(head)?;
+        if wrap {
+            let probe =
+                head - usize::from(head > block.start && range.assoc() == Some(Assoc::Before));
+            if let Some((pos, side)) = (self.row_edge)(probe, direction) {
+                return (block.start <= pos && pos <= block.end)
+                    .then(|| EditorSelection::cursor(pos, Some(side), None, None));
+            }
+        }
+        Some(EditorSelection::cursor(
+            block_edge(&block, direction),
+            Some(direction),
+            None,
+            None,
+        ))
+    }
+}
+
 /// Move each range's head to a measured line boundary. If already at a wrap
 /// point, try the full line block. When moving backward to the block start,
 /// first move to the end of up to 100 units of indentation. Pressing Home there
@@ -124,16 +200,27 @@ fn boundary(
     direction: Assoc,
     geometry: &mut dyn LineBoundaryGeometry,
 ) -> Result<SelectionRange, EditError> {
+    measured_boundary(start, direction, geometry, state.text().len(), |r| {
+        state.slice_doc(r)
+    })
+}
+
+pub(super) fn measured_boundary(
+    start: SelectionRange,
+    direction: Assoc,
+    geometry: &mut dyn LineBoundaryGeometry,
+    length: usize,
+    slice: impl FnOnce(Range<usize>) -> Result<Vec<u16>, EditError>,
+) -> Result<SelectionRange, EditError> {
     let at = start.head();
-    let length = state.text().len();
-    let block = line_block(state, start, geometry)?;
+    let block = valid_block(geometry, at, length)?;
     let edge = block_edge(&block, direction);
     let mut moved = measured(geometry, start, direction, true, length)?;
     if moved.head() == at && at != edge {
         moved = measured(geometry, start, direction, false, length)?;
     }
     if direction == Assoc::Before && moved.head() == block.start && !block.is_empty() {
-        let prefix = state.slice_doc(block.start..(block.start + 100).min(block.end))?;
+        let prefix = slice(block.start..block.start.saturating_add(100).min(block.end))?;
         let space = prefix
             .into_iter()
             .take_while(|&unit| is_indent_whitespace(unit))
@@ -155,10 +242,16 @@ fn line_block(
     start: SelectionRange,
     geometry: &mut dyn LineBoundaryGeometry,
 ) -> Result<Range<usize>, EditError> {
-    let at = start.head();
+    valid_block(geometry, start.head(), state.text().len())
+}
+pub(super) fn valid_block(
+    geometry: &mut dyn LineBoundaryGeometry,
+    at: usize,
+    length: usize,
+) -> Result<Range<usize>, EditError> {
     geometry
         .line_block_at(at)
-        .filter(|range| range.start <= at && at <= range.end && range.end <= state.text().len())
+        .filter(|range| range.start <= at && at <= range.end && range.end <= length)
         .ok_or(EditError::InvalidRange)
 }
 
@@ -169,7 +262,7 @@ fn block_edge(block: &Range<usize>, direction: Assoc) -> usize {
     }
 }
 
-fn measured(
+pub(super) fn measured(
     geometry: &mut dyn LineBoundaryGeometry,
     range: SelectionRange,
     direction: Assoc,

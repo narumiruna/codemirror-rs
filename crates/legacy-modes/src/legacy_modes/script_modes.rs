@@ -112,11 +112,11 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         match &self.0 {
             Scan::Python(state) => state.indent(text_after, unit),
-            Scan::Ruby(state) => state.indent(text_after, unit),
-            Scan::Groovy(state) => state.indent(text_after, unit),
+            Scan::Ruby(state) => state.indent(text_after, unit).map(|n| n as i128),
+            Scan::Groovy(state) => state.indent(text_after, unit).map(|n| n as i128),
             Scan::PowerShell(_) => None,
         }
     }

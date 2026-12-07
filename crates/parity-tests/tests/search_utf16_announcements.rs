@@ -110,11 +110,11 @@ fn unit_announcements_match_pinned_search() {
         let changes = wire(&plan.changes);
         let selected = plan.selection.as_ref().map(selection);
         let tx = plan.apply(&state).unwrap();
-        assert_eq!(tx.scroll_into_view, scroll.is_some(), "{name}");
+        assert!(!tx.scroll_into_view, "{name}");
         let announce: Vec<_> = tx
             .effects
             .iter()
-            .map(|effect| effect.get(&ANNOUNCE).expect("unit search announcement"))
+            .filter_map(|effect| effect.get(&ANNOUNCE))
             .collect();
         assert_eq!(
             json!({

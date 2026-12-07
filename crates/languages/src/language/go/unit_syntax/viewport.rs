@@ -3,14 +3,14 @@ use std::sync::Arc;
 use crate::{
     ConfigurationError, EditError,
     language::{
-        lezer::ParseError,
+        lezer::{ParseError, PrefixBudget},
         unit_language::viewport::{Publication, Revision},
     },
     utf16::{EditorState, Text, Transaction, TransactionPlan},
 };
 
 use super::super::{GoParseStep, GoUnitParseJob};
-use super::{ActiveGo, GoUnitMode, GoUnitSyntax, PUBLISH, attachment};
+use super::{ActiveGo, GoBodyFragments, GoUnitMode, GoUnitSyntax, PUBLISH, attachment};
 
 mod clock;
 mod scheduler;
@@ -23,10 +23,17 @@ pub(super) fn initial_prefix(
     active: &ActiveGo,
     text: &Text,
 ) -> Result<Option<Arc<GoUnitSyntax>>, ConfigurationError> {
-    match active.mode {
-        GoUnitMode::StockViewport { .. } => {
-            parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
-        }
+    match &active.mode {
+        GoUnitMode::StockViewport(budget) => parse_prefix(
+            active,
+            text,
+            text.len().min(INIT_TARGET),
+            match budget {
+                PrefixBudget::Rounds(_) => &PrefixBudget::Rounds(INIT_TARGET + 1),
+                timed => timed,
+            },
+            &GoBodyFragments::default(),
+        ),
         _ => Ok(None),
     }
 }
@@ -34,11 +41,11 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveGo,
     text: &Text,
+    target: usize,
+    seed: &GoBodyFragments,
 ) -> Result<Option<Arc<GoUnitSyntax>>, ConfigurationError> {
-    match active.mode {
-        GoUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
-        }
+    match &active.mode {
+        GoUnitMode::StockViewport(budget) => parse_prefix(active, text, target, budget, seed),
         _ => Ok(None),
     }
 }
@@ -47,12 +54,13 @@ fn parse_prefix(
     active: &ActiveGo,
     text: &Text,
     target: usize,
-    rounds: usize,
+    budget: &PrefixBudget,
+    seed: &GoBodyFragments,
 ) -> Result<Option<Arc<GoUnitSyntax>>, ConfigurationError> {
-    let output = active
-        .language
-        .parse_job_utf16(text.to_units())
-        .advance_prefix(target, rounds)
+    let mut job = active.language.parse_job_utf16(text.to_units());
+    job.track_bodies(seed);
+    let output = job
+        .advance_budget(target, budget)
         .map_err(ConfigurationError::StrictSyntax)?;
     Ok(output.map(|output| {
         Arc::new(GoUnitSyntax::from_tree(
@@ -61,6 +69,7 @@ fn parse_prefix(
             output.tree,
             output.parsed_to,
             output.complete,
+            job.body_fragments(),
         ))
     }))
 }
@@ -97,6 +106,9 @@ impl GoUnitViewport {
         let Some(revision) = &value.revision else {
             return Ok(false);
         };
+        if let Some(cx) = &value.timed {
+            return Ok(cx.ready().is_some_and(|s| s.covers(upto)));
+        }
         Ok(self
             .ready(revision)
             .into_iter()
@@ -124,6 +136,16 @@ impl GoUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<GoUnitSyntax>>), GoUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .as_ref()
+            .and_then(|v| v.timed.as_ref())
+        {
+            if upto > state.text().len() {
+                return Ok((0, None));
+            }
+            return cx.ensure(upto, rounds).map_err(GoUnitViewportError::Parse);
+        }
         self.ensure_with(state, upto, |job, _| job.advance_viewport(upto, rounds))
     }
 
@@ -141,6 +163,17 @@ impl GoUnitViewport {
         };
         if upto > state.text().len() {
             return Ok((0, None));
+        }
+        // The stock ParseContext closes its parse when it publishes a stopped
+        // tree. Start the next target with that tree and its unconsumed tail.
+        // Do not restart interrupted work that has not been published.
+        if matches!(value.active.mode, GoUnitMode::StockViewport(_))
+            && let (Some(ready), Some(published)) = (self.ready(revision), value.syntax.as_ref())
+            && Arc::ptr_eq(ready, published)
+            && !published.fragments.is_empty()
+            && !published.covers(upto)
+        {
+            self.binding = None;
         }
         if self
             .binding
@@ -162,10 +195,12 @@ impl GoUnitViewport {
             self.binding = Some(Binding {
                 revision: revision.clone(),
                 job: retained.unwrap_or_else(|| {
-                    value
+                    let mut job = value
                         .active
                         .language
-                        .parse_job_utf16(state.text().to_units())
+                        .parse_job_utf16(state.text().to_units());
+                    job.track_bodies(value.fragments());
+                    job
                 }),
                 ready: None,
                 error: None,
@@ -206,6 +241,7 @@ impl GoUnitViewport {
                 out.tree,
                 out.parsed_to,
                 out.complete,
+                live.job.body_fragments(),
             ))
         });
         if syntax.is_some() {
@@ -221,13 +257,21 @@ impl GoUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
+        let Some(value) = attachment(state)? else {
+            return Ok(None);
+        };
+        if let (Some(cx), Some(revision)) = (&value.timed, &value.revision) {
+            return cx.plan(
+                &PUBLISH,
+                revision,
+                value.syntax.as_ref(),
+                GoUnitSyntax::coverage,
+            );
+        }
         let Some(live) = &self.binding else {
             return Ok(None);
         };
         let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
-        let Some(value) = attachment(state)? else {
             return Ok(None);
         };
         Publication::plan(

@@ -55,8 +55,10 @@ fn field(state: &EditorState) -> Arc<InstalledHistory> {
 }
 
 fn depths(state: &EditorState) -> [usize; 2] {
-    let field = field(state);
-    [field.undo_depth(), field.redo_depth()]
+    [
+        codemirror_history::utf16::undo_depth(state).unwrap(),
+        codemirror_history::utf16::redo_depth(state).unwrap(),
+    ]
 }
 
 fn changes(state: &EditorState, from: usize, to: usize, insert: &[u16]) -> ChangeSet {
@@ -483,6 +485,46 @@ fn installed_wire_preserves_exact_mapped_sections_and_lone_surrogates() {
     for (name, prepared) in [("undo", undo(&restored)), ("redo", redo(&restored))] {
         let result = prepared.unwrap().unwrap().apply().unwrap();
         assert_eq!(json!(result.state.text().to_units()), replay[name]);
+    }
+}
+
+#[test]
+fn lossless_restored_branches_replay_edits_to_either_half_of_crlf() {
+    let fields = [history_field_json("history")];
+    for row in include_str!("fixtures/history_unit_breaks.jsonl").lines() {
+        let case: Value = serde_json::from_str(row).unwrap();
+        let restore = |wire: &Value| {
+            let ext = Extension::group([StateConfig::new(&[10], false).into(), installed()]);
+            EditorState::from_json_with_extensions(&wire.to_string(), ext, &fields).unwrap()
+        };
+        let mut state = restore(&case["wire"]);
+        let mut remote = TransactionPlan::new(changes(&state, 2, 3, &[]));
+        remote.selection = Some(EditorSelection::single(2, 2));
+        remote
+            .annotations
+            .push(ByteTransaction::add_to_history_annotation().of(false));
+        remote
+            .annotations
+            .push(ByteTransaction::history_isolation_annotation().of(HistoryIsolation::Full));
+        state = remote.apply(&state).unwrap().state;
+        for step in case["steps"].as_array().unwrap() {
+            if let Some(command) = step["command"].as_str() {
+                let replay = if command == "undo" {
+                    undo(&state)
+                } else {
+                    redo(&state)
+                }
+                .unwrap();
+                assert_eq!(replay.is_some(), step["handled"]);
+                if let Some(tr) = replay {
+                    state = tr.apply().unwrap().state;
+                }
+            }
+            let wire = serde_json::from_str::<Value>(&state.to_json_with_fields(&fields).unwrap())
+                .unwrap();
+            assert_eq!(wire, step["state"]);
+            state = restore(&wire);
+        }
     }
 }
 

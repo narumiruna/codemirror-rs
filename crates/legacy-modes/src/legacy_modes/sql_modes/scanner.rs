@@ -2,7 +2,7 @@ use std::{borrow::Cow, sync::LazyLock};
 
 use regex::Regex;
 
-use super::{LegacySqlHookResult, Spec};
+use super::{LegacySqlHookResult, LegacySqlTokenizer, Spec};
 use crate::{legacy_modes::js_line_terminator, stream_parser::StringStream};
 
 type Style = Option<&'static str>;
@@ -36,6 +36,7 @@ pub(super) enum Scanner {
     #[default]
     Base,
     EscapeConstant,
+    Custom(LegacySqlTokenizer),
     Literal {
         quote: char,
         backslash_escapes: bool,
@@ -48,9 +49,11 @@ impl Scanner {
         matches!(self, Self::Base)
     }
 
-    pub(super) fn token(&mut self, spec: &Spec, stream: &mut StringStream<'_>) -> Style {
+    pub(super) fn continuation(&mut self, stream: &mut StringStream<'_>) -> Style {
         match *self {
-            Self::Base => self.base(spec, stream),
+            Self::Base | Self::Custom(_) => {
+                unreachable!("hook dispatch is handled by LegacySqlState")
+            }
             Self::EscapeConstant => {
                 let quote = stream.next()?;
                 self.literal(stream, quote, true)
@@ -63,16 +66,7 @@ impl Scanner {
         }
     }
 
-    fn base(&mut self, spec: &Spec, stream: &mut StringStream<'_>) -> Style {
-        let ch = stream.next()?;
-        if let Some((_, hook)) = spec.hooks.iter().find(|&&(key, _)| key == ch) {
-            match hook(stream) {
-                LegacySqlHookResult::Continue => {}
-                LegacySqlHookResult::Unstyled => return None,
-                LegacySqlHookResult::Style(style) => return Some(style),
-            }
-        }
-
+    pub(super) fn base(&mut self, spec: &Spec, stream: &mut StringStream<'_>, ch: char) -> Style {
         let support = spec.support;
         if support.hex_number
             && ((ch == '0' && matches(stream, &HEX_PREFIX))
@@ -135,15 +129,16 @@ impl Scanner {
                 && stream.eat_while(|ch| ascii_word(ch) || matches!(ch, '$' | '#')))
             .then_some("type");
         }
-        if spec.operator_chars.contains(ch) {
-            stream.eat_while(|ch| spec.operator_chars.contains(ch));
+        let encoded = stream.has_unit_scalars();
+        if spec.operator_chars.test(ch, encoded) {
+            stream.eat_while(|ch| spec.operator_chars.test(ch, encoded));
             return Some("operator");
         }
-        if spec.brackets.contains(ch) {
+        if spec.brackets.test(ch, encoded) {
             return Some("bracket");
         }
-        if spec.punctuation.contains(ch) {
-            stream.eat_while(|ch| spec.punctuation.contains(ch));
+        if spec.punctuation.test(ch, encoded) {
+            stream.eat_while(|ch| spec.punctuation.test(ch, encoded));
             return Some("punctuation");
         }
         if ch == '{' && matches(stream, &ODBC_DATE) {

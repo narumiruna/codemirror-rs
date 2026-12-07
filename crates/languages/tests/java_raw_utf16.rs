@@ -1,5 +1,8 @@
 use std::ptr;
 
+#[path = "../../parity-tests/tests/fixtures/cold_buffer_hash.rs"]
+mod cold_buffer_hash;
+
 use codemirror_languages::{
     language::{
         java::{
@@ -293,12 +296,13 @@ fn deep_adjacent_generics_keep_named_skips_in_fork_counts() {
 }
 
 #[test]
-fn strict_nested_expressions_match_pinned_cold_layouts() {
+fn nested_expressions_match_pinned_cold_layouts() {
     for line in include_str!("fixtures/java_cold_packing.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let n = |name| row[name].as_u64().unwrap() as usize;
         let body = format!(
-            "Object f(){{ return {}\"{}{}\"{}; }}",
+            "{}Object f(){{ return {}\"{}{}\"{}; }}",
+            row["fork"].as_str().unwrap_or_default(),
             "(".repeat(n("depth")),
             "x".repeat(n("fill")),
             row["tail"].as_str().unwrap(),
@@ -338,52 +342,83 @@ fn strict_nested_expressions_match_pinned_cold_layouts() {
                 "{path}: {row}"
             );
         };
-        check(
-            &parse_raw_utf16(top, &units, true).unwrap(),
-            "raw units",
-            &row,
-        );
-        let language = java_language().configure(Some(top), Some(true), None);
-        check(&language.parse(&source).unwrap(), "raw bytes", &row["byte"]);
-        let mut whole: Vec<_> = "x😀 ".encode_utf16().collect();
-        let from = whole.len();
-        let split = 1001;
-        whole.extend_from_slice(&units[..split]);
-        let first_end = whole.len();
-        whole.extend("} 😀 !".encode_utf16());
-        let second_start = whole.len();
-        whole.extend_from_slice(&units[split..]);
-        let end = whole.len();
-        whole.extend(" trailing".encode_utf16());
-        let ranged =
-            parse_raw_utf16_ranges(top, &whole, &[from..first_end, second_start..end], true)
-                .unwrap();
-        assert_eq!(ranged.root().range(), 0..end - from);
-        check(&ranged, "ranged units", &row["ranged"]);
-        let state = EditorState::new_with_extensions(
-            TextInput::Units(&units),
-            EditorSelection::single(0, 0),
-            language.utf16_extension(),
-        )
-        .unwrap();
-        check(
-            java_syntax_utf16(&state).unwrap().unwrap().tree(),
-            "attached",
-            &row,
-        );
-        let len = units.len();
-        let mut job = language.parse_job_utf16(units);
-        let output = loop {
-            let step = job.advance(len, 131).unwrap();
-            assert!(step.rounds <= 131);
-            if let Some(output) = step.output {
-                break output;
+        for strict in [false, true] {
+            let raw = parse_raw_utf16(top, &units, strict).unwrap();
+            let buffers = &row["staged"]["buffers"];
+            assert_eq!(cold_buffer_hash::packed(&raw), buffers["whole"]);
+            check(&raw, "raw units", &row);
+            let language = java_language().configure(Some(top), Some(strict), None);
+            let bytes = language.parse(&source).unwrap();
+            assert_eq!(cold_buffer_hash::packed(&bytes), buffers["whole"]);
+            check(&bytes, "raw bytes", &row["byte"]);
+            let mut whole: Vec<_> = "x😀 ".encode_utf16().collect();
+            let from = whole.len();
+            let split = 1001;
+            whole.extend_from_slice(&units[..split]);
+            let first_end = whole.len();
+            whole.extend("} 😀 !".encode_utf16());
+            let second_start = whole.len();
+            whole.extend_from_slice(&units[split..]);
+            let end = whole.len();
+            whole.extend(" trailing".encode_utf16());
+            let ranged =
+                parse_raw_utf16_ranges(top, &whole, &[from..first_end, second_start..end], strict)
+                    .unwrap();
+            assert_eq!(
+                cold_buffer_hash::packed(&ranged),
+                row["staged"]["buffers"]["ranged"]
+            );
+            assert_eq!(ranged.root().range(), 0..end - from);
+            check(&ranged, "ranged units", &row["ranged"]);
+            let state = EditorState::new_with_extensions(
+                TextInput::Units(&units),
+                EditorSelection::single(0, 0),
+                language.utf16_extension(),
+            )
+            .unwrap();
+            let syntax = java_syntax_utf16(&state).unwrap().unwrap();
+            assert_eq!(cold_buffer_hash::packed(syntax.tree()), buffers["whole"]);
+            check(syntax.tree(), "attached", &row);
+            let len = units.len();
+            let mut job = language.parse_job_utf16(units.clone());
+            let cut = row["staged"]["cut"].as_u64().unwrap() as usize;
+            let mut byte_job = language.parse_job(codemirror_state::Text::new(source.as_str()));
+            for (stop, expected) in [(cut, &row["staged"]["byte"]), (source.len(), &row["byte"])] {
+                let result = byte_job
+                    .advance(stop, source.len())
+                    .unwrap()
+                    .output
+                    .unwrap();
+                assert_eq!(result.complete, stop == source.len());
+                assert_eq!(
+                    cold_buffer_hash::packed(&result.tree),
+                    buffers[if result.complete { "whole" } else { "stage" }]
+                );
+                check(&result.tree, "byte job", expected);
             }
-            assert!(step.rounds > 0);
-        };
-        assert!(output.complete);
-        assert_eq!(output.parsed_to, len);
-        check(&output.tree, "owned job", &row);
+            let stage = job.advance(cut, len).unwrap().output.unwrap();
+            assert!(!stage.complete);
+            assert_eq!(
+                cold_buffer_hash::packed(&stage.tree),
+                row["staged"]["buffers"]["stage"]
+            );
+            check(&stage.tree, "staged job", &row["staged"]["layout"]);
+            let output = loop {
+                let step = job.advance(len, 131).unwrap();
+                assert!(step.rounds <= 131);
+                if let Some(output) = step.output {
+                    break output;
+                }
+                assert!(step.rounds > 0);
+            };
+            assert!(output.complete);
+            assert_eq!(output.parsed_to, len);
+            assert_eq!(
+                cold_buffer_hash::packed(&output.tree),
+                row["staged"]["buffers"]["whole"]
+            );
+            check(&output.tree, "owned job", &row);
+        }
     }
 }
 

@@ -100,6 +100,39 @@ impl<'a, T> LayerCursor<'a, '_, T> {
     }
 }
 
+/// Seekable range iterator. Each item contains its source set index and range.
+pub struct RangeCursor<'a, T>(Cursor<'a, 'static, T>);
+
+impl<'a, T> RangeCursor<'a, T> {
+    pub(super) fn new(sets: &[&'a RangeSet<T>], from: usize) -> Self {
+        let mut cursor = Self(Cursor::new(sets, None, None));
+        cursor.goto(from);
+        cursor
+    }
+
+    /// Seek all layers again, including after exhaustion. Retain the heap's
+    /// current tie order, as in CodeMirror's RangeCursor.goto.
+    pub fn goto(&mut self, from: usize) {
+        self.0.goto(from);
+    }
+
+    /// Inspect the next item without advancing. None denotes exhaustion.
+    pub fn current(&self) -> Option<(usize, &'a super::Range<T>)> {
+        self.0.current().map(|(rank, entry)| (rank, &entry.range))
+    }
+}
+
+impl<'a, T> Iterator for RangeCursor<'a, T> {
+    type Item = (usize, &'a super::Range<T>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let current = self.current();
+        // Even an exhausted heap advances its tie order before a later seek.
+        self.0.next();
+        current
+    }
+}
+
 pub(super) struct Cursor<'a, 's, T> {
     heap: Vec<LayerCursor<'a, 's, T>>,
     current: Option<RankedRange<'a, T>>,
@@ -175,15 +208,6 @@ impl<'a, 's, T: 'a> Cursor<'a, 's, T> {
                 self.bubble(0);
             }
         }
-    }
-
-    pub(super) fn iter(mut self, from: usize) -> impl Iterator<Item = RankedRange<'a, T>> {
-        self.goto(from);
-        std::iter::from_fn(move || {
-            let entry = self.current()?;
-            self.next();
-            Some(entry)
-        })
     }
 
     fn heapify(&mut self) {

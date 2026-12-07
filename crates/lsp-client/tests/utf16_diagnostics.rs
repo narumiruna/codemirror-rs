@@ -98,7 +98,7 @@ fn replay_diagnostics(
                     let result: Vec<_> = publication
                         .diagnostics
                         .iter()
-                        .map(|d| packed(&d.range, d))
+                        .map(|d| packed(&d.unit_range().expect("checked LSP position"), d))
                         .collect();
                     assert_eq!(json!(result), row["published"], "{name}");
                     install(&mut state, publication.diagnostics);

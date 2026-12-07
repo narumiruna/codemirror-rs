@@ -1,0 +1,11 @@
+import {EditorState} from '@codemirror/state';
+import {EditorView} from '@codemirror/view';
+import {autocompletion,startCompletion,currentCompletions} from '@codemirror/autocomplete';
+const out=[];let rejectOld, first;
+const source=ctx=> rejectOld ? {from:ctx.pos,options:[{label:'fresh'}]} : new Promise((_,reject)=>{first=ctx;rejectOld=reject});
+const view=new EditorView({parent:document.body,state:EditorState.create({doc:'ab',extensions:[autocompletion({override:[source]}),EditorView.exceptionSink.of(e=>out.push(`error ${e.message}`))]})});
+const wait=n=>new Promise(r=>setTimeout(r,n));startCompletion(view);await wait(70);
+view.dispatch({selection:{anchor:2}});out.push(`aborted ${first.aborted}`);
+startCompletion(view);await wait(80);out.push(`before ${currentCompletions(view.state).map(i=>i.label)}`);
+rejectOld(new Error('old'));await wait(1);out.push(`after ${currentCompletions(view.state).length}`);
+view.destroy();globalThis.nativeSupport=out;

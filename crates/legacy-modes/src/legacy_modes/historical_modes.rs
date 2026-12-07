@@ -77,6 +77,12 @@ impl State {
         })
     }
 
+    pub(super) fn retain_stalls(&mut self) {
+        if let Scan::Yacas(state) = &mut self.0 {
+            state.retain_stalls = true;
+        }
+    }
+
     pub(super) fn mode(&self) -> LegacyMode {
         match self.0 {
             Scan::Dylan(_) => LegacyMode::Dylan,
@@ -97,7 +103,7 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> Option<i128> {
         match &self.0 {
             Scan::Oz(state) => Some(state.indent(text_after, unit)),
             Scan::Yacas(state) => state.indent(text_after, unit),

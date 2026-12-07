@@ -1,10 +1,18 @@
 paint=completion-first value=#2c313a
 paint=completion-other value=#353a42
+paint=page-first value=#2c313a
+paint=page-last value=#2c313a
+paint=page-back value=#2c313a
+paint=page-top value=#2c313a
 paint=completion-next value=#2c313a
 event=f3 text=é a anchor=4 head=4 undo=0 completion status=inactive options=[]
 event=space text=é a anchor=4 head=4 undo=0 completion status=pending options=[]
-event=ready text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha*,alpine,atom]
-event=down text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha,alpine*,atom]
+event=ready text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha*,alpine,amber,angle,apple,atom]
+event=pagedown text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha,alpine,amber,angle*,apple,atom]
+event=pagedown text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha,alpine,amber,angle,apple,atom*]
+event=pageup text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha,alpine,amber*,angle,apple,atom]
+event=pageup text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha*,alpine,amber,angle,apple,atom]
+event=down text=é a anchor=4 head=4 undo=0 completion status=active options=[alpha,alpine*,amber,angle,apple,atom]
 event=type text=é al anchor=5 head=5 undo=1 inserted=l completion status=active options=[alpha,alpine*]
 event=enter text=é alpine anchor=9 head=9 undo=2 completion status=inactive options=[]
 event=z text=é al anchor=5 head=5 undo=1 completion status=inactive options=[]

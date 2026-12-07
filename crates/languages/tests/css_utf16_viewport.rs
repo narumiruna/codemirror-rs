@@ -42,6 +42,8 @@ use codemirror_state::{
 use codemirror_view::view::utf16::{EditorView, Viewport};
 use serde_json::{Value, json};
 
+include!("support/stylesheet_worker_prefix.rs");
+
 const EDIT_ROUNDS: NonZeroUsize = NonZeroUsize::new(130).unwrap();
 
 macro_rules! value {
@@ -284,6 +286,33 @@ fn dispatch_ready(
     view.dispatch(&[plan.as_spec()]).unwrap()
 }
 
+include!("support/stylesheet_clock.rs");
+
+#[test]
+fn timed_view_owned_publications() {
+    let rows = fixture();
+    let input = &rows[1];
+    replay_style_clock!(
+        css_language(),
+        text(&lines(input)),
+        input["headChange"][0].as_u64().unwrap() as usize,
+        input["tailChange"][0].as_u64().unwrap() as usize,
+        "teal",
+        css_completion_support(),
+        CssUnitClockScheduler,
+        CssUnitIdleClock,
+        |name: &str, s: &EditorState| {
+            let key = match name {
+                "timeout" => "timed out initial",
+                "cold" => "cold tail edit",
+                "warm" => "warm tail edit",
+                other => other,
+            };
+            compare_tree(&syntax(s), row(&rows, key));
+        }
+    );
+}
+
 #[test]
 fn stock_bootstrap_edit_and_real_idle_publications() {
     let rows = fixture();
@@ -339,6 +368,7 @@ fn stock_bootstrap_edit_and_real_idle_publications() {
     scheduler
         .update(&edit(&mut view, &json!([from, to, [u16::from(b'y')]])))
         .unwrap();
+    let before_idle = view.state().clone();
     let edited = syntax(view.state());
     let mut expected = lines.clone();
     expected[0][4] = u16::from(b'x');
@@ -361,8 +391,14 @@ fn stock_bootstrap_edit_and_real_idle_publications() {
         .update(&edit(&mut view, &input["tailChange"]))
         .unwrap();
     let warm = syntax(view.state());
-    assert_eq!(warm.parsed_to(), edited.parsed_to()); // No completed fragment reuse.
-    assert_eq!(fingerprint(warm.tree()), fingerprint(edited.tree()));
+    assert!(warm.parsed_to() > edited.parsed_to());
+    compare_tree(&warm, row(&rows, "published prefix fork"));
+    replay_worker_prefix!(
+        CssUnitViewport,
+        &before_idle,
+        view.state(),
+        row(&rows, "warm idle EOF")["nodes"]
+    );
     assert_eq!(row(&rows, "cold tail edit")["cutoff"], 1078);
     assert_eq!(row(&rows, "warm tail edit")["cutoff"], 7647);
     assert!(wake(&mut scheduler, &mut view).published);

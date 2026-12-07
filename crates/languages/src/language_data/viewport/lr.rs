@@ -67,6 +67,10 @@ impl ViewportJob for LrParseJob {
         LrParseJob::in_flight_progress(self)
     }
 
+    fn can_rebind_complete(&self) -> bool {
+        LrParseJob::can_rebind_complete(self)
+    }
+
     fn completed_prefix(&self) -> Option<usize> {
         LrParseJob::completed_prefix(self)
     }

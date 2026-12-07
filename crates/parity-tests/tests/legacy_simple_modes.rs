@@ -298,7 +298,7 @@ fn rejects_bad_state_names_and_regexes() {
 }
 
 #[test]
-fn copied_states_own_pending_capture_tokens() {
+fn copied_states_consume_the_same_pending_capture_queue() {
     let mode = factory();
     let settings = StreamSettings::default();
     let stream = || StringStream::new("é😀x!", settings.tab_size, settings.indent_unit);
@@ -312,21 +312,27 @@ fn copied_states_own_pending_capture_tokens() {
     let mut second = stream();
     second.set_pos(first.pos()).unwrap();
     let mut copied = mode.copy_state(&state);
-    for (text, style) in [
-        ("😀", None),
-        ("x", Some("number")),
-        ("!", Some("punctuation")),
-    ] {
-        for (stream, state) in [(&mut first, &mut state), (&mut second, &mut copied)] {
-            stream.start_token();
-            assert_eq!(mode.token(stream, state).as_deref(), style);
-            assert_eq!(stream.current(), text);
-        }
-    }
+    first.start_token();
+    assert_eq!(mode.token(&mut first, &mut state), None);
+    assert_eq!(first.current(), "😀");
+    second.set_pos(first.pos()).unwrap();
+    second.start_token();
+    assert_eq!(
+        mode.token(&mut second, &mut copied).as_deref(),
+        Some("number")
+    );
+    assert_eq!(second.current(), "x");
+    first.set_pos(second.pos()).unwrap();
+    first.start_token();
+    assert_eq!(
+        mode.token(&mut first, &mut state).as_deref(),
+        Some("punctuation")
+    );
+    assert_eq!(first.current(), "!");
 }
 
 #[test]
-fn advances_at_scalar_boundaries_past_empty_rules() {
+fn a_nonadvancing_first_rule_does_not_try_a_lower_priority_rule() {
     let mode = simple_mode(
         [(
             "start",
@@ -342,13 +348,13 @@ fn advances_at_scalar_boundaries_past_empty_rules() {
     )
     .unwrap();
     let settings = StreamSettings::default();
-    let tokens = Tokenizer::new(&mode, "😀\u{2028}", settings.tab_size, settings.indent_unit)
-        .map(|token| {
-            let token = token.unwrap();
-            (token.range, token.style)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(tokens, [(0..4, Some("keyword".into())), (4..7, None)]);
+    let mut tokens = Tokenizer::new(&mode, "😀\u{2028}", settings.tab_size, settings.indent_unit);
+    assert!(matches!(
+        tokens.next(),
+        Some(Err(
+            codemirror_rs::stream_parser::TokenizeError::NoProgress { position: 0 }
+        ))
+    ));
 }
 
 #[test]

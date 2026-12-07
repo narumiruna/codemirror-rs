@@ -1,4 +1,4 @@
-use codemirror_state::utf16::combine_config;
+use codemirror_state::utf16::{combine_config, combine_config_entries};
 use serde_json::{Value, json};
 
 fn entries(row: &Value) -> Vec<(Vec<u16>, Option<i64>)> {
@@ -64,23 +64,36 @@ fn config_merge_uses_exact_utf16_names_in_defaults_values_callbacks_and_conflict
                 )
             })
             .collect::<Vec<_>>();
-        let mut calls = Vec::new();
-        let result = combine_config(&groups, &defaults, |name, a, b| {
-            let (_, rule) = rules.iter().find(|(key, _)| key == name)?;
-            calls.push(json!([name, a, b]));
-            Some(match *rule {
-                "sum" => Some(a + b),
-                "reset" => None,
-                _ => unreachable!(),
-            })
-        });
-        let result = match result {
-            Ok(entries) => json!({"entries": entries.into_iter().map(|(name, value)| {
+        for ordered in [false, true] {
+            let mut calls = Vec::new();
+            let mut combine = |name: &[u16], a: &i64, b: &i64| {
+                let (_, rule) = rules.iter().find(|(key, _)| key == name)?;
+                calls.push(json!([name, a, b]));
+                Some(match *rule {
+                    "sum" => Some(a + b),
+                    "reset" => None,
+                    _ => unreachable!(),
+                })
+            };
+            let result = if ordered {
+                combine_config_entries(&groups, &defaults, &mut combine)
+            } else {
+                combine_config(&groups, &defaults, &mut combine)
+                    .map(|map| map.into_iter().collect())
+            };
+            let result = match result {
+                Ok(entries) => json!({"entries": entries.into_iter().map(|(name, value)| {
                 value.map_or_else(|| json!([name]), |value| json!([name, value]))
             }).collect::<Vec<_>>()}),
-            Err(name) => json!({"conflict": name}),
-        };
-        assert_eq!(result, row["result"], "{}", row["name"]);
-        assert_eq!(json!(calls), row["calls"], "{}: calls", row["name"]);
+                Err(name) => json!({"conflict": name}),
+            };
+            let expected = if ordered && row["ordered"].is_array() {
+                json!({"entries": row["ordered"]})
+            } else {
+                row["result"].clone()
+            };
+            assert_eq!(result, expected, "{}", row["name"]);
+            assert_eq!(json!(calls), row["calls"], "{}: calls", row["name"]);
+        }
     }
 }

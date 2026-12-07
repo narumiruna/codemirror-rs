@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::language::lezer::{ParseError, SyntaxTree};
 
 /// Project exact-unit parser positions to a checked byte envelope.
-struct UnitIndex(Vec<ScalarEnd>);
+pub(crate) struct UnitIndex(Vec<ScalarEnd>);
 
 #[derive(Clone, Copy)]
 struct ScalarEnd {
@@ -13,7 +13,7 @@ struct ScalarEnd {
 }
 
 impl UnitIndex {
-    fn new(input: &str) -> (Self, Vec<u16>) {
+    pub(crate) fn new(input: &str) -> (Self, Vec<u16>) {
         let mut units = Vec::new();
         let mut wide = Vec::new();
         for (at, ch) in input.char_indices() {
@@ -29,7 +29,7 @@ impl UnitIndex {
         (Self(wide), units)
     }
 
-    fn unit_at_boundary(&self, byte: usize) -> usize {
+    pub(crate) fn unit_at_boundary(&self, byte: usize) -> usize {
         let index = self.0.partition_point(|end| end.byte <= byte);
         if let Some(previous) = index.checked_sub(1).map(|index| self.0[index]) {
             previous.unit + (byte - previous.byte)
@@ -48,7 +48,7 @@ impl UnitIndex {
         Ok(tree)
     }
 
-    fn byte_at(&self, unit: usize) -> usize {
+    pub(crate) fn byte_at(&self, unit: usize) -> usize {
         let index = self.0.partition_point(|end| end.unit <= unit);
         if let Some(next) = self.0.get(index)
             && next.pair

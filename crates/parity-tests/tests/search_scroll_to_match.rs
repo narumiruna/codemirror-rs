@@ -33,7 +33,9 @@ fn scroll_to_match_effects_match_the_pinned_browser() {
         if let Some(callback) = row["callback"].as_str() {
             let (calls, marker) = (calls.clone(), marker.clone());
             let use_marker = callback == "custom";
-            extensions.push(search::scroll_to_match(move |range, start| {
+            extensions.push(search::scroll_to_match(move |range, target| {
+                assert!(target.view().is_some());
+                let start = target.state();
                 calls.lock().unwrap().push(json!([
                     start.text().as_str(),
                     offsets(start.selection().main()),
@@ -98,7 +100,7 @@ fn scroll_to_match_effects_match_the_pinned_browser() {
             "replaceAll" => SearchAction::ReplaceAll,
             other => panic!("unknown command {other}"),
         };
-        let result = action.run(view.state(), SearchPanelInput::Missing);
+        let result = action.run(&view, SearchPanelInput::Missing);
         let expected = &row["expected"];
         if expected["handled"] == false {
             assert!(matches!(result, SearchActionResult::Unhandled), "{id}");
@@ -171,23 +173,25 @@ fn scroll_to_match_effects_match_the_pinned_browser() {
 }
 
 #[test]
-fn native_callback_precedence_and_reconfiguration_preserve_query_state() {
+fn conflicting_callbacks_reject_reconfiguration_without_replacing_the_query() {
     let scroll = Compartment::new();
     let custom = |y| {
-        search::scroll_to_match(move |range, _| {
+        search::scroll_to_match(move |range, request| {
+            assert!(request.view().is_none(), "headless planning has no view");
             SCROLL_INTO_VIEW.of(ScrollTarget {
                 y,
                 ..ScrollTarget::new(range)
             })
         })
     };
+    let end = custom(ScrollStrategy::End);
     let mut state = EditorState::with_extensions(
         "hit hit",
         Extension::group([
             search::extension(SearchOptions::default()),
             scroll.of(Extension::group([
-                custom(ScrollStrategy::Start),
-                custom(ScrollStrategy::End).with_precedence(Precedence::High),
+                end.clone(),
+                end.clone().with_precedence(Precedence::High),
             ])),
         ]),
     )
@@ -203,6 +207,17 @@ fn native_callback_precedence_and_reconfiguration_preserve_query_state() {
             .y
     };
     assert_eq!(strategy(&state), ScrollStrategy::End);
+    let conflict = Extension::group([
+        end,
+        custom(ScrollStrategy::Start).with_precedence(Precedence::High),
+    ]);
+    assert!(
+        state
+            .update(Transaction::default().with_effects([scroll.reconfigure(conflict)]))
+            .is_err()
+    );
+    assert_eq!(strategy(&state), ScrollStrategy::End);
+    assert_eq!(search::get_search_query(&state), query);
     for (extension, expected) in [
         (custom(ScrollStrategy::Center), ScrollStrategy::Center),
         (Extension::default(), ScrollStrategy::Nearest),

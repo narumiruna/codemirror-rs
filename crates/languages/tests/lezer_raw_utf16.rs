@@ -9,8 +9,8 @@ use codemirror_languages::{
         },
         lezer_grammar::{lezer_syntax_utf16, parse_raw, parse_raw_utf16},
         markdown::{
-            MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser, markdown_syntax_utf16,
-            markdown_utf16_with_code_languages,
+            MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser,
+            markdown_code_worker_utf16, markdown_syntax_utf16, markdown_utf16_with_code_languages,
         },
     },
     language_data::lezer_language,
@@ -204,22 +204,36 @@ fn strict_deep_lezer_trees_match_the_pinned_named_layout() {
             markdown.clone(),
         )
         .unwrap();
-        let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
-        let [mount] = syntax.code_overlays() else {
-            panic!("expected one completed Lezer grammar mount")
-        };
-        let ranges = mount
-            .included_ranges()
-            .iter()
-            .map(|r| [r.start, r.end])
-            .collect::<Vec<_>>();
-        let ranged = &row["ranged"];
-        assert_eq!(json!(ranges), ranged["ranges"]);
-        assert_eq!(
-            mount.tree().root().range(),
-            0..ranged["len"].as_u64().unwrap() as usize
-        );
-        same(mount.tree(), true, "quoted fence", ranged);
+        let mut view = codemirror_view::view::utf16::EditorView::new(state);
+        for stage in ["initial", "warm"] {
+            if stage == "warm" {
+                let worker = markdown_code_worker_utf16();
+                let ticket = worker
+                    .pending(&view)
+                    .unwrap()
+                    .expect("deep fence has a pending tail");
+                worker.run(&mut view, &ticket, usize::MAX, ()).unwrap();
+            }
+            let syntax = markdown_syntax_utf16(view.state()).unwrap().unwrap();
+            if stage == "initial" {
+                assert_eq!(json!(syntax.parsed_to()), row["initial"]["coverage"]);
+            }
+            let [mount] = syntax.code_overlays() else {
+                panic!("expected one Lezer grammar mount: {stage}")
+            };
+            let ranges = mount
+                .included_ranges()
+                .iter()
+                .map(|r| [r.start, r.end])
+                .collect::<Vec<_>>();
+            let ranged = &row[stage];
+            assert_eq!(json!(ranges), ranged["ranges"]);
+            assert_eq!(
+                mount.tree().root().range(),
+                0..ranged["len"].as_u64().unwrap() as usize
+            );
+            same(mount.tree(), true, stage, ranged);
+        }
         let mut job = language.parse_job_utf16(units);
         let output = loop {
             let step = job.advance(len, 127).unwrap();

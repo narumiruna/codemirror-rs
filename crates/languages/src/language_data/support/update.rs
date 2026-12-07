@@ -68,10 +68,27 @@ impl SupportedDocument {
 
     /// Create a new snapshot without changing the one held by the old state.
     pub(crate) fn reparse(&self, changes: &ChangeSet) -> Result<Self, SyntaxUpdateError> {
-        let mut syntax = if let Some(parser) = &self.strict_parser {
+        let syntax = if let Some(parser) = &self.strict_parser {
             let mut text = self.text().clone();
             changes.apply_to(&mut text)?;
             match parser {
+                StrictParser::Lr(super::LrGrammar::Go) => {
+                    let NativeSyntax::Go(doc) = &self.syntax else {
+                        unreachable!("strict Go syntax")
+                    };
+                    doc.strict_edit(text, changes).map(|next| {
+                        NativeSyntax::Go(next.with_node_types(
+                            doc.configured_node_types().expect("strict Go rows").clone(),
+                        ))
+                    })
+                }
+                StrictParser::Lr(super::LrGrammar::Lezer) => {
+                    let NativeSyntax::LezerGrammar(doc) = &self.syntax else {
+                        unreachable!("strict Lezer grammar syntax")
+                    };
+                    doc.strict_edit(text, changes)
+                        .map(NativeSyntax::LezerGrammar)
+                }
                 StrictParser::Lr(grammar) => {
                     let node_types = match &self.syntax {
                         NativeSyntax::Cpp(doc) => doc.node_types(),
@@ -113,6 +130,21 @@ impl SupportedDocument {
         } else {
             self.reparse_permissive(changes)?
         };
+        self.with_edited_syntax(syntax)
+    }
+
+    pub(crate) fn remount_lezer(&self, changes: &ChangeSet) -> Result<Self, SyntaxUpdateError> {
+        let NativeSyntax::LezerGrammar(doc) = &self.syntax else {
+            unreachable!("Lezer body")
+        };
+        debug_assert!(changes.is_empty());
+        let doc = doc
+            .remount(self.strict_parser.is_some(), changes)
+            .map_err(SyntaxUpdateError::StrictSyntax)?;
+        self.with_edited_syntax(NativeSyntax::LezerGrammar(doc))
+    }
+
+    fn with_edited_syntax(&self, mut syntax: NativeSyntax) -> Result<Self, SyntaxUpdateError> {
         Ok(Self {
             language: self.language,
             settings: self.settings,

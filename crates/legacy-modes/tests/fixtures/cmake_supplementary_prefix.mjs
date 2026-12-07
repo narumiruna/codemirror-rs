@@ -38,21 +38,14 @@ try {
         let offset = 0;
         for (const segment of source.split(/(?<=\n)/)) {
             const line = segment.replace(/\r?\n$/, '');
-            // Assign a whole scalar to the token that contains its first code unit.
-            const bytes = [offset];
-            for (const scalar of line) {
-                const end = bytes.at(-1) + Buffer.byteLength(scalar);
-                for (let i = 0; i < scalar.length; i++) bytes.push(end);
-            }
             const stream = new StringStream(line, 4, 2);
             while (!stream.eol()) {
                 stream.start = stream.pos;
                 const style = cmake.token(stream, state);
                 assert.ok(stream.pos > stream.start && stream.pos <= line.length, id);
-                const from = bytes[stream.start], to = bytes[stream.pos];
-                if (from !== to) tokens.push([from, to, style ?? null]);
+                tokens.push([offset + stream.start, offset + stream.pos, style ?? null]);
             }
-            offset += Buffer.byteLength(segment);
+            offset += line.length + 1;
         }
         console.log(JSON.stringify({id, source, tokens}));
     }

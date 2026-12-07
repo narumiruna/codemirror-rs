@@ -134,7 +134,7 @@ fn completion_uses_exact_mounted_ranges_and_the_left_syntax_path() {
                 }
             }
             "Go front matter body" => Extension::group([
-                YamlUnitFrontmatterLanguage::new(move |units| go.parse_utf16(units)).extension(),
+                YamlUnitFrontmatterLanguage::with_go(go).extension(),
                 completion_support(),
             ]),
             _ => panic!("unexpected fixture: {name}"),

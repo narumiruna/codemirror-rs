@@ -131,7 +131,7 @@ try {
     // Run the real pinned ViewPlugin with only the view fields it reads.
     const viewOf = state => ({
         state, viewport, hasFocus: true,
-        plugin(plugin) { return this.worker ??= plugin.create(this); },
+        plugin(plugin) { this.parsePlugin = plugin; return this.worker ??= plugin.create(this); },
         dispatch(spec) {
             const tr = this.state.update(spec);
             this.state = tr.state;
@@ -164,11 +164,57 @@ try {
     const fullEdit = timed(() => full.update({changes: tailEdit, filter: false}).state);
     const bootstrapEdit = timed(() => bootstrap.update({changes: tailEdit}).state);
     assert.equal(fullEdit.doc.toString(), bootstrapEdit.doc.toString());
+    const roundStops = before => {
+        const tr = before.update({changes:tailEdit, filter:false});
+        const partial = context(before).changes(tr.changes,tr.state).startParse();
+        const stops = [];
+        for (let n=1; n<=131; n++) {
+            assert.equal(partial.advance(), null);
+            if (n>=128) stops.push(partial.parsedPos);
+        }
+        return stops;
+    };
     const prior = new Set(children(syntaxTree(full)));
     emit('fragments', {bootstrap: prefix(bootstrapEdit), full: prefix(fullEdit),
+        bootstrapRounds:roundStops(bootstrap), fullRounds:roundStops(full),
         shared: [...children(syntaxTree(fullEdit))].some(child => prior.has(child)),
         freshEOF: fingerprint(language.parser.parse(fullEdit.doc.toString()))});
 
+    // No timeout: compare the same stage on both implementations, regardless
+    // of how many live rounds fit in the separately tested clock budget.
+    let physical = create(doc), previous = [];
+    for (const [step, change] of [
+        ['initial', null], ['EOF', null], ['rename', tailEdit],
+        ['shift', {from: 0, insert: '// hello🦀\n'}],
+        ['open', {from: body.from + '// hello🦀\n'.length + 10, to: body.from + '// hello🦀\n'.length + 11}],
+        ['restore', {from: body.from + '// hello🦀\n'.length + 10, insert: '>'}],
+    ]) {
+        if (step === 'open') assert.equal(physical.doc.sliceString(change.from, change.to), '>');
+        if (change) physical = physical.update({changes:change}).state;
+        if (step === 'EOF') {
+            assert(ensureSyntaxTree(physical, physical.doc.length, Infinity));
+            physical = physical.update({}).state;
+        }
+        const shapes = [], shared = [], objects = [];
+        function visit(t, at, depth) {
+            const term = t.children ? t.type.id : -1;
+            let hash = 0;
+            if (term < 0) {
+                hash = 2166136261;
+                for (const w of t.buffer) hash = Math.imul(hash ^ w, 16777619) >>> 0;
+            }
+            const prior = previous.indexOf(t);
+            if (prior >= 0) shared.push([objects.length,prior]);
+            shapes.push([depth,term,at,at+t.length,hash]); objects.push(t);
+            t.children?.forEach((child,i) => visit(child,at+t.positions[i],depth+1));
+        }
+        const tree = syntaxTree(physical);
+        visit(tree,0,0);
+        if (step === 'open') assert(rows(tree).some(r => r[2] === '⚠'));
+        if (['open','restore'].includes(step)) assert(shared.length > 0);
+        emit('physical '+step, {prefix:prefix(physical), named:fingerprint(tree), shapes, shared});
+        previous = objects;
+    }
     const pressure = viewOf(create(edited.doc));
     assert(syntaxParserRunning(pressure));
     let samples = 0;
@@ -198,13 +244,21 @@ try {
     if (syntaxParserRunning(long)) wake();
     assert(!syntaxParserRunning(long));
     assert.equal(ahead.prefix[0], viewport.to + 100_000);
+    // Focus schedules a wake even with an unchanged viewport at the parse-ahead
+    // ceiling. The wake performs no parse and does not dispatch a new state.
+    const beforeFocus = long.state;
+    long.parsePlugin.domEventHandlers.focus.call(long.worker);
+    const focusWake = syntaxParserRunning(long);
+    wake();
+    assert.equal(long.state, beforeFocus);
+    assert(!syntaxParserRunning(long));
     const nearEOF = longDoc.length - 1;
     long.viewport = {from: nearEOF - 20, to: nearEOF};
     long.worker.update({view: long, docChanged: false, selectionSet: false});
     wake();
     assert(syntaxTreeAvailable(long.state) && !syntaxParserRunning(long));
     emit('parse ahead', {start: units(aheadStart), fill: aheadFill, end: units(aheadEnd), nearEOF,
-        visible, ahead, done: snapshot(long.state)});
+        visible, ahead, focusWake, done: snapshot(long.state)});
     long.worker.destroy();
 
     const manual = create(edited.doc), old = syntaxTree(manual);

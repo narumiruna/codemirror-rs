@@ -179,12 +179,21 @@ try {
         emit({name, lines: lines.map(units), variants: observed});
     }
 
-    // The pinned strict inner parser aborts mixed parsing. Rust skips only this overlay.
+    // A selected strict parser rejects the mixed document even with a default parser.
     for (const [key, language, body] of [['css', sheet, 'a { [ }'], ['js', script, 'let = ;'], ['json', json, '[,]']]) {
         const lines = ['```' + key, body, '```'];
         const hardened = language.configure({strict: true});
-        assert.throws(() => markdown({codeLanguages: () => hardened, defaultCodeLanguage: json}).language.parser.parse(Text.of(lines).toString()), /No parse at \d+/);
-        emit({name: `strict ${key}`, lines: lines.map(units), variants: [capture(lines, 'mixed')], strict: key});
+        const install = markdown({codeLanguages: () => hardened, defaultCodeLanguage: json});
+        const doc = Text.of(lines);
+        let strictError;
+        assert.throws(() => install.language.parser.parse(doc.toString()), error => {
+            const match = /^No parse at (\d+)$/.exec(error.message);
+            assert(match);
+            strictError = Number(match[1]);
+            return true;
+        });
+        assert.throws(() => EditorState.create({doc, extensions: install}), {message: `No parse at ${strictError}`});
+        emit({name: `strict ${key}`, lines: lines.map(units), variants: [capture(lines, 'mixed')], strict: key, strictError});
     }
 
     const calls = [];

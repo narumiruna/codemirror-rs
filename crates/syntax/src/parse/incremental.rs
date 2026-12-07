@@ -22,6 +22,8 @@ pub(super) struct LrReuse<'history, 'fragment> {
     pub(super) history: &'history mut CheckpointHistory,
     pub(super) suffix: Option<SuffixReuse<'fragment>>,
     pub(super) structural: Option<StructuralReuse<'fragment>>,
+    pub(super) packed: Option<&'history mut Option<SyntaxTree>>,
+    pub(super) sql_layout: bool,
 }
 
 const CHECKPOINT_INTERVAL: usize = 64;
@@ -128,7 +130,74 @@ impl Parser {
         source: &str,
         fragments: &[TreeFragment<'_>],
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_incremental_inner(source, fragments, None, None)
+        self.parse_incremental_inner(source, fragments, None, None, None)
+    }
+
+    /// Try deterministic XML with checkpoints. Return a limit error before
+    /// crossing the editor stack cut, so the caller can retry with recovery.
+    #[doc(hidden)]
+    pub fn parse_incremental_xml(
+        &self,
+        source: &str,
+        fragment: Option<TreeFragment<'_>>,
+    ) -> Result<SyntaxTree, ParseError> {
+        self.incremental_or(
+            source,
+            fragment.as_slice(),
+            None,
+            true,
+            false,
+            None::<fn(_) -> _>,
+        )
+    }
+
+    /// Try strict LR first. An ambiguity retries with GLR, without recovery.
+    /// An unexpected token retries with the recovering grammar. The optional
+    /// error is the strict diagnostic when recovery supplied the output. If
+    /// recovery also fails, return that original diagnostic for local fallback.
+    /// GLR output can carry validated strict prefix checkpoints for later edits;
+    /// recovered nodes and fork decisions are never strict checkpoints.
+    pub fn parse_incremental_with_glr(
+        &self,
+        source: &str,
+        fragments: &[TreeFragment<'_>],
+    ) -> Result<(SyntaxTree, Option<ParseError>), ParseError> {
+        self.incremental_glr_layout(source, fragments, false)
+    }
+
+    pub(in crate::parse) fn incremental_glr_layout(
+        &self,
+        source: &str,
+        fragments: &[TreeFragment<'_>],
+        sql_layout: bool,
+    ) -> Result<(SyntaxTree, Option<ParseError>), ParseError> {
+        let mut recovered = None;
+        let retry = |error| {
+            let error = if matches!(error, ParseError::Ambiguous { .. }) {
+                match if sql_layout {
+                    self.sql_glr_layout(source, GlrMode::Strict)
+                } else {
+                    self.parse_glr(source)
+                } {
+                    Ok(tree) => return Ok(tree),
+                    Err(error) => error,
+                }
+            } else {
+                error
+            };
+            if !matches!(error, ParseError::UnexpectedToken { .. }) {
+                return Err(error);
+            }
+            recovered = Some(error);
+            (if sql_layout {
+                self.sql_glr_layout(source, GlrMode::Recovering)
+            } else {
+                self.parse_recovering(source)
+            })
+            .map_err(|_| error)
+        };
+        let tree = self.incremental_or(source, fragments, None, false, sql_layout, Some(retry))?;
+        Ok((tree, recovered))
     }
 
     /// Try strict incremental parsing, then run [`Self::parse_recovering`]
@@ -144,12 +213,31 @@ impl Parser {
         source: &str,
         fragments: &[TreeFragment<'_>],
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_incremental_inner(source, fragments, Some(GlrMode::Recovering), None)
+        self.parse_incremental_inner(source, fragments, Some(GlrMode::Recovering), None, None)
+    }
+
+    /// Parse Lezer grammar with its editor stack cut. Strict LR can graft a
+    /// verified body or parenthesized expression from a completed parse.
+    /// Recovery restarts without any grafts.
+    #[doc(hidden)]
+    pub fn parse_incremental_lezer_recovering(
+        &self,
+        source: &str,
+        fragments: &[TreeFragment<'_>],
+    ) -> Result<SyntaxTree, ParseError> {
+        self.parse_incremental_inner(
+            source,
+            fragments,
+            Some(GlrMode::Recovering),
+            Some(Profile::Lezer),
+            None,
+        )
     }
 
     /// Share a proven WAST App of at least 4096 bytes when strict incremental
-    /// LR can finish. The longest eligible shifted fragment must match the
-    /// old bytes and cover the App and all its tokenizer reads. The actual LR
+    /// LR can finish. Each disjoint fragment must match the old bytes and
+    /// cover the App and its tokenizer reads. Smaller Apps must exceed 1024
+    /// UTF-16 units and pass the fragment edge checks. The actual LR
     /// stack obeys the depth limit; the skipped App's old peak is not added
     /// to it. Recovery starts without grafts.
     #[doc(hidden)]
@@ -158,7 +246,13 @@ impl Parser {
         source: &str,
         fragments: &[TreeFragment<'_>],
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_incremental_inner(source, fragments, Some(GlrMode::WastRecovering), None)
+        self.parse_incremental_inner(
+            source,
+            fragments,
+            Some(GlrMode::WastRecovering),
+            Some(Profile::Wast),
+            None,
+        )
     }
 
     /// Parse synchronous strict WAST with verified byte App proofs. This
@@ -176,6 +270,7 @@ impl Parser {
                 Source::Bytes(Cow::Borrowed(source)),
                 fragments,
                 Profile::Wast,
+                None,
             )
         {
             let history = history.retain_proofs(|| Source::Bytes(Cow::Owned(source.to_owned())));
@@ -185,7 +280,7 @@ impl Parser {
     }
 
     /// Like strict-first incremental recovery, with structural reuse for the
-    /// stock JSON grammar. The longest eligible shifted interior fragment
+    /// stock JSON grammar. Each verified disjoint shifted interior fragment
     /// can supply an Object or Array of at least 4096 bytes from a previous
     /// successful LR parse. A smaller subtree can also qualify if it spans
     /// more than 1024 UTF-16 units in a new input longer than 4096 units and
@@ -203,7 +298,13 @@ impl Parser {
         source: &str,
         fragments: &[TreeFragment<'_>],
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_incremental_inner(source, fragments, Some(GlrMode::JsonRecovering), None)
+        self.parse_incremental_inner(
+            source,
+            fragments,
+            Some(GlrMode::JsonRecovering),
+            Some(Profile::Json),
+            None,
+        )
     }
 
     /// Synchronous JSON attachment update with an exact previous input and
@@ -223,12 +324,17 @@ impl Parser {
             (changes.length(), changes.new_length()),
             changes.changed_range_groups(),
         );
-        self.parse_incremental_inner(source, fragments, Some(GlrMode::JsonRecovering), revision)
+        self.parse_incremental_inner(
+            source,
+            fragments,
+            Some(GlrMode::JsonRecovering),
+            Some(Profile::Json),
+            revision,
+        )
     }
 
     /// Parse exact UTF-16 units with structural reuse for the stock JSON
-    /// grammar. Only the longest eligible shifted interior fragment is
-    /// compared. An Object or Array of at least 4096 units can be shared.
+    /// grammar. Compare eligible disjoint shifted interior fragments. An Object or Array of at least 4096 units can be shared.
     /// A subtree from 1025 through 4095 units can also be shared if the new
     /// input is longer than 4096 units and the fragment has at least 25
     /// unchanged units and an adjacent unchanged leaf strictly inside the
@@ -243,7 +349,7 @@ impl Parser {
         strict: bool,
         fragments: &[TreeFragment<'_>],
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_incremental_units(source, fragments, Profile::Json, strict, None)
+        self.parse_incremental_units(source.into(), fragments, Profile::Json, strict, None)
     }
 
     /// Synchronous JSON attachment update in exact UTF-16 coordinates.
@@ -267,11 +373,11 @@ impl Parser {
                 changes.changed_range_groups(),
             )
         };
-        self.parse_incremental_units(source, fragments, Profile::Json, strict, revision)
+        self.parse_incremental_units(source.into(), fragments, Profile::Json, strict, revision)
     }
 
     /// Parse exact UTF-16 units with the stock WAST tables. Try strict LR
-    /// with a verified shifted App proof and a live opening shift and goto.
+    /// with verified disjoint App proofs and live opening shifts and gotos.
     /// If strict LR cannot finish, use the ordinary strict or recovering
     /// parser without reuse. Use this only for synchronous parsing.
     #[doc(hidden)]
@@ -281,22 +387,34 @@ impl Parser {
         strict: bool,
         fragments: &[TreeFragment<'_>],
     ) -> Result<SyntaxTree, ParseError> {
-        self.parse_incremental_units(source, fragments, Profile::Wast, strict, None)
+        if let Some(parsed) = self.warm_wast_units(&source, strict, fragments) {
+            return parsed;
+        }
+        self.parse_incremental_units(source.into(), fragments, Profile::Wast, strict, None)
     }
 
     fn parse_incremental_units(
         &self,
-        source: Vec<u16>,
+        source: Cow<'_, [u16]>,
         fragments: &[TreeFragment<'_>],
         profile: Profile,
         strict: bool,
         revision: Option<super::glr::json_reuse::Revision<'_>>,
     ) -> Result<SyntaxTree, ParseError> {
-        if let Some((tree, roots, end, history)) =
-            self.try_parse_structural(Source::Units(Cow::Borrowed(&source)), fragments, profile)
-        {
-            let history = history.retain_proofs(|| Source::Units(Cow::Owned(source)));
-            return Ok(tree.finish(self, roots, end, history));
+        let mut packed = None;
+        let output = (matches!(profile, Profile::Wast | Profile::Lezer) && self.packed_unit_output)
+            .then_some(&mut packed);
+        if let Some((tree, roots, end, history)) = self.try_parse_structural(
+            Source::Units(Cow::Borrowed(&source)),
+            fragments,
+            profile,
+            output,
+        ) {
+            let history = history.retain_proofs(|| Source::Units(Cow::Owned(source.into_owned())));
+            return Ok(match packed {
+                Some(tree) => tree.with_structural_history(history),
+                None => tree.finish(self, roots, end, history),
+            });
         }
         match profile {
             Profile::Json => match revision {
@@ -310,6 +428,7 @@ impl Parser {
                 ),
             },
             Profile::Wast => self.parse_wast_units(&source, strict),
+            Profile::Lezer => self.parse_dfa_utf16(&source, strict),
         }
     }
 
@@ -318,19 +437,22 @@ impl Parser {
         input: Source<'_>,
         fragments: &[TreeFragment<'_>],
         profile: Profile,
+        packed: Option<&mut Option<SyntaxTree>>,
     ) -> Option<(TreeBuilder, Roots, usize, CheckpointHistory)> {
         let structural = StructuralReuse::new(self, &input, fragments, profile)?;
         let work = self.work_budget_for_len(input.len(), 128);
         let mut history = CheckpointHistory::new(None, &work);
         let mut tree = TreeBuilder::default();
-        let mut tokens = TokenCache::with_source(input, self, false);
-        if profile == Profile::Wast {
+        let mut tokens = TokenCache::with_source(input, self, packed.is_some());
+        if packed.is_none() && matches!(profile, Profile::Wast | Profile::Lezer) {
             tokens.use_precise_dfa_reads();
         }
         let reuse = Some(LrReuse {
             history: &mut history,
             suffix: None,
             structural: Some(structural),
+            packed,
+            sql_layout: false,
         });
         let (roots, end) = self
             .run_lr::<true>(tokens, Stack::new(self), &mut tree, work, reuse)
@@ -343,11 +465,29 @@ impl Parser {
         source: &str,
         fragments: &[TreeFragment<'_>],
         recovery: Option<GlrMode>,
+        profile: Option<Profile>,
         revision: Option<super::glr::json_reuse::Revision<'_>>,
     ) -> Result<SyntaxTree, ParseError> {
         let wast = recovery == Some(GlrMode::WastRecovering);
-        let json = recovery == Some(GlrMode::JsonRecovering);
-        if self
+        if wast && !self.supports_checkpoints() {
+            return self.run_glr(source, GlrMode::WastRecovering);
+        }
+        let retry = recovery.map(|mode| {
+            move |_| {
+                if mode == GlrMode::JsonRecovering
+                    && let Some(revision) = revision
+                {
+                    self.run_json_revision(Source::Bytes(Cow::Borrowed(source)), revision)
+                } else {
+                    self.run_glr(source, mode)
+                }
+            }
+        });
+        self.incremental_or(source, fragments, profile, profile.is_some(), false, retry)
+    }
+
+    fn supports_checkpoints(&self) -> bool {
+        !(self
             .context_tracker
             .as_ref()
             .is_some_and(|t| !t.deterministic)
@@ -355,13 +495,21 @@ impl Parser {
             || self
                 .tokenizers
                 .iter()
-                .any(|t| matches!(t, Tokenizer::External(t) if !t.deterministic))
-        {
-            if wast {
-                return self.run_glr(source, GlrMode::WastRecovering);
-            }
-            return self.parse(source).or_else(|error| match recovery {
-                Some(mode) => self.run_glr(source, mode),
+                .any(|t| matches!(t, Tokenizer::External(t) if !t.deterministic)))
+    }
+
+    fn incremental_or(
+        &self,
+        source: &str,
+        fragments: &[TreeFragment<'_>],
+        profile: Option<Profile>,
+        check_editor_depth: bool,
+        sql_layout: bool,
+        retry: Option<impl FnOnce(ParseError) -> Result<SyntaxTree, ParseError>>,
+    ) -> Result<SyntaxTree, ParseError> {
+        if !self.supports_checkpoints() {
+            return self.parse(source).or_else(|error| match retry {
+                Some(retry) => retry(error),
                 None => Err(error),
             });
         }
@@ -371,34 +519,47 @@ impl Parser {
         let (stack, mut tree) = history
             .resume(self, source, fragments, &work)
             .unwrap_or_else(|| (Stack::new(self), TreeBuilder::default()));
-        let mut tokens = TokenCache::new(source, self, false);
-        let profile = if wast {
-            Some(Profile::Wast)
-        } else if json {
-            Some(Profile::Json)
-        } else {
-            None
-        };
+        let cold_wast =
+            profile == Some(Profile::Wast) && self.packed_unit_output && fragments.is_empty();
+        let mut packed = None;
+        let sql_layout = sql_layout && stack.pos == 0;
+        let mut tokens = TokenCache::new(source, self, cold_wast || sql_layout);
         let structural = profile.and_then(|profile| {
             StructuralReuse::new(self, tokens.input_source(), fragments, profile)
         });
-        if wast && structural.is_some() {
+        if !cold_wast
+            && matches!(profile, Some(Profile::Wast | Profile::Lezer))
+            && structural.is_some()
+        {
             tokens.use_precise_dfa_reads();
         }
         let reuse = Some(LrReuse {
             history: &mut history,
             suffix: SuffixReuse::new(self, source, fragments),
             structural,
+            packed: (cold_wast || sql_layout).then_some(&mut packed),
+            sql_layout,
         });
-        let result = if wast || json {
+        let result = if check_editor_depth {
             self.run_lr::<true>(tokens, stack, &mut tree, work, reuse)
         } else {
             self.run_lr::<false>(tokens, stack, &mut tree, work, reuse)
         };
         match result {
-            Ok((roots, end)) => Ok(tree.finish(self, roots, end, Some(history))),
+            Ok((roots, end)) => Ok(match packed {
+                // Checkpoints still reference the original LR arena. Subtree
+                // proofs were mapped to the separate packed publication.
+                Some(published) if sql_layout => {
+                    // SQL freezes at physical group boundaries during capture.
+                    published.with_prefix_seed(Some(tree.into_prefix_seed(history)))
+                }
+                Some(published) => {
+                    published.with_packed_prefix_seed(tree.into_prefix_seed(history))
+                }
+                None => tree.finish(self, roots, end, Some(history)),
+            }),
             Err(error) => {
-                let Some(mode) = recovery else {
+                let Some(retry) = retry else {
                     return Err(error);
                 };
                 // The LR loop commits suffix decisions only on acceptance.
@@ -407,12 +568,7 @@ impl Parser {
                 history.stats = ReuseStats::default();
                 let seed =
                     (!history.checkpoints.is_empty()).then(|| tree.into_prefix_seed(history));
-                let result = if json && let Some(revision) = revision {
-                    self.run_json_revision(Source::Bytes(Cow::Borrowed(source)), revision)
-                } else {
-                    self.run_glr(source, mode)
-                };
-                result.map(|tree| tree.with_prefix_seed(seed))
+                retry(error).map(|tree| tree.with_prefix_seed(seed))
             }
         }
     }

@@ -114,7 +114,15 @@ impl State {
                 return Some("string");
             }
         }
-        if stream.match_regex(&CHARACTER, true).is_some() {
+        static UNIT_CHARACTER: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(&CHARACTER.as_str().replace(r"\x{ffff}", r"\x{10ffff}")).unwrap()
+        });
+        let character = if stream.has_unit_scalars() {
+            &UNIT_CHARACTER
+        } else {
+            &CHARACTER
+        };
+        if stream.match_regex(character, true).is_some() {
             return Some("string special");
         }
         if stream.match_regex(&NUMBER, true).is_some() {

@@ -33,6 +33,16 @@ fn audit(event: &str) -> Value {
     )
 }
 
+fn rounds(key: &str) -> usize {
+    number(
+        &serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/wast_byte_rounds.json"
+        ))
+        .unwrap(),
+        key,
+    )
+}
+
 fn fixture_row(fixture: &str, event: &str) -> Value {
     fixture
         .lines()
@@ -143,7 +153,7 @@ fn configured_type_rows_survive_viewport_staging_and_reconfigure_atomically() {
     let staged = audit("propsEnsure");
     let through = number(&staged, "through");
     let working = view
-        .ensure_wast_syntax_tree(through, 1_200)
+        .ensure_wast_syntax_tree(through, rounds("ensure5000"))
         .unwrap()
         .unwrap();
     let working_node = first_identifier(&working.tree);
@@ -222,7 +232,7 @@ fn viewport_styles_use_published_context_and_clip_to_valid_bytes() {
     let ensure = audit("stylesEnsure");
     let target = number(&ensure, "through");
     assert!(
-        view.ensure_wast_syntax_tree(target, 1_200)
+        view.ensure_wast_syntax_tree(target, rounds("ensure5000"))
             .unwrap()
             .is_some()
     );
@@ -324,7 +334,7 @@ fn viewport_data_uses_published_nodes_and_current_facets() {
     let ensure = audit("dataEnsure");
     let target = number(&ensure, "through");
     assert!(
-        view.ensure_wast_syntax_tree(target, 1_200)
+        view.ensure_wast_syntax_tree(target, rounds("ensure5000"))
             .unwrap()
             .is_some()
     );
@@ -412,7 +422,11 @@ fn browser_install_ensure_force_and_idle_keep_old_publications() {
     let state = view.state().clone();
     let ensure = audit("ensure");
     let end = number(&ensure, "through");
-    assert!(view.ensure_wast_syntax_tree(end, 1_199).unwrap().is_none());
+    assert!(
+        view.ensure_wast_syntax_tree(end, rounds("ensure5000") - 1)
+            .unwrap()
+            .is_none()
+    );
     assert!(!view.wast_syntax_tree_available(end));
     let staged = view.ensure_wast_syntax_tree(end, 1).unwrap().unwrap();
     assert_eq!(staged.parsed_to, end);
@@ -435,7 +449,7 @@ fn browser_install_ensure_force_and_idle_keep_old_publications() {
     let idle = audit("idle");
     let ticket = view.wast_idle_work().unwrap();
     let target = number(&idle, "through");
-    pending_rounds(&mut view, &ticket, target, 57_214);
+    pending_rounds(&mut view, &ticket, target, rounds("ensure100359") - 1);
     assert!(Arc::ptr_eq(&staged, &view.wast_syntax_tree(0).unwrap()));
     assert_eq!(
         view.run_wast_idle(&ticket, 1).unwrap(),
@@ -479,7 +493,7 @@ fn geometry_jump_uses_the_current_viewport_before_look_ahead() {
         })
     );
     published(&view, &blocked);
-    pending_rounds(&mut view, &ticket, target, 64_414);
+    pending_rounds(&mut view, &ticket, target, rounds("scroll110359") - 1);
     published(&view, &jump);
     assert_eq!(
         view.run_wast_idle(&ticket, 1).unwrap(),
@@ -492,7 +506,7 @@ fn geometry_jump_uses_the_current_viewport_before_look_ahead() {
     published(&view, &audit("idleViewport"));
     let ahead = audit("idleAhead");
     let target = number(&ahead, "length");
-    pending_rounds(&mut view, &ticket, target, 5_784);
+    pending_rounds(&mut view, &ticket, target, rounds("scroll120000") - 1);
     assert!(view.wast_syntax_tree(target).is_none());
     assert_eq!(
         view.run_wast_idle(&ticket, 1).unwrap(),
@@ -515,7 +529,10 @@ fn accepted_edit_attachment_and_reset_reject_tickets_and_staged_output() {
     report(&mut view, &audit("install"), 0);
     let initial = view.wast_syntax_tree(0).unwrap();
     let edit_work = view.wast_idle_work().unwrap();
-    let edit_stage = view.ensure_wast_syntax_tree(5_000, 1_200).unwrap().unwrap();
+    let edit_stage = view
+        .ensure_wast_syntax_tree(5_000, rounds("ensure5000"))
+        .unwrap()
+        .unwrap();
     let rejected = view.update_checked(
         edit(0..0, ")"),
         (),
@@ -611,7 +628,12 @@ fn accepted_edit_attachment_and_reset_reject_tickets_and_staged_output() {
     );
     assert_eq!(view.run_wast_idle(&detach_work, 1), Ok(None));
     let reset_work = view.wast_idle_work().unwrap();
-    let reset_stage = view.ensure_wast_syntax_tree(5_000, 2_000).unwrap().unwrap();
+    assert!(
+        view.ensure_wast_syntax_tree(5_000, rounds("reset5000") - 1)
+            .unwrap()
+            .is_none()
+    );
+    let reset_stage = view.ensure_wast_syntax_tree(5_000, 1).unwrap().unwrap();
     view.set_state(view.state().clone());
     assert!(view.wast_idle_work().is_none());
     report(&mut view, &audit("install"), 0);
@@ -626,7 +648,10 @@ fn edit_restores_staged_coverage_with_raw_offsets() {
     let source = "(func $f)\n".repeat(12_000);
     let (mut view, _) = view(&source);
     report(&mut view, &audit("install"), 0);
-    let stage = view.ensure_wast_syntax_tree(5_000, 1_200).unwrap().unwrap();
+    let stage = view
+        .ensure_wast_syntax_tree(5_000, rounds("ensure5000"))
+        .unwrap()
+        .unwrap();
     assert!(view.wast_syntax_tree(5_000).is_none());
     let row = audit("editAfterEnsure");
     assert_eq!(stage.tree.root().range().end, number(&row, "retainedStage"));
@@ -683,7 +708,15 @@ fn edit_publishes_the_mapped_in_flight_wast_prefix() {
     let pending = row("pending");
     let progress = number(&pending, "inFlight");
     let requested = number(&pending, "requested");
-    let staged = view.ensure_wast_syntax_tree(requested, 1_174).unwrap();
+    let staged = view
+        .ensure_wast_syntax_tree(requested, rounds("pending"))
+        .unwrap();
+    assert_eq!(
+        view.viewport_worker::<WastConfig>()
+            .unwrap()
+            .in_flight_progress(),
+        Some(progress)
+    );
     assert_eq!(staged.is_some(), pending["ensured"]);
     assert_eq!(
         view.wast_syntax_tree_available(progress),
@@ -697,7 +730,13 @@ fn edit_publishes_the_mapped_in_flight_wast_prefix() {
     assert_eq!(view.viewport().interval().end, number(&edited, "vp"));
     assert_eq!(
         view.wast_syntax_tree_available(progress + 1),
-        edited["available"]
+        edited["available"],
+        "published {:?}, pending {:?}, error {:?}",
+        view.wast_syntax_tree(0).map(|s| s.parsed_to),
+        view.viewport_worker::<WastConfig>()
+            .unwrap()
+            .in_flight_progress(),
+        view.wast_parse_error()
     );
     published(&view, &edited);
     let output = view.wast_syntax_tree(progress + 1).unwrap();
@@ -745,6 +784,16 @@ fn idle_restores_a_prefix_that_exceeds_the_edit_quota() {
     dispatch(&mut view, edit(0..0, ")"));
     let edit_row = audit("edit");
     let target = number(&edit_row, "through");
+    // A one-unit insertion retains enough physical syntax to finish within
+    // the edit quota. Replacing all covered input removes those donors.
+    published(&view, &edit_row);
+    let prefix = view
+        .state()
+        .text()
+        .slice(0..target)
+        .unwrap()
+        .replace("$f", "$g");
+    dispatch(&mut view, edit(0..target, &prefix));
     assert_eq!(view.wast_syntax_tree(0).unwrap().parsed_to, 3_000);
     assert!(!view.wast_syntax_tree_available(target));
     let ticket = view.wast_idle_work().unwrap();
@@ -765,8 +814,17 @@ fn idle_restores_a_prefix_that_exceeds_the_edit_quota() {
     assert_eq!(output.tree.root().range().end, number(&edit_row, "pub"));
     assert!(output.tree.root().children().next().unwrap().is_error());
     assert_eq!(old.parsed_to, number(&before, "through"));
+    // The replacement mapped the measured viewport end to the end of the
+    // replaced prefix. The next wake must therefore extend to EOF.
+    assert_eq!(view.viewport().interval().end, target);
+    let next = view.wast_idle_work().unwrap();
+    let step = view.run_wast_idle(&next, usize::MAX).unwrap().unwrap();
+    assert_eq!(
+        (step.target, step.published),
+        (view.state().text().len(), true)
+    );
     assert!(view.wast_idle_work().is_none());
-    assert_eq!((view.revision(), view.undo_depth()), (1, 1));
+    assert_eq!((view.revision(), view.undo_depth()), (2, 2));
 }
 
 #[test]
@@ -813,7 +871,7 @@ fn viewport_at_crlf_midpoint_rounds_up_without_a_slice_eof() {
     assert_eq!(&source[target - 1..target + 1], "\r\n");
     report_range(&mut view, target - 20..target);
     let ticket = view.wast_idle_work().unwrap();
-    pending_rounds(&mut view, &ticket, target, 65);
+    pending_rounds(&mut view, &ticket, target, rounds("crlf3110") - 1);
     assert!(view.wast_syntax_tree(target).is_none());
     assert_eq!(
         view.run_wast_idle(&ticket, 1).unwrap(),
@@ -859,10 +917,14 @@ fn views_share_only_the_incoming_publication() {
     let (mut first, _) = view(&source);
     report_range(&mut first, 0..9);
     let first_ticket = first.wast_idle_work().unwrap();
-    assert!(first.force_wast_parsing(8_000, 3_000).unwrap());
+    assert!(
+        first
+            .force_wast_parsing(8_000, rounds("views8000"))
+            .unwrap()
+    );
     let shared = first.state().clone();
     let later = first
-        .ensure_wast_syntax_tree(10_000, 1_200)
+        .ensure_wast_syntax_tree(10_000, rounds("views10000"))
         .unwrap()
         .unwrap();
 
@@ -902,15 +964,20 @@ fn views_share_only_the_incoming_publication() {
 }
 
 #[test]
-fn opt_in_never_feeds_state_consumers_or_falls_back_on_limit() {
-    let source = " ".repeat(4_000) + &"(;".repeat(4_096);
-    let (mut view, _) = view(&source);
+fn opt_in_never_feeds_state_consumers_or_falls_back_on_a_strict_error() {
+    let source = " ".repeat(4_000) + &"\"\\".repeat(4_096);
+    let strict = wast_language().configure(Some(true), None);
+    let mut view = EditorView::<()>::new(
+        EditorState::with_extensions(source.as_str(), strict.viewport_extension().unwrap())
+            .unwrap(),
+    );
     let old = view.wast_syntax_tree(0).unwrap();
     report_range(&mut view, 0..2);
     let ticket = view.wast_idle_work().unwrap();
     let error = view.run_wast_idle(&ticket, 10_000).unwrap_err();
-    let WastViewportError::Parse(error @ ParseError::LimitExceeded { .. }) = error else {
-        panic!("expected a parse limit, got {error:?}");
+    let WastViewportError::Parse(error @ ParseError::UnexpectedToken { offset: 4000, .. }) = error
+    else {
+        panic!("expected a strict parse error, got {error:?}");
     };
     assert_eq!(view.wast_parse_error(), Some(error));
     assert_eq!(

@@ -56,7 +56,7 @@ fn effects(effects: &[StateEffect]) -> String {
         .iter()
         .map(|effect| {
             let target = effect.get(&PAGE_SCROLL_INTO_VIEW).unwrap();
-            format!("{},{}", target.head, target.y_margin)
+            format!("{},{}", target.range.head(), target.y_margin)
         })
         .collect::<Vec<_>>()
         .join("|")

@@ -43,6 +43,7 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
         )],
     )
     .expect("valid tables for the pinned Rust grammar")
+    .with_forward_unit_fragments()
 });
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
@@ -151,7 +152,6 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 }
 
 const MAX_RECOVERY_RETRY_BYTES: usize = 16 * 1024;
-const MAX_STRUCT_REPAIR_BYTES: usize = 128 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Cache {
@@ -166,57 +166,17 @@ pub(super) struct Parsed {
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    if strict {
-        return super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, true));
-    }
-    match finish_strict(source, PARSER.parse(source)) {
-        Err(ParseError::UnexpectedToken { .. }) => PARSER.parse_recovering(source),
-        result => result,
-    }
+    super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, strict))
 }
 
 /// Parse Rust syntax from exact UTF-16 units. Ranges and error offsets count
 /// units. Do not project line endings, install editor properties, or retain
-/// checkpoints. Permissive parsing uses bounded grammar recovery and can
-/// repair one missing type parameter closer before a struct body.
+/// checkpoints. Recovery uses the same LR actions as the mounted parser.
 pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
-    let tree = PARSER.raw().parse_lr_utf16(source, strict)?;
-    let tree = if !strict && source.len() < MAX_STRUCT_REPAIR_BYTES / size_of::<u16>() {
-        repair_unit_struct_type_parameters(source, tree.root()).unwrap_or(tree)
-    } else {
-        tree
-    };
-    Ok(SyntaxTree::from_raw(tree))
-}
-
-fn repair_unit_struct_type_parameters(
-    source: &[u16],
-    root: codemirror_syntax::SyntaxNode<'_>,
-) -> Option<codemirror_syntax::SyntaxTree> {
-    let mut pending = vec![(root, false)];
-    let at = loop {
-        let (node, in_parameters) = pending.pop()?;
-        let span = node.range();
-        if in_parameters
-            && node.is_error()
-            && span.len() == 1
-            && source.get(span.start) == Some(&u16::from(b'{'))
-        {
-            break span.start;
-        }
-        pending.extend(node.children().rev().map(|child| {
-            let enters_parameters = node.name() == "StructItem" && child.name() == "TypeParamList";
-            (child, in_parameters || enters_parameters)
-        }));
-    };
-    let mut attempted = Vec::with_capacity(source.len() + 1);
-    attempted.extend_from_slice(&source[..at]);
-    attempted.push(u16::from(b'>'));
-    attempted.extend_from_slice(&source[at..]);
-    let mut repaired = PARSER.raw().parse_lr_utf16(&attempted, true).ok()?;
-    repaired
-        .project_missing_unit(at, |root| verified_struct_type_close(root, at))
-        .then_some(repaired)
+    PARSER
+        .raw()
+        .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
 }
 
 /// Parse selected parts of exact UTF-16 input with the raw grammar. The
@@ -270,22 +230,8 @@ pub(super) fn parse(
         PARSER.parse_incremental(&input.text, fragment.clone())
     };
     let (tree, recovered) = match finish_strict(&input.text, lr) {
-        Err(ParseError::UnexpectedToken { offset, state, .. }) if !strict => {
+        Err(ParseError::UnexpectedToken { .. }) if !strict => {
             let keep_prefix = source.len() <= MAX_RECOVERY_RETRY_BYTES;
-            if source.len() <= MAX_STRUCT_REPAIR_BYTES
-                // Preserve the small-input retry. For larger inputs, don't
-                // retry at braces where the parser cannot act on a type closer.
-                && (keep_prefix || PARSER.tables().has_action(state, tokens::TYPE_CLOSE).is_some())
-                && let Some(tree) = repair_struct_type_parameters(&input.text, offset)
-            {
-                // Drop the temporary byte before mapping back to original lines.
-                let original = |at| byte(at - usize::from(at > offset));
-                return Ok(Parsed {
-                    nodes: project(&tree, original, Some(offset)),
-                    cache: None,
-                    recovered: true,
-                });
-            }
             let tree = if keep_prefix {
                 // Repeat strict LR to keep validated checkpoints for a later edit.
                 PARSER.parse_incremental_recovering(&input.text, fragment.as_slice())
@@ -298,7 +244,7 @@ pub(super) fn parse(
     }
     .map_err(|error| error.map_offset(byte))?;
     Ok(Parsed {
-        nodes: project(&tree, byte, None),
+        nodes: project(&tree, byte),
         cache: tree.has_incremental_state().then(|| {
             let mut reuse = if recovered {
                 ReuseStats::default()
@@ -312,48 +258,11 @@ pub(super) fn parse(
     })
 }
 
-// Try one strict parse at the unexpected brace. Accept the repair only when
-// the inserted `>` closes a struct's parameters immediately before its body.
-fn repair_struct_type_parameters(text: &str, at: usize) -> Option<SyntaxTree> {
-    if text.as_bytes().get(at) != Some(&b'{') {
-        return None;
-    }
-    let mut repaired = text.to_owned();
-    repaired.insert(at, '>');
-    let tree = finish_strict(&repaired, PARSER.parse(&repaired)).ok()?;
-    verified_struct_type_close(tree.raw().root(), at)
-        .is_some()
-        .then_some(tree)
-}
-
-fn verified_struct_type_close(
-    mut parent: codemirror_syntax::SyntaxNode<'_>,
-    at: usize,
-) -> Option<codemirror_syntax::SyntaxNode<'_>> {
-    loop {
-        let child = parent.children().find(|node| node.range().contains(&at))?;
-        if parent.name() == "StructItem" && child.name() == "TypeParamList" {
-            let close = child.children().next_back()?;
-            if close.term() == tokens::TYPE_CLOSE && close.range() == (at..at + 1) {
-                let has_body = parent.children().any(|node| {
-                    node.name() == "FieldDeclarationList" && node.range().start == at + 1
-                });
-                return has_body.then_some(close);
-            }
-        }
-        parent = child;
-    }
-}
-
 pub(super) fn published_nodes(tree: &SyntaxTree) -> Vec<Node> {
-    project(tree, std::convert::identity, None)
+    project(tree, std::convert::identity)
 }
 
-fn project(
-    tree: &SyntaxTree,
-    byte: impl Fn(usize) -> usize,
-    missing_type_close: Option<usize>,
-) -> Vec<Node> {
+fn project(tree: &SyntaxTree, byte: impl Fn(usize) -> usize) -> Vec<Node> {
     let mut stack = vec![(tree.root(), None::<usize>)];
     let mut nodes: Vec<Node> = Vec::new();
     while let Some((syntax, parent)) = stack.pop() {
@@ -362,12 +271,8 @@ fn project(
         if let Some(parent) = parent {
             nodes[parent].children.push(id);
         }
-        let (term, kind) =
-            if syntax.term() == tokens::TYPE_CLOSE && missing_type_close == Some(range.start) {
-                (0, RustNodeKind::Error)
-            } else {
-                (syntax.term(), RustNodeKind::from_name(syntax.name()))
-            };
+        let term = syntax.term();
+        let kind = RustNodeKind::from_name(syntax.name());
         nodes.push(Node {
             kind,
             term: Some(term),

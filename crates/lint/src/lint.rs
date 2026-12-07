@@ -26,7 +26,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fmt,
     ops::Range,
     sync::{Arc, LazyLock},
@@ -45,8 +45,10 @@ mod action_events;
 mod batch_results;
 mod debounce;
 mod gutter;
+mod gutter_hover;
 mod import;
 mod markers;
+mod message;
 mod panel;
 mod providers;
 mod scheduler;
@@ -61,9 +63,11 @@ pub use gutter::{
     lint_gutter_tooltip, lint_gutter_tooltip_at, lint_gutter_widget_marker,
     open_lint_gutter_tooltip, plan_lint_gutter_tooltip, plan_lint_gutter_tooltip_at,
 };
+pub use gutter_hover::LintGutterHover;
 use import::{IMPORT_DIAGNOSTICS, ImportedRange};
 pub use import::{Utf16Diagnostic, import_utf16_diagnostics};
 pub use markers::{DiagnosticMarker, lint_diagnostic_decorations};
+pub use message::DiagnosticMessageRenderer;
 pub use panel::{
     LintCommand, LintPanelKeyAction, LintPanelPresentation, LintPanelRow, LintPanelRowContent,
     LintPanelRowId, close_lint_panel, lint_keymap, lint_panel_action_keys, lint_panel_active_mark,
@@ -77,8 +81,9 @@ pub use providers::{
 pub use scheduler::{DEFAULT_LINT_DELAY, LintRun, LintScheduler};
 use scheduler::{DOCUMENT_VERSION, PublicationScope};
 pub use tooltip::{
-    LintTooltip, LintTooltipHide, LintTooltipPlan, filter_tooltip_diagnostics, lint_hover_tooltip,
-    lint_tooltip_at, plan_lint_navigation_hover, plan_lint_tooltip_at, tooltip_list_filter,
+    LintTooltip, LintTooltipHide, LintTooltipPlan, bind_lint_navigation_hover,
+    filter_tooltip_diagnostics, lint_hover_tooltip, lint_tooltip_at, plan_lint_navigation_hover,
+    plan_lint_tooltip_at, tooltip_list_filter,
 };
 
 /// Diagnostic priority, from lowest to highest.
@@ -96,6 +101,7 @@ pub struct Diagnostic {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
+    pub render_message: Option<DiagnosticMessageRenderer>,
     pub source: Option<String>,
     pub mark_class: Option<String>,
     pub actions: Vec<Action>,
@@ -108,6 +114,7 @@ impl Diagnostic {
             range,
             severity,
             message: message.into(),
+            render_message: None,
             source: None,
             mark_class: None,
             actions: Vec::new(),
@@ -268,13 +275,13 @@ impl LintState {
                 .filter_map(|input| input.config.marker_filter.as_ref()),
         );
         let mut diagnostics = if let Some(first) = list_filters.next() {
-            let mut filtered = first(publication.diagnostics.to_values(), state);
+            let mut filtered = first(publication.values(), state);
             for filter in list_filters {
                 filtered = filter(filtered, state);
             }
             Cow::Owned(filtered.into_iter().map(Arc::new).collect())
         } else {
-            publication.diagnostics.shared()
+            Cow::Borrowed(publication.diagnostics)
         };
         for filter in state.facet(&MARKER_LIST_FILTERS)?.iter() {
             diagnostics = Cow::Owned(filter(diagnostics.into_owned(), state));
@@ -321,13 +328,8 @@ impl LintState {
                 next.panel_open = false;
             }
         }
-        let direct = update.state().field(&DIRECT_PUBLICATIONS)?;
-        for (index, effect) in update.transaction().effects().iter().enumerate() {
-            let shared = direct
-                .as_ref()
-                .and_then(|rows| rows.get(&index))
-                .map(Vec::as_slice);
-            if let Some(publication) = published_diagnostics(effect, update, shared) {
+        for effect in update.transaction().effects() {
+            if let Some(publication) = published_diagnostics(effect, update) {
                 let next = Arc::make_mut(&mut next);
                 if auto_panel {
                     next.panel_open = !publication.diagnostics.is_empty();
@@ -362,9 +364,7 @@ static LINT_STATE: LazyLock<StateField<LintState>> = LazyLock::new(|| {
         StateFieldOptions::default().provide(panel::provide),
     )
 });
-static SET_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Diagnostic>>> =
-    LazyLock::new(StateEffectType::new);
-static SET_SHARED_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Arc<Diagnostic>>>> =
+static SET_DIAGNOSTICS: LazyLock<StateEffectType<Vec<Arc<Diagnostic>>>> =
     LazyLock::new(StateEffectType::new);
 static MOVE_PANEL_SELECTION: LazyLock<StateEffectType<LocatedDiagnostic>> =
     LazyLock::new(StateEffectType::new);
@@ -446,13 +446,15 @@ pub fn marker_list_filter(
 /// Replace the current diagnostics. Ranges are measured in the transaction's
 /// resulting text. Invalid ranges are skipped rather than clipped. Like the
 /// upstream effect, this effect does not rebase its payload when mapped.
-pub fn set_diagnostics_effect() -> &'static StateEffectType<Vec<Diagnostic>> {
+pub fn set_diagnostics_effect() -> &'static StateEffectType<Vec<Arc<Diagnostic>>> {
     &SET_DIAGNOSTICS
 }
 
 /// Build a replacement transaction for an editor with [`extension`] enabled.
 pub fn set_diagnostics(diagnostics: Vec<Diagnostic>) -> Transaction {
-    Transaction::default().with_effects([set_diagnostics_effect().of(diagnostics)])
+    Transaction::default().with_effects([
+        set_diagnostics_effect().of(diagnostics.into_iter().map(Arc::new).collect())
+    ])
 }
 
 /// Build a replacement transaction that also installs lint state if needed.
@@ -464,10 +466,10 @@ pub fn set_diagnostics_for(state: &EditorState, diagnostics: Vec<Diagnostic>) ->
 /// Replace the current diagnostics with caller-owned identities. Use the same
 /// `Arc` in later publications to retain panel rows and keep existing action
 /// handles live. Value-list filters can still replace those identities.
-/// Like [`set_diagnostics_effect`], this effect does not rebase its ranges.
+/// This is an alias for [`set_diagnostics_effect`], not a second effect type.
 /// Use [`set_shared_diagnostics_for`] to install lint state on publication.
 pub fn set_shared_diagnostics_effect() -> &'static StateEffectType<Vec<Arc<Diagnostic>>> {
-    &SET_SHARED_DIAGNOSTICS
+    set_diagnostics_effect()
 }
 
 /// Publish shared diagnostics and install lint state if needed. Ranges refer
@@ -495,77 +497,28 @@ fn enable_lint(state: &EditorState, transaction: Transaction) -> Transaction {
     }
 }
 
-// The public effect carries values. When the gutter is installed, allocate their
-// identities once per effect occurrence in this update, for both marker layers.
-// Reapplying even the same effect in a later transaction creates new identities.
-type DirectPublications = HashMap<usize, Vec<Arc<Diagnostic>>>;
-static DIRECT_PUBLICATIONS: LazyLock<StateField<DirectPublications>> = LazyLock::new(|| {
-    StateField::new(
-        |_| Ok(HashMap::new()),
-        |_, update| {
-            Ok(update
-                .transaction()
-                .effects()
-                .iter()
-                .enumerate()
-                .filter_map(|(index, effect)| {
-                    let values = effect.get(&SET_DIAGNOSTICS)?;
-                    Some((index, values.iter().cloned().map(Arc::new).collect()))
-                })
-                .collect())
-        },
-    )
-});
-
-enum DiagnosticList<'a> {
-    Values(&'a [Diagnostic]),
-    Shared(&'a [Arc<Diagnostic>]),
-}
-
-impl DiagnosticList<'_> {
-    fn is_empty(&self) -> bool {
-        match self {
-            Self::Values(values) => values.is_empty(),
-            Self::Shared(shared) => shared.is_empty(),
-        }
-    }
-
-    fn to_values(&self) -> Vec<Diagnostic> {
-        match self {
-            Self::Values(values) => values.to_vec(),
-            Self::Shared(shared) => shared.iter().map(|d| d.as_ref().clone()).collect(),
-        }
-    }
-
-    fn shared(&self) -> Cow<'_, [Arc<Diagnostic>]> {
-        match self {
-            Self::Values(values) => Cow::Owned(values.iter().cloned().map(Arc::new).collect()),
-            Self::Shared(shared) => Cow::Borrowed(shared),
-        }
-    }
-}
-
 struct PublishedDiagnostics<'a> {
-    diagnostics: DiagnosticList<'a>,
+    diagnostics: &'a [Arc<Diagnostic>],
     scope: &'a PublicationScope,
     imported: bool,
+}
+
+impl PublishedDiagnostics<'_> {
+    fn values(&self) -> Vec<Diagnostic> {
+        self.diagnostics
+            .iter()
+            .map(|row| row.as_ref().clone())
+            .collect()
+    }
 }
 
 fn published_diagnostics<'a>(
     effect: &'a StateEffect,
     update: &StateUpdate<'_>,
-    shared: Option<&'a [Arc<Diagnostic>]>,
 ) -> Option<PublishedDiagnostics<'a>> {
     if let Some(diagnostics) = effect.get(&SET_DIAGNOSTICS) {
         return Some(PublishedDiagnostics {
-            diagnostics: shared.map_or(DiagnosticList::Values(diagnostics), DiagnosticList::Shared),
-            scope: &PublicationScope::Document,
-            imported: false,
-        });
-    }
-    if let Some(diagnostics) = effect.get(&SET_SHARED_DIAGNOSTICS) {
-        return Some(PublishedDiagnostics {
-            diagnostics: DiagnosticList::Shared(diagnostics),
+            diagnostics,
             scope: &PublicationScope::Document,
             imported: false,
         });
@@ -573,7 +526,7 @@ fn published_diagnostics<'a>(
     if let Some(import) = effect.get(&IMPORT_DIAGNOSTICS) {
         return (update.changes().is_empty() && update.start().text() == &import.text).then_some(
             PublishedDiagnostics {
-                diagnostics: DiagnosticList::Shared(&import.diagnostics),
+                diagnostics: &import.diagnostics,
                 scope: &PublicationScope::Document,
                 imported: true,
             },
@@ -588,7 +541,7 @@ fn published_diagnostics<'a>(
         .field(&DOCUMENT_VERSION)
         .expect("valid lint document version")?;
     Arc::ptr_eq(&version, &result.version).then_some(PublishedDiagnostics {
-        diagnostics: DiagnosticList::Shared(&result.diagnostics),
+        diagnostics: &result.diagnostics,
         scope: &result.scope,
         imported: false,
     })

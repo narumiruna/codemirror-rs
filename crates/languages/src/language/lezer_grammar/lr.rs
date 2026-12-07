@@ -1,14 +1,14 @@
 use std::{ops::Range, sync::LazyLock};
 
-use crate::Text;
+use crate::{ChangeSet, Text};
 
 use super::{
     super::{
         editor_line_policy::EditorLinePolicy,
         lezer::{
-            CLOSED_BY, FOLD, GROUP, LANGUAGE_DATA, LanguageFacet, NodeTypes, NormalizedEdges,
-            OPENED_BY, ParseError, Parser, ReuseStats, SyntaxTree, UNIT_FOLD, parse_byte_input,
-            stock_fold, stock_unit_fold,
+            CLOSED_BY, FOLD, GROUP, LANGUAGE_DATA, LanguageFacet, NodeTypes, OPENED_BY, ParseError,
+            Parser, ReuseStats, SyntaxTree, UNIT_FOLD, UnitIndex, parse_byte_input, stock_fold,
+            stock_unit_fold,
         },
     },
     LezerNodeKind, Node, highlight, parser, tables,
@@ -75,6 +75,7 @@ fn node_types(editor_props: bool) -> NodeTypes {
 pub(super) struct Cache {
     pub(super) tree: SyntaxTree,
     pub(super) reuse: ReuseStats,
+    pub(super) unit_coordinates: bool,
 }
 
 /// Parse original grammar source without normalizing editor line breaks.
@@ -82,14 +83,9 @@ pub(super) struct Cache {
 /// Strict parsing skips recovery after a stall. Either mode can reach a
 /// native parser limit. Unlike [`super::LezerDocument`], this API does not
 /// fall back to a local parser. It has the same grammar properties as
-/// [`parse_raw_utf16`]. Strict parses project the unit layout to byte ranges.
+/// [`parse_raw_utf16`]. Project the unit layout to byte ranges in both modes.
 pub fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    if strict {
-        return parse_byte_input(source, |units| parse_raw_utf16(units, true));
-    }
-    PARSER
-        .parse_incremental_recovering(source, &[])
-        .map(|tree| tree.with_grammar_rows(grammar_node_types().clone()))
+    parse_byte_input(source, |units| parse_raw_utf16(units, strict))
 }
 
 /// Parse the full source as exact UTF-16 code units, including lone surrogates.
@@ -130,35 +126,95 @@ pub(crate) fn parse_unit_attachment(
         .map(SyntaxTree::from_raw)
 }
 
-pub(super) fn parse_strict(
+pub(super) fn parse_physical_editor(
     text: &Text,
     line_policy: EditorLinePolicy,
-) -> Result<Vec<Node>, ParseError> {
-    let input = line_policy.input(text);
-    let tree = parse_raw(&input.text, true)
-        .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
-    Ok(nodes(&tree, |at| input.original_byte(at)))
+    strict: bool,
+    previous: Option<(&Cache, &Text, &ChangeSet)>,
+    open_edges: [bool; 2],
+) -> Result<(Vec<Node>, Cache), ParseError> {
+    // Even a short donor can supply an object after an insertion. The
+    // fragment cursor tests eligibility against the new input length.
+    let current = line_policy.input(text);
+    let (index, units) = UnitIndex::new(&current.text);
+    let mut gaps = Vec::new();
+    if let Some((cache, before, changes)) = previous.filter(|(cache, _, _)| cache.unit_coordinates)
+    {
+        let prior = line_policy.input(before);
+        let (old_index, _) = UnitIndex::new(&prior.text);
+        let desc = changes.desc(before.len()).expect("accepted edits");
+        for (a, b) in desc.gaps() {
+            let gap = &text.as_str()[b.clone()];
+            let left = usize::from(b.start != 0 && gap.starts_with('\n'));
+            let right = usize::from(b.end != text.len() && gap.ends_with('\r'));
+            if gap.len() > left + right {
+                let old = old_index.unit_at_boundary(prior.normalized_byte(a.start + left))
+                    ..old_index.unit_at_boundary(prior.normalized_byte(a.end - right));
+                let new = index.unit_at_boundary(current.normalized_byte(b.start + left))
+                    ..index.unit_at_boundary(current.normalized_byte(b.end - right));
+                gaps.push((cache.tree.raw(), old, new));
+            }
+        }
+    }
+    let byte = |at| current.original_byte(index.byte_at(at));
+    PARSER
+        .raw()
+        .parse_forward_unit_fragments(&units, strict, gaps.into_iter(), open_edges)
+        .map_err(|e| e.map_offset(byte))
+        .map(|tree| {
+            let tree = SyntaxTree::from_raw(tree);
+            (
+                nodes(&tree, byte),
+                Cache {
+                    tree,
+                    reuse: ReuseStats::default(),
+                    unit_coordinates: true,
+                },
+            )
+        })
 }
 
 pub(super) fn parse(
     text: &Text,
-    reuse: Option<NormalizedEdges<'_>>,
+    reuse: Option<(&SyntaxTree, &Text, &ChangeSet)>,
     line_policy: EditorLinePolicy,
 ) -> (Vec<Node>, Option<Cache>) {
     let input = line_policy.input(text);
-    let fragments = reuse.map_or_else(Vec::new, |edges| {
-        edges.fragments(text.as_str(), input.text.len(), |at| {
-            input.normalized_byte(at)
-        })
+    let fragments = reuse.map_or_else(Vec::new, |(tree, before, changes)| {
+        let old_input = line_policy.input(before);
+        let desc = changes.desc(before.len()).expect("validated Lezer edits");
+        desc.gaps()
+            .filter_map(|(old, new)| {
+                // A changed neighbor can split or join CRLF. Exclude that unit
+                // before mapping either end to normalized parser coordinates.
+                let gap = &text.as_str()[new.clone()];
+                let left = usize::from(new.start != 0 && gap.starts_with('\n'));
+                let right = usize::from(new.end != text.len() && gap.ends_with('\r'));
+                (gap.len() > left + right).then(|| codemirror_syntax::TreeFragment {
+                    tree: tree.raw(),
+                    old_range: old_input.normalized_byte(old.start + left)
+                        ..old_input.normalized_byte(old.end - right),
+                    new_range: input.normalized_byte(new.start + left)
+                        ..input.normalized_byte(new.end - right),
+                })
+            })
+            .collect()
     });
-    if let Ok(tree) = PARSER.parse_incremental_recovering(&input.text, &fragments) {
+    if let Ok(tree) = PARSER
+        .raw()
+        .parse_incremental_lezer_recovering(&input.text, &fragments)
+        .map(SyntaxTree::from_raw)
+    {
         let mut reuse = tree.reuse_stats();
         reuse.resumed_at = input.original_byte(reuse.resumed_at);
         let nodes = nodes(&tree, |at| input.original_byte(at));
         (
             nodes,
-            tree.has_incremental_state()
-                .then_some(Cache { tree, reuse }),
+            tree.has_incremental_state().then_some(Cache {
+                tree,
+                reuse,
+                unit_coordinates: false,
+            }),
         )
     } else {
         let mut nodes = parser::parse(&input.text);

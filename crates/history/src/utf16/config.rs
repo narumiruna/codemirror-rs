@@ -7,7 +7,7 @@ use std::{
 
 use codemirror_state::{
     ConfigurationError, EditError, HistoryPolicy as StateHistoryPolicy,
-    utf16::{EditorState, Extension, Facet, StateUpdate, Transaction, TransactionPlan},
+    utf16::{CandidateUpdate, EditorState, Extension, Facet, Transaction, TransactionPlan},
 };
 
 use super::UpdateMetadata;
@@ -169,7 +169,7 @@ pub fn history(config: HistoryConfig) -> Extension {
 /// and facets on the borrowed result, but cannot start transactions on it.
 /// The second argument reports whether the edits touch.
 pub type InstalledJoinToEvent =
-    dyn Fn(&StateUpdate<'_>, bool) -> Result<bool, ConfigurationError> + Send + Sync;
+    dyn Fn(&CandidateUpdate<'_>, bool) -> Result<bool, ConfigurationError> + Send + Sync;
 
 /// Policy input for the installed field. This does not use the legacy
 /// full-result [`JoinToEvent`] callback.
@@ -208,7 +208,7 @@ impl InstalledHistoryPolicy {
 
     pub(super) fn join_edit(
         &self,
-        tr: &StateUpdate<'_>,
+        tr: &CandidateUpdate<'_>,
         adjacent: bool,
     ) -> Result<bool, EditError> {
         Ok(try_joins(&self.joins, adjacent, |join| join(tr, adjacent))?)

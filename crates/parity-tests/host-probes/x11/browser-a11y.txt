@@ -8,3 +8,8 @@ ax=empty/editor name=Editor multiline=true focused=false text="🦀éb céd" sel
 ax=empty/find name=Find multiline=false focused=true text="" selection=0..0 placeholder="Find"
 ax=closed/editor name=Editor multiline=true focused=true text="🦀éb céd" selection=5..6 placeholder=""
 ax=closed/find missing
+ax=completion text="é a" focused=true controls=listbox selected=alpha composing=false
+ax=moved text="é a" focused=true controls=listbox selected=alpine composing=false
+ax=preedit text="é a´" focused=true controls=listbox selected=alpine composing=true
+ax=commit text="é aé" focused=true controls=listbox selected=alpine composing=false
+ax=ordinary text="é alpinee" focused=true controls=- selected=- composing=false

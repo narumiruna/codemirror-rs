@@ -16,73 +16,89 @@ use crate::{
             ISOLATE, Isolation, LanguageFacet, NodeTypes, ParseError, SyntaxNode, SyntaxTree,
             UnitNode, fold_unit_node, style_tags, unit_bracket_provider, unit_indent,
         },
+        template_mixed::attachment::{self, Config, Snapshot, Stage},
         unit_language,
         utf16::{
             FoldSyntax, IndentContext, IndentSyntax, fold_syntax_provider, indent_syntax_provider,
         },
     },
     language_data::NativeLanguage,
-    utf16::{EditorState, Extension, StateContext, StateField, Text},
+    utf16::{EditorState, Extension, StateContext, Text},
 };
 
 use super::{CLOSE_BRACKETS, VueExpressionKind, VueTop, tables, template_parser};
 
 const KIND: NativeLanguage = NativeLanguage::Vue;
 
-/// Attach synchronous stock Vue syntax. Only the winning unit language parses.
-/// Edits reparse from scratch. Stored line breaks contribute one LF each.
+/// Attach stock Vue syntax. Initial work targets 3000 UTF-16 units. Drive
+/// [`crate::language::template_view_worker_utf16`] to publish later coverage.
+/// Edits start a new parser revision. Stored breaks contribute one LF each.
 /// The mounted tree supplies positional language data, highlights, indentation,
 /// folding, bracket matching and syntax selection. Neutral language-data queries
 /// enter Vue replacements and their expressions only in the interior of their ranges.
 /// This extension does not install completion sources or input handlers.
 pub fn vue_utf16_extension() -> Extension {
-    static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
-        Extension::group([
-            unit_language::register(KIND, Some(html_language().data_facet())),
-            unit_language::metadata_provider(),
-            fold_syntax_provider(|state| {
-                vue_syntax_utf16(state)
-                    .expect("resolved Vue unit syntax")
-                    .map(|syntax| syntax as Arc<dyn FoldSyntax>)
-            }),
-            indent_syntax_provider(|state| {
-                vue_syntax_utf16(state)
-                    .expect("resolved Vue unit syntax")
-                    .map(|syntax| syntax as Arc<dyn IndentSyntax>)
-            }),
-            unit_bracket_provider(),
-        ])
-    });
-    EXTENSION.clone()
+    Extension::group([vue_language_utf16_extension(), input_data()])
 }
 
-static SYNTAX: LazyLock<StateField<Option<Arc<VueUnitSyntax>>>> = LazyLock::new(|| {
-    StateField::new(
-        parse_active,
-        |previous: &Option<Arc<VueUnitSyntax>>, update| {
-            let state = update.state();
-            if update.changes().is_empty()
-                && unit_language::is_active(state, KIND)?
-                && let Some(previous) = previous
-            {
-                return Ok(Some(previous.clone()));
-            }
-            parse_active(state)
-        },
+/// The pinned `vueLanguage`: stock mixed syntax without the bundle's bracket settings.
+/// Adding or removing stock support keeps this parser identity.
+pub fn vue_language_utf16_extension() -> Extension {
+    static LANGUAGE: LazyLock<Extension> =
+        LazyLock::new(|| install(&html_language().with_stock_mounts(), true));
+    LANGUAGE.clone()
+}
+
+fn input_data() -> Extension {
+    html_language().utf16_data(
+        LanguageData::default().with(
+            "closeBrackets",
+            CloseBracketData {
+                brackets: Some(
+                    CLOSE_BRACKETS
+                        .map(|token| token.encode_utf16().collect())
+                        .into(),
+                ),
+                ..Default::default()
+            },
+        ),
     )
-});
-
-pub(in crate::language) fn unit_syntax_field() -> Extension {
-    (&*SYNTAX).into()
 }
 
-fn parse_active(
-    state: &StateContext<'_>,
-) -> Result<Option<Arc<VueUnitSyntax>>, ConfigurationError> {
-    if !unit_language::is_active(state, KIND)? {
-        return Ok(None);
-    }
-    VueUnitSyntax::parse(state.text()).map(Arc::new).map(Some)
+/// Attach Vue over the configured HTML parser and install the supplied base support.
+/// Vue replaces the base dialect with self-closing syntax.
+pub fn vue_utf16_with_html_base(base: &HtmlLanguage, base_support: Extension) -> Extension {
+    let parser = if base.same_configuration(&html_language().with_stock_mounts()) {
+        vue_language_utf16_extension()
+    } else {
+        install(base, false)
+    };
+    Extension::group([parser, base_support, input_data()])
+}
+
+fn install(base: &HtmlLanguage, stock: bool) -> Extension {
+    let base = base.configure(
+        Some(HtmlOptions {
+            self_closing_tags: true,
+            ..HtmlOptions::default()
+        }),
+        None,
+    );
+    Extension::group([
+        attachment::register(Config::Vue(base), stock, Some(html_language().data_facet())),
+        unit_language::metadata_provider(),
+        fold_syntax_provider(|state| {
+            vue_syntax_utf16(state)
+                .expect("resolved Vue unit syntax")
+                .map(|syntax| syntax as Arc<dyn FoldSyntax>)
+        }),
+        indent_syntax_provider(|state| {
+            vue_syntax_utf16(state)
+                .expect("resolved Vue unit syntax")
+                .map(|syntax| syntax as Arc<dyn IndentSyntax>)
+        }),
+        unit_bracket_provider(),
+    ])
 }
 
 /// Read the published Vue snapshot without parsing. Return `None` if Vue is inactive.
@@ -95,9 +111,10 @@ pub fn vue_syntax_utf16(
 pub(in crate::language) fn syntax_in_context(
     state: &StateContext<'_>,
 ) -> Result<Option<Arc<VueUnitSyntax>>, ConfigurationError> {
-    Ok(state
-        .field(&SYNTAX)?
-        .and_then(|value| value.as_ref().clone()))
+    Ok(match attachment::snapshot(state)? {
+        Some(Snapshot::Vue(syntax)) => Some(syntax),
+        _ => None,
+    })
 }
 
 /// The HTML host and its Vue template mounts for one immutable lossless state.
@@ -108,19 +125,29 @@ pub struct VueUnitSyntax {
 }
 
 impl VueUnitSyntax {
-    fn parse(text: &Text) -> Result<Self, ConfigurationError> {
-        static HTML: LazyLock<HtmlLanguage> = LazyLock::new(|| {
-            html_language().with_stock_mounts().configure(
-                Some(HtmlOptions {
-                    self_closing_tags: true,
-                    ..HtmlOptions::default()
-                }),
-                None,
-            )
-        });
+    pub(in crate::language) fn build(
+        base: HtmlLanguage,
+        text: &Text,
+        stage: Option<Stage>,
+        previous: Option<crate::language::html::PreviousStyles<'_>>,
+    ) -> Result<Self, ConfigurationError> {
         let units = text.to_units();
-        let mut host =
-            HtmlUnitSyntax::parse_units_retaining_layout(HTML.clone(), text, &units, |_| false)?;
+        let (mut host, mut staged) = match stage {
+            Some(stage) => {
+                let (host, regions) = stage.html_host(base, text);
+                (host, Some(regions.into_iter()))
+            }
+            None => (
+                HtmlUnitSyntax::parse_units_retaining_layout(
+                    base,
+                    text,
+                    &units,
+                    is_directive,
+                    previous,
+                )?,
+                None,
+            ),
+        };
         let mut templates = Vec::new();
         let mut html_anchors = Vec::new();
         let mut template_anchors = Vec::new();
@@ -130,23 +157,37 @@ impl VueUnitSyntax {
                 html_anchors.push(node);
             }
             let range = node.range();
+            if host.covered_by_element(&range) {
+                continue;
+            }
             let source = &units[range.clone()];
-            let top = match node.name() {
-                "Text" => VueTop::Content,
-                "Attribute" if is_directive(source) => VueTop::Attribute,
-                _ => {
-                    pending.extend(node.children().rev());
-                    continue;
+            let Some(top) = region_top(node, source) else {
+                pending.extend(node.children().rev());
+                continue;
+            };
+            let layer = match &mut staged {
+                Some(layers)
+                    if layers
+                        .as_slice()
+                        .first()
+                        .is_some_and(|s| s.layer.anchor == range) =>
+                {
+                    layers.next()
                 }
+                Some(_) => continue,
+                None => None,
             };
             template_anchors.push(node);
             templates.push(
-                VueUnitTemplate::parse(top, source, range)
+                VueUnitTemplate::build(top, source, range, layer)
                     .map_err(ConfigurationError::StrictSyntax)?,
             );
         }
         let cold_lookup = if html_anchors.len() == host.mounts().len()
-            && !host.mounts().iter().any(HtmlUnitMount::is_jsx)
+            && !host
+                .mounts()
+                .iter()
+                .any(|mount| mount.is_jsx() || mount.is_element_body())
         {
             let second_phase = html_anchors.len();
             html_anchors.extend(template_anchors);
@@ -247,7 +288,7 @@ impl VueUnitSyntax {
         } else if let Some(mount) = self.html_mount_at(at, Some(side)) {
             mount.data_facet()
         } else {
-            Some(self.host.language().data_facet())
+            self.host.tree().root().node_type()?.data_facet()
         }
     }
 
@@ -288,24 +329,16 @@ impl VueUnitSyntax {
                 }
             }
         }
-        static BRACKETS: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
-            Arc::new(
-                LanguageData::default().with(
-                    "closeBrackets",
-                    CloseBracketData {
-                        brackets: Some(
-                            CLOSE_BRACKETS
-                                .map(|token| token.encode_utf16().collect())
-                                .into(),
-                        ),
-                        ..Default::default()
-                    },
-                ),
-            )
-        });
-        let mut rows = self.host.language().data_facet().read_utf16(state)?;
-        rows.push(BRACKETS.clone());
-        Ok(rows)
+        let Some(facet) = self
+            .host
+            .tree()
+            .root()
+            .node_type()
+            .and_then(|ty| ty.data_facet())
+        else {
+            return Ok(Vec::new());
+        };
+        facet.read_utf16(state)
     }
 }
 
@@ -315,7 +348,7 @@ impl FoldSyntax for VueUnitSyntax {
             UnitNode::vue(self),
             state,
             line,
-            true,
+            self.host.tree().root().range().end == self.host.text().len(),
             self.host.text().len(),
         )
     }
@@ -342,7 +375,27 @@ fn template_data(
     }
 }
 
-fn is_directive(source: &[u16]) -> bool {
+pub(in crate::language) fn region_top(node: SyntaxNode<'_>, source: &[u16]) -> Option<VueTop> {
+    match node.name() {
+        "Text" => Some(VueTop::Content),
+        "Attribute" if is_directive(source) => Some(VueTop::Attribute),
+        _ => None,
+    }
+}
+
+pub(in crate::language) fn expression_kind(node: SyntaxNode<'_>) -> Option<VueExpressionKind> {
+    match node.name() {
+        "InterpolationContent" => Some(VueExpressionKind::Interpolation),
+        "AttributeScript" => Some(VueExpressionKind::Directive),
+        _ => None,
+    }
+}
+
+pub(in crate::language) fn region_grammar(top: VueTop) -> crate::language::template_mixed::Grammar {
+    (template_parser(top).raw(), rows().clone(), KIND, false)
+}
+
+pub(in crate::language) fn is_directive(source: &[u16]) -> bool {
     matches!(source, [58 | 64, ..] | [118, 45, ..]) // `:`, `@`, or `v-`
 }
 
@@ -356,30 +409,48 @@ pub struct VueUnitTemplate {
 }
 
 impl VueUnitTemplate {
-    fn parse(top: VueTop, source: &[u16], range: Range<usize>) -> Result<Self, ParseError> {
-        let mut tree = template_parser(top)
-            .raw()
-            .parse_lr_utf16_retaining_cold_layout(source, false)
-            .map(SyntaxTree::from_raw)
-            .map_err(|error| error.map_offset(|at| range.start + at))?
-            .with_node_types(KIND.highlight_id(), rows().clone());
+    fn build(
+        top: VueTop,
+        source: &[u16],
+        range: Range<usize>,
+        layer: Option<Stage>,
+    ) -> Result<Self, ParseError> {
+        let (mut tree, mut staged) = match layer {
+            Some(stage) => (stage.layer.tree, Some(stage.children.into_iter())),
+            None => (
+                template_parser(top)
+                    .raw()
+                    .parse_lr_utf16_retaining_cold_layout(source, false)
+                    .map(SyntaxTree::from_raw)
+                    .map_err(|error| error.map_offset(|at| range.start + at))?
+                    .with_node_types(KIND.highlight_id(), rows().clone()),
+                None,
+            ),
+        };
         let mut expressions = Vec::new();
         let mut anchors = Vec::new();
         let mut pending = vec![tree.root()];
         while let Some(node) = pending.pop() {
-            let kind = match node.name() {
-                "InterpolationContent" => VueExpressionKind::Interpolation,
-                "AttributeScript" => VueExpressionKind::Directive,
-                _ => {
-                    pending.extend(node.children().rev());
-                    continue;
-                }
+            let Some(kind) = expression_kind(node) else {
+                pending.extend(node.children().rev());
+                continue;
             };
             let local = node.range();
             let range = range.start + local.start..range.start + local.end;
-            let tree = javascript_language(Default::default())
-                .parse_top_utf16(JavascriptTop::SingleExpression, &source[local])
-                .map_err(|error| error.map_offset(|at| range.start + at))?;
+            let tree = match &mut staged {
+                Some(layers)
+                    if layers
+                        .as_slice()
+                        .first()
+                        .is_some_and(|s| s.layer.anchor == range) =>
+                {
+                    layers.next().unwrap().layer.tree
+                }
+                Some(_) => continue,
+                None => javascript_language(Default::default())
+                    .parse_top_utf16(JavascriptTop::SingleExpression, &source[local])
+                    .map_err(|error| error.map_offset(|at| range.start + at))?,
+            };
             anchors.push(node);
             expressions.push(VueUnitExpression {
                 kind,

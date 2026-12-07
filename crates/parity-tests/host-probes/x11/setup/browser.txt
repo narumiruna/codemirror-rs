@@ -1,0 +1,54 @@
+["initial",false,"🦀 ",0,0,[],[],[],[],[]]
+pixels ffffff ffffff ffffff ffffff
+["pointer",true,"🦀 ",3,3,[],[],[],[],[]]
+pixels ffffff ffffff ffffff ffffff
+["minimal-type",true,"🦀 a",4,4,[],[],[],["input.type:-:🦀 a"],[]]
+pixels ffffff ffffff ffffff ffffff
+["minimal-start",true,"🦀 a",4,4,[],[],[],[],["start:false"]]
+pixels ffffff ffffff ffffff ffffff
+["no-source",true,"🦀 a",4,4,["1"],[],[],[],["start:true"]]
+pixels f1faff e2f2ff ffffff ffffff
+["pair",true,"🦀 a()",5,5,["1"],[],[],["input.type:-:🦀 a()"],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["undo-pair",true,"🦀 a",4,4,["1"],[],[],["undo:-:🦀 a"],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["typed-open",true,"🦀 aa",5,5,["1"],["alpha*","alpine"],["5:typed"],["input.type:-:🦀 aa"],[]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["down",true,"🦀 aa",5,5,["1"],["alpha","alpine*"],[],[],["ArrowDown:true"]]
+pixels f1faff e2f2ff f5f5f5 1177cc
+["commit",true,"🦀 aalpine.",11,11,["1"],[],["11:typed"],["input.complete:alpine:🦀 aalpine","input.type:-:🦀 aalpine."],[".:false"]]
+pixels f1faff e2f2ff ffffff ffffff
+["undo",true,"🦀 aa",5,5,["1"],[],[],["undo:-:🦀 aa"],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["redo",true,"🦀 aalpine.",11,11,["1"],[],[],["redo:-:🦀 aalpine."],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["ordinary",true,"🦀 aalpine.x",12,12,["1"],[],["12:typed"],["input.type:-:🦀 aalpine.x"],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["pointer-open",true,"🦀 aalpine.x",12,12,["1"],["alpha*","alpine"],["12:explicit"],[],["start:true"]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["blur",false,"🦀 aalpine.x",12,12,["1"],[],[],[],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["refocus-open",true,"🦀 aalpine.x",12,12,["1"],["alpha*","alpine"],["12:explicit"],[],["start:true"]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["pointer-pick",true,"🦀 aalpine.xalpine",18,18,["1"],[],[],["input.complete:alpine:🦀 aalpine.xalpine"],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["undo-pointer",true,"🦀 aalpine.x",12,12,["1"],[],[],["undo:-:🦀 aalpine.x"],[]]
+pixels f1faff e2f2ff ffffff ffffff
+["explicit",true,"🦀 aalpine.x",12,12,["1"],["alpha*","alpine"],["12:explicit"],[],["start:true"]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["override",true,"🦀 aalpine.x",0,12,["1"],[],[],[],["ArrowDown:true"]]
+pixels f1faff e2f2ff ffffff ffffff
+["reopen",true,"🦀 aalpine.x",12,12,["1"],["alpha*","alpine"],["12:explicit"],[],["start:true"]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["removed",true,"🦀 aalpine.x",12,12,[],[],[],[],[]]
+pixels ffffff ffffff ffffff ffffff
+["retained-undo",true,"🦀 aalpine.",11,11,[],[],[],["undo:-:🦀 aalpine."],[]]
+pixels ffffff ffffff ffffff ffffff
+["retained-redo",true,"🦀 aalpine.x",12,12,[],[],[],["redo:-:🦀 aalpine.x"],[]]
+pixels ffffff ffffff ffffff ffffff
+["minimal-paren",true,"🦀 aalpine.x(",13,13,[],[],[],["input.type:-:🦀 aalpine.x("],[]]
+pixels ffffff ffffff ffffff ffffff
+["minimal-undo",true,"🦀 aalpine.x",12,12,[],[],[],["undo:-:🦀 aalpine.x"],[]]
+pixels ffffff ffffff ffffff ffffff
+["minimal-redo",true,"🦀 aalpine.x(",13,13,[],[],[],["redo:-:🦀 aalpine.x("],[]]
+pixels ffffff ffffff ffffff ffffff

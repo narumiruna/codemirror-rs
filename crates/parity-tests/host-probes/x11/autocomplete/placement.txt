@@ -1,0 +1,6 @@
+placement list-left right beside
+placement list-right inset-left below
+placement list-right left beside
+placement list-right inset-right below
+placement list-right right beside
+placement list-left left beside

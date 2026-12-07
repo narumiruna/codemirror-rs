@@ -94,9 +94,50 @@ pub enum LanguageServerCommand {
     /// Plan the prompt with [`super::rename_symbol`].
     RenameSymbol,
     JumpToDefinition,
+    JumpToDeclaration,
+    JumpToTypeDefinition,
+    JumpToImplementation,
     FindReferences,
     CloseReferencePanel,
     Signature(SignatureCommand),
+}
+
+type Binding = KeyBinding<LanguageServerCommand>;
+
+fn prevent(key: &str, command: LanguageServerCommand) -> Binding {
+    KeyBinding {
+        prevent_default: true,
+        ..KeyBinding::new(key, command)
+    }
+}
+
+pub fn format_keymap() -> [Binding; 1] {
+    [prevent(
+        "Shift-Alt-f",
+        LanguageServerCommand::FormatDocument,
+    )]
+}
+pub fn rename_keymap() -> [Binding; 1] {
+    [prevent("F2", LanguageServerCommand::RenameSymbol)]
+}
+pub fn jump_to_definition_keymap() -> [Binding; 1] {
+    [prevent("F12", LanguageServerCommand::JumpToDefinition)]
+}
+pub fn find_references_keymap() -> [Binding; 2] {
+    [
+        prevent("Shift-F12", LanguageServerCommand::FindReferences),
+        KeyBinding::new("Escape", LanguageServerCommand::CloseReferencePanel),
+    ]
+}
+pub fn signature_keymap() -> [Binding; 3] {
+    SIGNATURE_KEYMAP.map(|(key, cmd)| KeyBinding::new(key, LanguageServerCommand::Signature(cmd)))
+}
+pub(super) fn editor_keymap() -> impl Iterator<Item = Binding> {
+    format_keymap()
+        .into_iter()
+        .chain(rename_keymap())
+        .chain(jump_to_definition_keymap())
+        .chain(find_references_keymap())
 }
 
 /// The default LSP feature configuration. Completion, hover, formatting,
@@ -128,14 +169,19 @@ pub fn language_server_support(
 }
 
 impl LanguageServerExtensions {
+    /// The deprecated languageServerSupport composition omits push diagnostics.
+    pub const fn legacy() -> Self {
+        Self { diagnostics: false }
+    }
+
     /// Native capabilities for the `capabilities` field in `initialize`.
-    /// Unlike the browser client, this does not advertise a Markdown renderer,
-    /// snippet application, or window message UI. A host can add its own.
+    /// The native picker accepts LSP snippets. A host must supply its own
+    /// Markdown renderer and window message UI to advertise those capabilities.
     pub fn client_capabilities(self) -> Value {
         let mut text_document = json!({
             "completion": {
                 "completionItem": {
-                    "snippetSupport": false,
+                    "snippetSupport": true,
                     "documentationFormat": ["markdown", "plaintext"],
                     "insertReplaceSupport": false,
                 },
@@ -171,24 +217,9 @@ impl LanguageServerExtensions {
     /// Default editor bindings, with the high-priority signature keys first.
     /// Declaration, type definition, and implementation have no default keys.
     pub fn keymap(self) -> Vec<KeyBinding<LanguageServerCommand>> {
-        use LanguageServerCommand as Command;
-
-        SIGNATURE_KEYMAP
+        signature_keymap()
             .into_iter()
-            .map(|(key, command)| KeyBinding::new(key, Command::Signature(command)))
-            .chain(
-                [
-                    ("Shift-Alt-f", Command::FormatDocument, true),
-                    ("F2", Command::RenameSymbol, true),
-                    ("F12", Command::JumpToDefinition, true),
-                    ("Shift-F12", Command::FindReferences, true),
-                    ("Escape", Command::CloseReferencePanel, false),
-                ]
-                .map(|(key, command, prevent_default)| KeyBinding {
-                    prevent_default,
-                    ..KeyBinding::new(key, command)
-                }),
-            )
+            .chain(editor_keymap())
             .collect()
     }
 

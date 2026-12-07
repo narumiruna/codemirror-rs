@@ -70,6 +70,14 @@ impl JsonUnitScheduler {
         rounds: usize,
     ) -> Result<Option<JsonUnitIdleStep>, JsonUnitViewportError> {
         self.0.run_idle_with(view, work, |viewport, state, target| {
+            if let Some(cx) = attachment(state)
+                .map_err(EditError::from)?
+                .and_then(|a| a.timed.clone())
+            {
+                return cx
+                    .exhaust_target(target, rounds)
+                    .map_err(JsonUnitViewportError::Parse);
+            }
             viewport
                 .ensure_slice(state, target, rounds, true)
                 .map(|(used, syntax)| (used, syntax.is_some_and(|tree| tree.covers(target))))
@@ -90,7 +98,7 @@ impl ScheduledViewport for JsonUnitViewport {
         Ok(attachment(state)?.and_then(|value| {
             let revision = value.revision.clone()?;
             Some(Status {
-                ready: self.ready(&revision).map(|s| s.coverage()),
+                ready: self.ready_for(&value, &revision).map(|s| s.coverage()),
                 published: value.syntax.as_ref().map(|s| s.coverage()),
                 revision,
             })
@@ -103,11 +111,44 @@ impl ScheduledViewport for JsonUnitViewport {
         target: usize,
         rounds: usize,
     ) -> Result<(usize, bool), Self::Error> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|a| a.timed.clone())
+        {
+            return cx
+                .ensure_target(target, rounds)
+                .map_err(JsonUnitViewportError::Parse);
+        }
         self.ensure(state, target, rounds)
             .map(|(used, syntax)| (used, syntax.is_some()))
     }
 
     fn publication_plan(&self, state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
-        self.publication_plan(state)
+        if let Some(value) = attachment(state)?
+            && let (Some(cx), Some(revision)) = (&value.timed, &value.revision)
+        {
+            return cx.worker_plan(&super::PUBLISH, revision, super::JsonUnitSyntax::coverage);
+        }
+        let plan = self.publication_plan(state)?;
+        if let Some(live) = &self.binding
+            && live
+                .refresh
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            && plan.is_none()
+            && let Some(value) = attachment(state)?
+            && value.active.mode.stock()
+            && let Some(syntax) = &value.syntax
+            && let Some(revision) = &value.revision
+            && std::sync::Arc::ptr_eq(revision, &live.revision)
+        {
+            return super::Publication::plan(
+                &super::PUBLISH,
+                (revision, syntax),
+                (Some(revision), None),
+                state.text().len(),
+                super::JsonUnitSyntax::coverage,
+            );
+        }
+        Ok(plan)
     }
 }

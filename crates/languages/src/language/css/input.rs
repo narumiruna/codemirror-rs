@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::Range};
+use std::borrow::Cow;
 
 use crate::{
     Text,
@@ -39,25 +39,25 @@ impl<'a> Input<'a> {
         self.offsets.original_byte(at)
     }
 
-    pub(super) fn logical_range(&self, range: Range<usize>) -> Range<usize> {
-        self.offsets.normalized_byte(range.start)..self.offsets.normalized_byte(range.end)
-    }
-
     pub(in crate::language) fn fragment<'t>(
         &self,
         tree: &'t SyntaxTree,
-        mut end: usize,
+        end: usize,
     ) -> TreeFragment<'t> {
-        // An edit next to a CR can form or split a CRLF at the boundary.
-        // Do not claim that CR as part of the unchanged logical prefix.
-        if end > 0 && self.source.as_bytes()[end - 1] == b'\r' {
-            end -= 1;
-        }
-        let end = self.offsets.normalized_byte(end);
+        let end = self.prefix_end(end);
         TreeFragment {
             tree,
             old_range: 0..end,
             new_range: 0..end,
         }
+    }
+
+    pub(in crate::language) fn prefix_end(&self, mut end: usize) -> usize {
+        // An edit next to a CR can form or split a CRLF at the boundary.
+        // Do not claim that CR as part of the unchanged logical prefix.
+        if end > 0 && self.source.as_bytes()[end - 1] == b'\r' {
+            end -= 1;
+        }
+        self.offsets.normalized_byte(end)
     }
 }

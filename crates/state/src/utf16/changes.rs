@@ -240,15 +240,20 @@ impl ChangeSet {
             let (old_start, new_start) = (old, new);
             old += length;
             new += insert.len();
-            let mut text = insert.clone();
+            let mut text = Text::default();
+            if !insert.is_empty() {
+                text = text.append(insert).expect("validated insert length");
+            }
             if !individual {
                 while let Some(&(length, Some(next))) = sections.peek() {
                     sections.next();
                     old += length;
                     new += next.len();
-                    text = text
-                        .append(next)
-                        .expect("group fits the validated change set");
+                    if !next.is_empty() {
+                        text = text
+                            .append(next)
+                            .expect("group fits the validated change set");
+                    }
                 }
             }
             Some((old_start..old, new_start..new, text))
@@ -267,15 +272,9 @@ impl ChangeSet {
         if self.is_empty() {
             return Ok(before.clone());
         }
-        let mut output = Text::default();
-        let mut from = 0;
-        for (size, insert) in self.sections() {
-            let end = from + size;
-            output = match insert {
-                Some(insert) => output.append(insert)?,
-                None => output.append(&before.slice(from..end)?)?,
-            };
-            from = end;
+        let mut output = before.clone();
+        for (old, new, insert) in self.iter_changes(false) {
+            output = output.replace(new.start..new.start + old.len(), &insert)?;
         }
         Ok(output)
     }

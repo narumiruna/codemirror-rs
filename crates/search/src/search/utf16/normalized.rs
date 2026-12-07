@@ -68,10 +68,13 @@ fn apply_transform(
 
 pub(super) enum ScanMode {
     First,
+    FirstOverlapping,
     LastOverlapping,
 }
 
 pub(super) struct NormalizedScan<'a> {
+    raw: bool,
+    matched: usize,
     ignore_case: bool,
     normalize: Option<Box<Normalizer<'a>>>,
     nfkd: String,
@@ -82,11 +85,20 @@ pub(super) struct NormalizedScan<'a> {
 impl<'a> NormalizedScan<'a> {
     pub(super) fn new(ignore_case: bool) -> Self {
         Self {
+            raw: false,
+            matched: 0,
             ignore_case,
             normalize: None,
             nfkd: String::new(),
             mapped: Vec::new(),
             starts: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn raw() -> Self {
+        Self {
+            raw: true,
+            ..Self::new(false)
         }
     }
 
@@ -117,9 +129,11 @@ impl<'a> NormalizedScan<'a> {
         if query.is_empty() && self.normalize.is_none() {
             return None;
         }
-        let mut matched = 0;
+        if !matches!(mode, ScanMode::FirstOverlapping) {
+            self.matched = 0;
+            self.starts.clear();
+        }
         let mut last = None;
-        self.starts.clear();
         while let Some(first) = units.next() {
             let mut pair = [first, 0];
             let mut size = 1;
@@ -147,8 +161,8 @@ impl<'a> NormalizedScan<'a> {
                     self.starts.pop_front();
                 }
                 self.starts.push_back((start, precise_start));
-                matched = advance(query, fallback, matched, unit);
-                if matched == query.len() {
+                self.matched = advance(query, fallback, self.matched, unit);
+                if self.matched == query.len() {
                     let &(from, precise) = self.starts.front().expect("matched query origin");
                     // A hit consumes the entire source code point, even if
                     // it ends early in the normalized units.
@@ -156,9 +170,9 @@ impl<'a> NormalizedScan<'a> {
                         range: from..*pos,
                         precise: precise && index + 1 == self.mapped.len(),
                     };
-                    matched = fallback[matched - 1];
+                    self.matched = fallback[self.matched - 1];
                     if accept(&hit) {
-                        if matches!(mode, ScanMode::First) {
+                        if !matches!(mode, ScanMode::LastOverlapping) {
                             return Some(hit);
                         }
                         // nextOverlapping resumes at the next source code point,
@@ -183,6 +197,10 @@ impl<'a> NormalizedScan<'a> {
 
     fn map_source(&mut self, units: &[u16]) {
         self.mapped.clear();
+        if self.raw {
+            self.mapped.extend_from_slice(units);
+            return;
+        }
         let lower_now = self.ignore_case && self.normalize.is_none();
         match char::decode_utf16(units.iter().copied())
             .next()

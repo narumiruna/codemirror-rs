@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
+pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
 
 /// Parse a WAST string without editor line normalization. The tree uses UTF-8
 /// byte ranges in `source`. A line comment ends at LF or EOF and includes any CR
@@ -58,10 +58,24 @@ pub(crate) fn parse_utf16_ranges_with_node_types(
     strict: bool,
     node_types: WastNodeTypes,
 ) -> Result<SyntaxTree, ParseError> {
+    parse_mount(source, ranges, strict, node_types, &[])
+}
+
+pub(crate) fn parse_mount(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+    rows: WastNodeTypes,
+    fragments: &[crate::language::BodyFragment<'_>],
+) -> Result<SyntaxTree, ParseError> {
+    let gaps = crate::language::body_fragments::physical_gaps(
+        fragments,
+        ranges.first().map_or(0, |r| r.start),
+    );
     PARSER
         .raw()
-        .parse_wast_unit_ranges(source, ranges, strict)
-        .map(|tree| configured_unit_tree(tree, node_types))
+        .parse_mounted_unit_ranges(source, ranges, strict, gaps)
+        .map(|tree| configured_unit_tree(tree, rows))
 }
 
 pub(crate) fn parse_incremental_utf16_with_node_types(
@@ -206,6 +220,7 @@ fn fragments<'a>(
         old_start = edit.end;
         new_start = new_end + insert.len();
     }
+    fragments.sort_unstable_by_key(|f| f.new_range.start);
     fragments
 }
 
@@ -520,10 +535,19 @@ mod tests {
         let new_tree = new_tree.raw();
         assert_eq!(new_tree.reused_subtrees(), 1);
 
-        let old = old_tree.root().children().next_back().unwrap();
+        let mut old = old_tree.root().children().next_back().unwrap();
         let mut shared = new_tree.root().children().next_back().unwrap();
         assert!(!old.shares_record(shared));
         for _ in 0..400 {
+            shared = shared.children().nth(1).unwrap();
+        }
+        let pin: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/wast_unit_structural_reuse.jsonl"
+        ))
+        .unwrap();
+        for _ in 0..pin["sharedDepth"].as_u64().unwrap() {
+            assert!(!old.shares_record(shared));
+            old = old.children().nth(1).unwrap();
             shared = shared.children().nth(1).unwrap();
         }
         assert_eq!(old.name(), "App");
@@ -573,9 +597,9 @@ mod tests {
         assert_wast_cut(&parse_tree(&stale, std::slice::from_ref(&fragment), false).unwrap());
 
         let mut short = fragment;
-        // Leave out the closing tokens of all four recorded candidates.
-        short.old_range.end -= 4;
-        short.new_range.end -= 4;
+        // A short prefix of opening delimiters contains no complete App.
+        short.old_range.end = short.old_range.start + 128;
+        short.new_range.end = short.new_range.start + 128;
         assert_wast_cut(&parse_tree(&wrapped, &[short], false).unwrap());
     }
 

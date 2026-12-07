@@ -207,7 +207,7 @@ impl State {
                 1
             } else {
                 // Scheme adds the raw UTF-16 length of its lookahead, not the display width.
-                stream.current().encode_utf16().count()
+                stream.current().chars().map(|c| stream.unit_width(c)).sum()
             }
         };
         stream.set_pos(after_open).unwrap();

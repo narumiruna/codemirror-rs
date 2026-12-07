@@ -1,0 +1,7 @@
+source a true
+source b true
+predicate 1 a
+predicate 2 a
+predicate 3 a
+source b false
+rows b

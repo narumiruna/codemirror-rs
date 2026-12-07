@@ -19,6 +19,7 @@ pub struct PluginContext<'a> {
     pub state: &'a EditorState,
     pub viewport: &'a Viewport,
     pub focused: bool,
+    pub host: &'a super::super::ViewHost,
 }
 
 /// An instance of a lossless view plugin. A failing update disables the
@@ -55,10 +56,15 @@ pub trait ViewPlugin: Send + Sync {
 
 trait BoundPlugin: ViewPlugin {
     fn value(&self) -> &dyn Any;
+    fn value_mut(&mut self) -> &mut dyn Any;
 }
 
 impl<P: ViewPlugin + 'static> BoundPlugin for P {
     fn value(&self) -> &dyn Any {
+        self
+    }
+
+    fn value_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -234,6 +240,20 @@ impl Plugins {
             .find(|entry| Arc::ptr_eq(&entry.spec.identity, &kind.identity))?;
         match &entry.instance {
             Instance::Live(plugin) => plugin.value().downcast_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn get_mut<A, P: ViewPlugin + 'static>(
+        &mut self,
+        kind: &ViewPluginType<A, P>,
+    ) -> Option<&mut P> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| Arc::ptr_eq(&entry.spec.identity, &kind.identity))?;
+        match &mut entry.instance {
+            Instance::Live(plugin) => plugin.value_mut().downcast_mut(),
             _ => None,
         }
     }

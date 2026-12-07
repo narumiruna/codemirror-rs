@@ -16,6 +16,12 @@ pub(super) trait Mapping {
     fn touch(&self, from: usize, to: usize) -> RangeTouch;
     fn position(&self, at: usize, assoc: Assoc, mode: MapMode) -> Option<usize>;
 
+    // Byte and unit offsets translate uniformly inside an untouched chunk.
+    // Coordinate ranks, used for fractional endpoints, need not.
+    fn untouched_position(&self, old_start: usize, start: usize, at: usize) -> Option<usize> {
+        start.checked_add(at - old_start)
+    }
+
     fn simple_position(&self, at: usize, assoc: Assoc) -> usize {
         self.position(at, assoc, MapMode::Simple)
             .expect("invalid byte position or mapped position exceeds usize")
@@ -53,6 +59,7 @@ impl Mapping for ChangeDesc {
 #[derive(Clone, Debug)]
 pub(super) struct Layer {
     pub(super) chunks: Vec<Chunk>,
+    pub(super) joins_next: bool,
     pub(super) max_point: Option<usize>,
     id: Arc<()>,
 }
@@ -62,6 +69,7 @@ impl Layer {
         let max_point = chunks.iter().filter_map(|chunk| chunk.max_point).max();
         Self {
             chunks,
+            joins_next: false,
             max_point,
             id: Arc::new(()),
         }
@@ -244,6 +252,7 @@ impl<T: RangeValue> RangeSet<T> {
         for layer in layers[..wrapped].iter_mut().rev() {
             max_point = max_point.max(layer.max_point);
             layer.max_point = max_point;
+            layer.joins_next = true;
             layer.id = Arc::new(());
         }
         Self { ranges, layers }
@@ -368,10 +377,12 @@ impl<T: RangeValue> RangeSet<T> {
                         for &i in &chunk.indices {
                             let entry = &self.ranges[i];
                             let range = &entry.range;
-                            let from =
-                                start.and_then(|base| base.checked_add(range.from - chunk.start));
-                            let to =
-                                start.and_then(|base| base.checked_add(range.to - chunk.start));
+                            let from = start.and_then(|base| {
+                                changes.untouched_position(chunk.start, base, range.from)
+                            });
+                            let to = start.and_then(|base| {
+                                changes.untouched_position(chunk.start, base, range.to)
+                            });
                             if from.is_none() && range.from == range.to {
                                 continue;
                             }
@@ -463,6 +474,20 @@ pub(super) fn shared_chunks<T>(
     new: &[&RangeSet<T>],
     changes: Option<&ChangeDesc>,
 ) -> SharedChunks {
+    shared_chunks_when(old, new, |start, base, end| match changes {
+        None => start == base,
+        Some(changes) => start.checked_add(end - base).is_some_and(|end| {
+            changes.map_pos(start, Assoc::Before, MapMode::Simple) == Some(base)
+                && changes.touches_range(start..end) == RangeTouch::None
+        }),
+    })
+}
+
+pub(super) fn shared_chunks_when<T>(
+    old: &[&RangeSet<T>],
+    new: &[&RangeSet<T>],
+    aligned: impl Fn(usize, usize, usize) -> bool,
+) -> SharedChunks {
     // Upstream only looks at top layers, and never skips chunks with nonempty points.
     let chunks_a = old
         .iter()
@@ -480,18 +505,7 @@ pub(super) fn shared_chunks<T>(
                 let Some(&start) = known.get(&key) else {
                     continue;
                 };
-                let aligned = match changes {
-                    None => start == chunk.start,
-                    Some(changes) => {
-                        let length = set.ranges[chunk.last()].range.to - chunk.start;
-                        start.checked_add(length).is_some_and(|end| {
-                            changes.map_pos(start, Assoc::Before, MapMode::Simple)
-                                == Some(chunk.start)
-                                && changes.touches_range(start..end) == RangeTouch::None
-                        })
-                    }
-                };
-                if aligned {
+                if aligned(start, chunk.start, set.ranges[chunk.last()].range.to) {
                     shared.insert(key);
                 }
             }

@@ -36,10 +36,19 @@ impl SqlKeywordCompletionSource {
     pub fn with_builder(
         language: &SqlLanguage,
         upper_case: bool,
-        mut build: impl FnMut(&str, &str) -> CompletionItem,
+        build: impl FnMut(&str, &str) -> CompletionItem,
     ) -> Self {
+        Self::try_with_builder(language, upper_case, build).expect("non-scalar SQL keyword label")
+    }
+
+    /// Reject non-scalar dialect labels before invoking the first callback.
+    pub fn try_with_builder(
+        language: &SqlLanguage,
+        upper_case: bool,
+        mut build: impl FnMut(&str, &str) -> CompletionItem,
+    ) -> Option<Self> {
         let options: Arc<[_]> = language
-            .words()
+            .try_words()?
             .iter()
             .map(|entry| {
                 let label = if upper_case {
@@ -51,7 +60,7 @@ impl SqlKeywordCompletionSource {
             })
             .collect();
         let pattern = Arc::new(Prefix::new(&options));
-        Self { options, pattern }
+        Some(Self { options, pattern })
     }
 
     /// Return unfiltered options at a valid UTF-8 byte position. Syntax in a
@@ -73,7 +82,7 @@ impl SqlKeywordCompletionSource {
         {
             return None;
         }
-        let from = match self.pattern.match_before(text, position) {
+        let from = match self.pattern.match_before(text, position)? {
             Some(start) => start,
             None if explicit => position,
             None => return None,
@@ -138,29 +147,33 @@ impl Prefix {
         }
     }
 
-    fn match_before(&self, text: &Text, position: usize) -> Option<usize> {
+    fn match_before(&self, text: &Text, position: usize) -> Option<Option<usize>> {
         let line = text.line_at(position)?;
         let end = position.min(line.range.end) - line.range.start;
         let mut starts = None;
         let mut remaining = 250;
         // Search backward for the earliest start with a valid tail. CodeMirror
-        // bounds the search in UTF-16 units. A match that starts in the middle
-        // of a surrogate pair starts at that scalar's byte boundary here.
+        // bounds the search in UTF-16 units. A start inside a surrogate
+        // pair cannot be returned as a byte position, even for an explicit query.
         for (byte, ch) in line.text[..end].char_indices().rev() {
-            for &unit in ch.encode_utf16(&mut [0; 2]).iter().rev() {
+            for (i, &unit) in ch.encode_utf16(&mut [0; 2]).iter().enumerate().rev() {
                 if remaining == 0 {
-                    return starts;
+                    return starts.transpose().ok();
                 }
                 remaining -= 1;
                 if self.first(unit) {
-                    starts = Some(line.range.start + byte);
+                    starts = Some(if i == 0 {
+                        Ok(line.range.start + byte)
+                    } else {
+                        Err(())
+                    });
                 }
                 if !self.tail(unit) {
-                    return starts;
+                    return starts.transpose().ok();
                 }
             }
         }
-        starts
+        starts.transpose().ok()
     }
 }
 

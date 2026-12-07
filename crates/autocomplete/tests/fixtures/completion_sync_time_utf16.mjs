@@ -41,9 +41,22 @@ async function run({autocompletion, completionPlugin, completionState, completio
         ['disabled-tie', 13, 3, [...start, [51, 'reply', 0], [64, 'poll'], [65, 'type', 'dc01'],
             [169, 'reply', 1], [181, 'poll'], [182, 'poll'], [183, 'reply', 3], [184, 'reply', 2]]],
         ['reset', 13, 2, [...start, [51, 'reply', 1], [52, 'move'], [53, 'reply', 0], [64, 'poll']]],
+        ['disabled-overlap', 200, 3, [...start, [51, 'reply', 0], [251, 'poll'], [252, 'type', 'dc01'],
+            [360, 'reply', 1], [369, 'poll'], [398, 'reply', 2], [400, 'reply', 3], [401, 'start'],
+            [451, 'poll'], [455, 'reply', 4], [559, 'poll'], [560, 'poll']]],
+        ['reset-overlap', 200, 2, [...start, [51, 'reply', 0], [52, 'move'], [53, 'start'],
+            [103, 'poll'], [104, 'reply', 2], [105, 'reply', 1], [250, 'poll'], [251, 'poll'], [300, 'miss', 3]]],
         ['dismissed', 13, 2, [...start, [51, 'reply', 1], [52, 'close'], [53, 'reply', 0], [64, 'poll']]],
         ['dismissed-slow', 13, 2, [...start, [51, 'reply', 1], [52, 'type', 'dc01'], [53, 'close'],
             [63, 'poll'], [64, 'poll'], [65, 'reply', 0]]],
+        ['publication-aborts', 13, 2, [...start, [60, 'back-steps', 50], [1040, 'miss', 0],
+            [1053, 'poll'], [1054, 'reply', 1], [1170, 'poll'], [1171, 'miss', 2]]],
+        ['close-cutoff', 13, 2, [...start, [60, 'back-steps', 50], [1040, 'reply', 0],
+            [1051, 'close'], [1052, 'reply', 1], [1053, 'poll']]],
+        ['close-at-limit', 13, 2, [...start, [60, 'back-steps', 50], [1040, 'miss', 0],
+            [1050, 'close'], [1052, 'miss', 1], [1053, 'poll']]],
+        ['publication-counted', 13, 2, [...start, [60, 'back-steps', 49], [1040, 'miss', 0],
+            [1053, 'poll'], [1054, 'back-steps', 1], [1055, 'reply', 1]]],
         ['zero-time', 0, 2, [...start, [51, 'reply', 1], [51, 'poll'], [52, 'reply', 0]]],
     ];
     const units = text => Array.from({length: text.length}, (_, i) => text.charCodeAt(i).toString(16)).join('.');
@@ -58,9 +71,7 @@ async function run({autocompletion, completionPlugin, completionState, completio
             requests.push({id, context, resolve});
             events.push(`call:${i}:${id}:${now}:${context.pos}:${+context.explicit}:${units(context.state.sliceDoc())}`);
             context.addEventListener('abort', () => {
-                // The pin can also call abort listeners on fulfilled but unpublished
-                // Promises. This column records cancellation of still-in-flight work.
-                if (!requests[i].delivered) events.push(`abort:${i}:${now}`);
+                events.push(`abort:${i}:${now}`);
             });
         }));
         const view = {
@@ -99,6 +110,8 @@ async function run({autocompletion, completionPlugin, completionState, completio
                 if (action === 'type') {
                     view.dispatch({changes: {from: pos, insert: String.fromCharCode(parseInt(arg, 16))},
                         selection: {anchor: pos + 1}, userEvent: 'input.type'});
+                } else if (action === 'back-steps') {
+                    for (let i = 0; i < arg; i++) view.dispatch({selection: {anchor: pos}, userEvent: 'delete.backward'});
                 } else if (action === 'start') {
                     assert.ok(startCompletion(view));
                 } else if (action === 'close') {
@@ -108,7 +121,6 @@ async function run({autocompletion, completionPlugin, completionState, completio
                 } else if (action === 'reply' || action === 'miss') {
                     const request = requests[arg], {id, context, resolve} = request;
                     events.push(`reply:${arg}:${+context.aborted}`);
-                    request.delivered = true;
                     const original = `${id}:${arg}`;
                     resolve(action === 'miss' ? null : {
                         from: 2, options: [{label: '\ude00\ud800|\udc00\udc01' + String.fromCharCode(0xd810 + id)}],
@@ -137,11 +149,12 @@ async function run({autocompletion, completionPlugin, completionState, completio
                     const {from, to} = field.active.find(a => a.source === row.source);
                     return [from, to, units(item.label), row.match.join('.') || '-'].join(':');
                 });
-                // A reset does not clear the JS timer ID, but there is no work
-                // to publish. Record deadlines with work or a disabled list.
-                const hasPublication = plugin.running.some(q => q.done !== undefined) || field.open?.disabled;
+                // startUpdate can install a disabled-list timeout without clearing the
+                // previous publication timeout. Both are real callbacks on the host.
+                const publication = [...timers].filter(([id]) => id !== plugin.debounceUpdate)
+                    .map(([, timer]) => timer.due);
                 emit(at, action, arg, timers.get(plugin.debounceUpdate)?.due ?? '-',
-                    hasPublication ? timers.get(plugin.debounceAccept)?.due ?? '-' : '-',
+                    publication.length ? Math.min(...publication) : '-',
                     completionStatus(view.state) ?? 'inactive',
                     field.open ? field.open.disabled ? 'disabled' : 'ready' : '-',
                     view.state.selection.main.head, units(view.state.sliceDoc()), rows.join(',') || '-',

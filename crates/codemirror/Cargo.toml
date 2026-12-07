@@ -4,7 +4,7 @@ version = "0.4.1"
 edition.workspace = true
 description = "A partial Rust port of CodeMirror 6"
 repository.workspace = true
-license.workspace = true
+license = "MIT AND Unicode-3.0 AND BSD-3-Clause AND CC-BY-SA-4.0"
 
 [dependencies]
 codemirror-autocomplete.workspace = true

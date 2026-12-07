@@ -19,7 +19,7 @@ use codemirror_lint::lint::{
         hover::{tooltip_filter, tooltip_hide_on},
         marker_filter,
         panel::{auto_panel, get_lint_panel},
-        providers::{LintConfig, LintSession, LintSource, linter},
+        providers::{LintConfig, LintSource, force_linting, linter},
         workers::LintBatch,
     },
 };
@@ -100,7 +100,6 @@ fn body_settings_reschedule_providers_without_invalidating_live_results() {
     )
     .unwrap();
     let origin = Instant::now();
-    let mut session = LintSession::new(&state, origin).unwrap();
     let mut view = EditorView::new(state);
     let mut runs = Vec::<LintBatch>::new();
     for (step, row) in include_str!("fixtures/lint_unit_config_schedule.tsv")
@@ -144,8 +143,7 @@ fn body_settings_reschedule_providers_without_invalidating_live_results() {
                 let off_state = &off.transaction().state;
                 let on = change_config(off_state, tooltip_slot.reconfigure(tooltip.clone()));
                 let on = TransactionStep::apply(on.prepare(off_state)).unwrap();
-                let update = view.update([off, on]).unwrap().unwrap();
-                session.observe_view(&update, now).unwrap();
+                view.update([off, on]).unwrap().unwrap();
                 None
             }
             "remove marker filter" => Some(change_config(
@@ -179,11 +177,9 @@ fn body_settings_reschedule_providers_without_invalidating_live_results() {
             }
         };
         if let Some(plan) = plan {
-            session
-                .observe_view(&dispatch(&mut view, plan), now)
-                .unwrap();
+            dispatch(&mut view, plan);
         }
-        if let Some((batch, futures)) = session.force(view.state(), now).unwrap() {
+        if let Some((batch, futures)) = force_linting(&mut view).unwrap() {
             assert_eq!(futures.len(), 1);
             runs.push(batch);
         }

@@ -30,7 +30,7 @@
 //! reported span keeps the original start when it is inside that chunk and
 //! does not split CRLF. A changed blank line keeps its LF or
 //! CRLF in the chunk even when upstream reports an empty range. Chunk display
-//! joins gaps of up to two logical UTF-16 units. In short windows, the built-in
+//! joins gaps of up to two logical UTF-16 units. The built-in
 //! chunk diff projects recorded CRLF to LF, including in mixed-ending text.
 //! It maps the result back to the original bytes and uses the raw search if
 //! any unchanged gap differs in bytes. Content CRLF counts as two units.
@@ -47,7 +47,11 @@
 //! visible chunk index across measurements. Use [`MergeSpacer::map`] to carry
 //! installed alignment spacers through byte edits before measuring again. Use
 //! [`Utf16MergeSession::plan_alignment`] and [`MergeSpacer::map_utf16`] for
-//! lossless panes. There are no custom widget or button callbacks.
+//! lossless panes. For fully measured wrapped lines, [`Utf16MergeSession::wrapped_layout`]
+//! returns aligned text tops and one scroll offset for both panes. Use
+//! [`Utf16UnifiedWidgets`] to carry deletion widget content across viewport
+//! changes and accepted edits. Use [`Utf16DeletionHosts`] and [`Utf16RevertNodes`]
+//! to build custom controls on first mount and route events at current anchors.
 
 use std::{convert::Infallible, ops::Range, sync::Arc, time::Duration};
 
@@ -60,10 +64,12 @@ mod projection;
 mod revert_controls;
 mod session;
 mod side_by_side;
+pub mod stock;
 mod update;
 mod utf16_block;
 mod utf16_chunk;
 mod utf16_collapse;
+mod utf16_context;
 mod utf16_deleted;
 mod utf16_gutter;
 mod utf16_inline;
@@ -71,18 +77,19 @@ mod utf16_navigation;
 mod utf16_pane_paint;
 mod utf16_session;
 mod utf16_unified;
+mod wrapped;
 
 pub use alignment::{MergePaneGeometry, MergeSpacer};
 pub use diff::{
     Diff, DiffChange, DiffConfig, DiffOverride, InvalidDiffOverride, Utf16Diff, Utf16DiffChange,
-    diff, diff_utf16, presentable_diff, presentable_diff_utf16,
+    Utf16DiffOverride, Utf16DiffPolicy, diff, diff_utf16, presentable_diff, presentable_diff_utf16,
 };
 pub use paint::{
     MergeChangePaint, MergeChangeStyle, UNIFIED_DELETED_TEXT_RGBA, merge_change_paint,
     merge_change_style,
 };
 pub use projection::{CollapseConfig, MergeProjection, ProjectionRow};
-pub use revert_controls::{Utf16MeasuredRevertControl, Utf16RevertControlId};
+pub use revert_controls::{Utf16MeasuredRevertControl, Utf16RevertControlId, Utf16RevertNodes};
 pub use session::{
     InlineMergeChunk, InlineMergeDeletion, MergeChunks, MergeControl, MergeControlKind,
     MergeDeletedBlock, MergeDeletedGap, MergeDeletedLine, UnifiedMerge, UnifiedMergeConfig,
@@ -98,9 +105,11 @@ pub use side_by_side::{
 };
 pub use utf16_block::{Utf16UnifiedMergeBlockPaint, unified_merge_block_paint_utf16};
 pub use utf16_chunk::{Utf16Chunk, Utf16ChunkChange};
+pub use utf16_context::Utf16MergeContext;
 pub use utf16_deleted::{
-    Utf16MergeDeletedBlock, Utf16MergeDeletedGap, Utf16MergeDeletedLine,
-    Utf16UnifiedMergeDeletionState, unified_merge_deleted_block_utf16,
+    Utf16DeletionAction, Utf16DeletionHosts, Utf16MergeDeletedBlock, Utf16MergeDeletedGap,
+    Utf16MergeDeletedLine, Utf16MountedDeletion, Utf16UnifiedMergeDeletionState,
+    Utf16UnifiedWidget, Utf16UnifiedWidgets, unified_merge_deleted_block_utf16,
     unified_merge_expanded_deleted_block_utf16,
 };
 pub use utf16_gutter::{
@@ -113,8 +122,15 @@ pub use utf16_navigation::{go_to_next_chunk_utf16, go_to_previous_chunk_utf16};
 pub use utf16_pane_paint::Utf16MergePanePaint;
 pub use utf16_session::{Utf16MergeRevert, Utf16MergeSession};
 pub use utf16_unified::{
-    Utf16UnifiedMerge, accept_chunk_utf16, original_doc_change_effect_utf16, reject_chunk_utf16,
-    unified_merge_state_utf16, unified_merge_view_utf16, unified_merge_view_utf16_with_collapse,
+    Utf16OriginalDocUpdate, Utf16UnifiedMerge, Utf16UnifiedMergeConfig, accept_chunk_utf16,
+    configured_unified_merge_utf16, original_doc_change_effect_utf16, reject_chunk_utf16,
+    uncollapse_unchanged_utf16, unified_merge_state_utf16, unified_merge_view_utf16,
+    unified_merge_view_utf16_with_collapse, unified_merge_with_diff_policy_utf16,
+    update_original_doc_utf16,
+};
+pub use wrapped::{
+    Utf16WrapMeasurements, WrappedMergeAnchor, WrappedMergeLayout, WrappedMergePane,
+    estimated_wrap_heights,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -225,8 +241,8 @@ impl Chunk {
     }
 
     /// Build display chunks with the default diff settings. The display rules
-    /// count a recorded CRLF separator as one UTF-16 unit. In windows of at
-    /// most 512 bytes per side, built-in search can project recorded CRLF to LF.
+    /// count a recorded CRLF separator as one UTF-16 unit. Built-in search
+    /// projects recorded CRLF to LF regardless of the window size.
     /// It maps the result to original byte coordinates and keeps it only if
     /// the bytes outside the changes still match on both sides.
     pub fn build(a: &Text, b: &Text) -> Vec<Self> {

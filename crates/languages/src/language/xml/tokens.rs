@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::super::lezer::{
     ContextTracker, ExternalOptions, ExternalToken, ExternalTokenizer, ParseError, StackView,
@@ -6,6 +6,7 @@ use super::super::lezer::{
 };
 
 const START_TAG: u16 = 1;
+const OPEN_TAG: u16 = 13;
 const START_CLOSE_TAG: u16 = 2;
 const MISSING_CLOSE_TAG: u16 = 3;
 const MISMATCHED_START_CLOSE_TAG: u16 = 4;
@@ -32,6 +33,9 @@ pub(super) struct Context(Option<Arc<Frame>>);
 struct Frame {
     name: Vec<u16>,
     parent: Context,
+    // Recovery can push thousands of identical (often empty) tag names.
+    // The parent owns this frame transitively. The shortcut adds no owner.
+    different: Weak<Frame>,
 }
 
 impl PartialEq for Context {
@@ -61,16 +65,33 @@ impl Drop for Context {
     }
 }
 
+fn push_tag(context: &Context, input: &TokenInput<'_>) -> Result<Context, ParseError> {
+    let name = tag_name(input, 1)?;
+    let different = context.0.as_ref().map_or_else(Weak::new, |parent| {
+        if parent.name == name {
+            parent.different.clone()
+        } else {
+            Arc::downgrade(parent)
+        }
+    });
+    Ok(Context(Some(Arc::new(Frame {
+        name,
+        parent: context.clone(),
+        different,
+    }))))
+}
+
 pub(super) fn tracker() -> ContextTracker<Context> {
     ContextTracker::new(Context::default())
         .with_shift(|context, term, _, input| {
-            if term != START_TAG {
-                return Ok(None);
-            }
-            Ok(Some(Context(Some(Arc::new(Frame {
-                name: tag_name(input, 1)?,
-                parent: context.clone(),
-            })))))
+            (term == START_TAG)
+                .then(|| push_tag(context, input))
+                .transpose()
+        })
+        .with_reuse(|context, term, _, input| {
+            matches!(term, START_TAG | OPEN_TAG)
+                .then(|| push_tag(context, input))
+                .transpose()
         })
         .with_reduce_term(|context, term| {
             context
@@ -112,23 +133,20 @@ fn scan_tag(
             if name.is_empty() {
                 return Ok(Some(input.token(INCOMPLETE_START_CLOSE_TAG)));
             }
-            let mut frame = stack
-                .context::<Context>()
-                .and_then(|context| context.0.as_deref());
-            if let Some(top) = frame {
+            if let Some(top) = stack.context::<Context>().and_then(|c| c.0.as_ref()) {
                 if top.name == name {
                     return Ok(Some(input.token(START_CLOSE_TAG)));
                 }
-                frame = top.parent.0.as_deref();
-            }
-            while let Some(ancestor) = frame {
-                // Charge each ancestor visit to the scan budget. This unit
-                // was already read by tag_name.
-                input.peek(0)?;
-                if ancestor.name == name {
-                    return Ok(Some(missing));
+                let mut next = top.different.upgrade();
+                while let Some(ancestor) = next {
+                    // Pay for each name run inspected. The first input unit
+                    // was already read by tag_name.
+                    input.peek(0)?;
+                    if ancestor.name == name {
+                        return Ok(Some(missing));
+                    }
+                    next = ancestor.different.upgrade();
                 }
-                frame = ancestor.parent.0.as_deref();
             }
             Ok(Some(input.token(MISMATCHED_START_CLOSE_TAG)))
         }

@@ -144,6 +144,60 @@ fn rust_raw_and_logical_right_side_keep_exact_units() {
 }
 
 #[test]
+fn byte_jobs_publish_the_pinned_missing_closer_tree_in_original_bytes() {
+    use codemirror_languages::language_data::{NativeLanguage, viewport::LrViewportExt};
+    use codemirror_state::{EditorState as ByteState, Text};
+    use codemirror_view::view::EditorView;
+
+    let row = records()
+        .find(|row| row["kind"] == "missing-closer-witness")
+        .unwrap();
+    let source = String::from_utf16(&units(&row["source"])).unwrap();
+    let parser = rust_language();
+    // Raw input keeps CRLF. Its node boundaries need not match editor lines.
+    let raw = &row["raw"];
+    let bytes = |at: &Value| {
+        let units = source.encode_utf16().take(index(at)).collect::<Vec<_>>();
+        String::from_utf16(&units)
+            .expect("scalar boundary in this fixture")
+            .len()
+    };
+    let expected: Vec<_> = raw[1]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| json!([r[0], r[1], r[2], bytes(&r[3]), bytes(&r[4])]))
+        .collect();
+    assert_eq!(nodes(&parser.parse(&source).unwrap()), json!(expected));
+    assert!(matches!(parser.configure(Some(true), None).parse(&source),
+        Err(ParseError::UnexpectedToken { offset, .. }) if offset == bytes(&raw[0]["offset"])));
+    let mut job = parser.parse_job(Text::new(&source));
+    let stages = row["byteStages"].as_array().unwrap();
+    for stage in stages {
+        let cut = index(&stage["cut"]);
+        let output = job.advance(cut, 1_000).unwrap().output.unwrap();
+        assert_eq!(nodes(&output.tree), stage["nodes"], "byte cutoff {cut}");
+        assert_eq!(output.complete, cut == source.len());
+    }
+    let mut strict = parser
+        .configure(Some(true), None)
+        .parse_job(Text::new(&source));
+    assert!(
+        matches!(strict.advance(source.len(), 1_000), Err(ParseError::UnexpectedToken { offset, .. }) if offset == index(&row["byteStrict"]))
+    );
+    let state = ByteState::with_extensions(&source, parser.viewport_extension()).unwrap();
+    let mut view = EditorView::<()>::new(state);
+    assert!(
+        view.force_lr_parsing(NativeLanguage::Rust, source.len(), 1_000)
+            .unwrap()
+    );
+    let published = view
+        .lr_syntax_tree(NativeLanguage::Rust, source.len())
+        .unwrap();
+    assert_eq!(nodes(&published.tree), stages.last().unwrap()["nodes"]);
+}
+
+#[test]
 fn rust_missing_lifetime_closer_preserves_the_field_and_following_function() {
     let row = records()
         .find(|row| row["kind"] == "missing-closer-witness")

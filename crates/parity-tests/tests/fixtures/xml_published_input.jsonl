@@ -1,0 +1,7 @@
+{"piece":" ","count":65536,"before":"<根","after":"","key":">","spaces":0,"publish":true,"events":["input.type","input.complete"],"coverage":[65539,65543],"head":65539,"result":"<根></根>"}
+{"piece":"<x/>","count":6000,"before":"<根","after":"","key":">","spaces":0,"publish":true,"events":["input.type","input.complete"],"coverage":[24003,24007],"head":24003,"result":"<根></根>"}
+{"piece":" ","count":65536,"before":"<根","after":"</根>","key":">","spaces":0,"publish":true,"events":["input.type"],"coverage":[65543],"head":65539,"result":"<根></根>"}
+{"piece":"<!--😀-->","count":8000,"before":"<root><","after":">","key":"/","spaces":0,"publish":true,"events":["input.type","input.complete"],"coverage":[72009,72013],"head":72013,"result":"<root></root>"}
+{"piece":"","count":0,"before":"<r","after":"</r>","key":">","spaces":4000,"publish":false,"events":["input.type","input.complete"],"coverage":[3001,3005],"head":3,"result":"<r></r>"}
+{"piece":"","count":0,"before":"<r","after":"","key":">","spaces":4000,"publish":false,"events":["input.type","input.complete"],"coverage":[3001,3005],"head":3,"result":"<r></r>"}
+{"piece":"","count":0,"before":"<r","after":"</r>","key":">","spaces":4000,"publish":true,"events":["input.type"],"coverage":[4007],"head":3,"result":"<r>"}

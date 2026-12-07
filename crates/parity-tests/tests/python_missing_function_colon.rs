@@ -81,8 +81,10 @@ fn missing_function_colon_keeps_the_indented_body_and_scope() {
                 name.ends_with(": delete colon"),
                 "{name}"
             );
-            if row["change"].is_array() {
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(doc.reuse_stats().resumed_at <= from as usize, "{name}");
             }
         }
         assert_eq!(
@@ -114,30 +116,5 @@ fn missing_function_colon_keeps_the_indented_body_and_scope() {
                 "{name}: fresh completion at {at}"
             );
         }
-    }
-}
-
-#[test]
-fn other_header_errors_keep_prefix_fallback() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "def run(arg)\nnext = root\n",       // No indented suite.
-        "def run(arg)\n",                    // No suite at EOF.
-        "def run(arg) return arg\n",         // No header newline.
-        "def run(arg)\n    return arg\n?\n", // Another error after the body.
-        "def run(arg)\n    result =\n",      // Another error inside the body.
-        "if root\n    use(root)\n",          // Not a function header.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
     }
 }

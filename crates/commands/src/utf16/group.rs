@@ -1,9 +1,13 @@
 use codemirror_state::{
     Assoc, CharCategory, EditError,
-    utf16::{EditorState, SelectionRange, TransactionPlan},
+    utf16::{EditorState, Line, SelectionRange, Text, TransactionPlan, numeric},
 };
+use std::borrow::Cow;
 
-use codemirror_view::bidi::{Direction, line_bidi_spans_utf16, move_by_char_utf16};
+use codemirror_view::bidi::{
+    BidiSpan, Direction, UNIT_BIDI_ISOLATED_RANGES, bidi_spans_from_marks_utf16,
+    line_bidi_spans_utf16, move_by_char_utf16,
+};
 
 use super::{
     cluster_motion::move_while, delete::delete_by, motion_atoms::MotionAtoms, move_selection,
@@ -93,20 +97,59 @@ pub fn bidi_group_geometry<'a>(
     state: &'a EditorState,
     direction_at: impl FnMut(usize) -> Direction + 'a,
 ) -> impl GroupGeometry + 'a {
+    bidi_subword_geometry(state, direction_at, |_, _| None)
+}
+
+/// Use the native visual cluster walk with the host's word segmenter. The
+/// callback receives the exact units passed to [`super::SubwordGeometry::word_boundary`].
+/// Return an interior boundary in units, or `None` for a single segment.
+pub fn bidi_subword_geometry<'a>(
+    state: &'a EditorState,
+    mut direction_at: impl FnMut(usize) -> Direction + 'a,
+    word_boundary: impl FnMut(&[u16], Assoc) -> Option<usize> + 'a,
+) -> impl super::SubwordGeometry + 'a {
     BidiGeometry {
-        state,
-        direction_at,
+        text: Cow::Borrowed(state.text()),
+        order: move |line: &Line, _: &[u16]| {
+            let base = direction_at(line.range.start);
+            Ok((base, line_bidi_spans_utf16(state, line.number, base)?))
+        },
+        word_boundary,
     }
+}
+
+/// Visual traversal of the Number host's addressable document. Read marks
+/// from the original snapshot; no checked selection or synthetic state is needed.
+pub fn number_bidi_geometry<'a>(
+    state: &numeric::EditorState,
+    mut direction_at: impl FnMut(usize) -> Direction + 'a,
+    word_boundary: impl FnMut(&[u16], Assoc) -> Option<usize> + 'a,
+) -> Result<impl super::SubwordGeometry + 'a, EditError> {
+    let marks = state.facet(&UNIT_BIDI_ISOLATED_RANGES)?;
+    Ok(BidiGeometry {
+        text: Cow::Owned(state.snapshot().text().to_checked()?),
+        order: move |line: &Line, units: &[u16]| {
+            let base = direction_at(line.range.start);
+            Ok((
+                base,
+                bidi_spans_from_marks_utf16(units, line.range.clone(), base, &marks)?,
+            ))
+        },
+        word_boundary,
+    })
 }
 
 type AcceptCluster<'a> = &'a mut dyn FnMut(&[u16]) -> bool;
 
-struct BidiGeometry<'a, D> {
-    state: &'a EditorState,
-    direction_at: D,
+struct BidiGeometry<'a, D, W> {
+    text: Cow<'a, Text>,
+    order: D,
+    word_boundary: W,
 }
 
-impl<D: FnMut(usize) -> Direction> BidiGeometry<'_, D> {
+impl<D: FnMut(&Line, &[u16]) -> Result<(Direction, Vec<BidiSpan>), EditError>, W>
+    BidiGeometry<'_, D, W>
+{
     fn walk(
         &mut self,
         start: SelectionRange,
@@ -114,20 +157,29 @@ impl<D: FnMut(usize) -> Direction> BidiGeometry<'_, D> {
         accept: Option<AcceptCluster<'_>>,
     ) -> Option<SelectionRange> {
         move_by_char_utf16(
-            self.state.text(),
+            &self.text,
             start,
             direction == Assoc::After,
-            |line, _| {
-                let base = (self.direction_at)(line.range.start);
-                Ok((base, line_bidi_spans_utf16(self.state, line.number, base)?))
-            },
+            &mut self.order,
             accept,
         )
         .ok()
     }
 }
 
-impl<D: FnMut(usize) -> Direction> GroupGeometry for BidiGeometry<'_, D> {
+impl<D, W> super::SubwordGeometry for BidiGeometry<'_, D, W>
+where
+    D: FnMut(&Line, &[u16]) -> Result<(Direction, Vec<BidiSpan>), EditError>,
+    W: FnMut(&[u16], Assoc) -> Option<usize>,
+{
+    fn word_boundary(&mut self, units: &[u16], direction: Assoc) -> Option<usize> {
+        (self.word_boundary)(units, direction)
+    }
+}
+
+impl<D: FnMut(&Line, &[u16]) -> Result<(Direction, Vec<BidiSpan>), EditError>, W> GroupGeometry
+    for BidiGeometry<'_, D, W>
+{
     fn move_by_char(
         &mut self,
         start: SelectionRange,
@@ -245,11 +297,18 @@ fn group_predicate(
     style: GroupStyle,
 ) -> impl FnMut(&[u16]) -> bool {
     let mut categorizer = None;
-    let mut category = None;
+    let mut take = category_predicate(style);
     move |cluster| {
         let next = categorizer
             .get_or_insert_with(|| state.char_categorizer(head))
             .category(cluster);
+        take(next)
+    }
+}
+
+pub(super) fn category_predicate(style: GroupStyle) -> impl FnMut(CharCategory) -> bool {
+    let mut category = None;
+    move |next| {
         let take = match (style, category) {
             (_, None) => true,
             (GroupStyle::Standard, Some(CharCategory::Space)) => true,

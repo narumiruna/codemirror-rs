@@ -1,9 +1,9 @@
-{"id":"edit-bmp","source":"# comment 🧪\r\nβmessage(STATUS \"hello\")\r\nset(NAME demo)","tokens":[[0,14,"comment"],[16,25,"def"],[25,26,"bracket"],[26,32,null],[32,33,null],[33,40,"string"],[40,41,"bracket"],[43,46,"def"],[46,47,"bracket"],[47,51,null],[51,52,null],[52,56,null],[56,57,"bracket"]]}
-{"id":"edit-supplementary","source":"# comment 🧪\r\n🧪message(STATUS \"hello\")\r\nset(NAME demo)","tokens":[[0,14,"comment"],[16,20,null],[20,27,"def"],[27,28,"bracket"],[28,34,null],[34,35,null],[35,42,"string"],[42,43,"bracket"],[45,48,"def"],[48,49,"bracket"],[49,53,null],[53,54,null],[54,58,null],[58,59,"bracket"]]}
-{"id":"after-tab","source":"\t🧪\tmessage (STATUS \"hello\")","tokens":[[0,1,null],[1,5,null],[5,14,"def"],[14,15,"bracket"],[15,21,null],[21,22,null],[22,29,"string"],[29,30,"bracket"]]}
-{"id":"two-scalars","source":"🧪😺x()","tokens":[[0,4,null],[4,8,null],[8,9,"def"],[9,10,"bracket"],[10,11,"bracket"]]}
-{"id":"plain-argument","source":"set(NAME 🧪item-name)","tokens":[[0,3,"def"],[3,4,"bracket"],[4,8,null],[8,9,null],[9,13,null],[13,22,null],[22,23,"bracket"]]}
-{"id":"terminal-scalar","source":"set(NAME 🧪)\n🧪","tokens":[[0,3,"def"],[3,4,"bracket"],[4,8,null],[8,9,null],[9,13,null],[13,14,"bracket"],[15,19,null]]}
-{"id":"no-command","source":"🧪xx  ()","tokens":[[0,4,null],[4,6,null],[6,8,null],[8,9,"bracket"],[9,10,"bracket"]]}
-{"id":"another-token","source":"🧪\"${NAME}\"","tokens":[[0,4,null],[4,5,"string"],[5,12,"variableName.special"],[12,13,"string"]]}
-{"id":"in-continued-string","source":"message(\"before\n🧪next ${NAME}\")","tokens":[[0,7,"def"],[7,8,"bracket"],[8,15,"string"],[16,25,"string"],[25,32,"variableName.special"],[32,33,"string"],[33,34,"bracket"]]}
+{"id":"edit-bmp","source":"# comment 🧪\r\nβmessage(STATUS \"hello\")\r\nset(NAME demo)","tokens":[[0,12,"comment"],[13,21,"def"],[21,22,"bracket"],[22,28,null],[28,29,null],[29,36,"string"],[36,37,"bracket"],[38,41,"def"],[41,42,"bracket"],[42,46,null],[46,47,null],[47,51,null],[51,52,"bracket"]]}
+{"id":"edit-supplementary","source":"# comment 🧪\r\n🧪message(STATUS \"hello\")\r\nset(NAME demo)","tokens":[[0,12,"comment"],[13,14,null],[14,22,"def"],[22,23,"bracket"],[23,29,null],[29,30,null],[30,37,"string"],[37,38,"bracket"],[39,42,"def"],[42,43,"bracket"],[43,47,null],[47,48,null],[48,52,null],[52,53,"bracket"]]}
+{"id":"after-tab","source":"\t🧪\tmessage (STATUS \"hello\")","tokens":[[0,1,null],[1,2,null],[2,12,"def"],[12,13,"bracket"],[13,19,null],[19,20,null],[20,27,"string"],[27,28,"bracket"]]}
+{"id":"two-scalars","source":"🧪😺x()","tokens":[[0,1,null],[1,2,null],[2,3,null],[3,5,"def"],[5,6,"bracket"],[6,7,"bracket"]]}
+{"id":"plain-argument","source":"set(NAME 🧪item-name)","tokens":[[0,3,"def"],[3,4,"bracket"],[4,8,null],[8,9,null],[9,10,null],[10,20,null],[20,21,"bracket"]]}
+{"id":"terminal-scalar","source":"set(NAME 🧪)\n🧪","tokens":[[0,3,"def"],[3,4,"bracket"],[4,8,null],[8,9,null],[9,10,null],[10,11,null],[11,12,"bracket"],[13,14,null],[14,15,null]]}
+{"id":"no-command","source":"🧪xx  ()","tokens":[[0,1,null],[1,4,null],[4,6,null],[6,7,"bracket"],[7,8,"bracket"]]}
+{"id":"another-token","source":"🧪\"${NAME}\"","tokens":[[0,1,null],[1,2,null],[2,3,"string"],[3,10,"variableName.special"],[10,11,"string"]]}
+{"id":"in-continued-string","source":"message(\"before\n🧪next ${NAME}\")","tokens":[[0,7,"def"],[7,8,"bracket"],[8,15,"string"],[16,23,"string"],[23,30,"variableName.special"],[30,31,"string"],[31,32,"bracket"]]}

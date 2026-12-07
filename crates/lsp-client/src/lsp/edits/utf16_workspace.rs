@@ -96,7 +96,7 @@ impl Utf16WorkspaceEdit {
             if version.is_some() && file.has_pending_changes() {
                 return Err(stale());
             }
-            let state = editor(file.id()).ok_or_else(|| missing(uri))?;
+            let state = editor(file.active_id()).ok_or_else(|| missing(uri))?;
             if state.text() != file.draft() {
                 return Err(LspError::InvalidChangeSet.into());
             }
@@ -131,7 +131,7 @@ impl Utf16WorkspaceEdit {
             let changes = ChangeSet::of(file.draft().len(), changes)
                 .map_err(|_| LspError::InvalidChangeSet)?;
             Ok(Utf16DocumentChanges {
-                id: file.id().clone(),
+                id: file.active_id().clone(),
                 version: file.version(),
                 start: state.text().clone(),
                 separator: state.config().line_separator().to_vec(),

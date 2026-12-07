@@ -47,7 +47,10 @@ pub fn fold_state() -> &'static StateField<RangeSet<Fold>> {
 /// Install the lossless fold field. The host can use its ranges to display
 /// placeholders. This does not install key bindings or draw widgets.
 pub fn code_folding() -> Extension {
-    Extension::from(fold_state())
+    Extension::group([
+        Extension::from(fold_state()),
+        codemirror_view::view::stock_paint::BasePaint::Fold.extension_utf16(),
+    ])
 }
 
 /// Get the current folds, including nested ranges. Return an empty set
@@ -107,9 +110,13 @@ fn update_folds(
             })
             .expect("sorted valid folds");
     }
-    if let Some(selection) = &tx.selection {
-        let head = selection.main().head();
-        set = remove_touching(set, head..head);
+    if let Some(selection) = tx.explicit_selection() {
+        let head = selection.main_head_number()?;
+        if head >= 0.0 && head <= update.state().text().len() as f64 {
+            // Fold endpoints are integers. These bounds preserve the strict
+            // from < head < to test even when a candidate has a fractional head.
+            set = remove_touching(set, head.floor() as usize..head.ceil() as usize);
+        }
     }
     Ok(set)
 }

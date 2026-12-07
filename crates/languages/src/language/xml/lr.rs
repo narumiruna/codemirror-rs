@@ -18,7 +18,7 @@ use super::{
     highlight, parser, tables,
 };
 
-pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
+pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(tables::parser);
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
     static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
@@ -102,19 +102,29 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    if strict {
-        parse_byte_input(source, |units| parse_raw_utf16(units, true))
-    } else {
-        PARSER
-            .parse(source)
-            .or_else(|_| PARSER.parse_recovering(source))
-    }
+    parse_byte_input(source, |units| parse_raw_utf16(units, strict))
 }
 
 pub(crate) fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
     PARSER
         .raw()
         .parse_lr_utf16(source, strict)
+        .map(SyntaxTree::from_raw)
+}
+
+pub(crate) fn parse_mount(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+    fragments: &[crate::language::BodyFragment<'_>],
+) -> Result<SyntaxTree, ParseError> {
+    let gaps = crate::language::body_fragments::physical_gaps(
+        fragments,
+        ranges.first().map_or(0, |r| r.start),
+    );
+    PARSER
+        .raw()
+        .parse_mounted_unit_ranges(source, ranges, strict, gaps)
         .map(SyntaxTree::from_raw)
 }
 
@@ -139,7 +149,7 @@ pub(super) fn parse_strict(text: &Text, lone_cr_breaks: bool) -> Result<Vec<Node
     let input = NormalizedInput::for_text(text, lone_cr_breaks);
     let byte = |at| input.original_byte(at);
     let tree = parse_raw(&input.text, true).map_err(|error| error.map_offset(byte))?;
-    Ok(nodes(&tree, None, byte))
+    Ok(nodes(&tree, None, byte).0)
 }
 
 pub(super) fn parse(
@@ -165,32 +175,46 @@ pub(super) fn parse(
             new_range: 0..end,
         }
     });
-    if let Ok(tree) = PARSER.parse_incremental(text, fragment) {
-        let nodes = nodes(&tree, None, byte);
-        let mut reuse = tree.reuse_stats();
-        reuse.resumed_at = byte(reuse.resumed_at);
-        (nodes, Some(Cache { tree, reuse }))
-    } else if let Ok(tree) = PARSER.parse_recovering(text) {
-        (nodes(&tree, Some(text), byte), None)
+    if let Ok(tree) = PARSER
+        .raw()
+        .parse_incremental_xml(text, fragment.map(Into::into))
+        .map(SyntaxTree::from_raw)
+    {
+        let (projected, deep) = nodes(&tree, None, byte);
+        if !deep {
+            let mut reuse = tree.reuse_stats();
+            reuse.resumed_at = byte(reuse.resumed_at);
+            return (projected, Some(Cache { tree, reuse }));
+        }
+        // The deterministic checkpoint tree has no cold packing records.
+        // The pin can flatten named nodes here even without a syntax error.
+    }
+    if let Ok(tree) = PARSER.parse_recovering(text) {
+        (nodes(&tree, Some(text), byte).0, None)
     } else {
         (parser::parse(source), None)
     }
 }
 
 pub(super) fn published_nodes(tree: &SyntaxTree) -> Vec<Node> {
-    nodes(tree, None, std::convert::identity)
+    nodes(tree, None, std::convert::identity).0
 }
 
 fn nodes(
     tree: &SyntaxTree,
     recovered_source: Option<&str>,
     byte: impl Fn(usize) -> usize,
-) -> Vec<Node> {
+) -> (Vec<Node>, bool) {
     let root = tree.root();
     let eof = root.range().end;
-    let mut pending = vec![(Some(root), None::<usize>)];
+    let mut pending = vec![(Some(root), None::<usize>, 0)];
+    let mut deep = false;
     let mut nodes: Vec<Node> = Vec::new();
-    while let Some((syntax, parent)) = pending.pop() {
+    while let Some((syntax, parent, depth)) = pending.pop() {
+        // Only Element recurses in XML. An element can also contribute one
+        // anonymous content-repeat frame. Same-type repeats share a frame in
+        // the cold builder. Allow for both at its 2,500-frame flattening cut.
+        deep |= depth >= 1250;
         let id = nodes.len();
         if let Some(parent) = parent {
             nodes[parent].children.push(id);
@@ -208,12 +232,17 @@ fn nodes(
             if kind == AttributeValue
                 && recovered_source.is_some_and(|source| missing_quote_at_eof(syntax, source))
             {
-                pending.push((None, Some(id)));
+                pending.push((None, Some(id), depth + 1));
             }
-            pending.extend(syntax.children().rev().map(|child| (Some(child), Some(id))));
+            pending.extend(
+                syntax
+                    .children()
+                    .rev()
+                    .map(|child| (Some(child), Some(id), depth + 1)),
+            );
         }
     }
-    nodes
+    (nodes, deep)
 }
 
 // Bounded recovery can merge the missing quote at EOF with a preceding

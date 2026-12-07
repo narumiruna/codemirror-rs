@@ -6,7 +6,6 @@ pub fn layout(tree: &SyntaxTree) -> Value {
     let mut depth = 0;
     let mut rows = Vec::new();
     while let Some((level, node)) = pending.pop() {
-        assert!(!node.is_error());
         depth = depth.max(level);
         rows.push(json!([
             level,

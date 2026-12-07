@@ -2,7 +2,7 @@
 //! Regenerate with `fixtures/python_missing_parameter_default.mjs` and the pinned archives.
 
 use codemirror_rs::{
-    Assoc, Change, ChangeSet, EditorState, Text, Transaction,
+    Assoc, Change, ChangeSet, EditorState, Transaction,
     autocomplete::session::SourceResult,
     language::{
         lezer::ReuseStats,
@@ -67,8 +67,10 @@ fn missing_parameter_default_keeps_function_scope_and_later_syntax() {
                 name.ends_with(": delete default"),
                 "{name}"
             );
-            if row["change"].is_array() {
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(doc.reuse_stats().resumed_at <= from as usize, "{name}");
             }
         }
         for query in row["completions"].as_array().unwrap() {
@@ -90,29 +92,5 @@ fn missing_parameter_default_keeps_function_scope_and_later_syntax() {
                 "{name}: fresh at {at}"
             );
         }
-    }
-}
-
-#[test]
-fn other_parameter_errors_keep_prefix_fallback() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "def run(arg=?, tail=root):\n    return tail\nlast = root\n",
-        "def run(arg=, tail=):\n    return tail\nlast = root\n",
-        "def run(arg=):\n    return arg\nlast = ?\n",
-        "def run(arg: , tail=root):\n    return tail\nlast = root\n",
-        "fn = lambda arg=, tail=root: tail\nlast = root\n",
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
     }
 }

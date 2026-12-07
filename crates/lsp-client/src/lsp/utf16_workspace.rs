@@ -19,11 +19,20 @@ use super::{
     formatting_edits_utf16,
 };
 
+mod mapping;
+pub use mapping::Utf16WorkspaceMapping;
+
 /// Identifies one open lifetime in one workspace, not just a URI.
 #[derive(Clone, Debug)]
 pub struct Utf16DocumentId(Arc<str>);
 
 impl Utf16DocumentId {
+    /// Check that a retained UI action belongs to this exact open document,
+    /// not a different editor subsequently attached at the same URI.
+    pub fn same_lifetime(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn uri(&self) -> &str {
         &self.0
     }
@@ -159,7 +168,7 @@ impl Utf16RequestSnapshot {
     /// Compose the synchronized transitions with the latest pending changes.
     /// A reopened URI cannot be mapped from this snapshot.
     pub(super) fn draft_changes(&self, file: &Utf16WorkspaceFile) -> Option<ChangeDesc> {
-        Arc::ptr_eq(&self.id.0, &file.id.0).then(|| {
+        (self.id.same_lifetime(file.id()) || self.id.same_lifetime(file.active_id())).then(|| {
             self.changes
                 .lock()
                 .expect("UTF-16 request mapping lock is valid")
@@ -173,6 +182,7 @@ impl Utf16RequestSnapshot {
 #[derive(Debug)]
 pub struct Utf16WorkspaceFile {
     id: Utf16DocumentId,
+    attachment: Option<Utf16DocumentId>,
     language_id: String,
     version: i32,
     synced: Text,
@@ -186,8 +196,16 @@ pub struct Utf16WorkspaceFile {
 }
 
 impl Utf16WorkspaceFile {
-    pub(super) fn id(&self) -> &Utf16DocumentId {
+    pub fn id(&self) -> &Utf16DocumentId {
         &self.id
+    }
+
+    pub(super) fn active_id(&self) -> &Utf16DocumentId {
+        self.attachment.as_ref().unwrap_or(&self.id)
+    }
+
+    pub fn language_id(&self) -> &str {
+        &self.language_id
     }
 
     fn open_event(&self) -> Utf16DocumentEvent {
@@ -219,7 +237,7 @@ impl Utf16WorkspaceFile {
         self.pending.desc()
     }
 
-    pub(super) fn request_snapshot(&self) -> Utf16RequestSnapshot {
+    pub(super) fn request_snapshot(&self, id: &Utf16DocumentId) -> Utf16RequestSnapshot {
         let changes = Arc::new(Mutex::new(empty_changes(&self.synced).desc().clone()));
         let mut mappings = self
             .request_mappings
@@ -228,7 +246,7 @@ impl Utf16WorkspaceFile {
         mappings.retain(|link| link.strong_count() != 0);
         mappings.push(Arc::downgrade(&changes));
         Utf16RequestSnapshot {
-            id: self.id.clone(),
+            id: id.clone(),
             version: self.version,
             synced: self.synced.clone(),
             changes,
@@ -298,14 +316,35 @@ impl Utf16DocumentWorkspace {
         self.index(id).map(|index| &self.files[index])
     }
 
-    pub(super) fn file_by_uri(&self, uri: &str) -> Option<&Utf16WorkspaceFile> {
+    pub(super) fn invalidate_signature_requests(&mut self, id: &Utf16DocumentId) {
+        if let Some(index) = self.index(id) {
+            self.files[index].signature_anchors.invalidate_requests();
+        }
+    }
+
+    pub(super) fn document_ids(&self) -> Vec<Utf16DocumentId> {
+        self.files
+            .iter()
+            .map(|file| file.active_id().clone())
+            .collect()
+    }
+
+    pub fn files(&self) -> &[Utf16WorkspaceFile] {
+        &self.files
+    }
+
+    pub fn file_by_uri(&self, uri: &str) -> Option<&Utf16WorkspaceFile> {
         self.files.iter().find(|file| file.id.uri() == uri)
+    }
+
+    pub(super) fn last_closed_version(&self, uri: &str) -> Option<i32> {
+        self.closed_versions.get(uri).copied()
     }
 
     pub(super) fn capture_request_targets(&self) -> HashMap<String, Utf16RequestSnapshot> {
         self.files
             .iter()
-            .map(|file| (file.id.uri().into(), file.request_snapshot()))
+            .map(|file| (file.id.uri().into(), file.request_snapshot(file.id())))
             .collect()
     }
 
@@ -332,6 +371,7 @@ impl Utf16DocumentWorkspace {
         let id = Utf16DocumentId(Arc::from(uri.as_str()));
         let file = Utf16WorkspaceFile {
             id: id.clone(),
+            attachment: None,
             language_id: language_id.into(),
             version,
             synced: doc.clone(),
@@ -494,10 +534,38 @@ impl Utf16DocumentWorkspace {
         Ok(Utf16DocumentEvent::DidClose { uri })
     }
 
+    pub(super) fn attach(
+        &mut self,
+        file: &Utf16DocumentId,
+        doc: &Text,
+    ) -> Result<Utf16DocumentId, LspError> {
+        let index = self.index(file).ok_or_else(|| missing(file))?;
+        let file = &mut self.files[index];
+        if file.attachment.is_some() {
+            return Err(LspError::DocumentAlreadyOpen(file.id.uri().into()));
+        }
+        if file.draft() != doc {
+            return Err(LspError::InvalidChangeSet);
+        }
+        let attachment = Utf16DocumentId(Arc::from(file.id.uri()));
+        file.attachment = Some(attachment.clone());
+        Ok(attachment)
+    }
+
+    pub(super) fn detach(&mut self, id: &Utf16DocumentId) {
+        if let Some(index) = self.index(id) {
+            self.files[index].attachment = None;
+        }
+    }
+
     fn index(&self, id: &Utf16DocumentId) -> Option<usize> {
-        self.files
-            .iter()
-            .position(|file| Arc::ptr_eq(&file.id.0, &id.0))
+        self.files.iter().position(|file| {
+            file.id.same_lifetime(id)
+                || file
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.same_lifetime(id))
+        })
     }
 }
 

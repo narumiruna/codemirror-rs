@@ -24,6 +24,8 @@ use codemirror_state::{
 use codemirror_view::view::utf16::{EditorView, Viewport};
 use serde_json::{Value, json};
 
+include!("support/stylesheet_worker_prefix.rs");
+
 const EDIT_ROUNDS: NonZeroUsize = NonZeroUsize::new(130).unwrap();
 const ALL_ROUNDS: usize = 20_000;
 
@@ -183,6 +185,36 @@ fn compare(state: &EditorState, input: &Value, expected: &Value) {
     );
 }
 
+include!("support/stylesheet_clock.rs");
+
+#[test]
+fn timed_view_owned_publications() {
+    for (language, rows) in replays() {
+        let input = step(&rows, "input");
+        replay_style_clock!(
+            language,
+            document(input),
+            input["split"].as_u64().unwrap() as usize,
+            input["tailEdit"].as_u64().unwrap() as usize,
+            "tealish",
+            sass_completion_support(),
+            SassUnitClockScheduler,
+            SassUnitIdleClock,
+            |name: &str, s: &EditorState| {
+                let expected = match name {
+                    "timeout" => &step(&rows, "initial timeout")["prefix"],
+                    "cold" | "warm" => &step(&rows, "fragments")[name],
+                    other => &step(&rows, other)["prefix"],
+                };
+                assert_eq!(json!(prefix(&syntax(s))), *expected, "{name}");
+                if !matches!(name, "cold" | "warm" | "timeout" | "unexpired edit") {
+                    assert_eq!(fingerprint(syntax(s).tree()), step(&rows, name)["nodes"]);
+                }
+            }
+        );
+    }
+}
+
 #[test]
 fn pinned_bootstrap_and_idle() {
     for (language, rows) in replays() {
@@ -276,7 +308,17 @@ fn pinned_bootstrap_and_idle() {
             .apply(full)
             .unwrap()
             .state;
-        assert_eq!(prefix(&syntax(&warm)), prefix(&syntax(accepted.state())));
+        let fork = syntax(&warm);
+        assert!(fork.parsed_to() > syntax(accepted.state()).parsed_to());
+        let stopped = step(&rows, "published prefix fork");
+        assert_eq!(json!(prefix(&fork)), stopped["prefix"]);
+        assert_eq!(fingerprint(fork.tree()), stopped["nodes"]);
+        replay_worker_prefix!(
+            SassUnitViewport,
+            accepted.state(),
+            &warm,
+            step(&rows, "tail EOF")["nodes"]
+        );
         let fragment = step(&rows, "fragments");
         assert_eq!(fragment["shared"], true);
         let native = SassUnitViewport::default()

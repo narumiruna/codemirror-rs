@@ -7,6 +7,7 @@ use codemirror_commands::utf16::CommentTokens;
 use codemirror_language::utf16::{
     BracketConfig, IndentContext, IndentOptions, foldable, get_indentation, match_brackets,
 };
+use codemirror_languages::language::lezer::NodeProp;
 use codemirror_languages::{
     language::{
         HighlightTag, TagModifier,
@@ -100,12 +101,49 @@ fn ranged_rust_matches_verified_upstream_in_original_units() {
             };
             assert_eq!(actual, case[mode], "{} {mode}", row["name"]);
         }
+        if let Some(stages) = case["stages"].as_array() {
+            let marker = NodeProp::new();
+            let configured = stock.with_node_props(&[marker.add(|n| n.is_top().then_some(42))]);
+            let mut job = configured
+                .parse_job_utf16_ranges(units.clone(), &ranges)
+                .unwrap();
+            assert_eq!(job.origin(), origin);
+            let len = ranges.last().unwrap().end - origin;
+            for stage in stages {
+                let upto = serde_json::from_value(stage[0].clone()).unwrap();
+                let output = (0..1024)
+                    .find_map(|_| {
+                        let step = job.advance(upto, 1).unwrap();
+                        assert!(step.rounds <= 1);
+                        step.output
+                    })
+                    .expect("ranged live frontier reached the cutoff");
+                assert_eq!((output.parsed_to, output.complete), (upto, upto == len));
+                assert_eq!(output.tree.root().prop(&marker), Some(&42));
+                assert_eq!(
+                    nodes(output.tree.root_at(origin).unwrap()),
+                    stage[1],
+                    "{} cutoff {upto}",
+                    row["name"]
+                );
+                assert!(!job.rebind_unread_tail(units.clone(), upto));
+            }
+            let mut job = strict
+                .parse_job_utf16_ranges(units.clone(), &ranges)
+                .unwrap();
+            let expected: usize = serde_json::from_value(case["strict"]["error"].clone()).unwrap();
+            assert!(
+                matches!(job.advance(len, 1024), Err(ParseError::UnexpectedToken {offset, ..}) if offset == expected)
+            );
+        }
     }
     for (ranges, offset, end) in [
         (vec![1..3, 2..4], 2, 4),
         (vec![1..2, 3..3, 5..6], 3, 3),
         (vec![1..2, 4..10], 4, 10),
     ] {
+        assert!(matches!(strict.parse_job_utf16_ranges(vec![0; 6], &ranges),
+            Err(ParseError::InvalidInputRange { offset: from, end: to }) if (from, to) == (offset, end)));
         assert!(matches!(strict.parse_utf16_ranges(&[0; 6], &ranges),
             Err(ParseError::InvalidInputRange { offset: from, end: to }) if (from, to) == (offset, end)));
     }
@@ -248,8 +286,8 @@ fn check_mounts(state: &EditorState, row: &Value, facet: &LanguageFacet) {
 }
 
 #[test]
-fn rust_mounts_match_editor_services_and_omit_only_the_strict_failure() {
-    let mut rows = rows().filter(|row| row.get("lines").is_some());
+fn rust_mounts_match_editor_services_and_reject_a_strict_edit() {
+    let mut rows = rows().filter(|row| row.get("lines").is_some() || row.get("edit").is_some());
     let before = rows.next().unwrap();
     let broken = rows.next().unwrap();
     assert!(rows.next().is_none());
@@ -295,7 +333,10 @@ fn rust_mounts_match_editor_services_and_omit_only_the_strict_failure() {
             ..Default::default()
         }])
         .unwrap();
-    check_mounts(tx.state().unwrap(), &broken, &facet);
-    check_mounts(&tx.apply().unwrap().state, &broken, &facet);
+    assert!(
+        matches!(tx.state(), Err(codemirror_state::EditError::Configuration(
+        codemirror_state::ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset, .. })
+    )) if Some(offset as u64) == broken["error"].as_u64())
+    );
     check_mounts(&state, &before, &facet);
 }

@@ -229,16 +229,27 @@ fn synchronous_edits_apply_the_depth_cut_and_reuse_a_strict_prefix_after_repair(
 }
 
 #[test]
-fn raw_recovery_keeps_the_fork_work_limit() {
-    let source = "(@".repeat(2048);
-    assert_eq!(
-        parse_raw(&source, false).unwrap_err(),
-        ParseError::LimitExceeded { offset: 3339 }
-    );
+fn escaped_quotes_only_close_on_an_unescaped_final_delimiter() {
+    let source = "\"\\".repeat(2048);
+    assert!(matches!(
+        parse_raw(&source, true),
+        Err(ParseError::UnexpectedToken { offset: 0, .. })
+    ));
+    let repaired = source + "x\"";
+    for strict in [false, true] {
+        let tree = parse_raw(&repaired, strict).unwrap();
+        assert_eq!(
+            rows(&tree, &repaired),
+            [
+                (0, "Module", 0, repaired.len()),
+                (1, "String", 0, repaired.len())
+            ]
+        );
+    }
 }
 
 #[test]
-fn in_budget_lookahead_matches_raw_and_projected_pinned_ranges() {
+fn recovering_jobs_match_raw_and_projected_pinned_ranges() {
     for row in fixtures().filter(|row| row["lookahead"].is_object()) {
         let name = row["name"].as_str().unwrap();
         let source = row["part"].as_str().unwrap().repeat(number(&row["repeat"]));
@@ -249,6 +260,20 @@ fn in_budget_lookahead_matches_raw_and_projected_pinned_ranges() {
         assert!(output.complete);
         let raw = rows(&raw, &source);
         assert_eq!(raw, rows(&output.tree, &source), "{name}");
+        // Each native byte offset is also a unit offset for this ASCII corpus.
+        assert!(source.is_ascii());
+        let units: Vec<_> = source.encode_utf16().collect();
+        let language = wast_language();
+        let exact = language.parse_utf16(&units).unwrap();
+        assert_eq!(raw, rows(&exact, &source), "{name}: units");
+        let mut job = language.parse_job_utf16(units);
+        let complete = loop {
+            if let Some(out) = job.advance(source.len(), 17).unwrap().output {
+                break out;
+            }
+        };
+        assert!(complete.complete);
+        assert_eq!(raw, rows(&complete.tree, &source), "{name}: resumed units");
         assert!(raw == editor_rows(&WastDocument::parse(text)), "{name}");
         assert_eq!(json!(raw.len()), row["lookahead"]["nodes"], "{name}");
         assert_eq!(json!(hash_rows(&raw)), row["lookahead"]["hash"], "{name}");

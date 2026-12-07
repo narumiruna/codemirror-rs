@@ -175,7 +175,7 @@ fn exercise<D: StyleDocument>(case: &Value, parse: impl Fn(Text) -> D) {
     reuse_before(&split, prefix, mode);
     reuse_before(&joined, prefix, mode);
 
-    // A failed strict parse must not pass checkpoints on to recovery or repair.
+    // GLR prefix reuse is separate from these strict LR counters.
     let end = source.len();
     let break_it = edit(end, end, "\"unterminated");
     let broken = new.reparse(&break_it).unwrap();
@@ -228,7 +228,7 @@ fn edited_styles_match_fresh_parses_and_pinned_oracles() {
 }
 
 #[test]
-fn css_glr_fallback_does_not_keep_checkpoints() {
+fn css_glr_fallback_does_not_publish_strict_lr_reuse() {
     use codemirror_rs::language::css::CssNodeKind;
 
     let source = "/* 😀 */\r\n.a { --color: red; --padding: 12px; --margin: 23px; --display: block; }\r\n.b { --width: 3px; }";
@@ -248,12 +248,12 @@ fn css_glr_fallback_does_not_keep_checkpoints() {
 }
 
 #[test]
-fn new_css_color_spellings_start_a_new_checkpoint_history() {
+fn new_css_color_spellings_use_the_same_grammar() {
     let source = "/* prefix with 😀 */\r\n.a { --color: #fff; --padding: 12px; --margin: 23px; --display: block; }\r\n.b { --color: #fff; }";
     let doc = CssDocument::parse(Text::new(source));
     let at = source.rfind("#fff").unwrap();
     let changed = doc.reparse(&edit(at, at + 4, "#B123")).unwrap();
-    assert_eq!(changed.reuse_stats(), ReuseStats::default());
+    reuse_before(&changed, &source[..at], "new hex color");
     assert_fresh(&changed, CssDocument::parse, "new hex color");
     assert!(
         changed

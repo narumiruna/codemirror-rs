@@ -44,4 +44,5 @@ pub(super) fn parser() -> Parser {
         &[Specializer::context_free(9, &types)],
     )
     .expect("verified @codemirror/lang-wast grammar")
+    .with_packed_unit_output()
 }

@@ -59,7 +59,7 @@ impl WastConfig {
     }
 
     pub(crate) fn viewport_job(&self, text: Text) -> WastParseJob {
-        WastParseJob::configured(text, self.node_types.clone(), self.strict, self.line_policy)
+        WastParseJob::viewport(text, self.node_types.clone(), self.strict, self.line_policy)
     }
 
     pub(crate) fn lone_cr_breaks(&self) -> bool {
@@ -175,7 +175,8 @@ impl WastLanguage {
     /// Only the first unit language in extension precedence order parses.
     /// The parser reads exact content units and one LF per stored line break.
     /// Parse errors reject state creation or the transaction. A document edit
-    /// can share a verified shifted App from a previous successful LR parse.
+    /// can share a verified shifted App or a standalone Tree from a packed
+    /// sibling list. A reused Tree retains its original TreeBuffers.
     /// Strict mode does not run error recovery after a stall.
     /// Selection-only updates retain syntax.
     /// The active tree supplies fold, bracket, quote, and indentation queries.
@@ -204,24 +205,55 @@ impl WastLanguage {
     }
 
     /// Install whole-document lossless viewport syntax. Install targets at
-    /// most 3,000 units in 3,001 live rounds. Each edited candidate starts a
-    /// cold pass toward EOF with at most `edit_rounds` live rounds. Input is
+    /// most 3,000 units in 3,001 live rounds. An edited candidate runs at
+    /// most `edit_rounds` live rounds toward the mapped target. Input is
     /// exact UTF-16 content with one LF per stored break. A round can scan a
     /// whole token, which can extend past coverage. Input setup and staging
     /// are separate from the live-round quota. The parser's limits still apply.
     ///
     /// A strict syntax error reached during this live pass rejects creation
     /// or the edit. Staging failures, work limits, and errors found later by
-    /// the worker do not. This does not reuse published fragments or emulate
-    /// CodeMirror's 20 ms state budget. Use
+    /// the worker do not. Unchanged fragments can retain physical Trees in
+    /// a published balanced list. The round limit is not a 20 ms deadline. Use
     /// [`crate::language::wast::WastUnitClockScheduler`] for host-driven idle
     /// work. Syntax services use only published trees.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_wast_utf16(
+        self.budget_extension_utf16(crate::language::lezer::PrefixBudget::Rounds(
+            edit_rounds.get(),
+        ))
+    }
+
+    /// Install the stock 20 ms initialization and edit policy with a host clock.
+    /// Later ensure callers share the private parse until the state publishes a tree.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        self.budget_extension_utf16(crate::language::lezer::PrefixBudget::Timed(
+            crate::language::lezer::PrefixClock::new(now_ms),
+        ))
+    }
+
+    pub(crate) fn stock_extension_utf16(&self) -> utf16::Extension {
+        self.budget_extension_utf16(crate::language::lezer::timed::stock_budget())
+    }
+
+    fn budget_extension_utf16(
+        &self,
+        budget: crate::language::lezer::PrefixBudget,
+    ) -> utf16::Extension {
+        // The package installs one ParseWorker plugin. Reconfiguring only the
+        // parser must not grant a new idle time pool.
+        static WORKER: LazyLock<utf16::Extension> = LazyLock::new(|| {
+            crate::language::wast::WastUnitClockScheduler::view_worker()
+                .with_syntax(utf16::Extension::default())
+        });
+        let syntax = install_wast_utf16(
             self.clone(),
             self.unit_metadata.clone(),
-            WastUnitMode::StockViewport { edit_rounds },
-        )
+            WastUnitMode::StockViewport(budget),
+        );
+        utf16::Extension::group([syntax, WORKER.clone()])
     }
 
     /// Install the opt-in viewport parser for a native `EditorView`.
@@ -239,7 +271,12 @@ impl WastLanguage {
 
     /// Start an editor-line WAST job with the configured rows and strict policy.
     pub fn parse_job(&self, text: Text) -> WastParseJob {
-        self.config.viewport_job(text)
+        WastParseJob::configured(
+            text,
+            self.config.node_types.clone(),
+            self.config.strict,
+            self.config.line_policy,
+        )
     }
 
     /// Start an owned job over raw UTF-16 units, with the configured rows and
@@ -270,6 +307,25 @@ impl WastLanguage {
             ranges,
             self.config.strict,
             self.config.node_types.clone(),
+        )
+    }
+
+    pub(crate) fn mount_config(&self) -> (crate::language::lezer::NodeTypes, bool) {
+        (self.config.node_types.rows(), self.config.strict)
+    }
+
+    pub(crate) fn parse_mount(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        fragments: &[crate::language::BodyFragment<'_>],
+    ) -> Result<SyntaxTree, ParseError> {
+        crate::language::wast::parse_mount(
+            source,
+            ranges,
+            self.config.strict,
+            self.config.node_types.clone(),
+            fragments,
         )
     }
 

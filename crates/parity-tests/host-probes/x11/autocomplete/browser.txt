@@ -1,0 +1,24 @@
+snapshot 🦀 z|4|0|-1|-|true
+snapshot 🦀 z|4|5|0|-|true
+paint 1177cc label=true info=true badge=true at-start=true
+ax 🦀 z controls=Completions rows=Shown onedetail verified,Shown twodetail verified selected=Shown onedetail verified description=About one
+snapshot 🦀 z|4|5|0|-|true
+snapshot 🦀 z|4|5|2|-|true
+paint 1177cc label=true info=true badge=true at-start=true
+ax 🦀 z controls=Completions rows=Shown threedetail verified,Shown fourdetail verified selected=Shown threedetail verified description=About three
+info request:one,destroy:one,request:two,request:three,resolved:two
+snapshot 🦀 z|4|5|2|-|true
+snapshot 🦀 three|8|0|-1|three|true
+info destroy:three
+snapshot 🦀 one|6|0|-1|one|true
+snapshot 🦀 one.|7|0|-1|one|true
+ax 🦀 one. controls=- rows= selected=- description=-
+ax 🦀 one.´ controls=Completions rows=Shown onedetail verified,Shown twodetail verified selected=Shown twodetail verified description=About two
+ax 🦀 one.é controls=Completions rows=Shown onedetail verified,Shown twodetail verified selected=Shown twodetail verified description=About two
+snapshot 🦀 twoe|7|0|-1|two|true
+snapshot 🦀 twoe|7|0|-1|two|true
+paint 777777 label=true info=true badge=true at-start=true
+ax 🦀 twoe controls=Completions rows=Shown onedetail verified,Shown twodetail verified selected=Shown onedetail verified description=About one
+snapshot 🦀 twoe|7|0|-1|two|false
+absent true
+ax 🦀 twoe controls=- rows= selected=- description=-

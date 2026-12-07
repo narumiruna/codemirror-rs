@@ -114,7 +114,7 @@ fn missing_declaration_operand_retains_syntax_and_services_after_boundary() {
 }
 
 #[test]
-fn declaration_operand_recovery_keeps_conservative_limits() {
+fn multiple_declaration_errors_and_long_comment() {
     let large = format!("/*{}*/\na {{ width: 1px + ; }}", " ".repeat(64 * 1024));
     for source in [
         "a { width: 1px + ; height: 1px * ; }",
@@ -124,11 +124,11 @@ fn declaration_operand_recovery_keeps_conservative_limits() {
     ] {
         let doc = SassDocument::parse(Text::new(source), SassDialect::Scss);
         assert!(doc.nodes().any(|node| node.is_error()));
-        assert!(!doc.nodes().any(|node| {
+        assert!(doc.nodes().any(|node| {
             node.is_error()
                 && node
                     .parent()
                     .is_some_and(|node| node.name() == "BinaryExpression")
-        }));
+        }),);
     }
 }

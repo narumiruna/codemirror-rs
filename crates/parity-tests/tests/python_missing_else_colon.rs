@@ -2,7 +2,7 @@
 //! Regenerate with `fixtures/python_missing_else_colon.mjs` and the pinned archives.
 
 use codemirror_rs::{
-    Change, ChangeSet, EditorState, Extension, Text, Transaction,
+    Change, ChangeSet, EditorState, Extension, Transaction,
     language::{
         INDENT_UNIT, IndentOptions, IndentStyle, StreamSettings, fold::foldable_in_state,
         get_indentation, python::PythonDocument,
@@ -90,23 +90,5 @@ fn missing_else_colon_keeps_the_conditional_suite_and_line_services() {
                 "{name}: fresh fold at {from}"
             );
         }
-    }
-}
-
-#[test]
-fn conditional_headers_without_a_single_missing_else_colon_keep_prefix_fallback() {
-    for (prefix, suffix) in [
-        ("if ready:\n    pass\n", "else\ntail = 0\n"),
-        ("if ready:\n    pass\n", "else\n    value =\n"),
-        ("if ready:\n    pass\n", "else\n    pass\n?\n"),
-        ("if ready:\n    pass\n", "elif other\n    pass\n"),
-        ("seed = 2\n", "if ready\n    pass\n"),
-    ] {
-        let source = format!("{prefix}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{source:?}");
-        let error = doc.root().children().next_back().unwrap();
-        assert_eq!(error.name(), "⚠", "{source:?}");
-        assert_eq!(error.range(), prefix.len()..source.len(), "{source:?}");
     }
 }

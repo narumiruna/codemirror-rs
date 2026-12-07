@@ -1,6 +1,12 @@
 //! JSON framing stays borrowed so strings can be read as code units, not scalars.
+//! Numeric offsets follow `JSON.parse`: convert the token to binary64 first, then
+//! require an in-range nonnegative integer. Above 2^53 not every offset is exact.
 
-use std::{collections::HashSet, fmt::Write, sync::Arc};
+use std::{
+    collections::HashSet,
+    fmt::{self, Write},
+    sync::Arc,
+};
 
 use serde_json::value::RawValue;
 
@@ -20,6 +26,22 @@ const STATE: SerializationError = SerializationError::InvalidFormat("UTF-16 edit
 const SELECTION: SerializationError = SerializationError::InvalidFormat("UTF-16 editor selection");
 const LF: u16 = b'\n' as u16;
 const CR: u16 = b'\r' as u16;
+
+struct JsonOffset(usize);
+
+impl fmt::Display for JsonOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let n = self.0 as u128;
+        if n > 1 << 53 && (self.0 as f64) as u128 == n {
+            // JSON.stringify uses the shortest decimal that recovers this Number,
+            // not necessarily its exact integer expansion. usize is below 1e21.
+            (self.0 as f64).fmt(f)
+        } else {
+            // Do not round an integer from a native constructor on output.
+            self.0.fmt(f)
+        }
+    }
+}
 
 impl Text {
     /// Encode the logical line array as JSON. Escape isolated surrogates.
@@ -56,6 +78,7 @@ impl ChangeSet {
             if index != 0 {
                 out.push(',');
             }
+            let old = JsonOffset(old);
             if let Some(insert) = insert {
                 write!(out, "[{old}").unwrap();
                 if !insert.is_empty() {
@@ -103,9 +126,9 @@ impl ChangeDesc {
             if index != 0 {
                 out.push(',');
             }
-            write!(out, "{old},").unwrap();
+            write!(out, "{},", JsonOffset(old)).unwrap();
             if let Some(new) = new {
-                write!(out, "{new}").unwrap();
+                write!(out, "{}", JsonOffset(new)).unwrap();
             } else {
                 out.push_str("-1");
             }
@@ -125,7 +148,7 @@ impl ChangeDesc {
             .iter()
             .map(|[old, new]| {
                 let old = count(old, DESCRIPTION)?;
-                let new = if new.get() == "-1" {
+                let new = if new.get().starts_with('-') && new.get().parse::<f64>() == Ok(-1.0) {
                     None
                 } else {
                     Some(count(new, DESCRIPTION)?)
@@ -155,8 +178,8 @@ impl SelectionRange {
         write!(
             out,
             "{{\"anchor\":{},\"head\":{}}}",
-            self.anchor(),
-            self.head()
+            JsonOffset(self.anchor()),
+            JsonOffset(self.head())
         )
         .unwrap();
     }
@@ -184,12 +207,14 @@ impl EditorSelection {
             }
             range.write_json(out);
         }
-        write!(out, "],\"main\":{}}}", self.main_index()).unwrap();
+        write!(out, "],\"main\":{}}}", JsonOffset(self.main_index())).unwrap();
     }
 }
 
+use super::fields::ReadContext;
+use super::numeric;
 type Encoder =
-    dyn Fn(&StateContext<'_>) -> Result<Option<Box<RawValue>>, ConfigurationError> + Send + Sync;
+    dyn Fn(&ReadContext<'_>) -> Result<Option<Box<RawValue>>, ConfigurationError> + Send + Sync;
 type Decoder = dyn Fn(Box<RawValue>) -> FieldRegistration + Send + Sync;
 
 /// A property name and a lossless JSON codec for a unit state field.
@@ -235,16 +260,40 @@ impl<T: Send + Sync + 'static> StateField<T> {
         + Sync
         + 'static,
     ) -> JsonField {
+        self.json_optional_units(
+            name,
+            move |value, state| encode(value, state).map(Some),
+            decode,
+        )
+    }
+
+    /// Like [`Self::json_units`], but allow the encoder to omit the property.
+    /// `Ok(None)` corresponds to `undefined` in a field's `toJSON` result.
+    /// It differs from encoding JSON `null`, which calls the decoder on restore.
+    pub fn json_optional_units(
+        &self,
+        name: impl Into<Vec<u16>>,
+        encode: impl Fn(&T, &StateContext<'_>) -> Result<Option<Box<RawValue>>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+        decode: impl Fn(&RawValue, &StateContext<'_>) -> Result<T, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> JsonField {
         let reader = self.reader();
         let field = self.clone();
         let decode = Arc::new(decode);
         JsonField {
             name: name.into(),
-            encode: Box::new(move |state| {
-                state
-                    .field(&reader)?
-                    .map(|value| encode(&value, state))
-                    .transpose()
+            encode: Box::new(move |s| {
+                s.with_candidate(|s| {
+                    s.with_view(|state| match state.field(&reader)? {
+                        Some(value) => encode(&value, state),
+                        None => Ok(None),
+                    })
+                })
             }),
             decode: Box::new(move |value| {
                 let decode = decode.clone();
@@ -254,7 +303,56 @@ impl<T: Send + Sync + 'static> StateField<T> {
     }
 }
 
-fn check_field_names(fields: &[JsonField]) -> Result<(), SerializationError> {
+impl<T: Send + Sync + 'static> numeric::StateField<T> {
+    /// Register a named codec. An omitted property does not install a decoder.
+    pub fn json_optional_units(
+        &self,
+        name: impl Into<Vec<u16>>,
+        encode: impl Fn(
+            &T,
+            &numeric::StateContext<'_>,
+        ) -> Result<Option<Box<RawValue>>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+        decode: impl Fn(&RawValue, &numeric::StateContext<'_>) -> Result<T, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> JsonField {
+        let reader = self.reader();
+        let field = self.checked_field().clone();
+        let decode = Arc::new(decode);
+        JsonField {
+            name: name.into(),
+            encode: Box::new(move |s| {
+                s.with_number(|s| match s.field(&reader)? {
+                    Some(v) => encode(&v, s),
+                    None => Ok(None),
+                })
+            }),
+            decode: Box::new(move |v| {
+                let decode = decode.clone();
+                field.init_resolved(move |s| s.with_number(|s| decode(&v, s)))
+            }),
+        }
+    }
+}
+
+// ECMAScript enumerates array-index property names first, in numeric order.
+// 2^32-1 and noncanonical spellings (such as "01") are ordinary names.
+fn field_index(name: &[u16]) -> Option<u32> {
+    if name.is_empty() || (name.len() > 1 && name[0] == b'0' as u16) {
+        return None;
+    }
+    let index = name.iter().try_fold(0u32, |n, &unit| {
+        let digit = unit.checked_sub(b'0' as u16).filter(|&d| d < 10)?;
+        n.checked_mul(10)?.checked_add(u32::from(digit))
+    })?;
+    (index != u32::MAX).then_some(index)
+}
+
+fn ordered_fields(fields: &[JsonField]) -> Result<Vec<&JsonField>, SerializationError> {
     let doc = b"doc".map(u16::from);
     let selection = b"selection".map(u16::from);
     let mut names = HashSet::from([doc.as_slice(), selection.as_slice()]);
@@ -264,7 +362,9 @@ fn check_field_names(fields: &[JsonField]) -> Result<(), SerializationError> {
     {
         return Err(SerializationError::InvalidFormat("unit state field names"));
     }
-    Ok(())
+    let mut ordered: Vec<_> = fields.iter().collect();
+    ordered.sort_by_cached_key(|field| field_index(&field.name).unwrap_or(u32::MAX));
+    Ok(ordered)
 }
 
 impl EditorState {
@@ -285,33 +385,94 @@ impl EditorState {
         } else {
             separator
         };
-        let mut out = String::from("{\"doc\":");
-        write_json_string(&mut out, self.text().joined_units(separator)).unwrap();
-        out.push_str(",\"selection\":");
-        self.selection().write_json(&mut out);
+        let mut out = String::from("{");
+        self.write_core_fields(&mut out, separator);
         out.push('}');
         out
     }
 
-    /// Also encode each named field registered in this state, in the supplied
-    /// order. Names must be unique and must not be `doc` or `selection`.
-    pub fn to_json_with_fields(&self, fields: &[JsonField]) -> Result<String, SerializationError> {
-        check_field_names(fields)?;
-        let mut out = self.to_json();
-        out.pop();
-        let context = self.context();
-        for field in fields {
-            if let Some(value) = (field.encode)(&context).map_err(EditError::from)? {
-                out.push(',');
-                write_json_string(&mut out, field.name.iter().copied()).unwrap();
-                out.push(':');
-                out.push_str(value.get());
-            }
-        }
-        out.push('}');
-        Ok(out)
+    fn write_core_fields(&self, out: &mut String, separator: &[u16]) {
+        out.push_str("\"doc\":");
+        write_json_string(out, self.text().joined_units(separator)).unwrap();
+        out.push_str(",\"selection\":");
+        self.selection().write_json(out);
     }
 
+    /// Encode installed fields in JavaScript property order. Array indices
+    /// precede `doc` and `selection`; other names keep their supplied order.
+    /// Names must be unique and must not be `doc` or `selection`.
+    pub fn to_json_with_fields(&self, fields: &[JsonField]) -> Result<String, SerializationError> {
+        encode_fields(&self.context().read_context(), fields, |out| {
+            self.write_core_fields(out, self.line_break())
+        })
+    }
+}
+
+fn encode_fields(
+    context: &ReadContext<'_>,
+    fields: &[JsonField],
+    core: impl FnOnce(&mut String),
+) -> Result<String, SerializationError> {
+    let fields = ordered_fields(fields)?;
+    let split = fields.partition_point(|field| field_index(&field.name).is_some());
+    let (indices, names) = fields.split_at(split);
+    let write_fields =
+        |fields: &[&JsonField], out: &mut String| -> Result<(), SerializationError> {
+            for field in fields {
+                let Some(value) = (field.encode)(context).map_err(EditError::from)? else {
+                    continue;
+                };
+                // The pin assigns to an ordinary object. The __proto__ setter
+                // does not add an own property, but the encoder still runs.
+                if field.name.iter().copied().eq("__proto__".encode_utf16()) {
+                    continue;
+                }
+                write_json_string(out, field.name.iter().copied()).unwrap();
+                out.push(':');
+                out.push_str(value.get());
+                out.push(',');
+            }
+            Ok(())
+        };
+    let mut out = String::from("{");
+    write_fields(indices, &mut out)?;
+    core(&mut out);
+    out.push(',');
+    write_fields(names, &mut out)?;
+    out.pop();
+    out.push('}');
+    Ok(out)
+}
+
+impl numeric::EditorState {
+    pub fn to_json_with_fields(&self, fields: &[JsonField]) -> Result<String, numeric::Error> {
+        let core = self.snapshot().to_json()?;
+        Ok(encode_fields(
+            &self.context().read_context(),
+            fields,
+            |out| out.push_str(&core[1..core.len() - 1]),
+        )?)
+    }
+    pub fn from_json_with_extensions(
+        json: &str,
+        extensions: Extension,
+        fields: &[JsonField],
+    ) -> Result<Self, numeric::Error> {
+        let (units, selection, restored) = read_raw_state_with_fields(json, fields)?;
+        let configuration =
+            super::Configuration::from_extension(Extension::group([restored.into(), extensions]))?;
+        let c = &configuration.settings;
+        let snapshot = numeric::StateSnapshot::new(
+            split_lines(&units, c.line_separator())?.into(),
+            numeric::EditorSelection::from_json(selection.get())?,
+            c.line_separator(),
+            c.allow_multiple_selections(),
+        )?;
+        Self::create(snapshot, configuration)
+    }
+}
+
+impl EditorState {
     /// Restore with the default line breaks: CRLF, CR, and LF. Validate all
     /// selection positions after parsing the document, then keep only the
     /// designated main range. Ignore extra properties.
@@ -380,7 +541,14 @@ fn read_state_with_fields(
     json: &str,
     fields: &[JsonField],
 ) -> Result<(Vec<u16>, EditorSelection, StateConfig), SerializationError> {
-    check_field_names(fields)?;
+    let (doc, selection, config) = read_raw_state_with_fields(json, fields)?;
+    Ok((doc, read_selection(selection)?, config))
+}
+fn read_raw_state_with_fields<'a>(
+    json: &'a str,
+    fields: &[JsonField],
+) -> Result<(Vec<u16>, &'a RawValue, StateConfig), SerializationError> {
+    let fields = ordered_fields(fields)?;
     let value = raw(json, STATE)?;
     let (mut doc, mut selection) = (None, None);
     let mut restored = vec![None; fields.len()];
@@ -394,7 +562,7 @@ fn read_state_with_fields(
         }
     })?;
     let units = read_string(doc.ok_or(STATE)?, STATE)?;
-    let selection = read_selection(selection.ok_or(STATE)?)?;
+    let selection = selection.ok_or(STATE)?;
     let mut config = StateConfig::default();
     for (field, value) in fields.iter().zip(restored) {
         if let Some(value) = value {
@@ -416,11 +584,14 @@ fn read_state(
     Ok((text, read_selection(selection)?))
 }
 
-fn raw(json: &str, invalid: SerializationError) -> Result<&RawValue, SerializationError> {
+pub(super) fn raw(
+    json: &str,
+    invalid: SerializationError,
+) -> Result<&RawValue, SerializationError> {
     serde_json::from_str(json).map_err(|_| invalid)
 }
 
-fn array(
+pub(super) fn array(
     value: &RawValue,
     invalid: SerializationError,
 ) -> Result<Vec<&RawValue>, SerializationError> {
@@ -432,7 +603,7 @@ fn array(
 
 // RawValue handles value framing. Read keys as raw tokens too: deserializing
 // into a map of Rust strings would reject isolated surrogates in ignored keys.
-fn fields<'a, const N: usize>(
+pub(super) fn fields<'a, const N: usize>(
     value: &'a RawValue,
     names: [&str; N],
     invalid: SerializationError,
@@ -490,15 +661,19 @@ fn trim_ws(json: &str) -> &str {
 
 fn count(value: &RawValue, invalid: SerializationError) -> Result<usize, SerializationError> {
     let token = value.get();
-    if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
+    // JSON.parse reads every spelling as binary64, including all-digit tokens
+    // above the safe integer limit. Check the rounded value before the cast.
+    let number: f64 = token.parse().map_err(|_| invalid)?;
+    if number < 0.0 || number.is_nan() || number.fract() != 0.0 {
         return Err(invalid);
     }
-    token
-        .parse()
-        .map_err(|_| SerializationError::LengthOverflow)
+    if number >= 2f64.powi(usize::BITS as i32) {
+        return Err(SerializationError::LengthOverflow);
+    }
+    Ok(number as usize)
 }
 
-fn read_lines(
+pub(super) fn read_lines(
     lines: &[&RawValue],
     invalid: SerializationError,
 ) -> Result<Text, SerializationError> {

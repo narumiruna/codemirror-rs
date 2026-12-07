@@ -15,16 +15,16 @@ pub use crate::view::{
 
 /// A request to reveal a UTF-16 range. The host measures and scrolls it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ScrollTarget {
-    pub range: SelectionRange,
+pub struct ScrollTarget<R = SelectionRange> {
+    pub range: R,
     pub x: ScrollStrategy,
     pub y: ScrollStrategy,
     pub x_margin: f64,
     pub y_margin: f64,
 }
 
-impl ScrollTarget {
-    pub fn new(range: SelectionRange) -> Self {
+impl<R> ScrollTarget<R> {
+    pub fn new(range: R) -> Self {
         let margins = CursorScrollMargin::default();
         Self {
             range,
@@ -34,9 +34,36 @@ impl ScrollTarget {
             y_margin: margins.y,
         }
     }
+}
 
+impl ScrollTarget {
     pub fn at(position: usize) -> Self {
         Self::new(SelectionRange::new(position, position))
+    }
+
+    /// Plan movement for the editor's own scroller from UTF-16 caret measurements.
+    pub fn plan_reveal(
+        self,
+        text: &Text,
+        scroller: crate::FixedScroller,
+        coords_at: impl FnMut(usize, Assoc) -> Option<crate::ScrollRect>,
+    ) -> Option<crate::ScrollDelta> {
+        let r = self.clip(text.len()).range;
+        // The shared planner only reads these endpoints; it does not index a byte document.
+        crate::ScrollTarget {
+            range: codemirror_state::EditorSelection::range(
+                r.anchor(),
+                r.head(),
+                None,
+                None,
+                r.assoc(),
+            ),
+            x: self.x,
+            y: self.y,
+            x_margin: self.x_margin,
+            y_margin: self.y_margin,
+        }
+        .plan_clipped_reveal(scroller, coords_at, Some)
     }
 
     pub(super) fn caret(state: &EditorState, margins: CursorScrollMargin) -> Self {

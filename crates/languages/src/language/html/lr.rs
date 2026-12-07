@@ -39,6 +39,10 @@ const fn parsers<const RAW_UNITS: bool>() -> [LazyLock<Parser>; 4] {
     ]
 }
 
+pub(super) fn raw_parser(options: HtmlOptions) -> &'static Parser {
+    &RAW_PARSERS[parser_index(options)]
+}
+
 fn parser_index(options: HtmlOptions) -> usize {
     usize::from(options.self_closing_tags) * 2 + usize::from(options.match_closing_tags)
 }

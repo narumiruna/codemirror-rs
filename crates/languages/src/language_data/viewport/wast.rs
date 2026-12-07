@@ -51,6 +51,10 @@ impl ViewportJob for WastParseJob {
         WastParseJob::cutoff_after(self, start, units)
     }
 
+    fn can_rebind_complete(&self) -> bool {
+        WastParseJob::can_rebind_complete(self)
+    }
+
     fn in_flight_progress(&self) -> Option<usize> {
         WastParseJob::in_flight_progress(self)
     }

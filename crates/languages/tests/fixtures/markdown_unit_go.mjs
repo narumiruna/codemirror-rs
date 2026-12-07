@@ -71,9 +71,6 @@ try {
         defaultCodeLanguage: stock}).language;
     const permissive = markdown({codeLanguages: word => word === 'go' ? named : null,
         defaultCodeLanguage: stock}).language;
-    // A strict Lezer mount can throw from the outer parser. For the omission
-    // oracle, disable only that mount. Leave the second fence selected.
-    const omit = markdown({codeLanguages: word => word === 'other' ? stock : null}).language;
     const tagNames = new Map(Object.entries(tags).filter(([, tag]) => typeof tag === 'object')
         .flatMap(([name, tag]) => [[tag, name], [tags.definition(tag), `${name}.definition`]]));
     tagNames.set(tags.function(tags.definition(tags.variableName)), 'variableName.definition.function');
@@ -159,11 +156,13 @@ try {
     assert.throws(() => language.parser.parse(broken.toString()), {
         name: 'SyntaxError', message: `No parse at ${at}`,
     });
-    const omitted = capture(editor(broken, omit));
-    assert.equal(omitted.overlays.length, 1);
-    emit({name: 'strict omission', edit: [at, at, units('\ud800 ')], ...omitted});
+    assert.throws(() => complete(state.update({changes:{from:at, insert:'\ud800 '}}).state), {
+        name:'SyntaxError', message:`No parse at ${at}`,
+    });
+    emit({name: 'strict rejection', edit: [at, at, units('\ud800 ')], errorAt:at, ...capture(state)});
     emit({name: 'permissive recovery', ...capture(editor(broken, permissive))});
-    emit({name: 'strict repair', edit: [at, at + 2, []], ...capture(state)});
+    const repaired = edit(at, at, ' ');
+    emit({name: 'accepted after strict rejection', edit: repaired, ...capture(state)});
     emit({name: 'indented default', ...capture(editor(Text.of(['    package plain']), language))});
 } finally {
     rmSync(scratch, {recursive: true, force: true});

@@ -310,7 +310,7 @@ pub(super) fn documentation(value: &Value, hover: bool) -> Result<Documentation,
     let text = string_field(value, "value", "documentation")?.into();
     match value.get("kind").and_then(Value::as_str) {
         Some("plaintext") => Ok(Documentation::PlainText(text)),
-        Some("markdown") => Ok(Documentation::Markdown(text)),
+        Some(_) => Ok(Documentation::Markdown(text)),
         None if hover && value.get("kind").is_none() => Ok(Documentation::Code {
             language: string_field(value, "language", "MarkedString")?.into(),
             value: text,

@@ -1,0 +1,64 @@
+exports	color	oneDark	oneDarkHighlightStyle	oneDarkTheme
+options	{"dark":true}
+color	chalky	#e5c07b
+color	coral	#e06c75
+color	cyan	#56b6c2
+color	invalid	#ffffff
+color	ivory	#abb2bf
+color	stone	#7d8799
+color	malibu	#61afef
+color	sage	#98c379
+color	whiskey	#d19a66
+color	violet	#c678dd
+color	darkBackground	#21252b
+color	highlightBackground	#2c313a
+color	background	#282c34
+color	tooltipBackground	#353a42
+color	selection	#3E4451
+color	cursor	#528bff
+view	&	color	#abb2bf
+view	&	backgroundColor	#282c34
+view	.cm-content	caretColor	#528bff
+view	.cm-cursor, .cm-dropCursor	borderLeftColor	#528bff
+view	&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection	backgroundColor	#3E4451
+view	.cm-panels	backgroundColor	#21252b
+view	.cm-panels	color	#abb2bf
+view	.cm-panels.cm-panels-top	borderBottom	2px solid black
+view	.cm-panels.cm-panels-bottom	borderTop	2px solid black
+view	.cm-searchMatch	backgroundColor	#72a1ff59
+view	.cm-searchMatch	outline	1px solid #457dff
+view	.cm-searchMatch.cm-searchMatch-selected	backgroundColor	#6199ff2f
+view	.cm-activeLine	backgroundColor	#6699ff0b
+view	.cm-selectionMatch	backgroundColor	#aafe661a
+view	&.cm-focused .cm-matchingBracket, &.cm-focused .cm-nonmatchingBracket	backgroundColor	#bad0f847
+view	.cm-gutters	backgroundColor	#282c34
+view	.cm-gutters	color	#7d8799
+view	.cm-gutters	border	none
+view	.cm-activeLineGutter	backgroundColor	#2c313a
+view	.cm-foldPlaceholder	backgroundColor	transparent
+view	.cm-foldPlaceholder	border	none
+view	.cm-foldPlaceholder	color	#ddd
+view	.cm-tooltip	border	none
+view	.cm-tooltip	backgroundColor	#353a42
+view	.cm-tooltip .cm-tooltip-arrow:before	borderTopColor	transparent
+view	.cm-tooltip .cm-tooltip-arrow:before	borderBottomColor	transparent
+view	.cm-tooltip .cm-tooltip-arrow:after	borderTopColor	#353a42
+view	.cm-tooltip .cm-tooltip-arrow:after	borderBottomColor	#353a42
+view	.cm-tooltip-autocomplete > ul > li[aria-selected]	backgroundColor	#2c313a
+view	.cm-tooltip-autocomplete > ul > li[aria-selected]	color	#abb2bf
+syntax	keyword	color=#c678dd
+syntax	name,deleted,character,propertyName,macroName	color=#e06c75
+syntax	function(variableName),labelName	color=#61afef
+syntax	color,constant(name),standard(name)	color=#d19a66
+syntax	definition(name),separator	color=#abb2bf
+syntax	typeName,className,number,changed,annotation,modifier,self,namespace	color=#e5c07b
+syntax	operator,operatorKeyword,url,escape,regexp,link,special(string)	color=#56b6c2
+syntax	meta,comment	color=#7d8799
+syntax	strong	fontWeight=bold
+syntax	emphasis	fontStyle=italic
+syntax	strikethrough	textDecoration=line-through
+syntax	link	color=#7d8799	textDecoration=underline
+syntax	heading	fontWeight=bold	color=#e06c75
+syntax	atom,bool,special(variableName)	color=#d19a66
+syntax	processingInstruction,string,inserted	color=#98c379
+syntax	invalid	color=#ffffff

@@ -115,6 +115,13 @@ impl JinjaHtml {
         )
     }
 
+    pub(super) fn tag_name_before(&self, source: usize) -> Option<usize> {
+        let name = self
+            .document
+            .tag_name_before(self.project_boundary(source))?;
+        Some(self.source_boundary(name.start, Assoc::After))
+    }
+
     fn project_boundary(&self, source: usize) -> usize {
         let index = self.segments.partition_point(|s| s.source.end <= source);
         self.segments
@@ -158,11 +165,17 @@ impl JinjaHtml {
         }
     }
 
-    pub(super) fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
+    pub(super) fn foldable(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        outer: Option<(Range<usize>, Range<usize>)>,
+    ) -> Option<Range<usize>> {
         projected_html_fold(
             &self.document,
             line_start..line_end,
             self.project_boundary(line_start)..self.project_boundary(line_end),
+            outer,
             |at, side| Some(self.source_boundary(at, side)),
         )
     }

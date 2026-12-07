@@ -1,12 +1,13 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    Assoc, ChangeSet, EditError, EditorState, Extension, RangeEdit, Transaction,
+    Assoc, Change, ChangeSet, EditError, EditorState, Extension, RangeEdit, Transaction,
     autocomplete::session::SourceResult,
     language::{
         LanguageData,
+        html::xml_policy_end_tag_name,
         line_projection::splits_crlf,
-        markdown::{MarkdownNodeKind, markdown_snapshot},
+        markdown::markdown_snapshot,
         xml::{self, NativeXmlSchemaExtension, XmlSchema},
         yaml::frontmatter_language::YamlFrontmatterDocument,
     },
@@ -45,7 +46,7 @@ pub fn xml_language_extension() -> Extension {
 /// Create an owned schema source for attached XML, including XML in Markdown
 /// fences, YAML front matter bodies, and published viewport syntax. Register it
 /// on the XML language's `autocomplete` data. Results use original byte
-/// offsets and cannot replace across a fence gap. At the end of XML in a
+/// offsets. A quoted attribute value can span a Markdown prefix. At the end of XML in a
 /// closed Markdown fence, do not suggest top-level tags if the XML syntax
 /// ends before the host fence and the context has left the XML tree.
 /// The text-content whitespace check uses the host's output line separator.
@@ -71,12 +72,17 @@ pub fn xml_schema_source(schema: XmlSchema<'_>) -> XmlCompletionSource {
         };
         let fence_continues = site.markdown_mount.is_some()
             && site.position.at == doc.text().len()
+            // The completion walk can leave an unclosed fence or an indented
+            // block and stop in a still-open list or quote instead of Document.
             && matches!(snapshot.syntax(), NativeSyntax::Markdown(markdown)
-                if markdown.node_at(at, false).is_some_and(|node| node.kind() == MarkdownNodeKind::FencedCode));
-        let result = schema.with_schema(|schema| {
+                if markdown.root().children().any(|block| {
+                    let range = block.range();
+                    range.start < at && at < range.end
+                }));
+        schema.with_schema(|schema| {
             xml::schema_completion_source(
                 doc,
-                site.position.at,
+                (site.position.at, at),
                 explicit,
                 schema,
                 state,
@@ -84,14 +90,11 @@ pub fn xml_schema_source(schema: XmlSchema<'_>) -> XmlCompletionSource {
                 |start| {
                     // The pinned text-content check reads the host document. A
                     // Markdown quote marker between the tag and caret is not space.
-                    let start = site
-                        .markdown_mount
-                        .map_or(start, |mount| mount.source_map().source_offset(start));
-                    start..at
+                    site.markdown_mount
+                        .map_or(start, |mount| mount.source_map().source_offset(start))
                 },
             )
-        })?;
-        snapshot.project_completion(&site.position, result)
+        })
     })
 }
 
@@ -110,18 +113,15 @@ fn frontmatter_schema_completion(
     if at <= body.start || at > body.end || splits_crlf(state.text().as_str(), at) {
         return None;
     }
-    let mut result = xml::schema_completion_source(
+    xml::schema_completion_source(
         doc,
-        at - body.start,
+        (at - body.start, at),
         explicit,
         schema,
         state,
         false,
-        |start| body.start + start..at,
-    )?;
-    result.from += body.start;
-    result.to = result.to.map(|to| body.start + to);
-    Some(result)
+        |start| body.start + start,
+    )
 }
 
 /// Install the stock XML parser and a schema completion source for a headless
@@ -239,20 +239,32 @@ fn close_mounted_tags(
     typed: &str,
 ) -> Result<Option<Transaction>, EditError> {
     let complete = state.change_by_range(|selection| {
-        if let Some(site) = snapshot.site(selection.head(), Assoc::Before)
-            && let Grammar::Native(NativeSyntax::Xml(doc)) = site.grammar
-        {
-            return xml::close_tag_at(
-                doc,
-                site.position.at,
-                typed,
-                selection,
-                Some(Assoc::Before),
-                |at| site.position.source(at),
-            );
+        let head = selection.head();
+        let mut changes = ChangeSet::default();
+        if let Some(site) = snapshot.site(head, Assoc::Before) {
+            if let Grammar::Native(NativeSyntax::Xml(doc)) = site.grammar {
+                return xml::close_tag_at(
+                    doc,
+                    site.position.at,
+                    typed,
+                    selection,
+                    Some(Assoc::Before),
+                    |at| site.position.source(at),
+                );
+            }
+            // Activation checks only the initial input position. The pin
+            // inspects the accepted tree at every selection, including HTML.
+            if let Grammar::Html(doc) | Grammar::Native(NativeSyntax::Html(doc)) = site.grammar
+                && typed == ">"
+                && let Some(name) = xml_policy_end_tag_name(doc, site.position.at)
+                && state.text().as_str()[..head].ends_with('>')
+            {
+                let end = head + usize::from(state.text().as_str()[head..].starts_with('>'));
+                changes = ChangeSet::single(Change::new(head..end, format!("</{name}>")))?;
+            }
         }
         Ok(RangeEdit {
-            changes: ChangeSet::default(),
+            changes,
             selection,
             effects: Vec::new(),
         })

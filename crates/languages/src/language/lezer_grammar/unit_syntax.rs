@@ -1,15 +1,20 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use codemirror_commands::utf16::CommentTokens;
+use codemirror_syntax::session::PhysicalFragments;
 
 use crate::{
     ConfigurationError, LanguageData,
     language::{
-        lezer::unit_indent,
+        lezer::{
+            LrParseOutput, LrUnitParseJob, PrefixBudget,
+            session::UnitPrefix,
+            timed::{Timed, TimedLanguage},
+            unit_indent,
+        },
         lezer::{SyntaxTree, fold_unit_tree, unit_bracket_provider, unit_quote_provider},
         unit_language::{self, viewport::Revision},
         utf16::{
@@ -24,6 +29,7 @@ use crate::{
 use super::{BLOCK_COMMENT, LINE_COMMENT};
 
 const KIND: NativeLanguage = NativeLanguage::LezerGrammar;
+const INIT_TARGET: usize = 3000;
 
 mod viewport;
 pub use viewport::{
@@ -31,11 +37,11 @@ pub use viewport::{
     LezerUnitScheduler, LezerUnitViewport, LezerUnitViewportError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum LezerUnitMode {
     Direct,
     ColdViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(crate::language::lezer::PrefixBudget),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -48,10 +54,30 @@ static ACTIVE: LazyLock<Facet<ActiveLezer, Option<ActiveLezer>>> = LazyLock::new
     Facet::new(|inputs: &[&ActiveLezer]| inputs.first().map(|value| (**value).clone()))
 });
 
+impl TimedLanguage for LezerLanguage {
+    type Syntax = LezerUnitSyntax;
+    type Job = LrUnitParseJob;
+    fn job(&self, units: Vec<u16>) -> LrUnitParseJob {
+        self.parse_job_utf16(units).0
+    }
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        LezerUnitSyntax::from_tree(
+            self.clone(),
+            text,
+            out.tree,
+            out.parsed_to,
+            out.complete,
+            None,
+        )
+    }
+}
+
 struct Attachment {
     active: ActiveLezer,
     syntax: Option<Arc<LezerUnitSyntax>>,
     revision: Option<Arc<Revision>>,
+    fragments: PhysicalFragments,
+    timed: Option<Arc<Timed<LezerLanguage>>>,
 }
 
 impl Attachment {
@@ -60,6 +86,17 @@ impl Attachment {
         text: &Text,
         previous: Option<(&LezerUnitSyntax, &ChangeDesc)>,
     ) -> Result<Arc<Self>, ConfigurationError> {
+        if let LezerUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let cx = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                active,
+                syntax: cx.ready(),
+                revision: Some(Arc::new(Revision::new(true))),
+                fragments: Default::default(),
+                timed: Some(cx),
+            }));
+        }
+        let initial_view_end = text.len().min(INIT_TARGET);
         let (syntax, revision) = match active.mode {
             LezerUnitMode::Direct => {
                 let tree = active
@@ -75,18 +112,27 @@ impl Attachment {
                     tree,
                     text.len(),
                     true,
+                    None,
                 );
                 (Some(Arc::new(syntax)), None)
             }
             _ => (
-                viewport::initial_prefix(&active, text)?,
+                viewport::initial_prefix(&active, text, initial_view_end)?,
                 Some(Arc::new(Revision::default())),
             ),
         };
+        let fragments = syntax
+            .as_ref()
+            .filter(|_| revision.is_some())
+            .map_or_else(PhysicalFragments::default, |s| {
+                PhysicalFragments::default().add_tree(s.tree.raw())
+            });
         Ok(Arc::new(Self {
             active,
             syntax,
             revision,
+            fragments,
+            timed: None,
         }))
     }
 }
@@ -161,11 +207,20 @@ pub(crate) fn install_lezer_utf16(
                 .map(|snapshot| snapshot as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveLezer {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(LezerUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveLezer { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(LezerUnitSyntax::tree),
+            input(mode),
+            input(LezerUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),
@@ -199,6 +254,8 @@ pub struct LezerUnitSyntax {
     tree: SyntaxTree,
     parsed_to: usize,
     complete: bool,
+    // A bounded live frontier, never the speculative close in `tree`.
+    prefix: Option<Arc<UnitPrefix>>,
 }
 
 impl LezerUnitSyntax {
@@ -208,6 +265,7 @@ impl LezerUnitSyntax {
         tree: SyntaxTree,
         parsed_to: usize,
         complete: bool,
+        prefix: Option<Arc<UnitPrefix>>,
     ) -> Self {
         Self {
             language,
@@ -215,6 +273,7 @@ impl LezerUnitSyntax {
             tree,
             parsed_to,
             complete,
+            prefix,
         }
     }
 

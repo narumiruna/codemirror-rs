@@ -68,7 +68,7 @@ fn python_bracket_feedback_matches_the_pinned_editor_across_edits() {
 }
 
 #[test]
-fn stray_parenthesis_keeps_later_syntax_without_checkpoints() {
+fn stray_parenthesis_keeps_later_syntax_and_seeds_only_the_strict_prefix() {
     let seed = PythonDocument::parse(Text::new("0\n\n[]"));
     let change = ChangeSet::single(Change::new(2..2, ")")).unwrap();
     let edited = seed.reparse(&change).unwrap();
@@ -101,12 +101,18 @@ fn stray_parenthesis_keeps_later_syntax_without_checkpoints() {
         .reparse(&change.inverted(seed.text()).unwrap())
         .unwrap();
     assert!(!restored.is_recovered());
-    assert_eq!(restored.reuse_stats(), ReuseStats::default());
+    assert_eq!(
+        restored.reuse_stats(),
+        ReuseStats {
+            resumed_at: 1,
+            nodes_reused: 1
+        }
+    );
     assert_eq!(restored.text().as_str(), seed.text().as_str());
 }
 
 #[test]
-fn wrong_call_closer_keeps_the_array_and_error_without_checkpoints() {
+fn wrong_call_closer_keeps_the_array_and_strict_prefix() {
     let seed = PythonDocument::parse(Text::new("f([1]) + [2]"));
     let edit = ChangeSet::single(Change::new(5..6, "]")).unwrap();
     let recovered = seed.reparse(&edit).unwrap();
@@ -135,47 +141,27 @@ fn wrong_call_closer_keeps_the_array_and_error_without_checkpoints() {
         .unwrap();
     assert_eq!(repaired.text(), seed.text());
     assert!(!repaired.is_recovered());
-    assert_eq!(repaired.reuse_stats(), ReuseStats::default());
+    assert_eq!(
+        repaired.reuse_stats(),
+        ReuseStats {
+            resumed_at: 1,
+            nodes_reused: 0
+        }
+    );
 }
 
 #[test]
-fn closer_repair_keeps_prefix_fallback_outside_its_scope() {
-    for source in [
-        "0\n)\n \t\n",  // No later nonblank line.
-        "0\n); []",     // Later code on the same line.
-        "0\n42)\n[]",   // Deleted token, not a recovered tuple.
-        "0\nf([1)\n[]", // ')' closes a call after a missing ']'.
-        "0\nf([]]\n[]", // Extra recovery after the wrong call closer.
-        "0\nx=[(1]]",   // Unexpected ']' outside a call.
-        "0\nf([]]]",    // More than one bad call closer.
-        "0\n)\n[",      // Extra recovery at EOF.
-        "0\n)\n[]\n?",  // Extra recovery after a valid later line.
-    ] {
-        let doc = PythonDocument::parse(Text::new(source));
-        assert!(doc.is_recovered(), "{source:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("ExpressionStatement", 0..1), ("⚠", 2..source.len())],
-            "{source:?}"
-        );
-    }
-}
-
-#[test]
-fn stray_parenthesis_repair_obeys_the_normalized_repair_cap() {
+fn stray_parenthesis_keeps_the_following_pair_across_the_former_size_cap() {
     let head = "0\r\n)\r\n[]\r\n#";
     let normalized_len = head.len() - head.matches('\r').count();
     let cap = 64 * 1024;
-    for (len, within_cap) in [(cap, true), (cap + 1, false)] {
+    for len in [cap, cap + 1] {
         let source = format!("{head}{}", " ".repeat(len - normalized_len));
         let doc = PythonDocument::parse(Text::new(source));
         assert!(doc.is_recovered());
         assert_eq!(
             doc.bracket_near(6),
-            within_cap.then_some(BracketMatch {
+            Some(BracketMatch {
                 start: 6..7,
                 end: Some(7..8),
                 matched: true,

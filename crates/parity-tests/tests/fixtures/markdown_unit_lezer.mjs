@@ -82,7 +82,9 @@ try {
         '# 😀', '', '> ```lezer\uFEFFopts', '> @top Main { /* 😀 \r\ncontinued', '> tail */ @digit+ }', '> ```', '',
         '- ```\ud800 extra', '  // pair 😀\r still comment', '  @top Item { "😀" }', '  ```', '',
         '```LEZER', '@top Alt { "x" }', '```', '', '```', '@top Plain { @asciiLetter }', '```', '',
-        '    @top Indented {', '      "hi"', '    }', '', '```lezer', '```',
+        '    @top Indented {', '      "hi"', '    }', '', '```lezer', '```', '',
+        '> ```lezer', '> @top Multi { /* before\r💡', '> still\r\ncomment */ "a\\\ud800b"',
+        '> | @digit+ } // CR\redge', '> ```',
     ]);
     const calls = [];
     const mixedExtension = markdown({...options, codeLanguages(word) {
@@ -107,12 +109,12 @@ try {
     assert.throws(() => strictExtension.language.parser.parse(broken.toString()), {
         name: 'SyntaxError', message: `No parse at ${at}`,
     });
-    // The native lossless host accepts this edit and omits only the failed
-    // overlay. Use the pin with that same overlay disabled for the oracle.
-    const omit = markdown({codeLanguages: word => word === 'other' ? fallback : null});
-    emit({name: 'strict omission', edit: [at, at, units('\ud800 ')], ...capture(complete(editor(broken, omit)))});
+    assert.throws(() => state.update({changes:{from:at,insert:'\ud800 '}}).state,
+        {name:'SyntaxError',message:`No parse at ${at}`});
+    emit({name: 'strict rejection', edit: [at, at, units('\ud800 ')], error:at});
     emit({name: 'permissive recovery', ...capture(complete(editor(broken, markdown(options))))});
-    emit({name: 'strict repair', edit: [at, at + 2, []], ...capture(state)});
+    state = complete(state.update({changes:{from:at,to:at+6,insert:'@asciiLetter'}}).state);
+    emit({name: 'strict valid edit', edit: [at, at + 6, units('@asciiLetter')], ...capture(state)});
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

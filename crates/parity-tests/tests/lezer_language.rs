@@ -631,16 +631,84 @@ fn reuses_before_a_crlf_split_and_join_and_rejects_invalid_byte_edits() {
 
 #[test]
 fn limits_recovery_nesting_and_keeps_later_declarations() {
-    let depth = 16_384;
-    let source = format!(
-        "@unknown\nR {{ {}x{} }}\nS {{ y }}",
+    let pin: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/lezer_deep_recovery.json")).unwrap();
+    let depth = pin["depth"].as_u64().unwrap() as usize;
+    let nested = format!(
+        "R {{ {}x{} }}\nS {{ y }}",
         "(".repeat(depth),
         ")".repeat(depth)
     );
-    let doc = parse(&source);
-    assert!(
-        doc.nodes()
-            .any(|node| node.kind() == LezerNodeKind::Error && node.range().len() > depth)
+    let operators = |count| {
+        format!(
+            "R {{ \"{}\"{} }}\nS {{ y }}",
+            "a".repeat(pin["fill"].as_u64().unwrap() as usize),
+            "?".repeat(count)
+        )
+    };
+    for (id, source) in [
+        ("unknown", format!("@unknown\n{nested}")),
+        ("clean", nested),
+        (
+            "postfix",
+            operators(pin["postfix"].as_u64().unwrap() as usize),
+        ),
+        ("ordinary", operators(20)),
+    ] {
+        check_deep(&source, &pin["rows"][id]);
+    }
+}
+
+fn check_deep(source: &str, pin: &serde_json::Value) {
+    use codemirror_rs::language::lezer::ParseError;
+    use codemirror_rs::language::lezer_grammar::{parse_raw, parse_raw_utf16};
+
+    let doc = parse(source);
+    let units = source.encode_utf16().collect::<Vec<_>>();
+    for result in [parse_raw(source, true), parse_raw_utf16(&units, true)] {
+        match result {
+            Ok(_) => assert!(pin["strict"].is_null()),
+            Err(ParseError::UnexpectedToken { offset, .. }) => {
+                assert_eq!(serde_json::json!(offset), pin["strict"])
+            }
+            Err(error) => panic!("unexpected strict failure: {error}"),
+        }
+    }
+    let unit = parse_raw_utf16(&units, false).unwrap();
+    let mut unit_nodes = vec![unit.root()];
+    // Hash every visible term, nesting level, and range. The pinned stack cuts
+    // produce missing closers, not one error spanning the nested expression.
+    let (mut errors, mut missing, mut max_depth) = (0, 0, 0);
+    let mut hash = 2166136261u32;
+    let mut pending = vec![(0, doc.root())];
+    while let Some((level, node)) = pending.pop() {
+        let r = node.range();
+        let u = unit_nodes.pop().unwrap();
+        assert_eq!(
+            (u.term(), u.range()),
+            (node.node_type().unwrap().term(), r.clone())
+        );
+        unit_nodes.extend(u.children().rev());
+        if node.kind() == LezerNodeKind::Error {
+            errors += 1;
+            missing += usize::from(r.is_empty());
+        }
+        max_depth = max_depth.max(level);
+        for word in [
+            level,
+            usize::from(node.node_type().unwrap().term()),
+            r.start,
+            r.end,
+        ] {
+            hash = (hash ^ word as u32).wrapping_mul(16777619);
+        }
+        pending.extend(node.children().rev().map(|child| (level + 1, child)));
+    }
+    assert!(unit_nodes.is_empty());
+    assert_eq!(
+        serde_json::json!({"count":doc.nodes().len(), "errors":errors,
+        "missing":missing, "maxDepth":max_depth, "hash":hash}),
+        pin["summary"]
     );
     assert_eq!(
         tree(doc.root().children().next_back().unwrap()),

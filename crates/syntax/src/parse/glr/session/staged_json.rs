@@ -1,45 +1,132 @@
-//! Verify and publish ordinary Object transitions on a private cutoff branch.
+//! Verify and publish ordinary JSON container transitions on a private cutoff branch.
 
 use super::super::{Branch, GlrMode, MAX_STACK_DEPTH, TreeBuilder, cold_tape::Tape};
 use super::{Glr, Parser, Recovery, Source, SyntaxTree, TokenCache};
 use crate::{
-    TreeFragment,
     parse::Work,
-    tree::json_recovery::{
-        OBJECT, PACK_WORK, Selection, StagedSelection, select_staged_json, staged_layout,
-    },
+    tree::json_recovery::{PACK_WORK, StagedSelection, select_staged_json, staged_layout},
 };
+
+impl Parser {
+    /// The exact stock JSON grammar with packed unit fragment publication.
+    /// Do not enable this policy on a configured grammar or a byte parser.
+    #[doc(hidden)]
+    pub fn stock_json_fragment_parser() -> Self {
+        let mut parser = Self::stock_json();
+        parser.packed_unit_output = true;
+        parser.forward_unit_fragments = true;
+        parser
+    }
+}
+
+impl super::RecoveringSession {
+    /// Use packed Tree objects from independent JSON publications. Call once
+    /// on a fresh whole-input or ranged JSON job. Keep the JSON recovery
+    /// policy and track lookahead on the live tape before the first scan.
+    #[doc(hidden)]
+    pub fn use_json_fragment_objects(
+        &mut self,
+        fragments: &super::PhysicalFragments,
+        rows: impl Iterator<Item = usize>,
+        properties: impl std::any::Any + Send + Sync,
+    ) -> bool {
+        if !self.track_json_objects(rows, properties) {
+            return false;
+        }
+        let used = self.use_physical_fragments(fragments);
+        self.allow_recovered_json();
+        used
+    }
+
+    #[doc(hidden)]
+    pub fn use_json_mounted_objects<'a>(
+        &mut self,
+        gaps: impl Iterator<Item = (crate::TreeFragment<'a>, [bool; 2])>,
+        rows: impl Iterator<Item = usize>,
+        properties: impl std::any::Any + Send + Sync,
+    ) {
+        if self.track_json_objects(rows, properties) {
+            self.use_mounted_fragments(gaps);
+            self.allow_recovered_json();
+        }
+    }
+
+    fn track_json_objects(
+        &mut self,
+        rows: impl Iterator<Item = usize>,
+        properties: impl std::any::Any + Send + Sync,
+    ) -> bool {
+        if !self.start_json_tape {
+            return false;
+        }
+        let Some(parse) = self.live.as_mut() else {
+            return false;
+        };
+        if !parse.parser.forward_unit_fragments || parse.parser.json_recovery_id.is_none() {
+            return false;
+        }
+        let count = usize::from(parse.parser.eof);
+        let keys: Box<[_]> = rows.take(count + 1).collect();
+        if keys.len() != count {
+            return false;
+        }
+        self.start_json_tape = false;
+        parse.tokens.physical_node_types =
+            Some(std::sync::Arc::new(crate::tree::cold::wast::PhysicalRows {
+                keys,
+                value: std::sync::Arc::new(properties),
+            }));
+        parse.enable_cold_tape(false);
+        parse
+            .cold_tape
+            .as_mut()
+            .expect("fresh JSON unit job")
+            .wast_capture = true;
+        parse.track_physical_history();
+        true
+    }
+
+    fn allow_recovered_json(&mut self) {
+        if let Some(parse) = &mut self.live
+            && let Some(cursor) = &mut parse.wast_cursor
+        {
+            // getGoto does not inspect a verified object's descendants.
+            // Strictness still applies to every live shift and reduction.
+            cursor.allow_recovered = true;
+            cursor.node_types = parse.tokens.physical_node_types.clone();
+        }
+    }
+}
 
 pub(super) fn audit<'a>(
     tree: &mut SyntaxTree,
+    parser: &Parser,
     end: usize,
-    primary: Option<usize>,
-    retain_narrow: impl FnOnce(&mut SyntaxTree, &Work) -> Option<usize>,
-    markers: [Option<usize>; 2],
+    projections: Vec<Option<crate::tree::json_recovery::Projection<'_>>>,
+    markers: &[Option<usize>],
     work: &Work,
     trial: impl FnOnce(&Work) -> Option<Tape<'a>>,
 ) {
-    let [primary_marker, narrow_marker] = markers;
-    let Some(target) = primary_marker.or(narrow_marker) else {
+    let Some(&target) = markers.iter().flatten().next() else {
         return;
     };
     optional(work, |budget| {
+        let nodes: Vec<_> = projections
+            .into_iter()
+            .map(|p| p.and_then(|p| p.retain(tree, parser, budget)))
+            .collect();
+        if nodes.iter().all(Option::is_none) {
+            return None;
+        }
         let tape = trial(budget)?;
         let records = tape.audit_records();
         let layout = staged_layout(records, end, target, &[], budget)?;
-        let span = |index: usize| {
-            let r = records[0].get(index)?;
-            (r.id == usize::from(OBJECT)).then_some(r.start..r.end)
-        };
-        if let Some((node, span)) = primary.zip(primary_marker.and_then(span)) {
-            tree.audit_staged_closure(node, span, &layout, budget);
-        }
-        // Preserve the legacy proof and its layout before spending anything
-        // on the narrow slot. Both slots use the same measured layout.
-        if let Some(span) = narrow_marker.and_then(span)
-            && let Some(node) = retain_narrow(tree, budget)
-        {
-            tree.audit_staged_closure(node, span, &layout, budget);
+        for (node, marker) in nodes.iter().zip(markers) {
+            if let (Some(node), Some(marker)) = (node, marker)
+                && let Some(record) = records[0].get(*marker)
+            {
+                tree.audit_staged_closure(*node, record.start..record.end, &layout, budget);
+            }
         }
         tree.attach_staged_layout(layout);
         Some(())
@@ -47,6 +134,10 @@ pub(super) fn audit<'a>(
 }
 
 impl Glr<'_, '_> {
+    pub(in crate::parse::glr) fn tracks_json_objects(&self) -> bool {
+        self.mode == GlrMode::JsonRecovering && self.tree.physical_lookahead.is_some()
+    }
+
     fn staged_entry(&self, cutoff: usize) -> Option<&Branch> {
         if self.split
             || self.recovery_distance != 0
@@ -86,10 +177,25 @@ impl Glr<'_, '_> {
         Some(live)
     }
 
+    #[cfg(test)]
     pub(super) fn try_staged_json(
         &mut self,
         cutoff: usize,
-        fragment: &TreeFragment<'_>,
+        fragment: &crate::TreeFragment<'_>,
+    ) -> Option<(SyntaxTree, usize)> {
+        self.try_json_fragments(
+            cutoff,
+            super::JsonFragmentSet {
+                tree: fragment.tree,
+                gaps: &[(fragment.old_range.clone(), fragment.new_range.clone())],
+            },
+        )
+    }
+
+    pub(super) fn try_json_fragments(
+        &mut self,
+        cutoff: usize,
+        fragments: super::JsonFragmentSet<'_>,
     ) -> Option<(SyntaxTree, usize)> {
         if !self.json_capture.as_ref()?.is_staged() {
             return None;
@@ -101,22 +207,12 @@ impl Glr<'_, '_> {
         let before = self.work.remaining();
         let tree = optional(&self.work, |budget| {
             let strict = self.mode == GlrMode::EditorStrict;
-            let (last, first) =
-                select_staged_json(fragment, self.parser, strict, source, cutoff, budget)?;
-            verify_entry(self.parser, live, &last, budget)?;
-            if let Some(first) = first {
-                // The private replay must independently reach a compatible
-                // state at both cuts, in addition to the native check above.
-                Self::warm_pair(
-                    self.parser,
-                    self.mode,
-                    source,
-                    fragment.tree,
-                    &first,
-                    &last,
-                    budget,
-                )
-            } else {
+            let selections =
+                select_staged_json(fragments, self.parser, strict, source, cutoff, budget)?;
+            let (last, earlier) = selections.split_last()?;
+            verify_entry(self.parser, live, last, budget)?;
+            let old = fragments.tree;
+            if earlier.is_empty() {
                 publish(
                     self.parser,
                     self.mode,
@@ -124,22 +220,24 @@ impl Glr<'_, '_> {
                     &mut self.tree,
                     live,
                     tape,
-                    fragment.tree,
-                    &last,
-                    None,
+                    old,
+                    last,
+                    Vec::new(),
                     budget,
                 )
+            } else {
+                Self::warm_sequence(self.parser, self.mode, source, old, earlier, last, budget)
             }
         })?;
         Some((tree, before - self.work.remaining()))
     }
 
-    fn warm_pair(
+    fn warm_sequence(
         parser: &Parser,
         mode: GlrMode,
         source: &Source<'_>,
         old: &SyntaxTree,
-        first: &StagedSelection,
+        earlier: &[StagedSelection],
         last: &StagedSelection,
         work: &Work,
     ) -> Option<SyntaxTree> {
@@ -154,19 +252,23 @@ impl Glr<'_, '_> {
         trial.tokens.reads = Some(Default::default());
         trial.enable_cold_json();
         let result = (|| {
-            let start = first.selection.span.start;
-            trial.replay_to(start)?;
-            verify_entry(trial.parser, trial.staged_entry(start)?, first, &trial.work)?;
-            let marker = push_object(
-                trial.parser,
-                &mut trial.tree,
-                &mut trial.pending[0],
-                trial.cold_tape.as_mut()?,
-                first,
-                0,
-                &trial.work,
-            )?;
-            trial.cursor.byte = first.selection.span.end;
+            let mut markers = Vec::new();
+            for first in earlier {
+                let start = first.selection.span.start;
+                trial.replay_to(start)?;
+                verify_entry(trial.parser, trial.staged_entry(start)?, first, &trial.work)?;
+                let marker = push_container(
+                    trial.parser,
+                    &mut trial.tree,
+                    &mut trial.pending[0],
+                    trial.cold_tape.as_mut()?,
+                    first,
+                    markers.len(),
+                    &trial.work,
+                )?;
+                trial.cursor.byte = first.selection.span.end;
+                markers.push((marker, first));
+            }
             let cutoff = last.selection.span.start;
             trial.replay_to(cutoff)?;
             verify_entry(trial.parser, trial.staged_entry(cutoff)?, last, &trial.work)?;
@@ -179,7 +281,7 @@ impl Glr<'_, '_> {
                 trial.cold_tape.as_ref()?.audit_cutoff()?,
                 old,
                 last,
-                Some((marker, &first.selection)),
+                markers,
                 &trial.work,
             )
         })();
@@ -213,7 +315,7 @@ fn verify_entry(
         || p.max_steps_at_position > parser.progress_budget(p.entry_depth).remaining()
         || p.exit_idle + 1 != parser.progress_budget(p.closing_depth).remaining()
         || parser
-            .strict_goto(staged.entry, OBJECT, staged.selection.span.start, work)
+            .strict_goto(staged.entry, p.term, staged.selection.span.start, work)
             .ok()?
             != Some(staged.selection.exit)
     {
@@ -222,7 +324,7 @@ fn verify_entry(
     Some(())
 }
 
-fn push_object(
+fn push_container(
     parser: &Parser,
     arena: &mut TreeBuilder,
     branch: &mut Branch,
@@ -238,12 +340,16 @@ fn push_object(
         return None;
     }
     let marker = tape
-        .reuse_object(selection.span.clone(), reuse_index, work)
+        .reuse_container(selection.span.clone(), reuse_index, work)
         .ok()?;
     branch.stack.push(selection.exit, selection.span.start);
-    // The close sees one Object root, not the interior. Only verified
+    // The close sees one container root, not the interior. Only verified
     // publication can turn the reuse record into output.
-    arena.leaf(&mut branch.stack.roots, OBJECT, selection.span.clone());
+    arena.leaf(
+        &mut branch.stack.roots,
+        staged.progress.term,
+        selection.span.clone(),
+    );
     let end = selection.span.end;
     branch.stack.pos = end;
     branch.stack.reduce_pos = end;
@@ -253,7 +359,7 @@ fn push_object(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn publish(
+fn publish<'a>(
     parser: &Parser,
     mode: GlrMode,
     source: &Source<'_>,
@@ -261,20 +367,20 @@ fn publish(
     live: &Branch,
     mut tape: Tape<'_>,
     old: &SyntaxTree,
-    last: &StagedSelection,
-    first: Option<(usize, &Selection)>,
+    last: &'a StagedSelection,
+    mut earlier: Vec<(usize, &'a StagedSelection)>,
     work: &Work,
 ) -> Option<SyntaxTree> {
     let mut branch = live.fork(work).ok()?;
     let end = last.selection.span.end;
     let (tape, marker) = tree.with_cutoff_trial(|arena| {
-        let marker = push_object(
+        let marker = push_container(
             parser,
             arena,
             &mut branch,
             &mut tape,
             last,
-            usize::from(first.is_some()),
+            earlier.len(),
             work,
         )?;
         let tape = close(
@@ -288,13 +394,13 @@ fn publish(
         )?;
         Some((tape, marker))
     })?;
-    let (markers, selections) = match first {
-        Some((at, earlier)) => ([at, marker], [earlier, &last.selection]),
-        None => ([marker, marker], [&last.selection; 2]),
-    };
-    let count = 1 + usize::from(first.is_some());
-    let layout = staged_layout(tape.audit_records(), end, marker, &markers[..count], work)?;
-    let tree = layout.publish_staged(parser, old, &selections[..count], work)?;
+    earlier.push((marker, last));
+    let (markers, selections): (Vec<_>, Vec<_>) = earlier
+        .into_iter()
+        .map(|(i, s)| ((i, s.progress.term), &s.selection))
+        .unzip();
+    let layout = staged_layout(tape.audit_records(), end, marker, &markers, work)?;
+    let tree = layout.publish_staged(parser, old, &selections, work)?;
     #[cfg(test)]
     WARM_TAPE.with(|slot| {
         if let Some(mut rows) = slot.take() {

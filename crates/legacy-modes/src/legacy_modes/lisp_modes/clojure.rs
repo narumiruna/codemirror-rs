@@ -10,11 +10,13 @@ static NUMBERS: LazyLock<Regex> = LazyLock::new(|| {
         r##"^([+-]?[0-9]+(?:N|[eE][+-]?[0-9]+|\.?[0-9]*(?:M|[eE][+-]?[0-9]+)?|/[0-9]+|[xX][0-9a-fA-F]+|r[0-9a-zA-Z]+)?)(?:[\\\[\]{SPACE}"#'(),;@^`{{}}~]|$)"##
     )).unwrap()
 });
-static CHARACTERS: LazyLock<Regex> = LazyLock::new(|| {
+fn characters(excluded: &str) -> Regex {
     Regex::new(&format!(
-        r#"^(\\(?:backspace|formfeed|newline|return|space|tab|o[0-7]{{3}}|[ux][0-9A-Fa-f]{{4}}|[^\r\n\u{{2028}}\u{{2029}}\u{{10000}}-\u{{10FFFF}}])?)(?:[\\\[\]{SPACE}"(),;@^`{{}}~]|$)"#
+        r#"^(\\(?:backspace|formfeed|newline|return|space|tab|o[0-7]{{3}}|[ux][0-9A-Fa-f]{{4}}|[^\r\n\u{{2028}}\u{{2029}}{excluded}])?)(?:[\\\[\]{SPACE}"(),;@^`{{}}~]|$)"#
     )).unwrap()
-});
+}
+static CHARACTERS: LazyLock<Regex> = LazyLock::new(|| characters(r"\u{10000}-\u{10FFFF}"));
+static UNIT_CHARACTERS: LazyLock<Regex> = LazyLock::new(|| characters(""));
 static SYMBOLS: LazyLock<Regex> = LazyLock::new(|| {
     let delimiter = format!(r#"\\\[\]{SPACE}"(),;@^`{{}}~"#);
     let first = format!(r##"{delimiter}/0-9#'"##);
@@ -73,7 +75,16 @@ impl State {
             return (Kind::Other, Some("number"));
         }
         match stream.peek() {
-            Some('\\') if match_token(stream, &CHARACTERS) => {
+            Some('\\')
+                if match_token(
+                    stream,
+                    if stream.has_unit_scalars() {
+                        &UNIT_CHARACTERS
+                    } else {
+                        &CHARACTERS
+                    },
+                ) =>
+            {
                 return (Kind::Other, Some("string.special"));
             }
             Some('"') => {

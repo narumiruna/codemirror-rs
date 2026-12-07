@@ -22,6 +22,7 @@ pub(crate) mod completion;
 mod highlight;
 mod overlay;
 mod parser;
+pub(in crate::language) use parser::PARSER;
 mod recovery;
 mod services;
 mod tables;
@@ -29,12 +30,13 @@ mod tokens;
 pub(super) mod unit_rows;
 
 pub use super::jinja::{
-    close_percent_brace, close_percent_brace_in, close_percent_brace_input_utf16,
+    close_percent_brace, close_percent_brace_in,
+    percent_brace::liquid_percent_brace_input_utf16 as close_percent_brace_input_utf16,
 };
 pub use super::template_completion_utf16::{
     TemplateUnitCompletionConfig, TemplateUnitProperties, liquid_completion_source_utf16,
-    liquid_completion_source_with_utf16, liquid_utf16_extension, liquid_utf16_with_completion,
-    liquid_utf16_with_html_base,
+    liquid_completion_source_with_utf16, liquid_utf16_extension, liquid_utf16_with_base_parser,
+    liquid_utf16_with_completion, liquid_utf16_with_html_base,
 };
 pub use super::template_html_overlay::TemplateHtmlOverlay;
 pub use super::template_units::{

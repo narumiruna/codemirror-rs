@@ -22,13 +22,12 @@ use pack::Packing;
 pub(crate) const OPEN: u16 = 8;
 pub(crate) const CLOSE: u16 = 7;
 pub(crate) const OBJECT: u16 = 9;
+pub(crate) const ARRAY: u16 = 16;
 // Minimum captured width in UTF-16 units, from the pinned direct-1009 case.
 pub(crate) const MIN_WIDTH: usize = 1009;
 pub(crate) const MIN_WIDTH_WITHOUT_LAYOUT: usize = BUFFER + 1;
-// The legacy staged slot accepts the buffer limit or wider. A separate
-// trial slot admits the next width without displacing the legacy claim.
-pub(crate) const STAGED_BUFFER_WIDTH: usize = BUFFER;
-pub(crate) const STAGED_NARROW_WIDTH: usize = BUFFER - 1;
+pub(crate) const CLOSE_BRACKET: u16 = 14;
+pub(crate) const OPEN_BRACKET: u16 = 15;
 // The other bounds count native offsets and named records.
 pub(crate) const MAX_READ: usize = 8192;
 // The pinned parser looks for fragments above four buffer widths.
@@ -53,6 +52,7 @@ pub(crate) struct Closure {
 /// step of the incoming idle budget. Later shifts reset it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Progress {
+    pub(crate) term: u16,
     pub(crate) strict: bool,
     pub(crate) entry_depth: usize,
     pub(crate) peak_depth: usize,
@@ -377,7 +377,7 @@ impl SyntaxTree {
             return None;
         }
         let node = &self.nodes[id];
-        if node.term != OBJECT
+        if node.term != closure.progress.map_or(OBJECT, |p| p.term)
             || node.range != closure.span
             || node.children.first().copied() != Some(closure.open?)
             || node.children.last().copied() != Some(closure.close?)

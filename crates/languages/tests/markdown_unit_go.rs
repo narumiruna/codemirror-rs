@@ -294,6 +294,13 @@ fn go_code_mounts_match_pinned_services_and_retain_editor_snapshots() {
                 ..Default::default()
             }])
             .unwrap();
+        if let Some(at) = row.get("errorAt") {
+            assert!(
+                matches!(prepared.state(), Err(codemirror_state::EditError::Configuration(codemirror_state::ConfigurationError::StrictSyntax(ParseError::UnexpectedToken { offset, .. }))) if json!(offset) == *at)
+            );
+            parsers.check(&state, &row);
+            continue;
+        }
         let proposed = markdown_syntax_utf16(prepared.state().unwrap())
             .unwrap()
             .unwrap();

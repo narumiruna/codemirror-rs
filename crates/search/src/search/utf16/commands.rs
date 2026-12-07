@@ -1,4 +1,4 @@
-//! Headless literal search commands from `@codemirror/search` 6.7.3.
+//! Literal search commands from `@codemirror/search` 6.7.3.
 
 use std::ops::Range;
 
@@ -11,7 +11,8 @@ use codemirror_state::{
 };
 
 use super::{
-    LiteralQueryOptions, SearchMatch, StateSearchCursor, announce, fallback_table, match_scroll,
+    LiteralQueryOptions, SearchMatch, SearchTarget, StateSearchCursor, announce, fallback_table,
+    match_scroll,
     normalized::{NormalizedScan, ScanMode, normalize_query},
     query::CandidateFilter,
 };
@@ -28,20 +29,17 @@ pub struct SearchCommandPlan {
 
 impl SearchCommandPlan {
     pub(super) fn navigation(
-        state: &EditorState,
+        target: &dyn SearchTarget,
         changes: ChangeSet,
         selection: Option<EditorSelection>,
         mut effects: Vec<StateEffect>,
         user_event: &'static str,
     ) -> Self {
-        let override_effect = selection
-            .as_ref()
-            .and_then(|selection| match_scroll::effect(state, selection.main()));
-        let scroll_into_view = selection.is_some() && override_effect.is_none();
-        effects.extend(override_effect);
+        if let Some(selection) = &selection {
+            effects.push(match_scroll::effect(target, selection.main()));
+        }
         Self {
             transaction: TransactionPlan {
-                scroll_into_view,
                 selection,
                 effects,
                 ..TransactionPlan::new(changes)
@@ -50,14 +48,13 @@ impl SearchCommandPlan {
         }
     }
 
-    /// The default range to reveal after the edit. `None` means no default
-    /// reveal. An override can still request a reveal through an effect.
+    /// The range of the plan's explicit reveal. A custom callback can return
+    /// a different effect, in which case this method returns `None`.
     pub fn scroll_target(&self) -> Option<SelectionRange> {
-        self.transaction
-            .selection
-            .as_ref()
-            .filter(|_| self.transaction.scroll_into_view)
-            .map(EditorSelection::main)
+        self.transaction.effects.iter().rev().find_map(|e| {
+            e.get(&match_scroll::MATCH_REVEAL)
+                .map(|target| target.range)
+        })
     }
 }
 
@@ -69,12 +66,12 @@ impl SearchCommandPlan {
 /// Pass literal UTF-16 units, with LF for stored line breaks. The command
 /// uses NFKD and optional lowercasing; it does not expand escapes.
 pub fn find_next(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     query: &[u16],
     ignore_case: bool,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
     find_next_with_options(
-        state,
+        target,
         query,
         LiteralQueryOptions {
             ignore_case,
@@ -85,12 +82,13 @@ pub fn find_next(
 
 /// Like [`find_next`], with the same candidate options in the initial and wrap windows.
 pub fn find_next_with_options(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     query: &[u16],
     options: LiteralQueryOptions<'_>,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
+    let state = target.state();
     let at = state.selection().main().to();
-    plan_find(state, next_match(state, query, options, at..at))
+    plan_find(target, next_match(state, query, options, at..at))
 }
 
 /// Select the last overlapping normalized literal match before the main
@@ -102,12 +100,12 @@ pub fn find_next_with_options(
 /// As with [`find_next`], use literal UTF-16 units and select imprecise hits.
 /// Return `None` for an empty query or no match.
 pub fn find_previous(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     query: &[u16],
     ignore_case: bool,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
     find_previous_with_options(
-        state,
+        target,
         query,
         LiteralQueryOptions {
             ignore_case,
@@ -119,13 +117,14 @@ pub fn find_previous(
 /// Like [`find_previous`], with candidate options applied in each reverse window,
 /// including after wrapping. A rejected hit does not end the window search.
 pub fn find_previous_with_options(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     query: &[u16],
     options: LiteralQueryOptions<'_>,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
     if query.is_empty() {
         return Ok(None);
     }
+    let state = target.state();
     let text = state.text();
     let at = state.selection().main().from();
     let normalized = normalize_query(query, options.ignore_case);
@@ -160,7 +159,7 @@ pub fn find_previous_with_options(
     let hit = last_in_range(0, at)
         .or_else(|| last_in_range(at.saturating_sub(query.len()), text.len()))
         .filter(|hit| hit.range != (at..at));
-    plan_find(state, hit)
+    plan_find(target, hit)
 }
 
 /// Search from the main selection's start with the same wrap rule as
@@ -183,13 +182,13 @@ pub fn find_previous_with_options(
 /// Return [`EditError::LengthOverflow`] if the replacement makes the
 /// document too long.
 pub fn replace_next(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     query: &[u16],
     replacement: &[u16],
     ignore_case: bool,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
     replace_next_with_options(
-        state,
+        target,
         query,
         replacement,
         LiteralQueryOptions {
@@ -202,11 +201,12 @@ pub fn replace_next(
 /// Like [`replace_next`], with candidate options applied to the current and
 /// following matches. All tests read the starting state, even after an edit is planned.
 pub fn replace_next_with_options(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     query: &[u16],
     replacement: &[u16],
     options: LiteralQueryOptions<'_>,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
+    let state = target.state();
     if state.read_only() {
         return Ok(None);
     }
@@ -241,7 +241,7 @@ pub fn replace_next_with_options(
         None
     };
     Ok(Some(SearchCommandPlan::navigation(
-        state,
+        target,
         changes,
         selection,
         effects,
@@ -250,13 +250,14 @@ pub fn replace_next_with_options(
 }
 
 fn plan_find(
-    state: &EditorState,
+    target: &dyn SearchTarget,
     hit: Option<SearchMatch>,
 ) -> Result<Option<SearchCommandPlan>, EditError> {
     let Some(hit) = hit else { return Ok(None) };
+    let state = target.state();
     let effect = announce::matched(state, &hit.range)?;
     Ok(Some(SearchCommandPlan::navigation(
-        state,
+        target,
         ChangeSet::of(state.text().len(), [])?,
         Some(select(hit)),
         vec![effect],

@@ -9,7 +9,7 @@ function create() {
     const options = labels => labels.map(label => ({label}));
     const sources = [() => ({
         from:2,
-        options:options(delayed ? ['alpha','alpine'] : ['alpha','alpine','atom']),
+        options:options(delayed ? ['alpha','alpine'] : ['alpha','alpine','amber','angle','apple','atom']),
         validFor:/^[a-z]*$/,
         commitCharacters:['.'],
     })];
@@ -18,7 +18,10 @@ function create() {
     }));
     return new EditorView({
         doc:'é a', selection:{anchor:3}, parent:document.body,
-        extensions:[basicSetup, delayed ? [] : oneDark, autocompletion({
+        extensions:[basicSetup, delayed ? [] : [oneDark, EditorView.theme({
+            '.cm-tooltip.cm-tooltip-autocomplete > ul': {maxHeight:'96px'},
+            '.cm-tooltip-autocomplete > ul > li': {height:'24px', boxSizing:'border-box'},
+        })], autocompletion({
             interactionDelay:delayed ? 4000 : 0,
             activateOnTypingDelay:delayed ? 2500 : 100,
             override:sources,
@@ -60,6 +63,12 @@ function sample(label,index) {
     const row = popup.querySelectorAll('[role="option"]')[index];
     const at = view.coordsAtPos(2,1);
     if (popup.getBoundingClientRect().top < at.bottom-1 || row.getBoundingClientRect().height <= 0) throw Error('expected rendered options below the query');
+    if (label.startsWith('page-')) {
+        const list = row.closest('ul').getBoundingClientRect(), box = row.getBoundingClientRect();
+        if (Math.floor(popup.offsetHeight / row.offsetHeight) !== 4 ||
+            row.getAttribute('aria-selected') !== 'true' || box.bottom > list.bottom + 1 || box.top < list.top - 1)
+            throw Error('page key must reveal the selected option in a four-row popup');
+    }
     let rgba = getComputedStyle(row).backgroundColor.match(/\d+/g).map(Number);
     if (rgba[3] === 0) rgba = getComputedStyle(popup).backgroundColor.match(/\d+/g).map(Number);
     paint.push(`paint=${label} value=#${rgba.slice(0,3).map(value => value.toString(16).padStart(2,'0')).join('')}`);

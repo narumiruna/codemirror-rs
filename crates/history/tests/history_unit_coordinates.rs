@@ -273,8 +273,7 @@ fn restore_does_not_fill_spans_removed_by_deferred_maps() {
 fn invalid_unit_history_fields_fail_without_affecting_live_branches() {
     let caret = r#"{"ranges":[{"anchor":0,"head":0}],"main":0}"#;
     let outside = r#"{"ranges":[{"anchor":0,"head":2}],"main":0}"#;
-    let overlap = r#"{"ranges":[{"anchor":1,"head":1},{"anchor":0,"head":1}],"main":0}"#;
-    let base = format!(r#"{{"selectionsAfter":[{caret}]}}"#);
+    let invalid_main = r#"{"ranges":[{"anchor":1,"head":1}],"main":2}"#;
     let entry = |changes: &str, mapping: &str, start: &str, after: &str| {
         format!(
             r#"{{"changes":{changes},{mapping}"startSelection":{start},"selectionsAfter":{after}}}"#
@@ -316,14 +315,10 @@ fn invalid_unit_history_fields_fail_without_affecting_live_branches() {
             selection,
         ),
         (
-            decode_field(&entry(r#"[[1,"a"]]"#, "", overlap, "[]"), ""),
+            decode_field(&entry(r#"[[1,"a"]]"#, "", invalid_main, "[]"), ""),
             invalid,
         ),
-        (decode_field(&format!("{valid},{base}"), ""), invalid),
-        (
-            decode_field(r#"{"changes":[1],"selectionsAfter":[]}"#, ""),
-            invalid,
-        ),
+        (decode_field(r#"{"changes":[1]}"#, ""), invalid),
         (
             decode_field(&entry(r#"[[1,"\uD80Q"]]"#, "", caret, "[]"), ""),
             invalid,

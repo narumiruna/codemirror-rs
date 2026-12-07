@@ -13,9 +13,9 @@
 //! A content CR or complete quote prefix does not make the line blank.
 //! The pin treats a stored line consisting of one LF as an empty line.
 //! Recovery does not split lazy prose that crosses the quote boundary.
-//! Repeated link reference definitions are retained when each uncovered line
-//! in a block gap is a complete single-line definition with a valid container
-//! prefix. This does not recover multiline or lazy continuation definitions.
+//! Link reference definitions are parsed at the start of a paragraph, before
+//! Setext underlines and inline syntax. A label, destination, or title can
+//! continue across a quote or list prefix. Labels need not be unique.
 
 use std::{
     ops::Range,
@@ -47,6 +47,8 @@ mod unit_commands;
 mod unit_html;
 mod unit_install;
 mod unit_syntax;
+mod unit_viewport;
+pub use unit_viewport::{MarkdownCodeWorker, markdown_code_worker_utf16};
 
 use super::line_projection::EditorOffsets;
 pub(crate) use mounts::MarkdownSourceMap;
@@ -581,6 +583,21 @@ impl MarkdownDocument {
         self.root().heading_fold(line_start, line_end)
     }
 
+    pub(crate) fn block_fold_with_inner(
+        &self,
+        start: usize,
+        end: usize,
+        inner: Range<usize>,
+    ) -> Option<Range<usize>> {
+        self.root().block_fold_from(
+            start,
+            end,
+            |at| Some(self.syntax_lines().line_at(at)?.range.end),
+            MarkdownNodeKind::fold_block,
+            Some(inner),
+        )
+    }
+
     pub(crate) fn block_fold(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
         self.root().block_fold(line_start, line_end, |position| {
             Some(self.syntax_lines().line_at(position)?.range.end)
@@ -672,14 +689,14 @@ fn raw_editor_lines(text: &Text) -> Option<Text> {
 }
 
 fn parse_root(text: &Text, range: Range<usize>, dialect: MarkdownDialect) -> MarkdownNode {
-    parse_root_with(text, range, dialect, false)
+    parse_root_to(text, range, dialect, None)
 }
 
-fn parse_root_with(
+fn parse_root_to(
     text: &Text,
     range: Range<usize>,
     dialect: MarkdownDialect,
-    utf16: bool,
+    stop_line: Option<Range<usize>>,
 ) -> MarkdownNode {
     let source = &text.as_str()[range.clone()];
     let (input, blocks) = if text.has_explicit_lines() {
@@ -692,12 +709,14 @@ fn parse_root_with(
         // Use one LF per logical break and restore the original CRLF offsets.
         (NormalizedInput::new(source), None)
     };
-    let mut root = parser::parse(
-        blocks.as_deref().unwrap_or(&input.text),
-        &input.text,
-        dialect,
-        utf16,
-    );
+    let blocks = blocks.as_deref().unwrap_or(&input.text);
+    let end = stop_line.map_or(blocks.len(), |line| {
+        parser::block_line_end(
+            blocks,
+            input.normalized_byte(line.start)..input.normalized_byte(line.end),
+        )
+    });
+    let mut root = parser::parse(&blocks[..end], &input.text[..end], dialect);
     if input.text.len() != source.len() {
         restore_ranges(&mut root, &input);
     }

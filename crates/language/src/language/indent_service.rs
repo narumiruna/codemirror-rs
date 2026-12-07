@@ -49,6 +49,11 @@ impl IndentStyle {
         })
     }
 
+    /// Whether this unit consists of tabs, regardless of its displayed width.
+    pub fn uses_tabs(self) -> bool {
+        self.character == '\t'
+    }
+
     /// The width of one indentation unit. Tabs use the editor's tab stop width.
     pub fn width(self, tab_size: NonZeroUsize) -> usize {
         if self.character == '\t' {

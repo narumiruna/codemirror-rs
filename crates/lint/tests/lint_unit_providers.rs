@@ -192,6 +192,7 @@ fn resolved_provider_registration_identity_drives_scheduling() {
             session
                 .observe_update(
                     &LintUpdate {
+                        view_update: None,
                         start_state: &state,
                         state: &next,
                         changes: changes.desc(),
@@ -239,9 +240,9 @@ fn composed_updates_use_the_host_selection_request_not_a_selection_diff() {
             ..LintConfig::default()
         },
     ));
-    let mut session = LintSession::new(&start, at(0)).unwrap();
-    let (mut before, _) = session.force(&start, at(0)).unwrap().unwrap();
+    use codemirror_lint::lint::utf16::batch::providers::force_linting;
     let mut view = EditorView::new(start);
+    let (mut before, _) = force_linting(&mut view).unwrap().unwrap();
     for (time, selection_set, doc_changed) in
         [(1, false, false), (2, true, false), (3, false, true)]
     {
@@ -261,10 +262,8 @@ fn composed_updates_use_the_host_selection_request_not_a_selection_diff() {
         let second = TransactionStep::apply(remove.prepare(intermediate)).unwrap();
         let update = view.update([first, second]).unwrap().unwrap();
         assert_eq!(update.doc_changed(), doc_changed);
-        session.observe_view(&update, at(time)).unwrap();
-        let next = view.state();
         assert_eq!(
-            session.force(next, at(time)).unwrap().is_some(),
+            force_linting(&mut view).unwrap().is_some(),
             selection_set || doc_changed
         );
         if time == 1 {
@@ -282,7 +281,7 @@ fn composed_updates_use_the_host_selection_request_not_a_selection_diff() {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                diagnostic_count(&stale.apply(next).unwrap().state).unwrap(),
+                diagnostic_count(&stale.apply(view.state()).unwrap().state).unwrap(),
                 0
             );
         }
@@ -352,6 +351,7 @@ fn resolved_phrase_maps_replay_the_pinned_timer_trace() {
             session
                 .observe_update(
                     &LintUpdate {
+                        view_update: None,
                         start_state: &state,
                         state: &next,
                         changes: changes.desc(),

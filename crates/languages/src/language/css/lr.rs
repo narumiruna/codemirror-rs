@@ -1,13 +1,9 @@
-use std::{
-    collections::HashSet,
-    fmt,
-    ops::Range,
-    sync::{Arc, LazyLock},
-};
+use std::{ops::Range, sync::LazyLock};
 
 use super::{
-    super::lezer::{ParseError, Parser, ReuseStats, Specialization, Specializer, SyntaxTree},
+    super::lezer::{ParseError, Parser, Specialization, Specializer, SyntaxTree},
     CssNodeKind, Node,
+    incremental::{self, Boundary, History},
     input::Input,
     tables, tokens,
 };
@@ -38,48 +34,32 @@ impl Mode {
         self.top_rule()[1]
     }
 
-    fn parser(self, color: Specializer) -> Parser {
-        tables::parser(self.top_rule(), color, false)
+    fn build_parser(top: Mode) -> Parser {
+        tables::parser(
+            top.top_rule(),
+            Specializer::context_free_match(HASH, COLOR, tokens::is_color, tokens::is_color_utf16),
+        )
+        // Recovery trials query the same action and goto tables at every
+        // malformed declaration. Index the shared grammar once per parser.
+        .with_compact_transitions()
+        // A nested `a:hover` can also begin a declaration. Prune the
+        // normal GLR frontier by score to bound repeated ambiguity.
+        .with_pruned_recovery()
+    }
+    pub(super) fn physical_parser(self) -> &'static Parser {
+        static SHEET: LazyLock<Parser> =
+            LazyLock::new(|| Mode::build_parser(Mode::Sheet).with_predecessor_unit_fragments());
+        static STYLES: LazyLock<Parser> =
+            LazyLock::new(|| Mode::build_parser(Mode::Styles).with_predecessor_unit_fragments());
+        match self {
+            Self::Sheet => &SHEET,
+            Self::Styles => &STYLES,
+        }
     }
 
     pub(super) fn raw_parser(self) -> &'static Parser {
-        fn build(top: Mode) -> Parser {
-            tables::parser(
-                top.top_rule(),
-                Specializer::context_free_match(
-                    HASH,
-                    COLOR,
-                    tokens::is_color,
-                    tokens::is_color_utf16,
-                ),
-                true,
-            )
-            // A nested `a:hover` can also begin a declaration. Prune the
-            // normal GLR frontier by score to bound repeated ambiguity.
-            .with_pruned_recovery()
-        }
-        static SHEET: LazyLock<Parser> = LazyLock::new(|| build(Mode::Sheet));
-        static STYLES: LazyLock<Parser> = LazyLock::new(|| build(Mode::Styles));
-        match self {
-            Self::Sheet => &SHEET,
-            Self::Styles => &STYLES,
-        }
-    }
-
-    fn no_colors(self) -> &'static Parser {
-        static SHEET: LazyLock<Parser> =
-            LazyLock::new(|| Mode::Sheet.parser(Specializer::context_free(HASH, &[])));
-        static STYLES: LazyLock<Parser> =
-            LazyLock::new(|| Mode::Styles.parser(Specializer::context_free(HASH, &[])));
-        match self {
-            Self::Sheet => &SHEET,
-            Self::Styles => &STYLES,
-        }
-    }
-
-    fn fragment_parser(self) -> &'static Parser {
-        static SHEET: LazyLock<Parser> = LazyLock::new(|| Mode::Sheet.parser(color_callback()));
-        static STYLES: LazyLock<Parser> = LazyLock::new(|| Mode::Styles.parser(color_callback()));
+        static SHEET: LazyLock<Parser> = LazyLock::new(|| Mode::build_parser(Mode::Sheet));
+        static STYLES: LazyLock<Parser> = LazyLock::new(|| Mode::build_parser(Mode::Styles));
         match self {
             Self::Sheet => &SHEET,
             Self::Styles => &STYLES,
@@ -117,106 +97,33 @@ pub fn parse_raw_utf16_ranges(
         .map(SyntaxTree::from_raw)
 }
 
-#[derive(Debug)]
-pub(super) struct Strict {
-    tree: SyntaxTree,
-    colors: Option<Arc<ColorParser>>,
-}
-
-impl Strict {
-    pub(super) fn reuse_stats(&self) -> ReuseStats {
-        self.tree.reuse_stats()
-    }
-}
-
-struct ColorParser {
-    parser: Parser,
-    spellings: HashSet<Box<str>>,
-}
-
-impl fmt::Debug for ColorParser {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ColorParser")
-            .field("spellings", &self.spellings.len())
-            .finish_non_exhaustive()
-    }
-}
-
 pub(super) fn parse_incremental(
     input: &Input<'_>,
     mode: Mode,
-    prefix: Option<(&Strict, usize)>,
-) -> Result<(Vec<Node>, Option<Strict>), ParseError> {
-    // The color callback only replaces exact hex spellings of these lengths.
-    // Include all potential matches; an entry cannot affect a longer hash token.
-    let logical = input.text.as_ref();
-    let spellings: HashSet<_> = logical
-        .match_indices('#')
-        .flat_map(|(at, _)| {
-            tokens::COLOR_LENGTHS.into_iter().filter_map(move |len| {
-                logical
-                    .get(at..at + len)
-                    .filter(|text| tokens::is_color(text))
-            })
-        })
-        .collect();
-    // Keep the parser identity only if its immutable table covers the new
-    // input. A new spelling needs a new parser and a fresh checkpoint history.
-    let colors = if let Some(old) = prefix.and_then(|(strict, _)| strict.colors.as_ref())
-        && spellings.iter().all(|&text| old.spellings.contains(text))
-    {
-        Some(Arc::clone(old))
-    } else if spellings.is_empty() {
-        None
-    } else {
-        let entries: Vec<_> = spellings.iter().map(|&text| (text, COLOR)).collect();
-        Some(Arc::new(ColorParser {
-            parser: mode.parser(Specializer::context_free(HASH, &entries)),
-            spellings: spellings.into_iter().map(Into::into).collect(),
-        }))
+    prefix: Option<(&History, usize)>,
+) -> Result<(Vec<Node>, Option<History>), ParseError> {
+    let boundary = match mode {
+        Mode::Sheet => Boundary::Rule,
+        Mode::Styles => Boundary::Declaration,
     };
-    let parser = colors
-        .as_ref()
-        .map_or_else(|| mode.no_colors(), |colors| &colors.parser);
-    let fragment = prefix.map(|(strict, end)| input.fragment(&strict.tree, end));
-    match parser.parse_incremental(&input.text, fragment) {
-        Ok(tree) => Ok((flatten(&tree, input), Some(Strict { tree, colors }))),
-        Err(ParseError::Ambiguous { .. }) => parser
-            .parse_glr(&input.text)
-            .map(|tree| (flatten(&tree, input), None)),
-        Err(error) => Err(error),
-    }
-    .map_err(|error| error.map_offset(|at| input.byte(at)))
+    incremental::parse(input, mode.raw_parser(), boundary, prefix, |tree| {
+        flatten(tree, input)
+    })
 }
 
 // Recovery parses temporary inputs without reading or collecting checkpoints.
 pub(super) fn parse(source: &str) -> Result<Vec<Node>, ParseError> {
-    parse_with(Mode::Sheet.fragment_parser(), source)
+    parse_with(Mode::Sheet.raw_parser(), source)
 }
 
 pub(super) fn parse_styles(source: &str) -> Result<Vec<Node>, ParseError> {
-    parse_with(Mode::Styles.fragment_parser(), source)
+    parse_with(Mode::Styles.raw_parser(), source)
 }
 
 pub(super) fn recover(source: &str, mode: Mode) -> Result<Vec<Node>, ParseError> {
-    recover_input(&Input::new(source, false), mode)
-}
-
-pub(super) fn recover_input(input: &Input<'_>, mode: Mode) -> Result<Vec<Node>, ParseError> {
-    let tree = mode.fragment_parser().parse_recovering(&input.text)?;
-    Ok(flatten(&tree, input))
-}
-
-pub(super) fn accepts_strict(source: &str, mode: Mode) -> bool {
-    accepts_strict_logical(&Input::new(source, false).text, mode)
-}
-
-pub(super) fn accepts_strict_logical(logical: &str, mode: Mode) -> bool {
-    parse_strict(mode.fragment_parser(), logical).is_ok()
-}
-
-fn color_callback() -> Specializer {
-    Specializer::new(HASH, |text, _| Ok(tokens::is_color(text).then_some(COLOR)))
+    let input = Input::new(source, false);
+    let tree = mode.raw_parser().parse_recovering(&input.text)?;
+    Ok(flatten(&tree, &input))
 }
 
 fn parse_with(parser: &Parser, source: &str) -> Result<Vec<Node>, ParseError> {

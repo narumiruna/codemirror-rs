@@ -377,7 +377,7 @@ impl EditorSelection {
         Ok(converted.to_json())
     }
 
-    /// Decode ordered, normalized UTF-16 ranges against the exact text. Do
+    /// Decode UTF-16 ranges in wire order against the exact text. Do
     /// not accept a position inside a surrogate pair or beyond the buffer.
     pub fn from_utf16_json(value: &Value, text: &Text) -> Result<Self, SerializationError> {
         Self::from_json(value)?.decode_utf16_positions(text, false)
@@ -396,27 +396,36 @@ impl EditorSelection {
         })
     }
 
-    fn map_wire_positions(
+    /// Convert wire endpoints in ascending position order without sorting or
+    /// merging the ranges. Wire selections store no caret metadata.
+    #[doc(hidden)]
+    pub fn map_wire_positions(
         &self,
         mut map: impl FnMut(usize) -> Result<usize, SerializationError>,
     ) -> Result<Self, SerializationError> {
-        let mut ranges = Vec::with_capacity(self.ranges().len());
-        for range in self.ranges() {
-            let span = range.range();
-            let from = map(span.start)?;
-            let to = map(span.end)?;
-            ranges.push(if range.anchor() <= range.head() {
-                SelectionRange::new(from, to)
-            } else {
-                SelectionRange::new(to, from)
-            });
-        }
-        Ok(Self::new(ranges, self.main_index())?)
+        let mut positions: Vec<_> = self
+            .ranges()
+            .iter()
+            .flat_map(|range| [range.anchor(), range.head()])
+            .collect();
+        positions.sort_unstable();
+        positions.dedup();
+        let converted = positions
+            .iter()
+            .copied()
+            .map(&mut map)
+            .collect::<Result<Vec<_>, _>>()?;
+        let get = |pos| converted[positions.binary_search(&pos).expect("collected endpoint")];
+        let ranges = self
+            .ranges()
+            .iter()
+            .map(|range| SelectionRange::new(get(range.anchor()), get(range.head())))
+            .collect();
+        Ok(Self::from_wire_ranges(ranges, self.main_index()))
     }
 
-    /// Decode ordered, normalized ranges without an associated document.
-    ///
-    /// Reject overlapping or unordered ranges rather than changing them.
+    /// Decode ranges without an associated document. Preserve wire order and
+    /// the main index, including coincident spans after a covering edit.
     /// [`EditorState::from_json`] also checks positions against the text.
     pub fn from_json(value: &Value) -> Result<Self, SerializationError> {
         let invalid = SerializationError::InvalidFormat("editor selection");
@@ -430,19 +439,10 @@ impl EditorSelection {
             return Err(invalid);
         }
         let mut selection = Vec::with_capacity(ranges.len());
-        let mut previous_end = None;
         for value in ranges {
-            let range = SelectionRange::decode_json(value, invalid)?;
-            let span = range.range();
-            if previous_end
-                .is_some_and(|end| span.start < end || (span.is_empty() && span.start == end))
-            {
-                return Err(invalid);
-            }
-            previous_end = Some(span.end);
-            selection.push(range);
+            selection.push(SelectionRange::decode_json(value, invalid)?);
         }
-        Ok(Self::new(selection, main)?)
+        Ok(Self::from_wire_ranges(selection, main))
     }
 }
 

@@ -51,24 +51,36 @@ fn missing_subscript_closers_match_pinned_less() {
 }
 
 #[test]
-fn subscript_retry_requires_a_complete_parse_within_the_repair_budget() {
-    let missing_bracket = ".a { width: @theme[key; color: red; }";
-    let outside_budget = format!("{}{missing_bracket}", " ".repeat(256 * 1024));
-    for (case, source) in [
-        ("incomplete key", ".a { width: @theme[key + ; color: red; }"),
+fn subscript_recovery_handles_incomplete_keys_and_long_prefixes() {
+    use LessNodeKind::{BinaryExpression, Error, SubscriptExpression};
+    for (source, expected) in [
         (
-            "one of two keys is incomplete",
-            ".a { width: @theme[key; color: @other[key + ; }",
+            ".a { width: @theme[key + ; color: red; }",
+            &[BinaryExpression, SubscriptExpression][..],
         ),
-        ("over the repair budget", outside_budget.as_str()),
+        (
+            ".a { width: @theme[key; color: @other[key + ; }",
+            &[SubscriptExpression, BinaryExpression, SubscriptExpression],
+        ),
     ] {
         let doc = LessDocument::parse(Text::new(source));
-        let mut children = doc.root().children();
-        let error = children.next().unwrap();
-        assert_eq!(error.kind(), LessNodeKind::Error, "{case}");
-        assert_eq!(error.range(), 0..source.len(), "{case}");
-        assert!(children.next().is_none(), "{case}");
+        let parents: Vec<_> = doc
+            .nodes()
+            .filter(|node| node.kind() == Error)
+            .map(|node| node.parent().unwrap().kind())
+            .collect();
+        assert_eq!(parents, expected, "{source}");
     }
+
+    let source = format!(
+        "{}.a {{ width: @theme[key; color: red; }}",
+        " ".repeat(256 * 1024)
+    );
+    let doc = LessDocument::parse(Text::new(&source));
+    let at = source.find(';').unwrap();
+    assert!(doc.nodes().any(|node| node.kind() == Error
+        && node.range() == (at..at)
+        && node.parent().unwrap().kind() == SubscriptExpression));
 }
 
 fn check(doc: &LessDocument, expected: &Value, name: &str, phase: &str) {

@@ -6,10 +6,9 @@ use std::{
 };
 
 use super::{
-    CONFIGURATION, CompareValue, Compartment, ConfigurationChange, ConfigurationError, Dependency,
-    Extension, ExtensionKind, FacetComparison, FacetInput, FacetReader, FieldDefinition,
-    InputSource, Key, POST_RESOLVE, Precedence, StateContext, StateUpdate, Value, Values,
-    from_value, initializer,
+    CompareValue, Compartment, ConfigurationChange, ConfigurationError, Dependency, Extension,
+    ExtensionKind, FacetComparison, FacetInput, FacetReader, FieldDefinition, InputSource, Key,
+    POST_RESOLVE, Precedence, StateContext, StateUpdate, Value, Values, from_value, initializer,
 };
 use crate::{ChangeDesc, EditorSelection, Text, Transaction, transaction_validation};
 
@@ -231,7 +230,7 @@ impl Extensions {
         for change in transaction
             .effects()
             .iter()
-            .filter_map(|effect| effect.get(&CONFIGURATION))
+            .filter_map(ConfigurationChange::read)
         {
             let (root, compartments) = configuration.get_or_insert_with(|| {
                 self.0.as_ref().map_or_else(
@@ -250,7 +249,7 @@ impl Extensions {
                     *root = Extension::group([root.clone(), extension.clone()])
                 }
                 ConfigurationChange::Compartment(key, extension) => {
-                    compartments.insert(*key, extension.clone());
+                    compartments.insert(key, extension.clone());
                 }
             }
         }

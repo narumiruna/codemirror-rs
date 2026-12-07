@@ -96,9 +96,13 @@ pub fn delete_trailing_whitespace(
     if state.read_only() {
         return Ok(None);
     }
+    trailing_whitespace(state.text())
+}
+
+pub(super) fn trailing_whitespace(text: &Text) -> Result<Option<TransactionPlan>, EditError> {
     let mut start = 0;
     let mut changes = Vec::new();
-    for line in state.text().cursor_lines() {
+    for line in text.cursor_lines() {
         let end = start + line.len();
         let mut trailing = start;
         for (index, unit) in line.iter_units(0..line.len())?.enumerate() {
@@ -116,7 +120,7 @@ pub fn delete_trailing_whitespace(
     }
     Ok(Some(TransactionPlan {
         annotations: vec![Transaction::user_event_annotation().of("delete".into())],
-        ..TransactionPlan::new(ChangeSet::of(state.text().len(), changes)?)
+        ..TransactionPlan::new(ChangeSet::of(text.len(), changes)?)
     }))
 }
 

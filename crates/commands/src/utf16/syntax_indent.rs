@@ -94,7 +94,7 @@ fn insert_break(
                 context.count_column(&original.text.to_units(), whitespace_prefix(&original.text))
             }
         };
-        if to < line.range.end {
+        if line.range.contains(&to) {
             let tail = to - line.range.start..line.text.len();
             to += line
                 .text
@@ -127,6 +127,11 @@ fn insert_break(
         let head = from
             .checked_add(1 + inner.len())
             .ok_or(EditError::LengthOverflow)?;
+        // A crossed mapping is not a backwards directed selection. Do not
+        // reorder a reversed change spec before the editor can reject it.
+        if from > to {
+            return Err(EditError::InvalidRange);
+        }
         let range = codemirror_state::utf16::SelectionRange::new(from, to);
         replacement(state, range, insert, head)
     })?;

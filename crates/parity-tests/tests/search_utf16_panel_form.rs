@@ -5,9 +5,11 @@ use codemirror_rs::{
         TransactionPlan, TransactionSpec,
         search::{
             QueryCommandResult, SearchConfig, SearchOptions, SearchPanelField, SearchPanelForm,
-            SearchPanelInput, SearchQuery, close_search_panel, extension, get_search_query,
-            open_search_panel, search_panel_open, set_search_query,
+            SearchPanelInput, SearchQuery, StockSearchPanel, close_search_panel, extension,
+            get_search_panel, get_search_query, open_search_panel, set_search_query,
+            stock_search_form_mut,
         },
+        view::EditorView,
     },
 };
 use serde_json::{Value, json};
@@ -57,7 +59,7 @@ fn stock_form_commits_syncs_and_routes_enter_like_pinned_search() {
     let text = Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
     let [anchor, head] = serde_json::from_value(input["selection"].clone()).unwrap();
     let read_only = Compartment::new();
-    let mut state = EditorState::new_with_extensions(
+    let state = EditorState::new_with_extensions(
         TextInput::Text(&text),
         EditorSelection::single(anchor, head),
         Extension::group([
@@ -70,10 +72,11 @@ fn stock_form_commits_syncs_and_routes_enter_like_pinned_search() {
         ]),
     )
     .unwrap();
-    let mut form = SearchPanelForm::mount(&state);
-    assert!(form.is_none());
+    let mut view = EditorView::new(state);
+    assert!(get_search_panel::<StockSearchPanel>(&view).is_none());
 
     for (step, row) in rows.enumerate() {
+        let state = view.state().clone();
         let action = &row["action"];
         let mut event = None;
         let mut prevented = None;
@@ -108,7 +111,7 @@ fn stock_form_commits_syncs_and_routes_enter_like_pinned_search() {
                 )
             }
             "field" => {
-                let form = form.as_mut().unwrap();
+                let form = stock_search_form_mut(&mut view).unwrap();
                 if let Some(value) = action.get("value") {
                     let fields = form.fields_mut();
                     match action["field"].as_str().unwrap() {
@@ -134,10 +137,10 @@ fn stock_form_commits_syncs_and_routes_enter_like_pinned_search() {
                     "replace" => SearchPanelField::Replacement,
                     _ => unreachable!(),
                 };
-                let result = form
-                    .as_ref()
+                let result = get_search_panel::<StockSearchPanel>(&view)
                     .unwrap()
-                    .enter(&state, field, action["shift"] == true)
+                    .form()
+                    .enter(&view, field, action["shift"] == true)
                     .unwrap();
                 prevented = Some(result.is_some());
                 match result {
@@ -153,34 +156,24 @@ fn stock_form_commits_syncs_and_routes_enter_like_pinned_search() {
         };
         let mut transactions = Vec::new();
         if let Some(plan) = plan {
-            let tx = state
-                .resolve_transaction(&[TransactionSpec {
+            let update = view
+                .dispatch(&[TransactionSpec {
                     user_event: event,
                     ..plan.as_spec()
                 }])
-                .unwrap()
-                .apply(&state)
                 .unwrap();
+            let tx = update.transactions()[0].transaction();
             transactions.push(
                 json!({"event": tx.annotation(ByteTransaction::user_event_annotation()),
                 "effects": tx.effects.len() + usize::from(tx.scroll_into_view)}),
             );
-            if !search_panel_open(&tx.state) {
-                form = None;
-            } else if let Some(form) = &mut form {
-                let previous_fields = form.fields().clone();
-                if !form.update(&tx) {
-                    assert_eq!(form.fields(), &previous_fields);
-                }
-            } else {
-                form = SearchPanelForm::mount(&tx.state);
-            }
-            state = tx.state;
         }
+        let state = view.state();
+        let form = get_search_panel::<StockSearchPanel>(&view).map(StockSearchPanel::form);
         let main = state.selection().main();
         assert_eq!(
-            json!({"action": action, "prevented": prevented, "form": form.as_ref().map(describe_form),
-                "query": describe_query(&get_search_query(&state)), "doc": state.text().to_lines(),
+            json!({"action": action, "prevented": prevented, "form": form.map(describe_form),
+                "query": describe_query(&get_search_query(state)), "doc": state.text().to_lines(),
                 "selection": [main.anchor(), main.head()], "transactions": transactions}),
             row,
             "step {}: {action}",

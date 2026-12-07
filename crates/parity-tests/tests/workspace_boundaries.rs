@@ -23,14 +23,15 @@ fn workspace_keeps_lower_crates_independent() {
     let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
     let packages = metadata["packages"].as_array().unwrap();
     let package = |name: &str| packages.iter().find(|pkg| pkg["name"] == name).unwrap();
-    assert_eq!(packages.len(), 19);
+    assert_eq!(packages.len(), 20);
     assert_eq!(
         package("codemirror-parity-tests")["publish"],
         serde_json::json!([])
     );
     let lower: &[(&str, &[&str])] = &[
         ("codemirror-state", &[]),
-        ("codemirror-stream-parser", &[]),
+        ("perex", &[]),
+        ("codemirror-stream-parser", &["perex"]),
         ("codemirror-syntax", &["codemirror-state"]),
         ("codemirror-history", &["codemirror-state"]),
         (

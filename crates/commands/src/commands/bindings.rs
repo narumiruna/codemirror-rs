@@ -13,13 +13,16 @@ pub use tab_focus::{TabFocusMode, temporarily_set_tab_focus_mode, toggle_tab_foc
 
 macro_rules! command_ids {
     ($($variant:ident => $name:literal),+ $(,)?) => {
-        /// An upstream command referenced by at least one of these catalogs.
+        /// A Commands package function that can be installed in a key binding.
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum CommandId {
             $($variant),+
         }
 
         impl CommandId {
+            /// All bindable commands, including commands with no stock shortcut.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
             /// The exact export name in `@codemirror/commands`.
             pub const fn upstream_name(self) -> &'static str {
                 match self {
@@ -31,6 +34,39 @@ macro_rules! command_ids {
 }
 
 command_ids! {
+    BlockComment => "blockComment",
+    BlockUncomment => "blockUncomment",
+    CursorCharBackward => "cursorCharBackward",
+    CursorCharBackwardLogical => "cursorCharBackwardLogical",
+    CursorCharForward => "cursorCharForward",
+    CursorCharForwardLogical => "cursorCharForwardLogical",
+    CursorGroupBackward => "cursorGroupBackward",
+    CursorGroupForward => "cursorGroupForward",
+    CursorGroupForwardWin => "cursorGroupForwardWin",
+    CursorSubwordBackward => "cursorSubwordBackward",
+    CursorSubwordForward => "cursorSubwordForward",
+    DeleteCharBackwardStrict => "deleteCharBackwardStrict",
+    DeleteGroupForwardWin => "deleteGroupForwardWin",
+    DeleteToLineStart => "deleteToLineStart",
+    DeleteTrailingWhitespace => "deleteTrailingWhitespace",
+    InsertNewline => "insertNewline",
+    InsertNewlineKeepIndent => "insertNewlineKeepIndent",
+    InsertTab => "insertTab",
+    LineComment => "lineComment",
+    LineUncomment => "lineUncomment",
+    SelectCharBackward => "selectCharBackward",
+    SelectCharBackwardLogical => "selectCharBackwardLogical",
+    SelectCharForward => "selectCharForward",
+    SelectCharForwardLogical => "selectCharForwardLogical",
+    SelectGroupBackward => "selectGroupBackward",
+    SelectGroupForward => "selectGroupForward",
+    SelectGroupForwardWin => "selectGroupForwardWin",
+    SelectMatchingBracket => "selectMatchingBracket",
+    SelectSubwordBackward => "selectSubwordBackward",
+    SelectSubwordForward => "selectSubwordForward",
+    TemporarilySetTabFocusMode => "temporarilySetTabFocusMode",
+    ToggleBlockCommentByLine => "toggleBlockCommentByLine",
+    ToggleLineComment => "toggleLineComment",
     AddCursorAbove => "addCursorAbove",
     AddCursorBelow => "addCursorBelow",
     CopyLineDown => "copyLineDown",

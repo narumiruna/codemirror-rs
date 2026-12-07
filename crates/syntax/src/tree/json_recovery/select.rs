@@ -150,6 +150,19 @@ impl Packing {
         Some(cut(&self.root, gap.start, false, work)?..cut(&self.root, gap.end, true, work)?)
     }
 
+    pub(super) fn fragment_window(
+        &self,
+        gap: Range<usize>,
+        open_start: bool,
+        work: &Work,
+    ) -> Option<Range<usize>> {
+        if open_start {
+            self.open_window(gap, work)
+        } else {
+            Some(gap.start..cut(&self.root, gap.end, true, work)?)
+        }
+    }
+
     pub(super) fn direct_at(&self, pos: usize, safe: &Range<usize>, work: &Work) -> Option<&Part> {
         if pos < safe.start || pos >= safe.end {
             return None;

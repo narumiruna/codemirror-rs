@@ -22,11 +22,59 @@ pub struct Position {
     pub character: u32,
 }
 
+/// Numeric coordinates of the public editor plugin, not validated protocol data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RawPosition {
+    pub line: f64,
+    pub character: f64,
+}
+
+impl RawPosition {
+    /// `toPosition`: select the stored line, then subtract its start from the original offset.
+    pub fn at_utf16(
+        doc: &utf16::Text,
+        offset: f64,
+    ) -> Result<Self, utf16::numeric::LineQueryError> {
+        let line = utf16::numeric::line_at(doc, offset)?;
+        Ok(Self {
+            line: (line.number - 1) as f64,
+            character: offset - line.range.start as f64,
+        })
+    }
+
+    /// `fromPosition`: check only the line lookup. Do not clamp or validate the column.
+    pub fn offset_utf16(self, doc: &utf16::Text) -> Result<f64, utf16::numeric::LineQueryError> {
+        let line = utf16::numeric::line(doc, self.line + 1.0)?;
+        Ok(line.range.start as f64 + self.character)
+    }
+}
+
 /// A half-open range in LSP coordinates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Range {
     pub start: Position,
     pub end: Position,
+}
+
+impl Position {
+    /// `LSPPlugin.toPosition` for an explicit editor snapshot. An offset past EOF has no position.
+    pub fn at_utf16(doc: &utf16::Text, offset: usize) -> Result<Option<Self>, LspError> {
+        unit_position(doc, offset)
+    }
+
+    /// `LSPPlugin.fromPosition`: add the column to the start of the stored line.
+    /// The result may exceed that line or EOF. This is not range validation for an edit.
+    pub fn offset_utf16(self, doc: &utf16::Text) -> Result<usize, LspError> {
+        if self.line > MAX_UINTEGER || self.character > MAX_UINTEGER {
+            return Err(LspError::InvalidPosition(self));
+        }
+        doc.line(self.line as usize + 1)
+            .ok_or(LspError::InvalidPosition(self))?
+            .range
+            .start
+            .checked_add(self.character as usize)
+            .ok_or(LspError::PositionOverflow)
+    }
 }
 
 impl TryFrom<&Value> for Position {

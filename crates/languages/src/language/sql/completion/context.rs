@@ -33,7 +33,8 @@ impl<'a> Context<'a> {
             Identifier | QuotedIdentifier | Keyword => {
                 context.from = node.range().start;
                 if node.kind() == QuotedIdentifier {
-                    context.quoted = node_text(doc, node).chars().next();
+                    let first = node_text(doc, node).encode_utf16().next()?;
+                    context.quoted = Some(char::from_u32(u32::from(first))?);
                 }
                 token_before(doc, node)
             }
@@ -153,7 +154,7 @@ fn aliases<'a>(doc: &'a SqlDocument, at: SqlNode<'a>) -> Aliases<'a> {
         )
         .then_some(node);
     }
-    aliases.sort_by_key(|(name, _)| super::object_key_order(name));
+    aliases.sort_by_key(|(name, _)| super::object_key_order(name.encode_utf16()));
     aliases
 }
 

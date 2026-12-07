@@ -232,15 +232,21 @@ fn complete_local(
             return complete_tree(state, position, explicit, root, scopes);
         }
     }
-    if let Some(context) = SparseCompletionContext::active(state)?
-        && let Some((_, mount)) = context.mount_before(position)
-        && let Some(scopes) = mount.local_scopes()
-    {
-        let root = mount
-            .tree()
-            .root_at(mount.range().start)
-            .ok_or(EditError::InvalidRange)?;
-        return complete_tree(state, position, explicit, root, scopes);
+    if let Some(context) = SparseCompletionContext::active(state)? {
+        if let Some(base) = context.base_before(position)
+            && let Some(scopes) = base.services.local_scopes()
+        {
+            return complete_tree(state, position, explicit, base.root(), scopes);
+        }
+        if let Some((_, mount)) = context.mount_before(position)
+            && let Some(scopes) = mount.local_scopes()
+        {
+            let root = mount
+                .tree()
+                .root_at(mount.range().start)
+                .ok_or(EditError::InvalidRange)?;
+            return complete_tree(state, position, explicit, root, scopes);
+        }
     }
     Ok(explicit.then(|| identifier_result(position, Vec::new())))
 }

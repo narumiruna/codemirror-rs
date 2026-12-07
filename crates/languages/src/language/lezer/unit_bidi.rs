@@ -26,8 +26,17 @@ pub fn unit_bidi_isolate_marks(
     {
         return Err(EditError::InvalidRange);
     }
-    let Some(syntax) = unit_language::syntax(state)? else {
-        return Ok(RangeSet::empty());
+    let wrapper =
+        crate::language::yaml::frontmatter_language::utf16::yaml_frontmatter_syntax_utf16(state)?;
+    let syntax;
+    let root = if let Some(wrapper) = &wrapper {
+        super::UnitNode::frontmatter(wrapper)
+    } else {
+        syntax = unit_language::syntax(state)?;
+        let Some(syntax) = &syntax else {
+            return Ok(RangeSet::empty());
+        };
+        syntax.unit_root()
     };
     let clipped;
     let visible = if options.always_isolate
@@ -47,7 +56,6 @@ pub fn unit_bidi_isolate_marks(
         &clipped
     };
     // Stock tree iteration enters replacement mounts, not overlays.
-    let root = syntax.unit_root();
     let mark = MarkDecoration::new("cm-iso").with_inclusive_edges(true, true);
     let mut marks = Vec::new();
     let mut pending = Vec::new();

@@ -30,7 +30,7 @@ pub struct LezerUnitIdleClock<'a> {
 /// update adds 50 ms once, even after exhaustion. Detaching resets the window.
 /// The targets, revision checks, and dispatch path are the same as for
 /// [`super::LezerUnitScheduler`].
-pub struct LezerUnitClockScheduler(ClockScheduler<LezerUnitViewport>);
+pub struct LezerUnitClockScheduler(pub(in crate::language) ClockScheduler<LezerUnitViewport>);
 
 impl LezerUnitClockScheduler {
     /// Bind to the accepted view. Initial work requires a host wake.
@@ -59,11 +59,10 @@ impl LezerUnitClockScheduler {
     /// strictly past the slice end. Clock checks cannot interrupt a round.
     ///
     /// Charge the pool through live work and target tree construction. Only
-    /// exhaustion can stage an unfinished target: after live progress, stage
-    /// a cutoff strictly before the frontier if it extends coverage. This uses
-    /// no extra live round. A syntax tree can extend beyond its reported cutoff.
-    /// The exhaustion stage and dispatch are not charged to the pool. The job
-    /// keeps its live frontier, unlike the stock worker's close and restart.
+    /// exhaustion can publish an unfinished target. Close at the current
+    /// frontier if it reaches the published coverage, then start a new parse
+    /// with the published fragments. A token can extend past that cutoff.
+    /// Closure and dispatch are not charged to the pool or live-round quota.
     pub fn run_idle(
         &mut self,
         view: &mut EditorView,
@@ -78,20 +77,28 @@ impl LezerUnitClockScheduler {
         };
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
-                viewport
-                    .ensure_with(state, target, |job, covered| {
-                        let (mut step, used, exhausted) = slice.run(
-                            rounds,
-                            |quota| job.advance_viewport(target, quota),
-                            |step| (step.rounds, step.output.is_some()),
-                        )?;
-                        step.rounds = used;
-                        if exhausted {
-                            job.stage_exhausted(&mut step, covered)?;
-                        }
-                        Ok(step)
-                    })
-                    .map(|(used, tree)| (used, tree.is_some_and(|tree| tree.covers(target))))
+                if let Some(cx) = super::attachment(state)
+                    .map_err(EditError::from)?
+                    .and_then(|v| v.timed.clone())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(LezerUnitViewportError::Parse);
+                }
+                viewport.clocked = true;
+                let (used, tree) = viewport.ensure_with(state, target, |job, covered| {
+                    let (mut step, used, exhausted) = slice.run(
+                        rounds,
+                        |quota| job.advance_viewport(target, quota),
+                        |step| (step.rounds, step.output.is_some()),
+                    )?;
+                    step.rounds = used;
+                    if exhausted {
+                        job.close_clock_slice(&mut step, covered)?;
+                    }
+                    Ok(step)
+                })?;
+                Ok((used, tree.is_some_and(|tree| tree.covers(target))))
             })
     }
 }

@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    DIRECT_PUBLICATIONS, Diagnostic, DiagnosticFilter, DiagnosticListFilter, PublicationScope,
-    Severity, lint_line_at, lint_lines, published_diagnostics,
+    Diagnostic, DiagnosticFilter, DiagnosticListFilter, PublicationScope, Severity, lint_line_at,
+    lint_lines, published_diagnostics,
     tooltip::{TooltipActions, TooltipRows, should_hide},
 };
 
@@ -175,25 +175,20 @@ fn update_markers(
     let config = state.facet(&CONFIG)?;
     let value_filter = &config.as_ref().as_ref().map_err(|err| *err)?.marker_filter;
     let list_filters = state.facet(&GUTTER_MARKER_LIST_FILTERS)?;
-    let direct = state.field(&DIRECT_PUBLICATIONS)?;
     let mut diagnostics = None;
-    for (index, effect) in update.transaction().effects().iter().enumerate() {
-        let shared = direct
-            .as_ref()
-            .and_then(|rows| rows.get(&index))
-            .map(Vec::as_slice);
-        let Some(published) = published_diagnostics(effect, update, shared) else {
+    for effect in update.transaction().effects() {
+        let Some(published) = published_diagnostics(effect, update) else {
             continue;
         };
         let rows = if matches!(published.scope, PublicationScope::Discard) {
             Vec::new()
         } else {
             let input = match value_filter {
-                Some(filter) => filter(published.diagnostics.to_values(), state)
+                Some(filter) => filter(published.values(), state)
                     .into_iter()
                     .map(Arc::new)
                     .collect(),
-                None => published.diagnostics.shared().into_owned(),
+                None => published.diagnostics.to_vec(),
             };
             list_filters
                 .iter()
@@ -266,7 +261,6 @@ static SLOT: LazyLock<Extension> = LazyLock::new(|| {
 /// provider. The host draws markers and opens and closes tooltips.
 pub fn lint_gutter(config: LintGutterConfig) -> Extension {
     Extension::group([
-        DIRECT_PUBLICATIONS.extension(),
         GUTTER.extension(),
         CONFIG.of(config),
         SLOT.clone(),

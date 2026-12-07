@@ -1,4 +1,4 @@
-// node crates/languages/tests/fixtures/lezer_idle_clock.mjs <offline-archive-root> [--xml | --yaml | --go | --cpp]
+// node crates/languages/tests/fixtures/lezer_idle_clock.mjs <offline-archive-root> [--xml | --yaml | --go | --cpp | --wast | --rust | --json]
 // The pinned worker, LR parser and state transactions are real. The host
 // controls timer delivery, focus, viewport and time; it does not model layout.
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules
 
 const flag = process.argv[3];
 const kind = flag?.slice(2) ?? 'lezer';
-assert.ok(flag === undefined || ['--xml', '--yaml', '--go', '--cpp'].includes(flag));
+assert.ok(flag === undefined || ['--xml', '--yaml', '--go', '--cpp', '--wast', '--rust', '--json'].includes(flag));
 assert.equal(process.argv.length, flag ? 4 : 3);
 const xml = kind === 'xml', yaml = kind === 'yaml', go = kind === 'go', cpp = kind === 'cpp';
 const scratch = mkdtempSync(join(tmpdir(), 'codemirror-lr-clock.'));
@@ -88,6 +88,9 @@ try {
         };
 
         const doc = yaml ? `root:\n  # lead\n  child:\n    - &a ["\ud800😀", two]\n${'    - *a\n'.repeat(12)}`
+            : kind === 'json' ? `["some value abcdefgh",${'"item",'.repeat(80)}"\ud800😀"]`
+            : kind === 'rust' ? `mod x { ${'fn f() {} '.repeat(80)}} // \ud800😀`
+            : kind === 'wast' ? `(module ${'(func $item) '.repeat(80)}) ;; \ud800😀`
             : xml ? `<r>${'<a>xyz</a>'.repeat(80)}</r><!-- \ud800😀 -->`
             : go ? `package p\nvar raw = "abc line"\n${'var n = 1\n'.repeat(80)}// \ud800😀`
             : cpp ? `int p;\nconst char *raw = R"tag(\ud800😀\rline)tag";\n${'int n = 1;\n'.repeat(80)}`

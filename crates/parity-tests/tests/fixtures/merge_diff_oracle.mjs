@@ -42,6 +42,15 @@ function* regressionCases() {
         yield [`${name}-reverse`, b, a, scanLimit];
     }
     yield* sizeLimitCases();
+    // The first overlapping seed hit need not give the longest match.
+    // Probe both sides of the native large-seed threshold, in both orders.
+    for (const [piece, n] of [['aba', 21], ['aba', 22], ['α😀a', 63], ['α😀a', 64], ['😀αβ keep\n', 200]]) {
+        const repeated = piece.repeat(n);
+        const a = 'hello\n' + repeated + 'é🍊\n' + repeated + 'EOF\n';
+        const b = 'greets\n' + repeated + 'í🍊\n' + repeated + 'EOF';
+        yield [`repeated-seed-${n}`, a, b];
+        yield [`repeated-seed-${n}-reverse`, b, a];
+    }
 
     // The shared run is too short for a quarter seed. A coarse seed fits
     // only when its size and start are measured in UTF-16 units, not scalars.

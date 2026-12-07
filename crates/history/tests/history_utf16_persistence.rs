@@ -309,6 +309,12 @@ fn imports_and_reexports_lazy_branches_through_replay_and_new_updates() {
             );
             assert_eq!(snapshot(&history), case["saved"], "{name}");
             assert_eq!(history.state().text(), live.state().text(), "{name}");
+            if name == "two insertion-only branch maps" {
+                let bytes = history.to_state_json().unwrap();
+                let restored = History::from_state_json(&bytes, config(&case), ()).unwrap();
+                assert_eq!(restored.to_utf16_json().unwrap(), *field);
+                return restored; // Check every subsequent replay from the byte save.
+            }
             assert!(
                 history
                     .to_json()
@@ -646,24 +652,57 @@ fn standalone_utf16_and_byte_codecs_keep_raw_crlf_contracts() {
 }
 
 #[test]
-fn raw_crlf_rejects_split_byte_endpoints_and_ambiguous_joins_on_export() {
-    let error = SerializationError::Edit(EditError::InvalidRange);
-    for (source, range, insert, target) in [
-        // The inverse starts inside a raw CRLF in its source.
-        ("x\nz", 1..1, "\r", "x\r\nz"),
-        // The inverse joins its insertion to unchanged raw LF in its target.
-        ("x\r\nz", 1..2, "", "x\nz"),
-    ] {
-        let mut history = History::new(EditorState::new(source));
-        let changes = ChangeSet::single(Change::new(range, insert)).unwrap();
-        history
-            .update(Transaction::new(changes), (), |_| (None, ()))
+fn known_raw_crlf_seams_replay_as_pinned_whole_break_edits() {
+    for row in include_str!("fixtures/history_raw_breaks.jsonl").lines() {
+        let case: Value = serde_json::from_str(row).unwrap();
+        let source = case["source"].as_str().unwrap();
+        let target = case["target"].as_str().unwrap();
+        let edits: Vec<(usize, usize, String)> =
+            serde_json::from_value(case["bytes"].clone()).unwrap();
+        let changes = ChangeSet::new(
+            edits
+                .into_iter()
+                .map(|(from, to, insert)| Change::new(from..to, insert))
+                .collect(),
+        )
+        .unwrap();
+        let mut state = EditorState::new(source);
+        state
+            .set_selection(EditorSelection::single(source.len(), 0))
             .unwrap();
-        assert_eq!(history.state().text().as_str(), target);
-        assert_eq!(history.to_utf16_json().unwrap_err(), error);
-        assert!(history.to_json().is_ok());
+        let mut live = History::new(state);
+        live.update(Transaction::new(changes), (), |_| (None, ()))
+            .unwrap();
+        let mut restored =
+            History::from_utf16_json(live.state().clone(), &live.to_utf16_json().unwrap(), ())
+                .unwrap();
+        for (index, expected) in case["steps"].as_array().unwrap().iter().enumerate() {
+            for history in [&mut live, &mut restored] {
+                if index % 2 == 1 {
+                    assert_eq!(history.undo(), Some(()));
+                } else if index != 0 {
+                    assert_eq!(history.redo(), Some(()));
+                }
+                let state = history.state();
+                let actual = json!({"lines": state.text().to_lines(),
+                    "selection": LogicalUtf16(state.text()).encode_selection(state.selection()).unwrap(),
+                    "history": history.to_utf16_json().unwrap()});
+                assert_eq!(&actual, expected, "{} step {index}", case["name"]);
+            }
+            assert_eq!(
+                live.state().text().as_str(),
+                if index % 2 == 0 { target } else { source }
+            );
+            if target.ends_with("\r\n") {
+                assert!(restored.state().text().as_str().ends_with("\r\n"));
+            }
+        }
     }
+}
 
+#[test]
+fn raw_crlf_rejects_split_selection_endpoints_on_export() {
+    let error = SerializationError::Edit(EditError::InvalidRange);
     for changes in [
         ChangeSet::default(),
         ChangeSet::single(Change::new(3..4, "!")).unwrap(),
@@ -685,37 +724,101 @@ fn raw_crlf_rejects_split_byte_endpoints_and_ambiguous_joins_on_export() {
 }
 
 #[test]
-fn deferred_maps_reject_split_and_joined_raw_endings_only_on_export() {
-    for (source, range, insert, target) in [
-        ("x\r\nz", 1..2, "", "x\n!"),    // Splits the old ending.
-        ("x\nz", 1..1, "\r", "x\r\n!"),  // Joins inserted CR with unchanged LF.
-        ("x\rq\nz", 2..3, "", "x\r\n!"), // Joins two unchanged ranges.
-    ] {
-        let mut history = History::new(EditorState::new(source));
-        let end = source.len();
-        let recorded = ChangeSet::single(Change::new(end - 1..end, "!")).unwrap();
-        let remote = ChangeSet::single(Change::new(range, insert)).unwrap();
-        history
-            .update(Transaction::new(recorded), (), |_| (None, ()))
-            .unwrap();
-        history
-            .update(
-                Transaction::new(remote).with_add_to_history(false),
-                (),
-                |_| (None, ()),
-            )
-            .unwrap();
-        assert_eq!(history.state().text().as_str(), target);
-        assert_eq!(
-            history.to_utf16_json().unwrap_err(),
-            SerializationError::Edit(EditError::InvalidRange)
-        );
-        assert!(history.to_json().unwrap()["done"][0]["mapped"].is_array());
-        assert_eq!(history.undo(), Some(()));
-        assert_eq!(history.state().text().as_str(), target.replace('!', "z"));
-        assert_eq!(history.redo(), Some(()));
-        assert_eq!(history.state().text().as_str(), target);
+fn deferred_break_maps_match_the_pin_before_and_after_opaque_restore() {
+    fn edit(history: &mut History<()>, from: usize, to: usize, insert: &str, record: bool) {
+        let changes = ChangeSet::single(Change::new(from..to, insert)).unwrap();
+        let tr = Transaction::new(changes)
+            .with_add_to_history(record)
+            .isolate_history(HistoryIsolation::Full);
+        history.update(tr, (), |_| (None, ())).unwrap();
     }
+    for row in include_str!("fixtures/history_deferred_breaks.jsonl").lines() {
+        let case: Value = serde_json::from_str(row).unwrap();
+        let source = case["source"].as_str().unwrap();
+        let mut live = History::new(EditorState::new(source));
+        for ch in ["A", "B", "C", "D"] {
+            edit(&mut live, 0, 1, ch, true);
+        }
+        assert_eq!(live.undo(), Some(()));
+        assert_eq!(live.undo(), Some(()));
+        let at = source.find('👾').unwrap();
+        edit(&mut live, at, at + 4, "", false);
+        let field = &case["checkpoint"]["history"];
+        assert_eq!(live.to_utf16_json().unwrap(), *field);
+        let mut opaque = History::from_utf16_json(live.state().clone(), field, ()).unwrap();
+        assert!(opaque.to_json().is_err());
+        let from = case["from"].as_u64().unwrap() as usize;
+        let to = case["to"].as_u64().unwrap() as usize;
+        let insert = case["insert"].as_str().unwrap();
+        let mut raw = source.replace('👾', "");
+        raw.replace_range(from..to, insert);
+        for history in [&mut live, &mut opaque] {
+            edit(history, from, to, insert, false);
+        }
+        let field = live.to_utf16_json().unwrap();
+        let mut restored = History::from_utf16_json(live.state().clone(), &field, ()).unwrap();
+        for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+            for history in [&mut live, &mut opaque, &mut restored] {
+                match i {
+                    0 => (),
+                    1 | 2 | 7 | 8 => assert_eq!(history.undo(), Some(())),
+                    _ => assert_eq!(history.redo(), Some(())),
+                }
+                let state = history.state();
+                assert_eq!(&state.text().as_str()[1..], &raw[1..]);
+                assert_eq!(
+                    json!({"lines":state.text().to_lines(),
+                    "selection": LogicalUtf16(state.text()).encode_selection(state.selection()).unwrap(),
+                    "history":history.to_utf16_json().unwrap()}),
+                    *step,
+                    "{source:?} step {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn widening_a_map_must_not_erase_an_older_edit_to_the_surviving_half() {
+    let mut history = History::new(EditorState::new("a\nz"));
+    for (range, insert, record) in [(1..1, "\r", true), (3..4, "!", true), (2..3, "", false)] {
+        let changes = ChangeSet::single(Change::new(range, insert)).unwrap();
+        let tr = Transaction::new(changes)
+            .with_add_to_history(record)
+            .isolate_history(HistoryIsolation::Full);
+        history.update(tr, (), |_| (None, ())).unwrap();
+    }
+    assert_eq!(
+        history.to_utf16_json().unwrap_err(),
+        SerializationError::Edit(EditError::InvalidRange)
+    );
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.state().text().as_str(), "a\rz");
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.state().text().as_str(), "az");
+}
+
+#[test]
+fn older_caret_in_a_widened_map_cannot_be_exported_as_a_logical_offset() {
+    let mut state = EditorState::new("ax\rQ\nz");
+    state.set_selection(EditorSelection::single(3, 3)).unwrap();
+    let mut history = History::new(state);
+    for (range, insert, record) in [(0..1, "A", true), (5..6, "Z", true), (3..4, "", false)] {
+        let changes = ChangeSet::single(Change::new(range, insert)).unwrap();
+        let tr = Transaction::new(changes)
+            .with_selection(EditorSelection::single(0, 0))
+            .with_add_to_history(record)
+            .isolate_history(HistoryIsolation::Full);
+        history.update(tr, (), |_| (None, ())).unwrap();
+    }
+    assert_eq!(
+        history.to_utf16_json().unwrap_err(),
+        SerializationError::Edit(EditError::InvalidSelection)
+    );
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.undo(), Some(()));
+    assert_eq!(history.state().text().as_str(), "ax\r\nz");
+    assert_eq!(history.state().selection(), &EditorSelection::single(3, 3));
 }
 
 #[test]

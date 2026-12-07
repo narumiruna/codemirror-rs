@@ -8,8 +8,14 @@ use codemirror_rs::{
 use serde_json::{Value, json};
 
 #[test]
-fn strict_python_keeps_named_layout_with_context_markers() {
-    let language = python_language().configure(Some(true), None);
+fn python_keeps_named_layout_with_context_markers() {
+    for strict in [false, true] {
+        check_context_packing(strict);
+    }
+}
+
+fn check_context_packing(strict: bool) {
+    let language = python_language().configure(Some(strict), None);
     for line in include_str!("fixtures/python_context_packing.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
@@ -27,7 +33,7 @@ fn strict_python_keeps_named_layout_with_context_markers() {
         let raw = language
             .parse_utf16(&units)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(layout(&raw), expected, "raw: {name}");
+        assert_eq!(layout(&raw), expected, "raw strict={strict}: {name}");
         let state = EditorState::new_with_extensions(
             TextInput::Units(&units),
             EditorSelection::single(0, 0),

@@ -99,7 +99,38 @@ impl CssLanguage {
     /// [`super::CssUnitClockScheduler`]; errors found later stop that job.
     /// This does not change mounted CSS or install completion sources.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> Extension {
-        super::unit_syntax::install(self.clone(), None, self.metadata.clone(), Some(edit_rounds))
+        self.viewport_extension(crate::language::lezer::PrefixBudget::Rounds(
+            edit_rounds.get(),
+        ))
+    }
+
+    /// Install the view-owned worker and use a 20 ms host clock for bootstrap
+    /// and state updates. The clock returns monotonic milliseconds.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Extension {
+        self.viewport_extension(crate::language::lezer::PrefixBudget::Timed(
+            crate::language::lezer::PrefixClock::new(now_ms),
+        ))
+    }
+
+    pub(super) fn viewport_extension(
+        &self,
+        budget: crate::language::lezer::PrefixBudget,
+    ) -> Extension {
+        crate::language::css::CssUnitClockScheduler::view_worker().with_syntax(
+            super::unit_syntax::install(self.clone(), None, self.metadata.clone(), Some(budget)),
+        )
+    }
+
+    pub(in crate::language) fn physical_grammar(&self) -> crate::language::template_mixed::Grammar {
+        (
+            self.top.physical_parser().raw(),
+            self.rows.clone(),
+            NativeLanguage::Css,
+            self.strict,
+        )
     }
 
     pub(super) fn viewport_job(&self, units: Vec<u16>) -> LrUnitParseJob {
@@ -145,7 +176,10 @@ impl CssLanguage {
             .map(|tree| tree.with_node_types(NativeLanguage::Css.highlight_id(), self.rows.clone()))
     }
 
-    pub(in crate::language) fn parse_utf16_ranges(
+    /// Parse selected UTF-16 ranges with this handle's configuration. Node
+    /// offsets start at the first range and include gaps. Parse errors use
+    /// absolute offsets. See [`parse_raw_utf16_ranges`] for range requirements.
+    pub fn parse_utf16_ranges(
         &self,
         source: &[u16],
         ranges: &[Range<usize>],

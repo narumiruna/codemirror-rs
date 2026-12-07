@@ -1,7 +1,11 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock, OnceLock},
+};
+
+use crate::language::{
+    css::timed::{Style, Timed},
+    lezer::{LrParseOutput, PrefixBudget},
 };
 
 use codemirror_commands::utf16::CommentTokens;
@@ -33,7 +37,7 @@ const INIT_TARGET: usize = 3_000;
 #[derive(Clone)]
 struct ActiveSass {
     language: SassLanguage,
-    edit_rounds: Option<NonZeroUsize>,
+    budget: Option<PrefixBudget>,
 }
 
 static ACTIVE: LazyLock<Facet<ActiveSass, Option<ActiveSass>>> = LazyLock::new(|| {
@@ -47,31 +51,42 @@ pub(super) struct Attachment {
     pub(super) language: SassLanguage,
     pub(super) syntax: Option<Arc<SassUnitSyntax>>,
     pub(super) revision: Option<Arc<Revision>>,
-    edit_rounds: Option<NonZeroUsize>,
+    pub(super) timed: Option<Arc<Timed<SassLanguage>>>,
+    budget: Option<PrefixBudget>,
 }
 
 impl Attachment {
     fn new(active: ActiveSass, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
-        let (syntax, revision) = if active.edit_rounds.is_some() {
-            (
-                viewport::parse_prefix(
-                    &active.language,
-                    text,
-                    text.len().min(INIT_TARGET),
-                    INIT_TARGET + 1,
-                )?,
-                Some(Arc::new(Revision::default())),
-            )
-        } else {
-            (
-                Some(SassUnitSyntax::parse(active.language.clone(), text)?),
-                None,
-            )
+        let timed = match &active.budget {
+            Some(budget @ PrefixBudget::Timed(_)) => {
+                Some(Timed::initial(active.language.clone(), text, budget)?)
+            }
+            _ => None,
         };
+        let syntax = match (&timed, &active.budget) {
+            (Some(cx), _) => cx.ready(),
+            (_, Some(_)) => viewport::parse_prefix(
+                &active.language,
+                text,
+                text.len().min(INIT_TARGET),
+                INIT_TARGET + 1,
+                None,
+            )?,
+            (_, None) => Some(crate::language::css::timed::direct(
+                &active.language,
+                text,
+                None,
+            )?),
+        };
+        let revision = active
+            .budget
+            .is_some()
+            .then(|| Arc::new(Revision::new(timed.is_some())));
         Ok(Arc::new(Self {
             language: active.language,
-            edit_rounds: active.edit_rounds,
+            budget: active.budget,
             syntax,
+            timed,
             revision,
         }))
     }
@@ -90,42 +105,83 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 return Ok(None);
             };
             let Some(old) = previous.as_ref().filter(|old| {
-                old.edit_rounds == active.edit_rounds
-                    && old.language.same_configuration(&active.language)
+                old.budget == active.budget && old.language.same_configuration(&active.language)
             }) else {
                 return Attachment::new(active, state.text()).map(Some);
             };
-            if !update.changes().is_empty() {
-                return match (&old.revision, active.edit_rounds) {
-                    (Some(revision), Some(rounds)) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::parse_prefix(
-                            &active.language,
-                            state.text(),
-                            state.text().len(),
-                            rounds.get(),
-                        )?,
-                        language: active.language,
-                        edit_rounds: active.edit_rounds,
-                        revision: Some(revision.changed(update.changes())),
-                    }))),
-                    _ => Attachment::new(active, state.text()).map(Some),
-                };
-            }
-            if let Some(revision) = &old.revision
-                && let Some(syntax) = Publication::newest(
+            let Some(revision) = &old.revision else {
+                if update.changes().is_empty() {
+                    return Ok(Some(old.clone()));
+                }
+                let syntax = crate::language::css::timed::direct(
+                    &active.language,
+                    state.text(),
+                    old.syntax.as_ref().map(|s| (s.tree(), update.changes())),
+                )?;
+                return Ok(Some(Arc::new(Attachment {
+                    language: active.language,
+                    budget: None,
+                    syntax: Some(syntax),
+                    revision: None,
+                    timed: None,
+                })));
+            };
+            let effect = if update.changes().is_empty() {
+                Publication::newest(
                     &PUBLISH,
                     revision,
                     old.syntax.as_ref(),
                     update,
                     SassUnitSyntax::coverage,
                 )
-            {
-                return Ok(Some(Arc::new(Attachment {
+                .cloned()
+            } else {
+                None
+            };
+            let result = |syntax, timed, revision| {
+                Ok(Some(Arc::new(Attachment {
+                    syntax,
+                    timed,
+                    revision: Some(revision),
                     language: active.language,
-                    edit_rounds: active.edit_rounds,
-                    syntax: Some(syntax.clone()),
-                    revision: old.revision.clone(),
-                })));
+                    budget: active.budget,
+                })))
+            };
+            if effect.is_some() {
+                return result(effect, old.timed.clone(), revision.clone());
+            }
+            if let Some(cx) = &old.timed {
+                if update.changes().is_empty()
+                    && cx.ready().as_ref().map(Arc::as_ptr) == old.syntax.as_ref().map(Arc::as_ptr)
+                {
+                    return Ok(Some(old.clone()));
+                }
+                let next = cx.changed(
+                    revision,
+                    update.changes(),
+                    state.text(),
+                    old.budget.as_ref().unwrap(),
+                )?;
+                return result(next.ready(), Some(next), revision.changed(update.changes()));
+            }
+            if !update.changes().is_empty() {
+                let Some(PrefixBudget::Rounds(rounds)) = &old.budget else {
+                    unreachable!()
+                };
+                let syntax = viewport::parse_prefix(
+                    &old.language,
+                    state.text(),
+                    revision.edit_target(
+                        update.changes(),
+                        old.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                    ),
+                    *rounds,
+                    old.syntax
+                        .as_ref()
+                        .and_then(|s| s.prefix.as_ref())
+                        .map(|p| (p, update.changes())),
+                )?;
+                return result(syntax, None, revision.changed(update.changes()));
             }
             Ok(Some(old.clone()))
         },
@@ -158,7 +214,7 @@ pub(super) fn install(
     language: SassLanguage,
     root_data: Option<&LanguageFacet>,
     metadata: Extension,
-    edit_rounds: Option<NonZeroUsize>,
+    budget: Option<PrefixBudget>,
 ) -> Extension {
     static FOLDS: LazyLock<Extension> = LazyLock::new(|| {
         fold_syntax_provider(|state| {
@@ -174,19 +230,23 @@ pub(super) fn install(
                 .map(|syntax| syntax as Arc<dyn IndentSyntax>)
         })
     });
-    let registration = if edit_rounds.is_some() {
-        unit_language::register_published(language.kind(), &SYNTAX, |value| {
-            value.syntax.as_deref().map(SassUnitSyntax::tree)
-        })
+    let direct = ACTIVE.of(ActiveSass {
+        language: language.clone(),
+        budget: None,
+    });
+    let registration = if budget.is_some() {
+        unit_language::register_published(
+            language.kind(),
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(SassUnitSyntax::tree),
+            ACTIVE.of(ActiveSass { language, budget }),
+            direct,
+        )
     } else {
-        unit_language::register(language.kind(), root_data)
+        unit_language::register(language.kind(), root_data, direct)
     };
     Extension::group([
         registration,
-        ACTIVE.of(ActiveSass {
-            language,
-            edit_rounds,
-        }),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),
@@ -222,29 +282,35 @@ pub struct SassUnitSyntax {
     tree: SyntaxTree,
     parsed_to: usize,
     complete: bool,
+    pub(super) prefix: Option<Arc<crate::language::lezer::session::UnitPrefix>>,
     pub(in crate::language) large_variables: OnceLock<Options>,
 }
 
-impl SassUnitSyntax {
-    fn parse(language: SassLanguage, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
-        let tree = language
-            .parse_utf16(&text.to_units())
-            .map_err(ConfigurationError::StrictSyntax)?;
-        Ok(Arc::new(Self::from_tree(
-            language,
-            text,
-            tree,
-            text.len(),
-            true,
-        )))
+impl Style for SassLanguage {
+    type Syntax = SassUnitSyntax;
+    fn grammar(&self) -> crate::language::template_mixed::Grammar {
+        self.physical_grammar()
     }
+    fn snapshot(&self, text: &Text, output: LrParseOutput) -> Self::Syntax {
+        SassUnitSyntax::from_tree(
+            self.clone(),
+            text,
+            output.tree,
+            output.parsed_to,
+            output.complete,
+            None,
+        )
+    }
+}
 
+impl SassUnitSyntax {
     pub(super) fn from_tree(
         language: SassLanguage,
         text: &Text,
         tree: SyntaxTree,
         parsed_to: usize,
         complete: bool,
+        prefix: Option<Arc<crate::language::lezer::session::UnitPrefix>>,
     ) -> Self {
         Self {
             language,
@@ -252,6 +318,7 @@ impl SassUnitSyntax {
             tree,
             parsed_to,
             complete,
+            prefix,
             large_variables: OnceLock::new(),
         }
     }

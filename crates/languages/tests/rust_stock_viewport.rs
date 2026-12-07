@@ -254,6 +254,91 @@ fn contextual_ampersands_keep_the_parser_stack_distinction() {
 }
 
 #[test]
+fn published_rust_fragments_keep_the_physical_trees_and_buffers_selected_by_the_pin() {
+    let input = fixture("input");
+    let doc = document(&input);
+    for extension in [
+        configured().stock_viewport_extension_utf16(NonZeroUsize::new(ALL_ROUNDS).unwrap()),
+        configured().timed_viewport_extension_utf16(|| 0),
+    ] {
+        let mut state = editor(&doc, extension);
+        let mut worker = RustUnitViewport::default();
+        let mut old: Option<Arc<RustUnitSyntax>> = None;
+        for step in ["initial", "EOF", "rename", "shift", "open", "restore"] {
+            match step {
+                "EOF" => {
+                    state = worker
+                        .force(&state, state.text().len(), ALL_ROUNDS)
+                        .unwrap()
+                        .unwrap()
+                        .state
+                }
+                "rename" | "shift" | "open" | "restore" => {
+                    let shift = "// hello🦀\n";
+                    let body: usize = decode!(input["body"][0]);
+                    let header = body + shift.encode_utf16().count() + 10;
+                    let (at, len, insert) = match step {
+                        "rename" => (decode!(input["late"]), 4, "renamed"),
+                        "shift" => (0, 0, shift),
+                        "open" => (header, 1, ""),
+                        "restore" => (header, 0, ">"),
+                        _ => unreachable!(),
+                    };
+                    state = plan(
+                        &state,
+                        [change(
+                            at..at + len,
+                            &insert.encode_utf16().collect::<Vec<_>>(),
+                        )],
+                    )
+                    .apply(&state)
+                    .unwrap()
+                    .state;
+                }
+                _ => (),
+            }
+            let out = syntax(&state);
+            let pin = fixture(&format!("physical {step}"));
+            assert_eq!(json!(prefix(&out)), pin["prefix"], "{step} coverage");
+            assert_eq!(fingerprint(out.tree()), pin["named"], "{step} names");
+            let before = old
+                .iter()
+                .flat_map(|s| s.tree().raw().wast_objects())
+                .collect::<Vec<_>>();
+            let mut shared = Vec::new();
+            let mut shapes = Vec::new();
+            for (i, obj) in out.tree().raw().wast_objects().enumerate() {
+                let term = obj.term().map_or(-1, i32::from);
+                let hash = if term < 0 {
+                    obj.words().iter().flatten().fold(2166136261u32, |h, &w| {
+                        (h ^ u32::from(w)).wrapping_mul(16777619)
+                    })
+                } else {
+                    0
+                };
+                shapes.push(json!([
+                    obj.depth(),
+                    term,
+                    obj.range().start,
+                    obj.range().end,
+                    hash
+                ]));
+                if let Some(j) = before.iter().position(|p| obj.same_object(p)) {
+                    shared.push([i, j]);
+                }
+            }
+            assert_eq!(
+                json!(shapes),
+                pin["shapes"],
+                "{step} Trees and TreeBuffer words"
+            );
+            assert_eq!(json!(shared), pin["shared"], "{step} identity");
+            old = Some(out);
+        }
+    }
+}
+
+#[test]
 fn accepted_edit_and_idle_publications_use_the_view_filters() {
     let input = fixture("input");
     let doc = document(&input);
@@ -312,11 +397,7 @@ fn accepted_edit_and_idle_publications_use_the_view_filters() {
         (unit_at(view.state(), split), unit_at(view.state(), op)),
         (0xde01, u16::from(b'&'))
     );
-    compare(
-        view.state(),
-        &input,
-        &fixture("edit quota cutoff")["accepted"],
-    );
+    compare(view.state(), &input, &fixture("edit timeout"));
     assert!(
         clock
             .run_idle(
@@ -376,14 +457,34 @@ fn accepted_edit_and_idle_publications_use_the_view_filters() {
         [change(late..late + 4, &[114, 101, 110, 97, 109, 101, 100])],
     );
     let warm = tail.clone().apply(full).unwrap().state;
-    let cold = tail.apply(&boot).unwrap().state;
-    assert_eq!(snapshot(&warm, &input), snapshot(&cold, &input));
-    assert_eq!(prefix(&syntax(&warm)), prefix(&short));
+    // The pin reports the whole document as visible on this second context
+    // before editing it. A headless bootstrap still targets only its prefix.
+    let headless = tail.clone().apply(&boot).unwrap().state;
+    assert_eq!(prefix(&syntax(&headless)), prefix(&syntax(&boot)));
+    let mut boot_view = EditorView::new(boot);
+    let visible = 0..full.text().len();
+    boot_view
+        .set_viewport(Viewport::new(full.text(), 0..3000, []).unwrap())
+        .unwrap();
+    let geometry = boot_view
+        .set_viewport(
+            Viewport::new(full.text(), visible.clone(), std::iter::once(visible)).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let mut scheduler = RustUnitClockScheduler::new(&boot_view).unwrap();
+    scheduler.update(&geometry).unwrap();
+    let cold = tail.apply(boot_view.state()).unwrap().state;
     let fragments = fixture("fragments");
-    assert_eq!(fragments["shared"], true);
-    let [bootstrap, _]: [usize; 2] = decode!(fragments["bootstrap"]);
-    let [mapped, _]: [usize; 2] = decode!(fragments["full"]);
-    assert!(mapped > bootstrap && bootstrap > short.parsed_to());
+    assert_eq!(json!(prefix(&syntax(&cold))), fragments["bootstrap"]);
+    assert_eq!(json!(prefix(&syntax(&warm))), fragments["full"]);
+    assert!(syntax(&warm).tree().raw().wast_objects().any(|o| {
+        syntax(full)
+            .tree()
+            .raw()
+            .wast_objects()
+            .any(|p| p.same_object(&o))
+    }));
     let eof = RustUnitViewport::default()
         .ensure(&warm, warm.text().len(), ALL_ROUNDS)
         .unwrap()
@@ -421,30 +522,74 @@ fn idle_parse_ahead_stops_then_follows_new_geometry() {
     let visible = decode!(input["viewport"]);
     view.set_viewport(Viewport::new(&doc, 0..visible, std::iter::once(0..visible)).unwrap())
         .unwrap();
-    let mut clock = RustUnitClockScheduler::new(&view).unwrap();
-    let step = wake(&mut clock, &mut view);
+    let worker = RustUnitClockScheduler::view_worker();
+    let deliver = |view: &mut EditorView| {
+        let ticket = worker.pending(view).unwrap().unwrap();
+        worker
+            .run(
+                view,
+                &ticket,
+                ALL_ROUNDS,
+                RustUnitIdleClock {
+                    now_ms: &mut || 4_000_000,
+                    time_remaining_ms: Some(&mut || 100),
+                    input_pending: None,
+                },
+            )
+            .unwrap()
+    };
+    let step = deliver(&mut view).unwrap();
     assert!(step.published && step.rounds > 0);
     assert_eq!(step.target, visible);
     compare(view.state(), &input, &pin["visible"]);
-    let step = wake(&mut clock, &mut view);
+    let step = deliver(&mut view).unwrap();
     assert!(step.published && step.rounds > 0);
     assert_eq!(step.target, visible + 100_000);
     compare(view.state(), &input, &pin["ahead"]);
-    assert!(clock.idle_work().is_none());
+    assert!(worker.pending(&view).unwrap().is_none());
+    let ahead = syntax(view.state());
+    view.set_focus(true).unwrap();
+    assert_eq!(
+        json!(worker.pending(&view).unwrap().is_some()),
+        pin["focusWake"]
+    );
+    assert!(deliver(&mut view).is_none());
+    assert!(Arc::ptr_eq(&ahead, &syntax(view.state())));
 
     let near: usize = decode!(pin["nearEOF"]);
     assert_eq!(near, doc.len() - 1);
     let interval = near - 20..near;
-    let update = view
-        .set_viewport(Viewport::new(&doc, interval.clone(), std::iter::once(interval)).unwrap())
-        .unwrap()
+    view.set_viewport(Viewport::new(&doc, interval.clone(), std::iter::once(interval)).unwrap())
         .unwrap();
-    clock.update(&update).unwrap();
-    let step = wake(&mut clock, &mut view);
+    let step = deliver(&mut view).unwrap();
     assert!(step.published && step.rounds > 0);
     assert_eq!(step.target, doc.len());
     compare(view.state(), &input, &pin["done"]);
-    assert!(clock.idle_work().is_none());
+    assert!(worker.pending(&view).unwrap().is_none());
+    let edit = plan(view.state(), [change(doc.len()..doc.len(), &[32])]);
+    view.dispatch(&[edit.as_spec()]).unwrap();
+    assert!(syntax(view.state()).complete());
+    let doc = view.state().text().clone();
+    let reset = plan(view.state(), [Change::new(0..doc.len(), doc.clone())]);
+    view.dispatch(&[reset.as_spec()]).unwrap();
+    let stale = worker.pending(&view).unwrap().unwrap();
+    view.set_state(editor(&doc, configured().viewport_extension_utf16()));
+    assert!(worker.pending(&view).unwrap().is_none());
+    assert!(
+        worker
+            .run(
+                &mut view,
+                &stale,
+                ALL_ROUNDS,
+                RustUnitIdleClock {
+                    now_ms: &mut || panic!("detached wake sampled time"),
+                    time_remaining_ms: None,
+                    input_pending: None,
+                }
+            )
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -517,11 +662,7 @@ fn input_pressure_yields_and_pool_exhaustion_stages_behind_the_frontier() {
         }
     );
     let staged = syntax(view.state());
-    compare(
-        view.state(),
-        &input,
-        &fixture("edit quota cutoff")["accepted"],
-    );
+    compare(view.state(), &input, &fixture("edit timeout"));
     eprintln!(
         "exhausted pool pin {} / native {:?}",
         fixture("exhausted")["prefix"],
@@ -623,10 +764,7 @@ fn private_stages_and_live_work_stay_revision_bound() {
         assert!(rust_syntax_utf16(&state).unwrap().is_none());
     }
 
-    for (at, unit, retained) in [
-        (decode!(input["late"]), u16::from(b'T'), 450),
-        (split, 0xde02, 0),
-    ] {
+    for (at, unit) in [(decode!(input["late"]), u16::from(b'T')), (split, 0xde02)] {
         let mut live = RustUnitViewport::default();
         let (used, pending) = live.ensure(&start, len, 450).unwrap();
         assert_eq!(used, 450);
@@ -639,7 +777,9 @@ fn private_stages_and_live_work_stay_revision_bound() {
         let (cold, fresh) = RustUnitViewport::default()
             .ensure(&next, len, ALL_ROUNDS)
             .unwrap();
-        assert_eq!(warm + retained, cold);
+        // Unconsumed fragment placements refer to the prior revision. Both
+        // workers must restart from the accepted revision's published objects.
+        assert_eq!(warm, cold);
         assert_eq!(
             fingerprint(reused.unwrap().tree()),
             fingerprint(fresh.unwrap().tree())

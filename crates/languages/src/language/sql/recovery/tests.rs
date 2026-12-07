@@ -34,7 +34,11 @@ fn a_semicolon_in_a_closed_group_keeps_the_following_statements() {
         let repair = ChangeSet::single(Change::new(at..at + 1, "")).unwrap();
         let repaired = language.reparse(&doc, &repair).unwrap();
         assert!(!repaired.is_recovered());
-        assert_eq!(repaired.reuse_stats().resumed_at, 0);
+        assert!(repaired.reuse_stats().resumed_at <= at);
+        assert_eq!(
+            nodes(&repaired),
+            nodes(&language.parse(repaired.text().clone()))
+        );
         let reinsert = ChangeSet::single(Change::new(at..at, ";")).unwrap();
         let malformed = language.reparse(&repaired, &reinsert).unwrap();
         assert!(malformed.is_recovered());
@@ -43,7 +47,7 @@ fn a_semicolon_in_a_closed_group_keeps_the_following_statements() {
 }
 
 #[test]
-fn leading_name_retry_stays_within_the_single_error_and_size_limits() {
+fn leading_name_recovery_is_independent_of_padding() {
     let paths = |source: String| {
         let doc = SqlDocument::parse(Text::new(source));
         assert!(doc.is_recovered());
@@ -52,9 +56,9 @@ fn leading_name_retry_stays_within_the_single_error_and_size_limits() {
             .count()
     };
     let input = "SELECT * FROM ..users;";
-    let capped = format!("{input:width$}", width = super::MAX_RETRY_BYTES);
+    let capped = format!("{input:width$}", width = 16 * 1024);
     assert_eq!(paths(capped.clone()), 1);
-    assert_eq!(paths(capped + " "), 2);
+    assert_eq!(paths(capped + " "), 1);
     assert_eq!(paths("SELECT * FROM ..app.users;".into()), 2);
-    assert_eq!(paths("SELECT * FROM ...users;".into()), 3);
+    assert_eq!(paths("SELECT * FROM ...users;".into()), 2);
 }

@@ -104,11 +104,10 @@ impl Attachment {
 
     fn parse(
         &self,
-        state: &StateContext<'_>,
+        text: crate::Text,
         settings: StreamSettings,
         line_policy: EditorLinePolicy,
     ) -> Result<Option<SupportedDocument>, ConfigurationError> {
-        let text = state.text().clone();
         match self {
             Self::Lr(config) => config
                 .parse(text, StreamSettings::default(), line_policy)
@@ -256,7 +255,7 @@ fn parse_document(
     line_policy: EditorLinePolicy,
 ) -> Result<Option<ActiveDocument>, ConfigurationError> {
     Ok(attachment
-        .parse(state, settings, line_policy)?
+        .parse(state.text().clone(), settings, line_policy)?
         .map(|document| ActiveDocument {
             attachment,
             document: Arc::new(document),
@@ -299,6 +298,7 @@ pub(super) fn php_attachment(parser: PhpAttachment) -> Extension {
 
 fn install_attachment(attachment: Attachment) -> Extension {
     Extension::group([
+        independent_parser(parse_independent_attachment),
         ACTIVE_SUPPORT.of(attachment),
         ACTIVE_DOCUMENT.extension(),
         close_bracket_syntax_provider(attached_quote_syntax),
@@ -369,6 +369,51 @@ fn install_attachment(attachment: Attachment) -> Extension {
             state.wast_viewport_data(position, side)
         }),
     ])
+}
+
+type ParseIndependent =
+    fn(&EditorState, crate::Text) -> Result<Option<SupportedDocument>, ConfigurationError>;
+static INDEPENDENT: LazyLock<Facet<ParseIndependent, Option<ParseIndependent>>> =
+    LazyLock::new(|| {
+        Facet::new(|inputs: &[&ParseIndependent]| inputs.first().map(|parser| **parser))
+    });
+
+pub(crate) fn independent_parser(parser: ParseIndependent) -> Extension {
+    INDEPENDENT.of(parser)
+}
+
+/// Parse independent text with the winning language attachment and its settings.
+/// This does not read or update the editor's syntax or advance its viewport worker.
+pub fn parse_attached_language(
+    state: &EditorState,
+    text: crate::Text,
+) -> Result<Option<SupportedDocument>, ConfigurationError> {
+    match *state.context().facet(&INDEPENDENT)? {
+        Some(parse) => parse(state, text),
+        None => Ok(None),
+    }
+}
+
+fn parse_independent_attachment(
+    state: &EditorState,
+    text: crate::Text,
+) -> Result<Option<SupportedDocument>, ConfigurationError> {
+    let context = state.context();
+    let Some(attachment) = active_support(&context)? else {
+        return Ok(None);
+    };
+    // Viewport attachments use the same configured parser, but do not publish this tree.
+    let parser = match attachment {
+        Attachment::WastViewport(config) => Attachment::Wast(config),
+        // The direct parser takes the editor's line policy as an argument.
+        Attachment::LrViewport { default, .. } => Attachment::Lr(default),
+        other => other,
+    };
+    parser.parse(
+        text,
+        parser.settings(&context)?,
+        parser.line_policy(&context)?,
+    )
 }
 
 /// The read-only snapshot of the active synchronous language attachment.

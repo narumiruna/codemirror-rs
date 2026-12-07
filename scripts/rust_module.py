@@ -4,6 +4,17 @@ import re
 
 BUNDLE = "__bundled"
 BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+# Private crate paths in executable examples must resolve from a downstream crate.
+EXAMPLE_PATH = re.compile(
+    r"\bcodemirror_(?P<component>autocomplete|state|view)::(?:(?P<module>autocomplete|view)::)?"
+)
+
+
+def example_path(match):
+    component = match["component"]
+    if component == "state":
+        return "codemirror_rs::"
+    return f"codemirror_rs::{component}::"
 
 
 def block_end(source, start):
@@ -32,17 +43,29 @@ def module_source(
                 r"(?P<crate_visibility>\bpub\s*\(\s*(?:in\s+)?crate\s*\))",
                 rf"(?P<import>\buse\s+)(?P<alias>{names})(?=\s*(?:as\b|;))",
                 # A macro's $crate paths must refer to the public crate surface.
-                rf"(?<![\w:$])(?P<root>(?:::)?(?:crate|{names}))(?=\s*::)",
+                # A single colon can introduce a field type without whitespace.
+                # A double colon before the name makes it a path segment.
+                rf"(?<![\w$])(?<!::)(?P<root>(?:::)?(?:crate|{names}))(?=\s*::)",
             )
         ),
         re.DOTALL,
     )
     parts = []
     start = 0
+    fence = None
     while match := tokens.search(source, start):
         parts.append(source[start : match.start()])
         start = match.end()
-        if match["block"]:
+        token = match[0]
+        if token.startswith(("///", "//!")) and not token.startswith("////"):
+            line = token[3:].strip()
+            if line.startswith("```"):
+                if fence is None:
+                    fence = line[3:].split(",")[0] in {"", "rust", "no_run", "compile_fail"}
+                else:
+                    fence = None
+            parts.append(EXAMPLE_PATH.sub(example_path, token) if fence else token)
+        elif match["block"]:
             start = block_end(source, start)
             parts.append(source[match.start() : start])
         elif match["manifest"] and manifest_dir:

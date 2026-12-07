@@ -36,6 +36,9 @@ try {
         ['quoted partial close tag', 'markdown', quoted('<root>\r\n</roo|')],
         ['unclosed named fence at EOF', 'markdown', `${prefix}\`\`\`mx\r\n<root/>|`],
         ['unclosed quoted fence before host text', 'markdown', `${prefix}> \`\`\`other\r\n> <root/>|\r\nOutside`],
+        ['unclosed fence in a continuing list', 'markdown', `${prefix}- \`\`\`mx\r\n  <root/>|\r\n- next`],
+        ['unclosed fence at the end of a list', 'markdown', `${prefix}- \`\`\`mx\r\n  <root/>|`],
+        ['indented XML in a continuing quote', 'markdown', `${prefix}>     <root/>|\r\n>\r\n> next`],
         ['standalone XML at EOF', 'xml', '<root id="鳥😀"/>|'],
         ['XML front matter body at EOF', 'frontmatter', '---\r\ntitle: 鳥😀\r\n---\r\n<root/>|'],
     ];

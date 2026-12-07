@@ -21,6 +21,7 @@ mod fields;
 mod hooks;
 mod input;
 mod language_data;
+pub mod numeric;
 mod phrases;
 mod prepared;
 mod range_edit;
@@ -34,19 +35,25 @@ mod word;
 pub use crate::{
     LanguageData, Precedence, StateFieldReader,
     change::utf16_changes::{Change, ChangeDesc, ChangeSet},
-    config_merge::combine_config_units as combine_config,
+    config_merge::{
+        ConfigIterableHost, ConfigMergeError, ConfigMergeHost, ConfigObject, ConfigReadHost,
+        ConfigSymbol, ConfigValue, LiveConfigObject, OrdinaryConfigHost,
+        combine_config_iter_with_host, combine_config_objects, combine_config_try_values,
+        combine_config_unit_entries as combine_config_entries,
+        combine_config_units as combine_config, combine_config_values, combine_config_with_host,
+    },
 };
 pub use cluster::find_cluster_break;
 pub use columns::{count_column, find_column};
 use configuration::Configuration;
-pub use configuration::{Compartment, Extension};
+pub use configuration::{APPEND_CONFIG, Compartment, Extension, RECONFIGURE};
 pub use cursor::{Direction, LineCursor, TextCursor};
 pub use effects::{EffectMap, EffectMapping, StateEffect, StateEffectType};
 pub use facets::{Facet, FacetDependencies, FacetOptions, FacetReader, READ_ONLY, TAB_SIZE};
 use fields::FieldValues;
 pub use fields::{
-    CandidateIdentity, FieldRegistration, ResolvedState, StateContext, StateField,
-    StateFieldOptions, StateUpdate,
+    CandidateIdentity, CandidateSelection, CandidateUpdate, FieldRegistration, ResolvedState,
+    SelectionRanges, SelectionView, StateContext, StateField, StateFieldOptions, StateUpdate,
 };
 pub use hooks::{
     CHANGE_FILTER, CandidateFilterResult, ChangeFilter, TRANSACTION_EXTENDER, TRANSACTION_FILTER,
@@ -54,14 +61,17 @@ pub use hooks::{
 };
 pub use input::{ChangeSpec, StateConfig, TextInput};
 pub use language_data::{
-    LANGUAGE_DATA, LanguageDataProvider, language_data_provider, language_data_provider_with_side,
+    LANGUAGE_DATA, LanguageDataProvider, LanguageDataSource, NumberLanguageDataProvider,
+    language_data_provider, language_data_provider_number, language_data_provider_with_side,
 };
 pub use phrases::{PHRASES, PhraseMap};
 pub use prepared::PreparedTransaction;
 pub use range_edit::{RangeEdit, SelectionEdit};
 pub use ranges::{RangeSet, RangeSetBuilder, UnitRange};
 pub use selection::{EditorSelection, SelectionRange};
-pub use spec::{ChangePermission, TransactionChanges, TransactionPlan, TransactionSpec};
+pub use spec::{
+    ChangePermission, PendingSelection, TransactionChanges, TransactionPlan, TransactionSpec,
+};
 pub use text::{Line, Text, Units};
 pub use wire::{JsonField, read_json_string, write_json_string};
 pub use word::CharCategorizer;
@@ -301,8 +311,20 @@ impl Transaction {
     /// Match the first user event or one of its dot-separated subtypes.
     /// A missing or empty annotation never matches.
     pub fn is_user_event(&self, event: &str) -> bool {
-        self.annotation(crate::Transaction::user_event_annotation())
-            .is_some_and(|actual| crate::transaction_meta::event_matches(actual, event))
+        crate::transaction_meta::matches_event_name(&self.annotations, event)
+    }
+
+    /// Read the first stock user event as exact UTF-16 units, including an explicit empty label.
+    pub fn user_event_units(&self) -> Option<std::borrow::Cow<'_, [u16]>> {
+        self.annotations
+            .iter()
+            .find_map(crate::Annotation::user_event_name_units)
+    }
+
+    /// Match an exact unit label or one of its dot-separated subtypes.
+    pub fn is_user_event_units(&self, event: &[u16]) -> bool {
+        self.user_event_units()
+            .is_some_and(|label| crate::transaction_meta::event_matches_units(&label, event))
     }
 
     /// Read the first annotation for this key.
@@ -310,9 +332,7 @@ impl Transaction {
         &self,
         key: &crate::AnnotationType<T>,
     ) -> Option<&T> {
-        self.annotations
-            .iter()
-            .find_map(|annotation| annotation.get(key))
+        key.first_value(&self.annotations)
     }
 }
 
@@ -361,7 +381,8 @@ pub const fn code_point_size(code: u32) -> usize {
 }
 
 /// Encode one Unicode code point without allocating. This accepts surrogate
-/// values and rejects values greater than `0x10ffff`.
+/// values and rejects values greater than `0x10ffff`. For State's unchecked
+/// number arithmetic, use [`numeric::from_code_point`].
 pub fn from_code_point(code: u32) -> Option<impl ExactSizeIterator<Item = u16>> {
     let units = match code {
         0..=0xffff => [code as u16, 0],

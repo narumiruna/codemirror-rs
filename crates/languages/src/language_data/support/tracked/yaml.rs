@@ -107,11 +107,42 @@ impl YamlLanguage {
     /// Use [`crate::language::yaml::YamlUnitScheduler`] with host geometry to
     /// extend coverage. This adds no mounts or input handlers.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_yaml_utf16(
-            self.clone(),
-            self.1.clone(),
-            YamlUnitMode::StockViewport { edit_rounds },
-        )
+        self.worker_extension(YamlUnitMode::StockViewport { edit_rounds })
+    }
+
+    /// Use the stock 20 ms initial and edit budgets with a host clock. A stopped
+    /// parse restarts from mapped fragments. Private trees become visible only
+    /// when the state adopts them.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        self.worker_extension(YamlUnitMode::TimedViewport(
+            crate::language::lezer::PrefixBudget::Timed(crate::language::lezer::PrefixClock::new(
+                now_ms,
+            )),
+        ))
+    }
+
+    pub(crate) fn stock_extension_utf16(&self) -> utf16::Extension {
+        self.worker_extension(YamlUnitMode::TimedViewport(
+            crate::language::lezer::timed::stock_budget(),
+        ))
+    }
+
+    fn worker_extension(&self, mode: YamlUnitMode) -> utf16::Extension {
+        static WORKER: LazyLock<utf16::Extension> = LazyLock::new(|| {
+            crate::language::yaml::YamlUnitClockScheduler::view_worker()
+                .with_syntax(utf16::Extension::default())
+        });
+        utf16::Extension::group([
+            install_yaml_utf16(self.clone(), self.1.clone(), mode),
+            WORKER.clone(),
+        ])
+    }
+
+    pub(crate) fn physical_job(&self, source: Vec<u16>) -> YamlUnitParseJob {
+        YamlUnitParseJob::physical(source, self.0.mount_rows(), self.0.is_strict())
     }
 
     /// Start a bounded editor-line job with the configured rows and strict policy.
@@ -124,6 +155,17 @@ impl YamlLanguage {
     /// or fallback, with the same limit of 1,048,576 units.
     pub fn parse_job_utf16(&self, source: Vec<u16>) -> YamlUnitParseJob {
         self.0.yaml_unit_parse_job(source)
+    }
+
+    /// Start a physical YAML job over selected ranges. Job positions and
+    /// runtime errors count from the first selected range. Constructor errors
+    /// use absolute source positions. Excluded units are not tokenized.
+    pub fn parse_job_utf16_ranges(
+        &self,
+        source: Vec<u16>,
+        ranges: &[Range<usize>],
+    ) -> Result<YamlUnitParseJob, ParseError> {
+        YamlUnitParseJob::ranged(source, ranges, self.0.mount_rows(), self.0.is_strict())
     }
 
     /// Install opt-in viewport parsing instead of synchronous syntax.

@@ -44,7 +44,18 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     )
     .and_then(|parser| parser.with_dynamic_precedence(tables::DYNAMIC_PRECEDENCES))
     .expect("valid tables for the pinned C++ grammar")
+    .with_cpp_recovery()
+    .with_forward_unit_fragments()
 });
+
+#[test]
+fn forked_range_and_completed_prefix_jobs_keep_packed_output() {
+    use super::super::lezer::{packed_job_tests, session::RecoveringSession};
+    packed_job_tests::verify(&PARSER, "cpp");
+    packed_job_tests::verify_completed_prefix("T1 a(T2 *b);\nint before=1;\nint tail=1;", |s| {
+        RecoveringSession::new_tracked_lezer(PARSER.raw(), s.to_owned(), false)
+    });
+}
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
     static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
@@ -227,16 +238,7 @@ pub(super) fn parse(
 }
 
 pub(crate) fn parse_raw(source: &str, strict: bool) -> Result<SyntaxTree, ParseError> {
-    match parse_tree(source) {
-        Err(ParseError::UnexpectedToken { .. }) if !strict => PARSER.parse_recovering(source),
-        Err(error @ ParseError::LimitExceeded { .. }) if strict => {
-            // The byte path uses pruned GLR for ambiguity. Keep it primary;
-            // use the packed unit path if it can finish within its own budget.
-            super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, true))
-                .or(Err(error))
-        }
-        result => result,
-    }
+    super::super::lezer::parse_byte_input(source, |units| parse_raw_utf16(units, strict))
 }
 
 /// Parse the original UTF-16 units. Ranges and strict error offsets count

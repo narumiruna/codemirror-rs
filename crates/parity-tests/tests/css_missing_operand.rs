@@ -97,7 +97,7 @@ fn missing_operands_match_the_pinned_css_source_after_edits_and_fresh_parses() {
 }
 
 #[test]
-fn retry_leaves_large_and_multiply_damaged_values_on_the_existing_path() {
+fn grammar_recovery_accepts_large_groups_and_multiple_missing_operands() {
     let large = format!("width: calc(1px + {})", " ".repeat(4096));
     for source in [
         large.as_str(),
@@ -107,8 +107,8 @@ fn retry_leaves_large_and_multiply_damaged_values_on_the_existing_path() {
         let doc = CssDocument::parse_styles(Text::new(source));
         assert!(
             doc.nodes()
-                .all(|node| node.kind() != CssNodeKind::BinaryExpression),
-            "unexpected operand retry for {source:?}"
+                .any(|node| node.kind() == CssNodeKind::BinaryExpression),
+            "missing binary expression for {source:?}"
         );
         if let Some(at) = source.find("--tone") {
             assert!(doc.nodes().any(|node| {

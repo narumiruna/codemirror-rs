@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     ConfigurationError,
-    field_value::{Key, Value, from_value},
+    field_value::{Key, Value, from_value, same_value},
 };
 
 use super::super::{
@@ -17,8 +17,10 @@ impl Resolver<'_> {
     fn previous_values(&self) -> Option<&FieldValues> {
         match self.evaluation {
             Evaluation::Create => None,
-            Evaluation::Reconfigure(start) => Some(&start.0.fields),
-            Evaluation::Update { previous, .. } => Some(previous),
+            Evaluation::Reconfigure(_, values) => Some(values),
+            Evaluation::Update { previous, .. } | Evaluation::NumberUpdate { previous, .. } => {
+                Some(previous)
+            }
         }
     }
 
@@ -33,8 +35,8 @@ impl Resolver<'_> {
             let previous = self.previous_values();
             let old_group = match self.evaluation {
                 Evaluation::Create => None,
-                Evaluation::Reconfigure(start) => start.config().facets.get(&def.key),
-                Evaluation::Update { .. } => Some(group),
+                Evaluation::Reconfigure(config, _) => config.facets.get(&def.key),
+                Evaluation::Update { .. } | Evaluation::NumberUpdate { .. } => Some(group),
             };
             let old_output = previous.and_then(|values| values.lookup(def.key));
             let combined_inputs: Vec<_> = inputs
@@ -78,7 +80,7 @@ impl Resolver<'_> {
                 }
             }
             if old_group.is_none()
-                && matches!(self.evaluation, Evaluation::Reconfigure(_))
+                && matches!(self.evaluation, Evaluation::Reconfigure(..))
                 && def.compare_inputs
                 && def.compare_output.is_none()
                 && combined_inputs.is_empty()
@@ -89,15 +91,15 @@ impl Resolver<'_> {
             // During reconfiguration, newly enabled facets can compare their
             // first result with the previous state's default output.
             let old_output = old_output.or_else(|| match self.evaluation {
-                Evaluation::Reconfigure(_) => Some(def.default.clone()),
+                Evaluation::Reconfigure(..) => Some(def.default.clone()),
                 _ => None,
             });
             Ok(match old_output {
                 Some(old)
-                    if def
-                        .compare_output
-                        .as_ref()
-                        .is_some_and(|compare| compare(&next, &old)) =>
+                    if def.compare_output.as_ref().map_or_else(
+                        || same_value(&next, &old),
+                        |compare| compare(&next, &old),
+                    ) =>
                 {
                     old
                 }
@@ -129,7 +131,7 @@ impl Resolver<'_> {
             if let Some(cached) = cached
                 && cached.len() == next.len()
                 && next.iter().zip(cached.iter()).all(|(next, old)| {
-                    compare.map_or_else(|| Arc::ptr_eq(next, old), |equal| equal(next, old))
+                    compare.map_or_else(|| same_value(next, old), |equal| equal(next, old))
                 })
             {
                 return Ok(cached);
@@ -145,21 +147,36 @@ impl Resolver<'_> {
         previous: &FieldValues,
     ) -> Result<bool, ConfigurationError> {
         let start_config = match self.evaluation {
-            Evaluation::Reconfigure(start) => Some(start.config()),
+            Evaluation::Reconfigure(config, _) => Some(config),
             _ => None,
         };
-        if let Evaluation::Update { plan, .. } = self.evaluation
-            && deps.iter().any(|dep| match dep {
-                Dependency::Document => !plan.changes.is_empty(),
-                Dependency::Selection => !plan.changes.is_empty() || plan.selection.is_some(),
-                _ => false,
-            })
-        {
+        let (doc, selection) = match self.evaluation {
+            Evaluation::Update { plan, .. } => (
+                !plan.changes.is_empty(),
+                plan.selection.is_some() || plan.pending_selection.is_some(),
+            ),
+            Evaluation::NumberUpdate { plan, .. } => {
+                (!plan.changes.desc().is_empty(), plan.selection.is_some())
+            }
+            _ => (false, false),
+        };
+        if deps.iter().any(|dep| match dep {
+            Dependency::Document => doc,
+            Dependency::Selection => doc || selection,
+            _ => false,
+        }) {
             return Ok(true);
         }
         let mut changed = false;
         for dep in deps {
             let (key, default) = match dep {
+                Dependency::Field(key) if start_config.is_none() => {
+                    // During an update, the comparator decides whether the slot
+                    // changed. It can invalidate a dependent without replacing its Arc.
+                    self.get(*key)?;
+                    changed |= self.changed_fields.borrow().contains(key);
+                    continue;
+                }
                 Dependency::Field(key) => (*key, None),
                 Dependency::Facet(key, default) => {
                     // Static outputs were resolved before the transaction's
@@ -225,7 +242,7 @@ fn same_inputs<'a>(
 ) -> bool {
     loop {
         match (left.next(), right.next()) {
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            (Some(a), Some(b)) if same_value(a, b) => {}
             (None, None) => return true,
             _ => return false,
         }

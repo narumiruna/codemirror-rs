@@ -80,7 +80,7 @@ fn assert_records(old: SyntaxNode<'_>, new: SyntaxNode<'_>, shared: bool) {
 
 #[test]
 fn pinned_shifted_declaration_shares_records_but_same_shape_edit_does_not() {
-    for row in fixtures() {
+    for row in fixtures().filter(|row| row["control"].is_null()) {
         let strict = row["strict"].as_bool().unwrap();
         let language = lezer_language().configure(Some(strict), None);
         let doc = document(&row);
@@ -106,7 +106,6 @@ fn pinned_shifted_declaration_shares_records_but_same_shape_edit_does_not() {
         assert_records(old_target, target(&raw, at), false);
         let new_target = target(new.tree(), at);
         assert_records(old_target, new_target, row["shared"].as_bool().unwrap());
-        assert_eq!(new.tree().raw().reused_subtrees(), 0, "no LR subtree skip");
         assert!(
             !old.tree()
                 .raw()
@@ -191,7 +190,7 @@ fn repeated_edits_keep_identity_only_with_the_same_attachment() {
 }
 
 #[test]
-fn unshifted_unguarded_and_recovered_trees_keep_fresh_records() {
+fn open_gaps_and_recovered_tails_retain_the_selected_rule() {
     let row = fixtures().find(|row| row["id"] == "shifted").unwrap();
     let doc = document(&row);
     let start = doc.line(5).unwrap().range.start;
@@ -204,12 +203,6 @@ fn unshifted_unguarded_and_recovered_trees_keep_fresh_records() {
         )
     };
     for (id, edits, offset, has_error) in [
-        (
-            "unshifted",
-            [change(13, 16, "new"), change(tail + 8, tail + 11, "fin")],
-            0,
-            false,
-        ),
         (
             "no left guard",
             [
@@ -254,7 +247,9 @@ fn unshifted_unguarded_and_recovered_trees_keep_fresh_records() {
         assert_records(
             target(old.tree(), start),
             target(new.tree(), start + offset),
-            false,
+            fixtures().find(|row| row["control"] == id).unwrap()["shared"]
+                .as_bool()
+                .unwrap(),
         );
         if has_error {
             let strict = EditorState::new_with_extensions(

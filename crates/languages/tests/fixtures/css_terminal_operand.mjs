@@ -19,13 +19,15 @@ const cases = [
     ['inline-eof', true, inline],
     ['inline-repaired', true, inline + '2§'],
     ['inline-adjacent', true, 'width: 2px +§;'],
+    ['sibling-selector-operand', false, '.前 + a ~ b > c { width: 2px + §; }'],
+    ['sibling-selector-repaired', false, '.前 + a ~ b > c { width: 2px + 1px§; }'],
     ['balanced-argument', true, 'width: calc(2px + §);'],
     ['complete-expression', false, 'a {\n  width: 2px + 1px;\n  hei§ght: 2px;\n}'],
 ];
 
 const scratch = mkdtempSync(join(tmpdir(), 'css-terminal-operand-'));
 try {
-    const {load} = pinnedModules(resolve(process.argv[2]), scratch);
+    const {load} = pinnedModules(resolve(process.argv[2]), scratch, {offline: true});
     const {css, cssLanguage, cssCompletionSource} = await load('@codemirror/lang-css');
     const {CompletionContext} = await load('@codemirror/autocomplete');
     const {syntaxTree, foldable, getIndentation} = await load('@codemirror/language');

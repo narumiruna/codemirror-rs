@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::{
+    Arc, LazyLock,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use crate::{
     Assoc, MapMode,
@@ -25,6 +28,8 @@ pub struct Utf16ReferencePanel {
     request: Arc<Utf16ReferencesRequest>,
     entries: Arc<[Utf16ReferenceLocation]>,
     selected: usize,
+    // Per-mounted instance, not part of the shared state field. Invalidate retained actions on destroy.
+    live_selection: Option<Arc<AtomicUsize>>,
 }
 
 impl Utf16ReferencePanel {
@@ -35,6 +40,16 @@ impl Utf16ReferencePanel {
     /// All rows have previews. File headers do not count as rows.
     pub fn entries(&self) -> &[Utf16ReferenceLocation] {
         &self.entries
+    }
+
+    pub(crate) fn selection_is_live(&self) -> bool {
+        self.live_selection
+            .as_ref()
+            .is_some_and(|i| i.load(Ordering::Relaxed) == self.selected)
+    }
+
+    pub fn selected_document(&self) -> &Utf16DocumentId {
+        self.request.targets[&self.entries[self.selected].uri].id()
     }
 
     pub fn selected_index(&self) -> usize {
@@ -89,7 +104,7 @@ impl Utf16ReferencePanel {
         target_state: &EditorState,
     ) -> Result<(&'a Utf16DocumentId, TransactionPlan), FeatureError> {
         let query = &self.request;
-        if workspace.file(&query.id).is_none() {
+        if !self.selection_is_live() || workspace.file(&query.id).is_none() {
             return Err(stale(workspace, query.id.uri(), query.version));
         }
         let location = &self.entries[self.selected];
@@ -121,9 +136,20 @@ impl Utf16ReferencePanel {
 }
 
 impl Panel for Utf16ReferencePanel {
+    fn mount(&mut self) {
+        self.live_selection = Some(Arc::new(AtomicUsize::new(self.selected)));
+    }
+    fn destroy(&mut self) {
+        if let Some(selected) = self.live_selection.take() {
+            selected.store(usize::MAX, Ordering::Relaxed);
+        }
+    }
     fn update(&mut self, update: &ViewUpdate) {
         if let Some(panel) = current(update.state()).filter(|panel| panel.id() == self.id()) {
             self.selected = panel.selected;
+            if let Some(selected) = &self.live_selection {
+                selected.store(self.selected, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -165,6 +191,7 @@ impl Utf16ReferencesRequest {
             request: Arc::new(self),
             entries: entries.into(),
             selected: 0,
+            live_selection: None,
         };
         let mut plan = plan(state, PanelEffect::Open(panel, state.text().clone()));
         if field(state).is_none() {

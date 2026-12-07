@@ -2,16 +2,21 @@ use std::{
     fmt,
     iter::FusedIterator,
     ops::Range,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use crate::EditError;
 
 mod iter;
+pub(crate) mod layout;
+pub(crate) mod subject_width;
+use std::sync::Mutex;
+use subject_width::{FlatWidth, SHARED_SLICE};
 mod tree;
 
 use iter::{Chunks, Lines};
 pub use iter::{TextCursor, TextLineCursor};
+use layout::{Layout, Span};
 use tree::Tree;
 
 /// A persistent UTF-8 document with raw or explicit logical line endings.
@@ -30,8 +35,15 @@ use tree::Tree;
 /// [`Self::from_lines`] treats only the LF between supplied lines as an ending.
 /// String conversion keeps the stored bytes.
 /// For explicit output conversion, use [`Self::slice_with_line_separator`].
-#[derive(Clone, Default)]
-pub struct Text(Arc<Snapshot>);
+#[derive(Clone)]
+pub struct Text(Arc<Snapshot>, Layout<Text, Mutex<FlatWidth>>);
+
+impl Default for Text {
+    fn default() -> Self {
+        static EMPTY: LazyLock<Text> = LazyLock::new(|| Text(Arc::default(), Layout::default()));
+        EMPTY.clone()
+    }
+}
 
 #[derive(Default)]
 struct Snapshot {
@@ -53,10 +65,21 @@ impl Text {
     }
 
     fn from_tree(tree: Tree) -> Self {
-        Self(Arc::new(Snapshot {
-            tree,
-            flat: OnceLock::new(),
-        }))
+        if tree.len() == 0 {
+            return Self::default();
+        }
+        let layout = Layout::from_lines(tree.breaks() + 1);
+        Self::with_layout(tree, layout)
+    }
+
+    fn with_layout(tree: Tree, layout: Layout<Self, Mutex<FlatWidth>>) -> Self {
+        Self(
+            Arc::new(Snapshot {
+                tree,
+                flat: OnceLock::new(),
+            }),
+            layout,
+        )
     }
 
     /// Join the given lines with LF. Unlike CodeMirror's `Text.of`, this accepts
@@ -89,6 +112,40 @@ impl Text {
     /// The number of logical lines. An empty buffer has one empty line.
     pub fn line_count(&self) -> usize {
         self.0.tree.breaks() + 1
+    }
+
+    /// Direct children of the logical line tree, or `None` for a leaf.
+    /// The logical line ending between adjacent children belongs to neither
+    /// child. Child views share the backing byte rope.
+    /// For line counts above `i32::MAX`, balancing uses native counts instead
+    /// of JavaScript's signed 32-bit shifts.
+    pub fn children(&self) -> Option<&[Self]> {
+        self.1.children(|lines, layout| {
+            let start = self.line_start(lines.start + 1).unwrap();
+            let end = self.line_end(lines.end);
+            Self::with_layout(self.0.tree.subtree(start..end), layout)
+        })
+    }
+
+    /// Whether both values refer to the same logical text node, not just equal bytes.
+    pub fn same_node(&self, other: &Self) -> bool {
+        self.1.same_node(&other.1)
+    }
+
+    fn line_span(&self, range: &Range<usize>) -> Span {
+        let line = |at| {
+            self.0
+                .tree
+                .chunk_at(at)
+                .map_or(self.0.tree.breaks(), |c| c.breaks_before(at))
+        };
+        let first = line(range.start);
+        let last = line(range.end);
+        Span {
+            lines: first..last + 1,
+            cut_start: Some(range.start) != self.line_start(first + 1),
+            cut_end: range.end != self.line_end(last + 1),
+        }
     }
 
     pub fn is_char_boundary(&self, position: usize) -> bool {
@@ -147,10 +204,11 @@ impl Text {
         if !self.is_valid_range(range.clone()) {
             return None;
         }
+        let layout = self.1.slice(self.line_span(&range));
         if range == (0..self.len()) {
-            return Some(self.clone());
+            return Some(Self(self.0.clone(), layout));
         }
-        Some(Self::from_tree(self.0.tree.subtree(range)))
+        Some(Self::with_layout(self.slice_tree(range), layout))
     }
 
     /// Copy only the requested range, without caching a contiguous document.
@@ -247,9 +305,7 @@ impl Text {
         }
         let insert = insert.as_ref();
         Self::checked_edit_len(self.len(), range.len(), insert.len())?;
-        let mut text = self.clone();
-        text.replace_range(range, insert);
-        Ok(text)
+        self.replace_text(range, &Self::new(insert))
     }
 
     /// Replace a byte range with an existing document. Share unaffected
@@ -261,14 +317,25 @@ impl Text {
             return Err(EditError::InvalidRange);
         }
         Self::checked_edit_len(self.len(), range.len(), insert.len())?;
-        if range.is_empty() && insert.is_empty() {
-            return Ok(self.clone());
+        let layout = self
+            .1
+            .replace(self.line_span(&range), &insert.1, insert.is_empty());
+        // At a document edge the splice does not split a stored string.
+        // Keep its backing tree, even when a string contains wide units.
+        if range.is_empty()
+            && insert.is_empty()
+            && (range.start == 0 || range.start == self.len() || !self.0.tree.wide())
+        {
+            return Ok(Self(self.0.clone(), layout));
         }
         if range == (0..self.len()) {
-            return Ok(insert.clone());
+            return Ok(Self(insert.0.clone(), layout));
         }
-        Ok(Self::from_tree(
-            self.0.tree.replace_tree(range, insert.0.tree.clone()),
+        Ok(Self::with_layout(
+            self.slice_tree(0..range.start)
+                .concat(insert.0.tree.clone())
+                .concat(self.slice_tree(range.end..self.len())),
+            layout,
         ))
     }
 
@@ -281,16 +348,6 @@ impl Text {
             .checked_add(insert)
             .filter(|len| *len <= isize::MAX as usize)
             .ok_or(EditError::LengthOverflow)
-    }
-
-    /// Replace a byte range that the caller has validated.
-    pub(crate) fn replace_range(&mut self, range: Range<usize>, insert: &str) {
-        debug_assert!(self.is_valid_range(range.clone()));
-        if !self.range_eq(range.clone(), insert)
-            || (self.0.tree.has_explicit_lines() && insert.contains('\n'))
-        {
-            *self = Self::from_tree(self.0.tree.replace(range, insert));
-        }
     }
 
     /// Return the concatenated bytes in a new buffer. Do not insert a separator.
@@ -352,6 +409,105 @@ impl Text {
             .tree
             .break_at(number - 1)
             .map_or(self.len(), |lf| self.ending_start(lf))
+    }
+
+    // Get line bounds without flattening or copying a long line during an edit.
+    fn bounds_at(&self, at: usize) -> Range<usize> {
+        let line = self
+            .0
+            .tree
+            .chunk_at(at)
+            .map_or(self.0.tree.breaks(), |c| c.breaks_before(at))
+            + 1;
+        self.line_start(line).unwrap()..self.line_end(line)
+    }
+
+    fn shared_slice(&self, part: Range<usize>) -> bool {
+        self.0
+            .tree
+            .chunks(part)
+            .flat_map(str::encode_utf16)
+            .take(SHARED_SLICE)
+            .count()
+            == SHARED_SLICE
+    }
+
+    fn slice_tree(&self, range: Range<usize>) -> Tree {
+        let mut piece = self.0.tree.subtree(range.clone());
+        if !self.0.tree.wide() || range.is_empty() {
+            return piece;
+        }
+        let mut retain = |line: Range<usize>| {
+            let part = line.start.max(range.start)..line.end.min(range.end);
+            if part.is_empty() || part == line {
+                return;
+            }
+            let local = part.start - range.start..part.end - range.start;
+            if !self.shared_slice(part.clone()) {
+                piece.mark_width(local, false);
+            } else if !piece.has_width(local.clone()) && self.0.tree.has_width(line.clone()) {
+                let at = if part.start > line.start {
+                    local.start
+                } else {
+                    local.end - 1
+                };
+                piece.mark_width(at..at + 1, true);
+            }
+        };
+        if range.start > 0 {
+            retain(self.bounds_at(range.start));
+        }
+        if range.end < self.len() {
+            let line = self.bounds_at(range.end);
+            if range.start == 0 || line.start > range.start {
+                retain(line);
+            }
+        }
+        piece
+    }
+
+    /// Width of a scalar-aligned Search subject in this snapshot. The unit count
+    /// and visible width describe the projected window, not the raw byte length.
+    #[doc(hidden)]
+    pub fn search_subject_is_wide(
+        &self,
+        range: Range<usize>,
+        units: usize,
+        visible_wide: bool,
+        multiline: bool,
+    ) -> bool {
+        if !self.0.tree.wide() {
+            return false;
+        }
+        let width = |r: Range<usize>| {
+            let piece = |line: Range<usize>| {
+                let part = line.start.max(r.start)..line.end.min(r.end);
+                !part.is_empty()
+                    && if self.shared_slice(part.clone()) {
+                        self.0.tree.has_width(line)
+                    } else {
+                        self.borrow(part).chars().any(|c| c > '\u{ff}')
+                    }
+            };
+            let first = self.bounds_at(r.start);
+            if piece(first.clone()) {
+                return true;
+            }
+            if first.end >= r.end {
+                return false;
+            }
+            let last = self.bounds_at(r.end);
+            (first.end < last.start && self.0.tree.has_width(first.end..last.start)) || piece(last)
+        };
+        if multiline {
+            self.1
+                .cache()
+                .lock()
+                .expect("subject width cache poisoned")
+                .request(range.clone(), units >= SHARED_SLICE, || visible_wide, width)
+        } else {
+            visible_wide || width(range)
+        }
     }
 
     /// Whether this snapshot carries explicitly indexed line content.

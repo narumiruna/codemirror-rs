@@ -285,7 +285,7 @@ fn replay_pinned_basic_setup_completion_keys() {
 }
 
 #[test]
-fn no_session_and_stale_session_decline() {
+fn installed_driver_starts_without_sources_and_stale_external_rows_decline() {
     let mut view = view(&[65, 66, 67], basic_setup());
     let mut keys = CommandKeyDispatcher::new(KeyPlatform::Linux);
     let ctrl_space = KeyEvent::new(
@@ -304,7 +304,8 @@ fn no_session_and_stale_session_decline() {
             Default::default(),
         )
         .unwrap();
-    assert!(!result.key.handled && result.host_action.is_none());
+    assert!(result.key.handled && result.host_action.is_none());
+    assert!(result.update.is_some());
     let mut session = CompletionSession::new(true);
     publish(
         &mut session,

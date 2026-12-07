@@ -76,7 +76,7 @@ fn captured_backreferences_match_pinned_cursors_and_replacements() {
 }
 
 #[test]
-fn captured_backreferences_still_require_a_small_static_bound() {
+fn capture_copies_can_exceed_the_static_tier_but_must_resolve() {
     let state = EditorState::new("");
     for pattern in [r"(a{12})(\1\1)", r"(?<n>a{12})(\k<n>\k<n>)"] {
         assert!(
@@ -90,12 +90,16 @@ fn captured_backreferences_still_require_a_small_static_bound() {
         r"(a{12})(\1\1)(\2\2)",                     // Third capture exceeds the budget.
         r"(?<n>a{12})(?<m>\k<n>\k<n>)(\k<m>\k<m>)", // Transitive named copy exceeds the budget.
         r"(?:(?<n>a{13})|(?<n>b{13}))(\k<n>c{3})",  // Expanded duplicate exceeds capture budget.
-        r"(a)(\3)(b)",                              // Not yet parsed.
-        r"(\k<n>)(?<n>b)",                          // Not yet parsed, named.
-        r"(?:(?<n>a)(\k<n>)|(?<n>b))",              // One duplicate slot is not yet parsed.
-        r"(a)(\2)",                                 // Still open.
-        r"(\1(a))",                                 // The enclosing capture is still open.
-        r"(?<n>x\k<n>)",                            // The named capture is still open.
+        r"(?<=(\2)(a))b",
+    ] {
+        assert!(
+            RegExpCursor::new(state.text(), pattern).is_ok(),
+            "{pattern}"
+        );
+    }
+    for pattern in [
+        r"(a)(\4)(b)",     // No such target.
+        r"(\k<n>)(?<m>b)", // Unresolved forward name.
     ] {
         assert!(
             matches!(

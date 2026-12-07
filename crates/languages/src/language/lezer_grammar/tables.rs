@@ -60,7 +60,10 @@ pub(super) fn parser() -> Parser {
                 ("specialize", 86),
             ]),
         ],
-    ).expect("verified @lezer/lezer grammar")
+    )
+    .expect("verified @lezer/lezer grammar")
+    .with_lezer_recovery()
+    .with_forward_unit_fragments()
 }
 
 fn keywords<const N: usize>(term: u16, entries: [(&str, u16); N]) -> Specializer {

@@ -3,7 +3,7 @@ use std::cell::Cell;
 use super::{
     super::super::{
         Action, ActionKind, ParseError, Parser, StackView, State, Tokenizer,
-        tokenize::{ActionLimit, Candidate, ReadExtent, Token, TokenCache},
+        tokenize::{ActionLimit, ActionScan, Candidate, ReadExtent, Token, TokenCache},
     },
     CheckpointHistory, TreeFragment,
 };
@@ -110,12 +110,10 @@ impl<'a> SuffixReuse<'a> {
         stack: &StackView<'_>,
         state: State,
         actions: &mut Vec<Candidate>,
-    ) -> Result<Option<Token>, ParseError> {
+    ) -> Result<ActionScan, ParseError> {
         let start = stack.byte_offset();
         let scan = |tokens: &mut TokenCache<'_>, actions: &mut Vec<_>| {
-            Ok(tokens
-                .actions(stack, state, ActionLimit::Deterministic, actions)?
-                .main)
+            tokens.actions(stack, state, ActionLimit::Deterministic, actions)
         };
         // Only the first scan at a position has no live cache slots for that
         // position. Repeated scans may depend on which slots were filled.
@@ -146,8 +144,12 @@ impl<'a> SuffixReuse<'a> {
             ));
             self.decisions.push(entry);
             self.reused += 1;
-            // The strict LR loop only uses the main token on an empty action list.
-            return Ok(None);
+            // Shifted decisions do not seed a cold tape, and this action
+            // list is nonempty, so the strict LR loop needs no main token.
+            return Ok(ActionScan {
+                main: None,
+                lookahead: 0,
+            });
         }
         let before = stack.work.remaining();
         let prior_reads = reads(tokens).take();

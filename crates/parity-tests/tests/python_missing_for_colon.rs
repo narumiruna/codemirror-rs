@@ -82,8 +82,10 @@ fn missing_for_colon_retains_the_suite_and_following_syntax() {
                 name.ends_with(": delete colon"),
                 "{name}"
             );
-            if row["change"].is_array() {
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(doc.reuse_stats().resumed_at <= from as usize, "{name}");
             }
         }
         assert_eq!(
@@ -114,33 +116,5 @@ fn missing_for_colon_retains_the_suite_and_following_syntax() {
                 "{name}: fresh completion at {at}"
             );
         }
-    }
-}
-
-#[test]
-fn for_headers_without_a_single_missing_colon_keep_prefix_fallback() {
-    const PREFIX: &str = "items = []\n";
-    for suffix in [
-        "for item in items\ntail = items\n", // No indented suite.
-        "for item in items",                 // No suite at EOF.
-        "for item in items pass\n",          // No newline at the missing colon.
-        "for item in items\n    value =\n",  // An additional missing value.
-        "for item in items\n    pass\n?\n",  // A later error outside the loop.
-        "while items\n    pass\n",           // Not a `ForStatement`.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [
-                ("AssignStatement", 0..PREFIX.len() - 1),
-                ("⚠", PREFIX.len()..source.len())
-            ],
-            "{suffix:?}"
-        );
     }
 }

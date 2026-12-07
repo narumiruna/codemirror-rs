@@ -13,7 +13,7 @@ use crate::{
     field_value::{Compare, Key, Value, next_key},
 };
 
-use super::{Extension, PHRASES, StateContext};
+use super::{CandidateSelection, Extension, PHRASES, StateContext};
 
 /// The first input sets the command read-only policy. Direct edits still apply.
 pub static READ_ONLY: LazyLock<Facet<bool, bool>> = LazyLock::new(|| Facet::first(false));
@@ -24,7 +24,8 @@ pub static TAB_SIZE: LazyLock<Facet<NonZeroUsize, NonZeroUsize>> =
 
 type Combine = dyn Fn(&[Value]) -> Result<Value, ConfigurationError> + Send + Sync;
 type Equal = dyn Fn(&Value, &Value) -> bool + Send + Sync;
-type Compute = dyn Fn(&StateContext<'_>) -> Result<Vec<Value>, ConfigurationError> + Send + Sync;
+type Compute =
+    dyn Fn(&super::fields::ReadContext<'_>) -> Result<Vec<Value>, ConfigurationError> + Send + Sync;
 type Enable<'a, O> = dyn FnOnce(FacetReader<O>) -> Extension + 'a;
 
 /// Settings for [`Facet::define`] and [`Facet::collect_with`].
@@ -200,7 +201,7 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         Self::define(combine, |_| {})
     }
 
-    /// Define a facet. By default values compare by allocation identity.
+    /// Define a facet. Scalar inputs and outputs compare by value. Other values compare by allocation identity.
     pub fn define<'a>(
         combine: impl Fn(&[&I]) -> O + Send + Sync + 'static,
         configure: impl FnOnce(&mut FacetOptions<'a, I, O>),
@@ -298,6 +299,45 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         + Sync
         + 'static,
     ) -> Extension {
+        self.compute_candidate_many(declare, move |result| result.with_view(&compute))
+    }
+
+    /// Compute inputs from checked or Number result geometry. Like `compute_many`,
+    /// this provider runs only when its declared dependencies change.
+    pub fn compute_candidate_many(
+        &self,
+        declare: impl FnOnce(&mut FacetDependencies),
+        compute: impl Fn(
+            &StateContext<'_, CandidateSelection<'_>>,
+        ) -> Result<Vec<I>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Extension {
+        self.compute_resolved(declare, move |s| s.with_candidate(&compute))
+    }
+
+    /// Compute inputs in Number coordinates. Field and facet reads use the same resolver
+    /// and dependency cache as checked providers.
+    pub fn compute_numeric_many(
+        &self,
+        declare: impl FnOnce(&mut FacetDependencies),
+        compute: impl Fn(&super::numeric::StateContext<'_>) -> Result<Vec<I>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Extension {
+        self.compute_resolved(declare, move |s| s.with_number(&compute))
+    }
+
+    fn compute_resolved(
+        &self,
+        declare: impl FnOnce(&mut FacetDependencies),
+        compute: impl Fn(&super::fields::ReadContext<'_>) -> Result<Vec<I>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Extension {
         assert!(!self.definition.static_only, "Can't compute a static facet");
         let mut deps = FacetDependencies::default();
         declare(&mut deps);
@@ -322,15 +362,27 @@ impl<I: Send + Sync + 'static, O: Send + Sync + 'static> Facet<I, O> {
         field: StateFieldReader<T>,
         input: impl Fn(&T) -> I + Send + Sync + 'static,
     ) -> Extension {
-        self.compute(
+        self.compute_resolved(
             |deps| deps.field(&field),
             move |state| {
-                let value = state
-                    .field(&field)?
-                    .ok_or(ConfigurationError::MissingField)?;
-                Ok(input(&value))
+                let value = state.field_value(field.key)?;
+                Ok(vec![input(
+                    value
+                        .downcast_ref()
+                        .ok_or(ConfigurationError::InvalidValueType)?,
+                )])
             },
         )
+    }
+
+    /// Use the field value itself as the facet input, without cloning its contents.
+    /// The field must be installed. A static-only facet rejects this provider.
+    pub fn from_field_value(&self, field: StateFieldReader<I>) -> Extension {
+        assert!(!self.definition.static_only, "Can't compute a static facet");
+        Extension::facet(self.provider(Source::Dynamic {
+            deps: FacetDependencies(vec![Dependency::Field(field.key)]),
+            compute: Box::new(move |s| Ok(vec![s.field_value(field.key)?])),
+        }))
     }
 
     fn provider(&self, source: Source) -> Arc<Provider> {

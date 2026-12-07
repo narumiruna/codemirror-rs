@@ -3,7 +3,7 @@ use std::{
     ops::Range,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -89,22 +89,34 @@ fn coverage(syntax: &YamlUnitSyntax) -> (usize, usize, bool) {
 #[test]
 fn pinned_chromium_geometry_prefixes_and_idle_work() {
     for name in ["nested", "stream"] {
-        replay(name);
+        replay(name, false);
+        replay(name, true);
     }
 }
 
-fn replay(name: &str) {
+fn replay(name: &str, timed: bool) {
     let slot = Compartment::new();
+    let tick = Arc::new(AtomicU64::new(0));
+    let language = if timed {
+        let tick = tick.clone();
+        let now = AtomicU64::new(0);
+        yaml_language().timed_viewport_extension_utf16(move || {
+            now.fetch_add(tick.load(Ordering::Relaxed), Ordering::Relaxed)
+        })
+    } else {
+        yaml_language().stock_viewport_extension_utf16(NonZeroUsize::new(2).unwrap())
+    };
     let mut view = editor(
         &fixture_doc(name),
         Extension::group([
-            slot.of(yaml_language().stock_viewport_extension_utf16(NonZeroUsize::new(2).unwrap())),
+            slot.of(language),
             StateConfig::default()
                 .with_change_filter(|_, _| ChangePermission::Reject)
                 .into(),
         ]),
     );
     let mut scheduler = None;
+    let mut donors = Vec::new();
     for line in include_str!("fixtures/yaml_unit_schedule.jsonl").lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         if row["name"] != name {
@@ -161,12 +173,14 @@ fn replay(name: &str) {
                 assert!(Arc::ptr_eq(&old, &syntax(rejected.state()).unwrap()));
                 scheduler.update(&rejected).unwrap();
                 assert_eq!(scheduler.idle_work(), previous_work);
+                tick.store(21, Ordering::Relaxed);
                 let accepted = view
                     .dispatch(&[TransactionSpec {
                         unfiltered: true,
                         ..spec
                     }])
                     .unwrap();
+                tick.store(0, Ordering::Relaxed);
                 assert!(accepted.doc_changed());
                 let [edit] = accepted.transactions() else {
                     panic!("one accepted edit")
@@ -201,6 +215,7 @@ fn replay(name: &str) {
                         serde_json::from_value(row["work"].clone()).unwrap();
                     let target = target.min(view.state().text().len());
                     let mut ran = ran.unwrap();
+                    let mut used = ran.rounds;
                     for _ in 0..64 {
                         assert_eq!(ran.target, target, "{step}");
                         assert!(ran.rounds <= rounds);
@@ -212,6 +227,10 @@ fn replay(name: &str) {
                             .run_idle(&mut view, &next, rounds)
                             .unwrap()
                             .unwrap();
+                        used += ran.rounds;
+                    }
+                    if timed && step == "edited visible" {
+                        assert_eq!(json!(used), row["stop"]["mapped"]["advances"], "{name}");
                     }
                     assert_eq!(ran.published, done, "{step}");
                 }
@@ -234,11 +253,27 @@ fn replay(name: &str) {
             "{step}"
         );
         let published = syntax(view.state());
+        if timed && matches!(step, "before edit" | "accepted edit") {
+            donors.push(published.as_ref().unwrap().clone());
+        }
+        if timed && step == "edited visible" {
+            let tree = published.as_ref().unwrap().tree().raw();
+            let shared = tree
+                .wast_objects()
+                .filter(|n| {
+                    n.term().is_some()
+                        && donors
+                            .iter()
+                            .any(|d| d.tree().raw().wast_objects().any(|old| n.same_object(&old)))
+                })
+                .count();
+            assert_eq!(json!(shared), row["stop"]["mapped"]["shared"], "{name}");
+        }
         let to: Option<usize> = serde_json::from_value(row["covered"].clone()).unwrap();
         let end: usize = serde_json::from_value(row["treeEnd"].clone()).unwrap();
         let mut expected = to.map(|to| (to, end, to == len));
         match (name, step) {
-            ("nested", "accepted edit" | "edit before detach") => {
+            ("nested", "accepted edit" | "edit before detach") if !timed => {
                 // The browser stops at the next token position. The round
                 // quota uses the last position strictly behind the frontier.
                 assert_eq!(expected, Some((8, 15, false)));
@@ -251,12 +286,14 @@ fn replay(name: &str) {
                 assert_eq!(cold["shared"], 0);
                 if name == "stream" {
                     // The browser reused mapped Tree objects and crossed
-                    // the cutoff farther. Native matches the cold probe.
+                    // the cutoff farther. Only the round adapter is cold.
                     assert!(mapped["shared"].as_u64().unwrap() > 0);
                     assert!(mapped["advances"].as_u64() < cold["advances"].as_u64());
                     let cold_end = serde_json::from_value::<usize>(cold["end"].clone()).unwrap();
                     assert!(cold_end < end);
-                    expected.as_mut().unwrap().1 = cold_end;
+                    if !timed {
+                        expected.as_mut().unwrap().1 = cold_end;
+                    }
                 } else {
                     assert_eq!(cold, mapped);
                 }

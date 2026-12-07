@@ -5,6 +5,14 @@ use std::{
     sync::{Arc, LazyLock, OnceLock},
 };
 
+mod fragments;
+mod partial;
+pub(in crate::language::yaml) mod worker;
+pub use fragments::BodyFragment;
+use fragments::body_fragments;
+pub use partial::{FrontmatterChildJob, FrontmatterUnitJob};
+pub use worker::FrontmatterWorkerLanguage;
+
 use crate::{
     Assoc, ConfigurationError, LanguageData,
     language::{
@@ -19,7 +27,7 @@ use crate::{
         wast::wast_sublanguage_data_utf16,
     },
     language_data::{NativeLanguage, YamlLanguage, yaml_language},
-    utf16::{EditorState, Extension, Facet, StateContext, StateField, Text},
+    utf16::{ChangeDesc, EditorState, Extension, Facet, StateContext, StateField, Text},
 };
 
 /// A nested tree and its range in the outer document. Its own node ranges
@@ -27,7 +35,7 @@ use crate::{
 #[derive(Debug)]
 pub struct FrontmatterMount {
     pub range: Range<usize>,
-    pub tree: SyntaxTree,
+    pub tree: Arc<SyntaxTree>,
 }
 
 impl FrontmatterMount {
@@ -42,51 +50,111 @@ impl FrontmatterMount {
 #[derive(Debug)]
 pub struct YamlUnitFrontmatter {
     pub wrapper: SyntaxTree,
+    /// First header and body. Recovery can add more direct mounts.
     pub header: Option<FrontmatterMount>,
     pub body: Option<FrontmatterMount>,
+    extra: Vec<(bool, FrontmatterMount)>,
 }
 
 impl YamlUnitFrontmatter {
     /// Parse stored breaks as one LF and preserve content units. Only the
     /// outer grammar's `FrontmatterContent` and `Body` are parsed as mounts.
     /// Pass a configured body parser that returns a tree with local ranges
-    /// for the supplied input. It is also called for an empty body node.
+    /// for the supplied input. Recovery can produce multiple body nodes.
+    /// The parser runs once per body, including an empty body.
     /// Nested parse errors use positions in the outer document.
     pub fn parse(
         text: &Text,
-        content: impl FnOnce(&[u16]) -> Result<SyntaxTree, ParseError>,
-    ) -> Result<Self, ParseError> {
-        Self::parse_with_header(text, yaml_language(), content)
-    }
-
-    fn parse_with_header(
-        text: &Text,
-        header: &YamlLanguage,
-        content: impl FnOnce(&[u16]) -> Result<SyntaxTree, ParseError>,
+        mut content: impl FnMut(&[u16]) -> Result<SyntaxTree, ParseError>,
     ) -> Result<Self, ParseError> {
         let source = text.to_units();
-        let wrapper = super::tree::parse_utf16(&source)?;
-        let node = wrapper.root();
-        let header = node
-            .children()
-            .find(|n| n.name() == "Frontmatter")
-            .and_then(|n| n.children().find(|n| n.name() == "FrontmatterContent"))
-            .map(|n| parse_mount(&source, n.range(), |input| header.parse_utf16(input)))
-            .transpose()?;
-        let body = node
-            .children()
-            .find(|n| n.name() == "Body")
-            .map(|n| parse_mount(&source, n.range(), content))
-            .transpose()?;
-        Ok(Self {
-            wrapper,
-            header,
-            body,
+        Self::parse_ranges(&source, std::slice::from_ref(&(0..source.len())), |s, r| {
+            contiguous_body(s, r, &mut content)
         })
     }
 
+    /// Parse selected UTF-16 ranges without removing gaps. Wrapper and mount
+    /// positions start at the first selected range. The body parser receives
+    /// the full source and the absolute ranges inside its mount. For an empty
+    /// body the pin calls the parser on empty input at zero instead.
+    pub fn parse_ranges(
+        source: &[u16],
+        ranges: &[Range<usize>],
+        mut content: impl FnMut(&[u16], &[Range<usize>]) -> Result<SyntaxTree, ParseError>,
+    ) -> Result<Self, ParseError> {
+        Self::parse_with_header(
+            source,
+            ranges,
+            |s, r| yaml_language().parse_utf16_ranges(s, r).map(Arc::new),
+            |s, r| content(s, r).map(Arc::new),
+        )
+    }
+
+    fn parse_with_header(
+        source: &[u16],
+        ranges: &[Range<usize>],
+        mut header: impl FnMut(&[u16], &[Range<usize>]) -> Result<Arc<SyntaxTree>, ParseError>,
+        mut content: impl FnMut(&[u16], &[Range<usize>]) -> Result<Arc<SyntaxTree>, ParseError>,
+    ) -> Result<Self, ParseError> {
+        let wrapper = super::tree::parse_utf16_ranges(source, ranges)?;
+        let holders = holders(&wrapper, None);
+        let mut syntax = Self::outer(wrapper);
+        for (is_header, range) in holders {
+            let mount = if is_header {
+                parse_mount(source, ranges, range, &mut header)?
+            } else {
+                parse_mount(source, ranges, range, &mut content)?
+            };
+            syntax.push_mount(is_header, mount);
+        }
+        Ok(syntax)
+    }
+
+    fn outer(wrapper: SyntaxTree) -> Self {
+        Self {
+            wrapper,
+            header: None,
+            body: None,
+            extra: Vec::new(),
+        }
+    }
+
+    fn push_mount(&mut self, header: bool, mount: FrontmatterMount) {
+        let slot = if header {
+            &mut self.header
+        } else {
+            &mut self.body
+        };
+        if slot.is_none() {
+            *slot = Some(mount);
+        } else {
+            self.extra.push((header, mount));
+        }
+    }
+
+    /// Visit the direct parser mounts, including recovered Body holders.
+    pub fn direct_mounts(&self) -> impl Iterator<Item = (&'static str, &FrontmatterMount)> {
+        self.header
+            .iter()
+            .map(|m| ("FrontmatterContent", m))
+            .chain(self.body.iter().map(|m| ("Body", m)))
+            .chain(
+                self.extra
+                    .iter()
+                    .map(|(h, m)| (if *h { "FrontmatterContent" } else { "Body" }, m)),
+            )
+    }
+
+    pub(in crate::language) fn mount_on(&self, node: SyntaxNode<'_>) -> Option<&FrontmatterMount> {
+        if !matches!(node.name(), "Body" | "FrontmatterContent") {
+            return None;
+        }
+        self.direct_mounts()
+            .find_map(|(name, m)| (name == node.name() && m.range == node.range()).then_some(m))
+    }
+
     pub(crate) fn mounts(&self) -> impl Iterator<Item = &FrontmatterMount> {
-        [&self.header, &self.body].into_iter().flatten()
+        self.direct_mounts().map(|(_, m)| m)
     }
 
     /// Resolve a direct mount at a UTF-16 position. At a nonempty mount's
@@ -109,10 +177,10 @@ impl YamlUnitFrontmatter {
             matches!(node.name(), "Frontmatter" | "Body")
                 && numeric_child_matches(node.range(), position, side)
         })?;
-        let mount = match holder.name() {
-            "Frontmatter" => self.header.as_ref()?,
-            "Body" => self.body.as_ref()?,
-            _ => return None,
+        let mount = if holder.name() == "Frontmatter" {
+            holder.children().find_map(|n| self.mount_on(n))?
+        } else {
+            self.mount_on(holder)?
         };
         numeric_child_matches(mount.range.clone(), position, side).then_some(mount)
     }
@@ -125,7 +193,11 @@ impl YamlUnitFrontmatter {
         accepts: impl FnOnce(&FrontmatterMount) -> bool,
     ) -> Option<SyntaxNode<'_>> {
         let body = self.mount_at(position, Assoc::Before)?;
-        if !std::ptr::eq(self.body.as_ref()?, body) || !accepts(body) {
+        if !self
+            .direct_mounts()
+            .any(|(name, m)| name == "Body" && std::ptr::eq(m, body))
+            || !accepts(body)
+        {
             return None;
         }
         body.tree
@@ -134,7 +206,27 @@ impl YamlUnitFrontmatter {
     }
 }
 
-type BodyParser = dyn Fn(&[u16]) -> Result<SyntaxTree, ParseError> + Send + Sync;
+fn holders(tree: &SyntaxTree, cutoff: Option<usize>) -> Vec<(bool, Range<usize>)> {
+    let mut nodes = vec![tree.root()];
+    let mut out = vec![];
+    while let Some(node) = nodes.pop() {
+        if cutoff.is_some_and(|at| node.range().start >= at) {
+            continue;
+        }
+        match node.name() {
+            "Body" | "FrontmatterContent" => {
+                out.push((node.name() == "FrontmatterContent", node.range()))
+            }
+            _ => nodes.extend(node.children().rev()),
+        }
+    }
+    out
+}
+
+type PreviousBody<'a> = Option<(&'a YamlUnitFrontmatter, &'a ChangeDesc)>;
+type BodyParser = dyn Fn(&[u16], &[Range<usize>], PreviousBody<'_>) -> Result<Arc<SyntaxTree>, ParseError>
+    + Send
+    + Sync;
 
 struct Parsers {
     header: YamlLanguage,
@@ -154,6 +246,90 @@ impl YamlUnitFrontmatterLanguage {
         Self::with_header(yaml_language().clone(), content)
     }
 
+    /// Parse the configured Css body with mapped physical fragments.
+    pub fn with_css(language: crate::language::css::CssLanguage) -> Self {
+        Self::with_stylesheet(language.physical_grammar())
+    }
+
+    /// Parse the configured Less body with mapped physical fragments.
+    pub fn with_less(language: crate::language::less::LessLanguage) -> Self {
+        Self::with_stylesheet(language.physical_grammar())
+    }
+
+    /// Parse the configured Sass body with mapped physical fragments.
+    pub fn with_sass(language: crate::language::sass::SassLanguage) -> Self {
+        Self::with_stylesheet(language.physical_grammar())
+    }
+
+    fn with_stylesheet(grammar: crate::language::template_mixed::Grammar) -> Self {
+        Self::new_with_fragments(move |s, r, f| {
+            let mut job = crate::language::css::timed::mounted_job(grammar.clone(), s, r, f)?;
+            job.advance(usize::MAX, usize::MAX)
+                .map(|s| Arc::new(s.output.expect("complete stylesheet mount").tree))
+                .map_err(|e| e.map_offset(|at| at + r[0].start))
+        })
+    }
+
+    /// Parse a configured Go body with the selected ranges and mapped fragments.
+    pub fn with_go(language: crate::language_data::GoLanguage) -> Self {
+        Self::new_with_fragments(move |source, ranges, fragments| {
+            let mut job = language.mounted_job(source, ranges, fragments)?;
+            job.advance(usize::MAX, usize::MAX)
+                .map(|step| Arc::new(step.output.expect("complete Go mount").tree))
+                .map_err(|e| e.map_offset(|at| at + ranges[0].start))
+        })
+    }
+
+    /// Parse the configured Java body with mapped physical fragments. A strict
+    /// failure reports the absolute UTF-16 position in the wrapper document.
+    pub fn with_java(language: crate::language_data::JavaLanguage) -> Self {
+        Self::new_with_fragments(move |source, ranges, fragments| {
+            let mut job = language.parse_job_utf16_ranges(source.to_vec(), ranges)?;
+            job.use_mounted_fragments(crate::language::body_fragments::physical_gaps(
+                fragments,
+                ranges[0].start,
+            ));
+            job.advance(usize::MAX, usize::MAX)
+                .map(|step| Arc::new(step.output.expect("complete Java mount").tree))
+        })
+    }
+
+    /// Parse the Rust body using fragments mapped through the wrapper's edits.
+    pub fn with_rust(language: crate::language_data::RustLanguage) -> Self {
+        Self::new_with_fragments(move |source, ranges, fragments| {
+            let mut job = language.parse_job_utf16_ranges(source.to_vec(), ranges)?;
+            job.use_mounted_fragments(crate::language::body_fragments::physical_gaps(
+                fragments,
+                ranges[0].start,
+            ));
+            job.advance(usize::MAX, usize::MAX)
+                .map(|step| Arc::new(step.output.expect("complete Rust mount").tree))
+        })
+    }
+
+    /// Use the configured WAST parser and pass mapped fragments on edits.
+    pub fn with_wast(language: crate::language_data::WastLanguage) -> Self {
+        Self::new_with_fragments(move |s, r, f| language.parse_mount(s, r, f).map(Arc::new))
+    }
+
+    /// Use the configured YAML body parser with physical fragments. The
+    /// optional header retains the independent stock YAML configuration.
+    pub fn with_yaml(language: YamlLanguage) -> Self {
+        Self::new_with_fragments(move |s, r, fragments| {
+            let mut job = language.parse_job_utf16_ranges(s.to_vec(), r)?;
+            let origin = r[0].start;
+            job.mount_fragments(fragments, origin);
+            job.advance(usize::MAX, usize::MAX)
+                .map(|step| Arc::new(step.output.expect("complete YAML mount").tree))
+                .map_err(|error| error.map_offset(|at| at + origin))
+        })
+    }
+
+    /// Use the configured XML parser and pass mapped fragments on edits.
+    pub fn with_xml(language: crate::language_data::XmlLanguage) -> Self {
+        Self::new_with_fragments(move |s, r, f| language.parse_mount(s, r, f).map(Arc::new))
+    }
+
     /// Use this YAML header parser and its configured node properties.
     pub fn with_header(
         header: YamlLanguage,
@@ -161,7 +337,52 @@ impl YamlUnitFrontmatterLanguage {
     ) -> Self {
         Self(Arc::new(Parsers {
             header,
-            content: Box::new(content),
+            content: Box::new(move |source, ranges, _| {
+                contiguous_body(source, ranges, &content).map(Arc::new)
+            }),
+        }))
+    }
+
+    /// Install a body parser that can inspect the outer input and its selected
+    /// ranges. Its tree is local to the mount; parse errors use input offsets.
+    pub fn new_ranged(
+        content: impl Fn(&[u16], &[Range<usize>]) -> Result<SyntaxTree, ParseError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(Parsers {
+            header: yaml_language().clone(),
+            content: Box::new(move |s, r, _| content(s, r).map(Arc::new)),
+        }))
+    }
+
+    /// Pass unchanged spans from the previous attachment to a ranged body parser.
+    /// The parser may use a fragment only if its configuration, lookahead, and
+    /// context still match. A parser that inspects the header must check it again.
+    /// Return a shared tree to reuse a complete body without copying it.
+    pub fn new_with_fragments(
+        content: impl Fn(
+            &[u16],
+            &[Range<usize>],
+            &[BodyFragment<'_>],
+        ) -> Result<Arc<SyntaxTree>, ParseError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(Parsers {
+            header: yaml_language().clone(),
+            content: Box::new(move |s, ranges, previous| {
+                // Attachments parse a complete document, hence a contiguous body.
+                let fragments = previous.map_or_else(Vec::new, |(old, changes)| {
+                    old.direct_mounts()
+                        .filter(|(name, _)| *name == "Body")
+                        .flat_map(|(_, m)| body_fragments(m, &ranges[0], changes))
+                        .collect()
+                });
+                content(s, ranges, &fragments)
+            }),
         }))
     }
 
@@ -176,6 +397,10 @@ impl YamlUnitFrontmatterLanguage {
     ///
     /// Parser errors reject the transaction without publishing a new tree.
     pub fn extension(&self) -> Extension {
+        self.install(None)
+    }
+
+    fn install(&self, worker: Option<worker::Config>) -> Extension {
         static METADATA: LazyLock<Extension> = LazyLock::new(unit_language::metadata_provider);
         static FOLDS: LazyLock<Extension> = LazyLock::new(|| {
             fold_syntax_provider(|state| {
@@ -192,8 +417,10 @@ impl YamlUnitFrontmatterLanguage {
             })
         });
         Extension::group([
-            unit_language::register_frontmatter(),
-            PARSER.of(self.0.clone()),
+            unit_language::register_frontmatter(PARSER.of(Install {
+                parsers: self.0.clone(),
+                worker,
+            })),
             METADATA.clone(),
             FOLDS.clone(),
             INDENTATION.clone(),
@@ -207,11 +434,17 @@ pub(in crate::language) fn unit_syntax_field() -> Extension {
     (&*ATTACHED).into()
 }
 
-static PARSER: LazyLock<Facet<Arc<Parsers>, Option<Arc<Parsers>>>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&Arc<Parsers>]| inputs.first().map(|input| (*input).clone()))
+#[derive(Clone)]
+struct Install {
+    parsers: Arc<Parsers>,
+    worker: Option<worker::Config>,
+}
+static PARSER: LazyLock<Facet<Install, Option<Install>>> = LazyLock::new(|| {
+    Facet::new(|inputs: &[&Install]| inputs.first().map(|input| (**input).clone()))
 });
 
 pub(in crate::language) struct Attachment {
+    worker: Option<worker::Attached>,
     parsers: Arc<Parsers>,
     pub(in crate::language) syntax: Arc<YamlUnitFrontmatter>,
     // The direct CSS body has no standalone CSS syntax field. Cache large
@@ -219,7 +452,7 @@ pub(in crate::language) struct Attachment {
     pub(in crate::language) css_variables: OnceLock<CssOptions>,
 }
 
-fn active_parser(state: &StateContext<'_>) -> Result<Option<Arc<Parsers>>, ConfigurationError> {
+fn active_parser(state: &StateContext<'_>) -> Result<Option<Install>, ConfigurationError> {
     if unit_language::frontmatter_is_active(state)? {
         Ok(state.facet(&PARSER)?.as_ref().clone())
     } else {
@@ -230,10 +463,34 @@ fn active_parser(state: &StateContext<'_>) -> Result<Option<Arc<Parsers>>, Confi
 fn parse_attached(
     text: &Text,
     parsers: Arc<Parsers>,
+    previous: Option<(&YamlUnitFrontmatter, &ChangeDesc)>,
 ) -> Result<Arc<Attachment>, ConfigurationError> {
-    let syntax = YamlUnitFrontmatter::parse_with_header(text, &parsers.header, &*parsers.content)
-        .map_err(ConfigurationError::StrictSyntax)?;
+    let source = text.to_units();
+    let syntax = YamlUnitFrontmatter::parse_with_header(
+        &source,
+        std::slice::from_ref(&(0..source.len())),
+        |s, r| {
+            // An attached header is contiguous and reads only selected units.
+            // Reuse only when one unchanged span covers its exact extent.
+            if let Some((old, changes)) = previous
+                && let Some(header) = &old.header
+                && let [range] = r
+                && changes.gaps().any(|(a, b)| {
+                    a.start <= header.range.start
+                        && a.end >= header.range.end
+                        && b.start + (header.range.start - a.start) == range.start
+                        && header.range.len() == range.len()
+                })
+            {
+                return Ok(header.tree.clone());
+            }
+            parsers.header.parse_utf16_ranges(s, r).map(Arc::new)
+        },
+        |s, r| (parsers.content)(s, r, previous),
+    )
+    .map_err(ConfigurationError::StrictSyntax)?;
     Ok(Arc::new(Attachment {
+        worker: None,
         parsers,
         syntax: Arc::new(syntax),
         css_variables: OnceLock::new(),
@@ -244,22 +501,35 @@ static ATTACHED: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|
     StateField::new(
         |state| {
             active_parser(state)?
-                .map(|parsers| parse_attached(state.text(), parsers))
+                .map(|config| match config.worker {
+                    Some(worker) => worker.initial(config.parsers, state.text()),
+                    None => parse_attached(state.text(), config.parsers, None),
+                })
                 .transpose()
         },
         |old: &Option<Arc<Attachment>>, update| {
             let state = update.state();
-            let Some(parsers) = active_parser(state)? else {
+            let Some(Install { parsers, worker }) = active_parser(state)? else {
                 return Ok(None);
             };
-            if update.changes().is_empty()
-                && old
-                    .as_ref()
-                    .is_some_and(|old| Arc::ptr_eq(&old.parsers, &parsers))
-            {
+            let same = old
+                .as_ref()
+                .filter(|old| Arc::ptr_eq(&old.parsers, &parsers));
+            if let Some(config) = worker {
+                if let Some(old) = same
+                    && let Some(attached) = &old.worker
+                    && attached.same(&config)
+                {
+                    return attached.update(old, update).map(Some);
+                }
+                return config.initial(parsers, state.text()).map(Some);
+            }
+            let same = same.filter(|old| old.worker.is_none());
+            if update.changes().is_empty() && same.is_some() {
                 return Ok(old.clone());
             }
-            parse_attached(state.text(), parsers).map(Some)
+            let previous = same.map(|old| (old.syntax.as_ref(), update.changes()));
+            parse_attached(state.text(), parsers, previous).map(Some)
         },
     )
 });
@@ -347,10 +617,37 @@ pub(crate) fn data_at(
 
 fn parse_mount(
     source: &[u16],
+    ranges: &[Range<usize>],
     range: Range<usize>,
-    parse: impl FnOnce(&[u16]) -> Result<SyntaxTree, ParseError>,
+    parse: impl FnOnce(&[u16], &[Range<usize>]) -> Result<Arc<SyntaxTree>, ParseError>,
 ) -> Result<FrontmatterMount, ParseError> {
-    let tree =
-        parse(&source[range.clone()]).map_err(|error| error.map_offset(|pos| range.start + pos))?;
+    let origin = ranges.first().map_or(0, |r| r.start);
+    let selected = selected_ranges(ranges, origin + range.start..origin + range.end);
+    let tree = if selected.is_empty() {
+        parse(&[], std::slice::from_ref(&(0..0)))?
+    } else {
+        parse(source, &selected)?
+    };
     Ok(FrontmatterMount { range, tree })
+}
+
+fn selected_ranges(ranges: &[Range<usize>], absolute: Range<usize>) -> Vec<Range<usize>> {
+    ranges
+        .iter()
+        .filter_map(|r| {
+            let span = absolute.start.max(r.start)..absolute.end.min(r.end);
+            (!span.is_empty()).then_some(span)
+        })
+        .collect()
+}
+
+fn contiguous_body(
+    source: &[u16],
+    ranges: &[Range<usize>],
+    parse: impl FnOnce(&[u16]) -> Result<SyntaxTree, ParseError>,
+) -> Result<SyntaxTree, ParseError> {
+    let [range] = ranges else {
+        unreachable!("whole-document direct mount")
+    };
+    parse(&source[range.clone()]).map_err(|error| error.map_offset(|pos| range.start + pos))
 }

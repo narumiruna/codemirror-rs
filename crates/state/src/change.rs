@@ -240,11 +240,16 @@ impl ChangeSet {
     pub fn check(&self, source: &Text) -> Result<(), EditError> {
         self.check_length(source.len())?;
         let mut length = source.len();
-        for change in self.changes.iter().rev() {
-            if !source.is_valid_range(change.range.clone()) {
-                return Err(EditError::InvalidRange);
+        for group in self.groups() {
+            let mut inserted = 0;
+            for change in group {
+                if !source.is_valid_range(change.range.clone()) {
+                    return Err(EditError::InvalidRange);
+                }
+                inserted = Text::checked_edit_len(inserted, 0, change.insert.len())?;
             }
-            length = Text::checked_edit_len(length, change.range.len(), change.insert.len())?;
+            let removed = group.last().unwrap().range.end - group[0].range.start;
+            length = Text::checked_edit_len(length, removed, inserted)?;
         }
         if self
             .split_gaps()
@@ -322,11 +327,31 @@ impl ChangeSet {
         Ok(())
     }
 
+    fn groups(&self) -> impl Iterator<Item = &[Change]> {
+        self.changes
+            .chunk_by(|left, right| left.range.end == right.range.start)
+    }
+
     pub(crate) fn apply(&self, text: &mut Text) {
-        for change in self.changes.iter().rev() {
+        // Replacing groups in document order also preserves which line nodes
+        // survive rebalancing. Reverse-order splices only preserve content.
+        let (mut old, mut new) = (0, 0);
+        for group in self.groups() {
+            let start = new + (group[0].range.start - old);
+            old = group.last().unwrap().range.end;
+            let removed = old - group[0].range.start;
+            let mut insert = Text::default();
+            for change in group {
+                if !change.insert.is_empty() {
+                    insert = insert
+                        .append_text(&change.insert)
+                        .expect("validated insert length");
+                }
+            }
             *text = text
-                .replace_text(change.range.clone(), &change.insert)
+                .replace_text(start..start + removed, &insert)
                 .expect("validated change");
+            new = start + insert.len();
         }
     }
 }

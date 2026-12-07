@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     ConfigurationError, StateFieldReader,
-    field_value::{Compare, Key, Value, from_value, update_value},
+    field_value::{Compare, Key, Value, default_owned_compare, from_value, update_value},
 };
 
 use super::{
@@ -21,16 +21,21 @@ use super::{
 };
 
 mod facet_values;
+mod geometry;
+mod selection_view;
+use super::numeric;
+pub(super) use geometry::{Geometry, ReadContext, UpdateContext};
+pub use selection_view::{SelectionRanges, SelectionView};
 
-trait Values {
+pub(super) trait Values {
     fn get(&self, key: Key) -> Result<Option<Value>, ConfigurationError>;
 }
 
 /// A read-only view of a lossless state during field or facet evaluation.
 #[derive(Clone, Copy)]
-pub struct StateContext<'a> {
-    text: &'a Text,
-    selection: &'a EditorSelection,
+pub struct StateContext<'a, S = &'a dyn SelectionView> {
+    text: geometry::Document<'a>,
+    selection: S,
     config: &'a StateConfig,
     values: &'a dyn Values,
 }
@@ -48,7 +53,7 @@ pub struct ResolvedState {
 impl ResolvedState {
     pub fn context(&self) -> StateContext<'_> {
         StateContext {
-            text: &self.text,
+            text: geometry::Document::Unit(&self.text),
             selection: &self.selection,
             config: &self.config,
             values: &self.values,
@@ -88,12 +93,61 @@ impl EditorState {
     }
 }
 
-impl StateContext<'_> {
+/// Selection visible during candidate evaluation, before checked editor adoption.
+#[derive(Clone, Copy, Debug)]
+pub enum CandidateSelection<'a> {
+    Checked(&'a EditorSelection),
+    Numeric(&'a super::numeric::EditorSelection),
+}
+
+impl<'a> CandidateSelection<'a> {
+    pub fn checked(self) -> Result<&'a EditorSelection, ConfigurationError> {
+        match self {
+            Self::Checked(s) => Ok(s),
+            Self::Numeric(_) => Err(ConfigurationError::InvalidFieldData),
+        }
+    }
+    /// Read the actual head without manufacturing a primary or truncating its offset.
+    pub fn main_head_number(self) -> Result<f64, ConfigurationError> {
+        match self {
+            Self::Checked(s) => Ok(s.main().head() as f64),
+            Self::Numeric(s) => s
+                .main()
+                .map(|r| r.head())
+                .ok_or(ConfigurationError::InvalidFieldData),
+        }
+    }
+    pub fn as_numeric(self) -> std::borrow::Cow<'a, super::numeric::EditorSelection> {
+        match self {
+            Self::Checked(s) => std::borrow::Cow::Owned(s.into()),
+            Self::Numeric(s) => std::borrow::Cow::Borrowed(s),
+        }
+    }
+}
+
+impl<'a> StateContext<'a, CandidateSelection<'a>> {
+    pub(super) fn with_view<T>(
+        &self,
+        f: impl FnOnce(&StateContext<'_>) -> Result<T, ConfigurationError>,
+    ) -> Result<T, ConfigurationError> {
+        selection_view::with_view(self.selection, |s| f(&self.with_selection(s)))
+    }
+}
+
+impl<'a, S: Copy> StateContext<'a, S> {
+    fn with_selection<T>(&self, selection: T) -> StateContext<'a, T> {
+        StateContext {
+            text: self.text,
+            selection,
+            config: self.config,
+            values: self.values,
+        }
+    }
     pub fn text(&self) -> &Text {
-        self.text
+        self.text.checked()
     }
 
-    pub fn selection(&self) -> &EditorSelection {
+    pub fn selection(&self) -> S {
         self.selection
     }
 
@@ -156,38 +210,48 @@ impl StateContext<'_> {
 pub struct CandidateIdentity(Arc<()>);
 
 /// The starting snapshot, result context, and accepted plan for a field update.
-pub struct StateUpdate<'a> {
-    start: &'a EditorState,
-    state: StateContext<'a>,
-    transaction: &'a TransactionPlan,
-    inverse: &'a ChangeSet,
+pub struct StateUpdate<'a, S = &'a dyn SelectionView> {
+    inputs: &'a geometry::Inputs<'a>,
+    state: StateContext<'a, S>,
     candidate: &'a OnceCell<CandidateIdentity>,
 }
 
-impl StateUpdate<'_> {
+/// Field update that also accepts unadoptable Number geometry.
+pub type CandidateUpdate<'a> = StateUpdate<'a, CandidateSelection<'a>>;
+
+impl<'a, S: Copy> StateUpdate<'a, S> {
     pub fn start(&self) -> &EditorState {
-        self.start
+        self.inputs.start()
+    }
+
+    /// Number source when this candidate cannot use the checked engine. Read
+    /// its selection and facets directly instead of requiring a projection.
+    pub fn number_start(&self) -> Option<&super::numeric::EditorState> {
+        match self.inputs {
+            geometry::Inputs::Number { start, .. } => Some(start),
+            geometry::Inputs::Unit { .. } => None,
+        }
     }
 
     /// The result with the starting state's selection policy applied. Reading
     /// a dependent field here computes that field's result on demand.
-    pub fn state(&self) -> &StateContext<'_> {
+    pub fn state(&self) -> &StateContext<'a, S> {
         &self.state
     }
 
     /// The plan for the candidate being evaluated. A hook can later replace
     /// that candidate or extend its metadata.
     pub fn transaction(&self) -> &TransactionPlan {
-        self.transaction
+        self.inputs.plan()
     }
 
     pub fn changes(&self) -> &ChangeDesc {
-        self.transaction.changes.desc()
+        self.transaction().changes.desc()
     }
 
     /// The text changes that invert this candidate against its start document.
     pub fn inverse(&self) -> &ChangeSet {
-        self.inverse
+        self.inputs.inverse()
     }
 
     /// Retain this candidate's identity without retaining either state.
@@ -207,8 +271,9 @@ impl StateUpdate<'_> {
     }
 }
 
-type Create = dyn Fn(&StateContext<'_>) -> Result<Value, ConfigurationError> + Send + Sync;
-type Update = dyn Fn(Value, &StateUpdate<'_>) -> Result<Value, ConfigurationError> + Send + Sync;
+type Create = dyn Fn(&ReadContext<'_>) -> Result<Value, ConfigurationError> + Send + Sync;
+type Update =
+    dyn Fn(Value, &UpdateContext<'_>) -> Result<(Value, bool), ConfigurationError> + Send + Sync;
 type FieldObserver<T> = dyn Fn(&T, Option<&T>, &EditorState, &EditorState) -> Result<(), ConfigurationError>
     + Send
     + Sync;
@@ -240,7 +305,7 @@ struct Definition {
 
 type Provide<T> = dyn FnOnce(StateFieldReader<T>) -> Extension;
 
-/// Options for a typed unit field. By default, updates compare by value identity.
+/// Options for a typed unit field. By default, scalars compare by value and other values by allocation identity.
 pub struct StateFieldOptions<T> {
     compare: Option<Box<Compare<T>>>,
     provide: Option<Box<Provide<T>>>,
@@ -260,6 +325,14 @@ impl<T> Default for StateFieldOptions<T> {
 }
 
 impl<T> StateFieldOptions<T> {
+    pub(super) fn for_owned_values(mut self) -> Self
+    where
+        T: 'static,
+    {
+        default_owned_compare(&mut self.compare);
+        self
+    }
+
     /// Retain the previous allocation when the comparator returns `true`
     /// for the previous value and the result of the update, in that order.
     pub fn compare(mut self, compare: impl Fn(&T, &T) -> bool + Send + Sync + 'static) -> Self {
@@ -355,7 +428,7 @@ impl<T: Send + Sync + 'static> StateField<T> {
         Self::define(create, update, StateFieldOptions::default())
     }
 
-    /// Define a field that can retain its previous value with a comparator.
+    /// Define a field with options. By default, native scalars compare by value.
     pub fn define(
         create: impl Fn(&StateContext<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
         update: impl Fn(&T, &StateUpdate<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
@@ -364,15 +437,57 @@ impl<T: Send + Sync + 'static> StateField<T> {
         Self::define_shared(
             move |state| create(state).map(Arc::new),
             move |previous, update_context| update(previous, update_context).map(Arc::new),
+            options.for_owned_values(),
+        )
+    }
+
+    /// Define a field whose callbacks return shared values. Without a custom
+    /// comparator, two values compare equal only if they share an allocation.
+    pub fn define_shared(
+        create: impl Fn(&StateContext<'_>) -> Result<Arc<T>, ConfigurationError> + Send + Sync + 'static,
+        update: impl Fn(&Arc<T>, &StateUpdate<'_>) -> Result<Arc<T>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+        options: StateFieldOptions<T>,
+    ) -> Self {
+        Self::define_candidate_shared(
+            create,
+            move |previous, tr| {
+                tr.state.with_view(|state| {
+                    update(
+                        previous,
+                        &StateUpdate {
+                            state: *state,
+                            inputs: tr.inputs,
+                            candidate: tr.candidate,
+                        },
+                    )
+                })
+            },
             options,
         )
     }
 
-    /// Define callbacks that return shared values. An update can return a
-    /// clone of the previous `Arc` without a comparator.
-    pub fn define_shared(
+    /// Define a field that can evaluate proposals without requiring checked selection geometry.
+    pub fn define_candidate_shared(
         create: impl Fn(&StateContext<'_>) -> Result<Arc<T>, ConfigurationError> + Send + Sync + 'static,
-        update: impl Fn(&Arc<T>, &StateUpdate<'_>) -> Result<Arc<T>, ConfigurationError>
+        update: impl Fn(&Arc<T>, &CandidateUpdate<'_>) -> Result<Arc<T>, ConfigurationError>
+        + Send
+        + Sync
+        + 'static,
+        options: StateFieldOptions<T>,
+    ) -> Self {
+        Self::define_resolved(
+            move |s| s.with_candidate(|s| s.with_view(&create)),
+            move |old, tr| tr.with_candidate(|tr| update(old, tr)),
+            options,
+        )
+    }
+
+    pub(super) fn define_resolved(
+        create: impl Fn(&ReadContext<'_>) -> Result<Arc<T>, ConfigurationError> + Send + Sync + 'static,
+        update: impl Fn(&Arc<T>, &UpdateContext<'_>) -> Result<Arc<T>, ConfigurationError>
         + Send
         + Sync
         + 'static,
@@ -393,7 +508,6 @@ impl<T: Send + Sync + 'static> StateField<T> {
                         |old| update(old, context),
                         options.compare.as_deref(),
                     )
-                    .map(|(value, _)| value)
                 }),
             }),
             reader,
@@ -409,9 +523,15 @@ impl<T: Send + Sync + 'static> StateField<T> {
         &self,
         create: impl Fn(&StateContext<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
     ) -> FieldRegistration {
+        self.init_resolved(move |s| s.with_candidate(|s| s.with_view(&create)))
+    }
+    pub(super) fn init_resolved(
+        &self,
+        create: impl Fn(&ReadContext<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
+    ) -> FieldRegistration {
         FieldRegistration {
             definition: self.definition.clone(),
-            init: Some(Arc::new(move |state| Ok(Arc::new(create(state)?)))),
+            init: Some(Arc::new(move |s| Ok(Arc::new(create(s)?) as Value))),
         }
     }
 }
@@ -445,6 +565,9 @@ impl<T> From<&StateField<T>> for Extension {
 }
 
 impl FieldRegistration {
+    pub(super) fn requires_checked_observer(&self) -> bool {
+        self.definition.after_update.is_some() || self.definition.after_resolve.is_some()
+    }
     pub(super) fn provides(&self) -> Option<&Extension> {
         self.definition.provides.as_ref()
     }
@@ -471,7 +594,7 @@ impl FieldRegistration {
         self.definition.key
     }
 
-    fn create(&self, state: &StateContext<'_>) -> Result<Value, ConfigurationError> {
+    fn create(&self, state: &ReadContext<'_>) -> Result<Value, ConfigurationError> {
         (self.init.as_deref().unwrap_or(&*self.definition.create))(state)
     }
 }
@@ -503,15 +626,36 @@ impl Eq for FieldRegistration {}
 pub(super) struct FieldValues(Option<Arc<HashMap<Key, Value>>>);
 
 impl FieldValues {
+    pub(super) fn field_ref<T: Send + Sync + 'static>(
+        &self,
+        reader: &StateFieldReader<T>,
+    ) -> Option<&T> {
+        self.0.as_ref()?.get(&reader.key)?.downcast_ref()
+    }
+
     fn lookup(&self, key: Key) -> Option<Value> {
         self.0.as_ref().and_then(|values| values.get(&key)).cloned()
     }
 
     pub(super) fn context<'a>(&'a self, state: &'a EditorState) -> StateContext<'a> {
         StateContext {
-            text: state.text(),
+            text: geometry::Document::Unit(state.text()),
             selection: state.selection(),
             config: state.config(),
+            values: self,
+        }
+    }
+
+    pub(super) fn candidate_context<'a>(
+        &'a self,
+        text: &'a Text,
+        selection: CandidateSelection<'a>,
+        config: &'a StateConfig,
+    ) -> StateContext<'a, CandidateSelection<'a>> {
+        StateContext {
+            text: geometry::Document::Unit(text),
+            selection,
+            config,
             values: self,
         }
     }
@@ -524,7 +668,11 @@ impl FieldValues {
         start: &EditorState,
         config: &StateConfig,
     ) -> Result<Self, ConfigurationError> {
-        Self::evaluate(config, start, Evaluation::Reconfigure(start))
+        Self::evaluate(
+            config,
+            start,
+            Evaluation::Reconfigure(start.config(), &start.0.fields),
+        )
     }
 
     pub(super) fn update(
@@ -585,16 +733,69 @@ impl FieldValues {
         document: &EditorState,
         evaluation: Evaluation<'_>,
     ) -> Result<Self, ConfigurationError> {
+        Self::evaluate_document(
+            config,
+            document.text(),
+            CandidateSelection::Checked(document.selection()),
+            evaluation,
+        )
+    }
+
+    pub(super) fn update_numeric(
+        &self,
+        start: &EditorState,
+        text: &Text,
+        config: &StateConfig,
+        selection: &super::numeric::EditorSelection,
+        plan: &TransactionPlan,
+        inverse: &ChangeSet,
+    ) -> Result<Self, ConfigurationError> {
+        let fields = Self::evaluate_document(
+            config,
+            text,
+            CandidateSelection::Numeric(selection),
+            Evaluation::Update {
+                start,
+                previous: self,
+                plan,
+                inverse,
+            },
+        )?;
+        if config
+            .fields
+            .iter()
+            .any(|f| f.definition.after_resolve.is_some())
+        {
+            return Err(ConfigurationError::InvalidFieldData);
+        }
+        Ok(fields)
+    }
+
+    fn evaluate_document(
+        config: &StateConfig,
+        text: &Text,
+        selection: CandidateSelection<'_>,
+        evaluation: Evaluation<'_>,
+    ) -> Result<Self, ConfigurationError> {
+        Self::resolve_geometry(config, Geometry::Unit(text, selection), evaluation)
+    }
+
+    pub(super) fn resolve_geometry(
+        config: &StateConfig,
+        geometry: Geometry<'_>,
+        evaluation: Evaluation<'_>,
+    ) -> Result<Self, ConfigurationError> {
         if config.fields.is_empty() && config.facets.is_empty() {
             return Ok(Self::default());
         }
         let resolver = Resolver {
             config,
-            document,
+            geometry,
             evaluation,
             candidate: OnceCell::new(),
             values: RefCell::new(HashMap::new()),
             visiting: RefCell::new(HashSet::new()),
+            changed_fields: RefCell::new(HashSet::new()),
         };
         for facet in config.facets.values().filter(|facet| facet.is_static()) {
             resolver.resolve_facet(facet)?;
@@ -641,9 +842,15 @@ impl Values for FieldValues {
     }
 }
 
-enum Evaluation<'a> {
+pub(super) enum Evaluation<'a> {
     Create,
-    Reconfigure(&'a EditorState),
+    Reconfigure(&'a StateConfig, &'a FieldValues),
+    NumberUpdate {
+        start: &'a numeric::EditorState,
+        previous: &'a FieldValues,
+        plan: &'a numeric::TransactionPlan,
+        proposed: &'a numeric::EditorSelection,
+    },
     Update {
         start: &'a EditorState,
         previous: &'a FieldValues,
@@ -654,18 +861,18 @@ enum Evaluation<'a> {
 
 struct Resolver<'a> {
     config: &'a StateConfig,
-    document: &'a EditorState,
+    geometry: Geometry<'a>,
     evaluation: Evaluation<'a>,
     candidate: OnceCell<CandidateIdentity>,
     values: RefCell<HashMap<Key, Value>>,
     visiting: RefCell<HashSet<Key>>,
+    changed_fields: RefCell<HashSet<Key>>,
 }
 
 impl Resolver<'_> {
-    fn context(&self) -> StateContext<'_> {
-        StateContext {
-            text: self.document.text(),
-            selection: self.document.selection(),
+    fn context(&self) -> ReadContext<'_> {
+        ReadContext {
+            geometry: self.geometry,
             config: self.config,
             values: self,
         }
@@ -673,41 +880,81 @@ impl Resolver<'_> {
 
     fn resolve(&self, field: &FieldRegistration) -> Result<Value, ConfigurationError> {
         let key = field.key();
-        self.resolve_value(key, || {
-            let state = self.context();
-            match self.evaluation {
-                Evaluation::Reconfigure(start)
-                    if field.init.is_none() || start.config().fields.contains(field) =>
-                {
-                    start
-                        .0
-                        .fields
-                        .lookup(key)
-                        .map_or_else(|| field.create(&state), Ok)
-                }
-                Evaluation::Create | Evaluation::Reconfigure(_) => field.create(&state),
-                Evaluation::Update {
-                    start,
-                    previous,
-                    plan,
-                    inverse,
-                } => previous
+        self.resolve_value(key, || match self.evaluation {
+            Evaluation::Reconfigure(config, values)
+                if field.init.is_none() || config.fields.contains(field) =>
+            {
+                values
                     .lookup(key)
-                    .ok_or(ConfigurationError::MissingField)
-                    .and_then(|value| {
-                        (field.definition.update)(
-                            value,
-                            &StateUpdate {
-                                start,
-                                state,
-                                transaction: plan,
-                                inverse,
-                                candidate: &self.candidate,
-                            },
-                        )
-                    }),
+                    .map_or_else(|| field.create(&self.context()), Ok)
             }
+            Evaluation::Create | Evaluation::Reconfigure(..) => field.create(&self.context()),
+            Evaluation::NumberUpdate {
+                start,
+                previous,
+                plan,
+                proposed,
+            } => {
+                let origin = start.context();
+                self.context().with_number(|state| {
+                    self.update_slot(
+                        field,
+                        previous,
+                        &UpdateContext::Number {
+                            start,
+                            plan,
+                            candidate: &self.candidate,
+                            update: &numeric::FieldUpdate {
+                                start: &origin,
+                                state,
+                                changes: &plan.changes,
+                                new_selection: proposed,
+                                effects: &plan.effects,
+                                annotations: &plan.annotations,
+                                scroll_into_view: plan.scroll_into_view,
+                            },
+                        },
+                    )
+                })
+            }
+            Evaluation::Update {
+                start,
+                previous,
+                plan,
+                inverse,
+            } => self.context().with_candidate(|state| {
+                self.update_slot(
+                    field,
+                    previous,
+                    &UpdateContext::Unit(&StateUpdate {
+                        inputs: &geometry::Inputs::Unit {
+                            start,
+                            plan,
+                            inverse,
+                        },
+                        state: *state,
+                        candidate: &self.candidate,
+                    }),
+                )
+            }),
         })
+    }
+
+    fn update_slot(
+        &self,
+        field: &FieldRegistration,
+        previous: &FieldValues,
+        tr: &UpdateContext<'_>,
+    ) -> Result<Value, ConfigurationError> {
+        let key = field.key();
+        let old = previous
+            .lookup(key)
+            .ok_or(ConfigurationError::MissingField)?;
+        let (next, changed) = (field.definition.update)(old, tr)?;
+        if changed {
+            self.changed_fields.borrow_mut().insert(key);
+        }
+        Ok(next)
     }
 
     fn resolve_value(

@@ -173,7 +173,10 @@ pub(super) fn data_facet(site: HtmlDataSite<'_>) -> Option<&LrDataFacet> {
         HtmlDataSite::Mount(mount, _) => match mount.document() {
             HtmlEmbeddedDocument::Javascript(_) => &script_install::JAVASCRIPT_DATA,
             HtmlEmbeddedDocument::Css(_) => NativeLanguage::Css.stylesheet_data_facet()?,
-            HtmlEmbeddedDocument::Custom(_) => mount.json_data_facet()?,
+            HtmlEmbeddedDocument::Custom(_) => mount
+                .configured_stylesheet()
+                .and_then(|s| s.kind.stylesheet_data_facet())
+                .or_else(|| mount.json_data_facet())?,
         },
         HtmlDataSite::Template | HtmlDataSite::Invalid => return None,
     })

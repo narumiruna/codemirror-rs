@@ -313,6 +313,31 @@ impl LintBatch {
             .map(|diagnostics| self.run.clone().finish_shared(diagnostics)))
     }
 
+    /// Deliver a result against the current pane, not a queued transaction.
+    /// For a whole-document run this emits the public shared diagnostics effect
+    /// even if the provider was removed. The original document must still be
+    /// current. Restricted runs keep their scope and installation guard.
+    /// Dispatch the result immediately on the supplied state.
+    pub fn complete_for(
+        &mut self,
+        state: &EditorState,
+        index: usize,
+        result: LintResult,
+        now: Instant,
+    ) -> Result<Option<Transaction>, String> {
+        let result = result.map(|rows| rows.into_iter().map(Arc::new));
+        Ok(self
+            .results
+            .complete(index, result, now)?
+            .and_then(|rows| self.run.finish_shared_for(state, rows)))
+    }
+
+    /// Deliver a due partial batch using the same rules as [`Self::complete_for`].
+    pub fn take_due_for(&mut self, state: &EditorState, now: Instant) -> Option<Transaction> {
+        self.run
+            .finish_shared_for(state, self.results.take_due(now)?)
+    }
+
     pub fn wait_time(&self, now: Instant) -> Option<Duration> {
         self.results.wait_time(now)
     }

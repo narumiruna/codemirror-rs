@@ -51,6 +51,11 @@ pub trait ViewportJob {
         None
     }
 
+    /// Keep a finished job only if it has a prefix or other verified fragments.
+    fn can_rebind_complete(&self) -> bool {
+        self.completed_prefix().is_some()
+    }
+
     /// Advance toward `upto` with a quota of live rounds. Return the rounds
     /// used and a ready snapshot, if one was staged.
     fn advance(
@@ -78,7 +83,8 @@ type Output<C> = <<C as ViewportConfig>::Job as ViewportJob>::Output;
 type JobError<C> = <<C as ViewportConfig>::Job as ViewportJob>::Error;
 type IdleStage<C> = (ParseIdleStep, Option<Arc<Output<C>>>);
 
-const START: usize = 3_000;
+/// Initial viewport parse target, in editor UTF-16 units.
+pub const INITIAL_PARSE_UNITS: usize = 3_000;
 const START_ROUNDS: usize = 4_096;
 const NEAR_END: usize = 1_000;
 const AHEAD: usize = 100_000;
@@ -136,6 +142,13 @@ impl ViewportBinding<'_> {
         self.state
     }
 
+    /// Bind a worker to the stage already accepted by its state field. Do not
+    /// run another bootstrap or send the field its own publication effect.
+    pub fn bind_from_field<C: ViewportConfig>(self, config: Arc<C>, output: Arc<Output<C>>) {
+        self.state.seed_publication(C::publication(output));
+        self.bind(config);
+    }
+
     /// Use `config` for the current viewport. A new worker can seed its first
     /// snapshot without a second state update.
     pub fn bind<C: ViewportConfig>(self, config: Arc<C>) {
@@ -161,7 +174,9 @@ impl ViewportBinding<'_> {
                     .and_then(|at| changes.map_pos(at, Assoc::Before, MapMode::Simple));
                 if config.rebind_viewport_job(&mut job, text, changes) {
                     retained = Some(job);
-                    resume_first = Some(prefix.unwrap_or(through));
+                    // A retained parser starts at the mapped viewport target.
+                    // Do not close and restart it at the old visible prefix.
+                    resume_first = prefix.or(restore).or(Some(through));
                 }
             }
             restore
@@ -305,7 +320,7 @@ impl<C: ViewportConfig> ViewportWorker<C> {
     fn bootstrap(&mut self, resume_first: Option<usize>) -> Option<Arc<Output<C>>> {
         let job = self.job.as_ref()?;
         let first = resume_first.unwrap_or_else(|| {
-            let start = job.cutoff_after(0, START).unwrap_or(self.len);
+            let start = job.cutoff_after(0, INITIAL_PARSE_UNITS).unwrap_or(self.len);
             self.restore.map_or(start, |through| through.min(start))
         });
         let rounds = self.advance(first, START_ROUNDS).ok()?;
@@ -339,7 +354,7 @@ impl<C: ViewportConfig> ViewportWorker<C> {
         match job.advance(upto, rounds) {
             Ok((rounds, output)) => {
                 if let Some(output) = output {
-                    if output.complete() && job.completed_prefix().is_none() {
+                    if output.complete() && !job.can_rebind_complete() {
                         self.job = None;
                     }
                     self.staged = Some(Arc::new(output));

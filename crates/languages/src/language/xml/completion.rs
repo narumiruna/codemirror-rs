@@ -149,7 +149,11 @@ pub fn xml_completion_source(
     explicit: bool,
     schema: XmlSchema<'_>,
 ) -> Option<SourceResult> {
-    completion_source(doc, position, doc.complete(position, explicit, schema)?)
+    let completed = doc.complete(position, explicit, schema)?;
+    let at = doc.path(position, Side::Left).last()?;
+    let close = find_location(at, position, false, false)
+        .is_some_and(|(location, ..)| matches!(location, Location::CloseTag));
+    Some(completion_source(completed, close))
 }
 
 pub(crate) fn published_schema_completion(
@@ -171,49 +175,65 @@ pub(crate) fn published_schema_completion(
     {
         return None;
     }
-    let result =
-        schema_completion_source(doc, position, explicit, schema, state, false, |start| {
-            start..position
-        })?;
+    let result = schema_completion_source(
+        doc,
+        (position, position),
+        explicit,
+        schema,
+        state,
+        false,
+        |at| at,
+    )?;
     result.to.is_none_or(covers).then_some(result)
 }
 
 // Pinned xml() does not complete predefined entities.
 pub(crate) fn schema_completion_source(
     doc: &XmlDocument,
-    position: usize,
+    (position, host_caret): (usize, usize),
     explicit: bool,
     schema: XmlSchema<'_>,
     state: &EditorState,
     fence_continues: bool,
-    text_since_open: impl FnOnce(usize) -> Range<usize>,
+    project: impl Fn(usize) -> usize,
 ) -> Option<SourceResult> {
     doc.text.as_str().get(..position)?;
     let at = doc.path(position, Side::Left).last()?;
-    let completed = doc.complete_schema(
-        position,
-        explicit,
-        schema,
+    let location = find_location(
         at,
+        position,
         fence_continues,
-        |open_end| {
-            let range = text_since_open(open_end);
-            // The cutoff is in document coordinates. The whitespace test uses
-            // sliceDoc, whose separator does not affect those coordinates.
-            fits_editor_text_content_window(state.text(), range.clone())
-                && state
-                    .slice_doc(range)
-                    .is_some_and(|text| trim_js_space(&text).is_empty())
-        },
+        project(position) > host_caret,
     )?;
-    completion_source(doc, position, completed)
+    let completed = doc.complete_schema(position, explicit, schema, location, |open_end| {
+        let range = project(open_end).min(host_caret)..host_caret;
+        // The cutoff is in document coordinates. The whitespace test uses
+        // sliceDoc, whose separator does not affect those coordinates.
+        fits_editor_text_content_window(state.text(), range.clone())
+            && state
+                .slice_doc(range)
+                .is_some_and(|text| trim_js_space(&text).is_empty())
+    })?;
+    let value = completed.valid_for == XmlCompletionValidity::AttributeValue;
+    let from = project(completed.range.start).min(host_caret);
+    let mut result = completion_source(completed, matches!(location.0, Location::CloseTag));
+    result.from = from;
+    if result.to.is_some() {
+        // The pin consumes a delimiter in the host text, not the next unit of
+        // compact XML on the far side of a Markdown prefix.
+        let delimiter = if value { b'"' } else { b'>' };
+        result.to = Some(
+            host_caret
+                + usize::from(state.text().as_str().as_bytes().get(host_caret) == Some(&delimiter)),
+        );
+    }
+    state
+        .text()
+        .is_valid_range(result.from..result.to.unwrap_or(host_caret))
+        .then_some(result)
 }
 
-fn completion_source(
-    doc: &XmlDocument,
-    position: usize,
-    completed: XmlCompletionResult<'_>,
-) -> Option<SourceResult> {
+fn completion_source(completed: XmlCompletionResult<'_>, close_name: bool) -> SourceResult {
     let options: Vec<_> = completed
         .options
         .iter()
@@ -222,16 +242,14 @@ fn completion_source(
     let validity = completed.valid_for;
     let mut result = SourceResult::new(completed.range.start, options)
         .with_valid_for(move |prefix, _, _| validity.matches(prefix));
-    let at = doc.path(position, Side::Left).last()?;
     if matches!(
         validity,
         XmlCompletionValidity::AttributeValue | XmlCompletionValidity::Entity
-    ) || find_location(at, position, false)
-        .is_some_and(|(location, ..)| matches!(location, Location::CloseTag))
+    ) || close_name
     {
         result.to = Some(completed.range.end);
     }
-    Some(result)
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -259,14 +277,20 @@ impl XmlDocument {
         if let Some(result) = self.complete_entity(prefix, at) {
             return Some(result);
         }
-        self.complete_schema(position, explicit, schema, at, false, |start| {
-            let range = start..position;
-            fits_editor_text_content_window(&self.text, range.clone())
-                && self
-                    .text
-                    .slice(range)
-                    .is_some_and(|text| trim_js_space(text).is_empty())
-        })
+        self.complete_schema(
+            position,
+            explicit,
+            schema,
+            find_location(at, position, false, false)?,
+            |start| {
+                let range = start..position;
+                fits_editor_text_content_window(&self.text, range.clone())
+                    && self
+                        .text
+                        .slice(range)
+                        .is_some_and(|text| trim_js_space(text).is_empty())
+            },
+        )
     }
 
     fn complete_schema<'a>(
@@ -274,11 +298,9 @@ impl XmlDocument {
         position: usize,
         explicit: bool,
         schema: XmlSchema<'a>,
-        at: XmlNode<'a>,
-        fence_continues: bool,
+        (location, from, context): (Location, usize, Option<XmlNode<'a>>),
         allows_text_content: impl FnOnce(usize) -> bool,
     ) -> Option<XmlCompletionResult<'a>> {
-        let (location, from, context) = find_location(at, position, fence_continues)?;
         let pos = position;
         let text = self.text.as_str();
         let element_name = context.and_then(|node| self.element_name(node));
@@ -560,14 +582,19 @@ fn find_location(
     mut at: XmlNode<'_>,
     pos: usize,
     fence_continues: bool,
+    before_gap: bool,
 ) -> Option<(Location, usize, Option<XmlNode<'_>>)> {
+    // At the left edge of an excluded prefix, LR node ends at the compact
+    // caret project to the next segment, strictly after the host caret.
+    let ends_here = |end| end == pos && !before_gap;
+    let extends_past = |end| end > pos || (end == pos && before_gap);
     let tag = std::iter::successors(Some(at), |node| node.parent()).find(|node| {
         matches!(
             node.kind(),
             OpenTag | CloseTag | SelfClosingTag | MismatchedCloseTag
         )
     });
-    if let Some(tag) = tag.filter(|tag| tag.data().range.end > pos || tag.ends_in_error()) {
+    if let Some(tag) = tag.filter(|tag| extends_past(tag.data().range.end) || tag.ends_in_error()) {
         let element = tag.parent()?;
         let start = at.data().range.start;
         let parent = find_parent_element(element);
@@ -586,7 +613,7 @@ fn find_location(
                 };
                 Some(match before.kind() {
                     StartTag => (Location::OpenTag, pos, parent),
-                    StartCloseTag if before.data().range.end <= pos => {
+                    StartCloseTag if !extends_past(before.data().range.end) => {
                         (Location::CloseTag, pos, Some(element))
                     }
                     Is => (Location::AttrValue, pos, Some(tag)),
@@ -599,7 +626,7 @@ fn find_location(
     }
     while let Some(parent) = at
         .parent()
-        .filter(|_| at.data().range.end == pos && !at.ends_in_error())
+        .filter(|_| ends_here(at.data().range.end) && !at.ends_in_error())
     {
         at = parent;
     }

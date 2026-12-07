@@ -112,17 +112,31 @@ impl CppLanguage {
     /// host geometry for idle work. This mode does not use browser timing or
     /// mapped tree fragments and installs no input handlers or keys.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_cpp_utf16(
+        crate::language::cpp::CppUnitClockScheduler::view_worker().with_syntax(install_cpp_utf16(
             self.clone(),
             self.1.clone(),
             CppUnitMode::StockViewport { edit_rounds },
-        )
+        ))
     }
 
     /// Start an owned job with the configured rows and strictness. The input
     /// and positions use exact UTF-16 units. Line breaks do not change.
     pub fn parse_job_utf16(&self, source: Vec<u16>) -> CppUnitParseJob {
         self.0.cpp_unit_parse_job(source)
+    }
+
+    /// Start a job on disjoint UTF-16 ranges. Cutoffs and tree positions are
+    /// relative to the first range. Errors use absolute document offsets.
+    pub fn parse_job_utf16_ranges(
+        &self,
+        source: Vec<u16>,
+        ranges: &[Range<usize>],
+    ) -> Result<CppUnitParseJob, ParseError> {
+        CppUnitParseJob::configured_ranges(source, ranges, self.0.mount_rows(), self.0.is_strict())
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.0.is_strict()
     }
 
     /// Start a bounded editor-line parse job with the configured rows and policy.

@@ -178,7 +178,17 @@ pub fn apply_snippet_completion<'a>(
     indent_unit: &[u16],
     item: &PickedCompletion,
 ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
-    apply_snippet_completion_with_annotations(state, snippet, range, indent_unit, item, &[])
+    if state.read_only() {
+        return Ok(None);
+    }
+    apply_snippet_completion_with_annotations(
+        state,
+        snippet,
+        range,
+        indent_unit,
+        &Arc::new(item.clone()),
+        &[],
+    )
 }
 
 pub(in crate::autocomplete) fn apply_snippet_completion_with_annotations<'a>(
@@ -186,14 +196,11 @@ pub(in crate::autocomplete) fn apply_snippet_completion_with_annotations<'a>(
     snippet: &Snippet,
     range: Range<usize>,
     indent_unit: &[u16],
-    item: &PickedCompletion,
+    item: &Arc<PickedCompletion>,
     annotations: &[Annotation],
 ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
-    if state.read_only() {
-        return Ok(None);
-    }
     let mut metadata = vec![
-        picked_completion().of(item.clone()),
+        picked_completion().of_arc(item.clone()),
         Transaction::user_event_annotation().of("input.complete".to_owned()),
     ];
     metadata.extend_from_slice(annotations);

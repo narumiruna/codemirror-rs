@@ -132,7 +132,7 @@ fn embedded_checkpoints_report_absolute_offsets() {
 }
 
 #[test]
-fn recovery_drops_checkpoints_and_invalid_edits_leave_the_seed_unchanged() {
+fn repair_reuses_only_the_strict_prefix_and_invalid_edits_leave_the_seed_unchanged() {
     let source = format!("{}last: [x, 名]\r\n", "entry: {label: '😀'}\r\n".repeat(12));
     let seed = parse(&source);
     let close = source.rfind(']').unwrap();
@@ -146,7 +146,11 @@ fn recovery_drops_checkpoints_and_invalid_edits_leave_the_seed_unchanged() {
     let restored = broken
         .reparse(&changes.inverted(seed.text()).unwrap())
         .unwrap();
-    assert_eq!(restored.reuse_stats(), ReuseStats::default());
+    let reuse = restored.reuse_stats();
+    assert!(
+        reuse.nodes_reused > 0 && reuse.resumed_at <= close,
+        "{reuse:?}"
+    );
     assert_fresh(&restored, &seed, "restore flow closer");
     let astral = source.find('😀').unwrap();
     for pos in [astral + 1, source.len() + 1] {

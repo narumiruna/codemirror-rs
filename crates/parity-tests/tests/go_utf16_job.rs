@@ -181,17 +181,22 @@ fn rebind_keeps_live_semicolon_context_and_verifies_unread_units() {
 }
 
 #[test]
-fn unit_jobs_keep_the_go_work_limit_in_both_modes() {
-    // ASCII gives the byte and unit paths the same input length and offsets.
-    let source = format!("var v={}0{}\n", "f[T](".repeat(24), ")".repeat(24));
-    let units: Vec<_> = source.encode_utf16().collect();
-    for strict in [false, true] {
-        let language = go_language().configure(Some(strict), None);
-        let limit = language.parse(&source).err();
-        assert!(matches!(limit, Some(ParseError::LimitExceeded { .. })));
-        assert_eq!(language.parse_utf16(&units).err(), limit);
+fn repeated_repairs_finish_with_the_pinned_tree_or_strict_error() {
+    for row in fixtures().filter(|row| row["name"] == "repeated broken type arguments") {
+        let units = units(&row["units"]);
+        let language = go_language().configure(row["strict"].as_bool(), None);
+        let source = String::from_utf16(&units).unwrap();
+        let expected = &row["stages"][0][1];
+        assert_eq!(
+            language.parse(&source).map_or_else(error_row, |t| rows(&t)),
+            *expected
+        );
         let mut job = language.parse_job_utf16(units.clone());
-        assert_eq!(single_rounds(&mut job, units.len()).err(), limit);
+        let parsed = single_rounds(&mut job, units.len());
+        assert_eq!(
+            parsed.map_or_else(error_row, |s| snapshot(s, units.len(), units.len())),
+            *expected
+        );
         let closed = job.advance(units.len(), 1).unwrap();
         assert_eq!((closed.rounds, closed.output_work), (0, 0));
         assert!(closed.output.is_none());

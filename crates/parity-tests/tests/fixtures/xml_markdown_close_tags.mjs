@@ -38,6 +38,7 @@ try {
         ['quoted-fallback-slash', prefix + quoted('<ns:鳥>\r\n😀<|>tail'), '/', 0, true],
         ['quoted-fallback-in-attribute', prefix + quoted('<root id="<|"/>'), '/', 0, false],
         ['mixed-carets', prefix + named('<鳥|') + '\r\n\r\nplain|\r\n\r\n' + quoted('<𐀀|'), '>', 2, true],
+        ['xml and Markdown HTML block', named('<鳥|') + '\r\n\r\n<div|', '>', 0, true],
         ['outside-main-caret', '😀 Markdown|\r\n\r\n' + named('<鳥|'), '>', 0, false],
         ['handler-not-installed', prefix + named('<root|'), '>', 0, false],
     ]) {

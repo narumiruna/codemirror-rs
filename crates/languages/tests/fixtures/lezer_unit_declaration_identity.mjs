@@ -70,9 +70,21 @@ try {
     const head = source.indexOf('old'), tail = source.indexOf('end');
     const inside = source.indexOf('z', start);
     const cases = [
+        ['unshifted', [[head, head + 3, 'new'], [tail, tail + 3, 'fin']], true],
         ['shifted', [[head, head + 3, 'longer'], [tail, tail + 3, 'new']], true],
         ['changed', [[head, head + 3, 'longer'], [inside, inside + 1, 'q'], [tail, tail + 3, 'new']], false],
     ];
+    for (const [id, edits] of [
+        ['no left guard', [[doc.line(3).from+8,doc.line(3).from+9,'abcd'],[tail,tail+3,'fin']]],
+        ['recovered tail', [[head,head+3,'longer'],[doc.line(9).from+12,doc.line(9).from+12,' =']]],
+    ]) {
+        const changes = EditorState.create({doc}).changes(edits.map(([from,to,insert]) => ({from,to,insert})));
+        const ranges = [];
+        changes.iterChangedRanges((fromA,toA,fromB,toB) => ranges.push({fromA,toA,fromB,toB}));
+        const current = changes.apply(doc);
+        const after = parser.parse(current.toString(), TreeFragment.applyChanges(TreeFragment.addTree(rawBefore),ranges));
+        console.log(JSON.stringify({control:id, shared:standalone(after,current.line(5).from) === rawTarget}));
+    }
     Date.now = () => 0;
     for (const strict of [false, true]) {
         const language = lezerLanguage.configure({strict});

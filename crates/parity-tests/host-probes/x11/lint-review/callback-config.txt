@@ -1,0 +1,6 @@
+closeLintPanel diagnosticCount forEachDiagnostic forceLinting lintGutter lintKeymap linter nextDiagnostic openLintPanel previousDiagnostic setDiagnostics setDiagnosticsEffect
+sources=ssss filters=aba payload=4 count=1 visits=1 options=1
+panel " Action: Fix (access key \"F)\"." underline=F
+panel " Action: FiX (access key \"i)\"." underline=i
+panel " Action: 😀." underline=-
+gutter " Action: Fix." missingField=1 called=0

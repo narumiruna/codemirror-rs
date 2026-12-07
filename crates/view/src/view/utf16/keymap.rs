@@ -21,6 +21,24 @@ pub use crate::view::keymap::{
 };
 use crate::view::keymap::{KeySequence, Keymap, KeymapInput};
 
+/// A host command in the same precedence order as typed editor commands.
+#[derive(Clone)]
+pub struct NativeCommand(Arc<dyn Fn(&mut super::EditorView) -> bool + Send + Sync>);
+impl NativeCommand {
+    pub fn new(f: impl Fn(&mut super::EditorView) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+    pub fn run(&self, view: &mut super::EditorView) -> bool {
+        (self.0)(view)
+    }
+}
+impl PartialEq for NativeCommand {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for NativeCommand {}
+
 static KEYMAP_INPUTS: LazyLock<Facet<KeymapInput, Vec<KeymapInput>>> =
     LazyLock::new(Facet::collect);
 
@@ -42,6 +60,23 @@ pub fn compute_keymap_input<C: Send + Sync + 'static>(
     KEYMAP_INPUTS.compute(declare, move |state| {
         let group: KeymapInput = bindings(state)?;
         Ok(group)
+    })
+}
+
+/// Contribute no group while a computed keymap is disabled. Like a
+/// `keymap.computeN` provider, this does not insert an empty group.
+pub fn compute_optional_keymap_input<C: Send + Sync + 'static>(
+    declare: impl FnOnce(&mut FacetDependencies),
+    bindings: impl Fn(&StateContext<'_>) -> Result<Option<Arc<Vec<KeyBinding<C>>>>, ConfigurationError>
+    + Send
+    + Sync
+    + 'static,
+) -> Extension {
+    KEYMAP_INPUTS.compute_many(declare, move |state| {
+        Ok(bindings(state)?
+            .into_iter()
+            .map(|group| group as KeymapInput)
+            .collect())
     })
 }
 
@@ -90,6 +125,11 @@ pub struct KeyDispatcher<C> {
 }
 
 impl<C> KeyDispatcher<C> {
+    /// The platform used to resolve modifier and fallback keys.
+    pub fn platform(&self) -> KeyPlatform {
+        self.platform
+    }
+
     pub fn new(platform: KeyPlatform) -> Self {
         Self {
             platform,
@@ -142,6 +182,32 @@ impl<C: Clone + Eq + Send + Sync + 'static> KeyDispatcher<C> {
         command: impl FnMut(&C) -> bool,
     ) -> Result<KeyResult, KeyDispatchError> {
         let inputs = keymap_inputs(state).map_err(KeyDispatchError::Configuration)?;
+        self.dispatch_inputs(inputs, scope, event, now, command)
+    }
+
+    /// Resolve the same installed bindings for a Number-coordinate view.
+    pub fn dispatch_number(
+        &mut self,
+        state: &codemirror_state::utf16::numeric::EditorState,
+        scope: &str,
+        event: KeyEvent<'_>,
+        now: Duration,
+        command: impl FnMut(&C) -> bool,
+    ) -> Result<KeyResult, KeyDispatchError> {
+        let inputs = state
+            .facet(&KEYMAP_INPUTS)
+            .map_err(KeyDispatchError::Configuration)?;
+        self.dispatch_inputs(inputs, scope, event, now, command)
+    }
+
+    fn dispatch_inputs(
+        &mut self,
+        inputs: KeymapInputs,
+        scope: &str,
+        event: KeyEvent<'_>,
+        now: Duration,
+        command: impl FnMut(&C) -> bool,
+    ) -> Result<KeyResult, KeyDispatchError> {
         let map = match &mut self.catalog {
             Some((previous, map)) if Arc::ptr_eq(previous, &inputs) => map,
             cached => {

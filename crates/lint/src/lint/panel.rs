@@ -4,14 +4,17 @@ use crate::{
     EditError, EditorState, Extension, Range, StateEffectType, StateFieldReader, Transaction,
     view::{
         MarkDecoration,
-        keymap::{KeyBinding, KeyEvent, KeyModifiers, KeyPlatform},
+        keymap::{KeyBinding, KeyEvent, KeyModifiers},
         panels::{Panel, PanelId, PanelPlacement, SHOW_PANEL},
     },
 };
 
 use super::{Diagnostic, LintState, enable_lint, next_diagnostic, select_diagnostic};
 
+pub(crate) mod keys;
 mod presentation;
+
+use keys::{PanelKey, assigned_keys, legacy_event};
 
 pub use presentation::{
     LintPanelPresentation, LintPanelRow, LintPanelRowContent, LintPanelRowId,
@@ -74,21 +77,18 @@ pub fn lint_panel_active_mark(state: &EditorState) -> Option<Range<MarkDecoratio
 /// A handled key from the open Diagnostics panel. The host owns focus and
 /// dispatches a returned transaction against the state used to plan it.
 #[derive(Debug)]
-pub enum LintPanelKeyAction {
+pub enum LintPanelKeyAction<P = Transaction, D = Diagnostic> {
     /// Consume the key without dispatching a transaction.
     Keep,
     /// Select a row and scroll the editor to its diagnostic.
-    Select(Transaction),
+    Select(P),
     /// Return focus to the editor without closing the panel.
     FocusEditor,
     /// Close the panel and return focus to the editor.
-    CloseAndFocusEditor(Transaction),
-    /// If the host allows the action, call [`Self::plan_action`] to use the
+    CloseAndFocusEditor(P),
+    /// If the host allows the action, call `plan_action` to use the
     /// panel's current marker range.
-    RunAction {
-        diagnostic: Arc<Diagnostic>,
-        index: usize,
-    },
+    RunAction { diagnostic: Arc<D>, index: usize },
 }
 
 impl LintPanelKeyAction {
@@ -118,20 +118,7 @@ impl LintPanelKeyAction {
 /// when checking for duplicates. Keep the original case for display. An
 /// action with no unused letter has no access key.
 pub fn lint_panel_action_keys(diagnostic: &Diagnostic) -> impl Iterator<Item = Option<char>> + '_ {
-    let mut used = [false; 26];
-    diagnostic.actions.iter().map(move |action| {
-        action
-            .name
-            .bytes()
-            .find(|byte| {
-                if !byte.is_ascii_alphabetic() {
-                    return false;
-                }
-                let index = usize::from(byte.to_ascii_lowercase() - b'a');
-                !std::mem::replace(&mut used[index], true)
-            })
-            .map(char::from)
-    })
+    assigned_keys(diagnostic.actions.iter().map(|action| action.name.bytes()))
 }
 
 /// Plan a key press in the focused Diagnostics panel, not in the editor.
@@ -144,24 +131,15 @@ pub fn lint_panel_key_action(
     state: &EditorState,
     event: KeyEvent<'_>,
 ) -> Option<LintPanelKeyAction> {
-    let modifiers = event.modifiers;
-    if modifiers.control || modifiers.alt || modifiers.meta || event.modifier_only {
-        return None;
-    }
     let lint = LintState::get(state).filter(|lint| lint.panel_open())?;
-    let movement = match event.base_name.unwrap_or(event.name) {
-        "Escape" => return close_lint_panel(state).map(LintPanelKeyAction::CloseAndFocusEditor),
-        "Enter" => return Some(LintPanelKeyAction::FocusEditor),
-        name @ ("ArrowUp" | "PageUp" | "ArrowDown" | "PageDown" | "Home" | "End") => name,
-        name => {
-            let [key] = name.as_bytes() else {
-                return None;
-            };
-            if !key.is_ascii_alphabetic() {
-                return None;
-            }
+    let movement = match PanelKey::from_event(event)? {
+        PanelKey::Close => {
+            return close_lint_panel(state).map(LintPanelKeyAction::CloseAndFocusEditor);
+        }
+        PanelKey::Focus => return Some(LintPanelKeyAction::FocusEditor),
+        PanelKey::Move(movement) => movement,
+        PanelKey::Access(key) => {
             let diagnostic = lint.selected_panel_diagnostic()?;
-            let key = char::from(*key);
             let index = lint_panel_action_keys(diagnostic)
                 .position(|letter| letter.is_some_and(|ch| ch.eq_ignore_ascii_case(&key)));
             return Some(index.map_or(LintPanelKeyAction::Keep, |index| {
@@ -182,13 +160,7 @@ pub fn lint_panel_key_action(
     else {
         return Some(LintPanelKeyAction::Keep);
     };
-    let last = rows.len() - 1;
-    let target = match movement {
-        "ArrowUp" | "PageUp" => index.checked_sub(1).unwrap_or(last),
-        "ArrowDown" | "PageDown" => (index + 1) % rows.len(),
-        "Home" => 0,
-        _ => last,
-    };
+    let target = movement.target(index, rows.len());
     Some(
         select_diagnostic(state, &rows[target])
             .map_or(LintPanelKeyAction::Keep, LintPanelKeyAction::Select),
@@ -204,15 +176,7 @@ pub fn lint_panel_legacy_key_action(
     code: u16,
     modifiers: KeyModifiers,
 ) -> Option<LintPanelKeyAction> {
-    // The panel matches raw codes, unlike the editor keymap, which also
-    // recognizes aliases such as 10 for Enter.
-    if !matches!(code, 13 | 27 | 33..=36 | 38 | 40 | 65..=90) {
-        return None;
-    }
-    lint_panel_key_action(
-        state,
-        KeyEvent::from_legacy_key_code(None, code, modifiers, KeyPlatform::Other),
-    )
+    lint_panel_key_action(state, legacy_event(code, modifiers)?)
 }
 
 /// Commands used by the default lint keymap.

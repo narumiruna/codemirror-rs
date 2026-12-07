@@ -20,9 +20,17 @@ impl CollapsedRanges {
         side: Side,
         config: CollapseConfig,
     ) -> Self {
+        Self::from_ranges(doc, chunks.iter().map(|chunk| chunk.range(side)), config)
+    }
+
+    pub(super) fn from_ranges(
+        doc: &Text,
+        ranges: impl Iterator<Item = Range<usize>>,
+        config: CollapseConfig,
+    ) -> Self {
         let line_at = |at: usize| doc.line_at(at.min(doc.len())).expect("merge line").number;
         let ranges = build_collapsed_ranges_by(
-            chunks.iter().map(|chunk| chunk.range(side)),
+            ranges,
             config,
             |start, next| line_at(start)..next.map_or_else(|| doc.line_count() + 1, line_at),
             |line| doc.line(line).expect("merge line").range,
@@ -73,12 +81,15 @@ impl CollapsedRanges {
     }
 
     pub(super) fn prune(&mut self, chunks: &[Utf16Chunk], side: Side) {
+        self.prune_ranges(chunks.iter().map(|chunk| chunk.range(side)));
+    }
+
+    pub(super) fn prune_ranges(&mut self, ranges: impl Iterator<Item = Range<usize>>) {
         if self.0.is_empty() {
             return;
         }
         let mut touched = HashSet::new();
-        for chunk in chunks {
-            let range = chunk.range(side);
+        for range in ranges {
             self.0.between(range.start, range.end, |marker| {
                 touched.insert(marker.from);
                 true

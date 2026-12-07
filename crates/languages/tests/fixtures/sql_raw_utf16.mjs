@@ -89,6 +89,21 @@ try {
             ' // note\rhidden\r\n# note\rhidden\nSELECT a--b;'],
     ]) emit(dialect, name, source);
 
+    const prefix = "SELECT '😀' ", repeat = 1024;
+    const long = prefix + ')'.repeat(repeat);
+    const [strict, recovery] = parsers.get('StandardSQL').map(p => snapshot(p, long));
+    assert.equal(strict.offset, prefix.length);
+    const {nodes} = recovery;
+    // Check every span before recording the repeated part in compact form.
+    assert.equal(nodes.length, 4 + repeat * 2);
+    for (let i = 0; i < repeat; i++) {
+        const at = prefix.length + i;
+        assert.deepEqual(nodes.slice(4 + i * 2, 6 + i * 2),
+            [[2, 0, '⚠', at, at + 1, true], [3, 8, ')', at, at + 1, false]]);
+    }
+    console.log(JSON.stringify({dialect: 'StandardSQL', name: 'repeated unexpected closers',
+        prefix, repeat, strict, head: nodes.slice(0, 4), pair: nodes.slice(4, 6)}));
+
     const errors = "SELECT '😀', ";
     emit('StandardSQL', 'unpaired units and unknown scalar outside tokens',
         errors + '\uD800x\uDC00 😀;\r\nSELECT y;', errors.length);

@@ -1,5 +1,6 @@
 // node crates/languages/tests/fixtures/css_utf16_viewport.mjs <local npm archives>
 import assert from 'node:assert/strict';
+import {stoppedTree} from './stylesheet_cutoff.mjs';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -177,6 +178,9 @@ try {
         view.dispatch({changes: insert(tailChange)});
         Date.now = fixedTime;
         snapshot('warm tail edit', view.state);
+        const cutoff = 312;
+        const stopped = stoppedTree(stock.parser, view.state.doc.toString(), cutoff);
+        emit({step: 'published prefix fork', cutoff, length: stopped.length, complete: false, nodes: fingerprint(rows(stopped))});
         assert.equal(view.state.doc.toString(), coldTailEdit.doc.toString());
         assert(syntaxTree(view.state).length > syntaxTree(coldTailEdit).length);
         function* buffers(tree) {

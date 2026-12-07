@@ -79,47 +79,55 @@ pub(crate) fn plan_percent_brace_input(
 /// reported input range must be an empty range between `{}`. The handler then
 /// replaces all selected ranges with `%%`, even at other positions.
 pub fn close_percent_brace_input_utf16() -> crate::utf16::Extension {
-    use crate::utf16::{Change, ChangeSet, EditorSelection, Extension, RangeEdit};
-
-    static HANDLER: LazyLock<Extension> = LazyLock::new(|| {
-        input_handler(|input| {
-            let state = input.state();
-            let range = input.range();
-            const PERCENT: u16 = b'%' as u16;
-            if !range.is_empty()
-                || range.start == 0
-                || range.end >= state.text().len()
-                || input.text().len() != 1
-                || input.text().slice_units(0..1, &[10])? != [PERCENT]
-                || state
-                    .text()
-                    .slice_units(range.start - 1..range.end + 1, &[10])?
-                    != [b'{' as u16, b'}' as u16]
-            {
-                return Ok(InputHandling::Pass);
-            }
-            let text = state.to_text(&[PERCENT; 2])?;
-            let mut plan = state
-                .change_by_range(|selection| {
-                    let from = selection.from();
-                    Ok(RangeEdit {
-                        changes: ChangeSet::of(
-                            state.text().len(),
-                            [Change::new(from..selection.to(), text.clone())],
-                        )?,
-                        selection: EditorSelection::cursor(from + 1, None, None, None),
-                        effects: Vec::new(),
-                    })
-                })?
-                .into_plan();
-            plan.annotations
-                .push(Transaction::user_event_annotation().of("input.type".into()));
-            plan.scroll_into_view = true;
-            let prepared = state.prepare_transaction(&[plan.as_spec()])?;
-            Ok(InputHandling::Propose(Box::new(prepared)))
-        })
-    });
+    static HANDLER: LazyLock<crate::utf16::Extension> = LazyLock::new(new_percent_handler);
     HANDLER.clone()
+}
+
+/// The Liquid `closePercentBrace` export has the same behavior as Jinja's
+/// handler but is a distinct extension.
+pub fn liquid_percent_brace_input_utf16() -> crate::utf16::Extension {
+    static HANDLER: LazyLock<crate::utf16::Extension> = LazyLock::new(new_percent_handler);
+    HANDLER.clone()
+}
+
+fn new_percent_handler() -> crate::utf16::Extension {
+    use crate::utf16::{Change, ChangeSet, EditorSelection, RangeEdit};
+    input_handler(|input| {
+        let state = input.state();
+        let range = input.range();
+        const PERCENT: u16 = b'%' as u16;
+        if !range.is_empty()
+            || range.start == 0
+            || range.end >= state.text().len()
+            || input.text().len() != 1
+            || input.text().slice_units(0..1, &[10])? != [PERCENT]
+            || state
+                .text()
+                .slice_units(range.start - 1..range.end + 1, &[10])?
+                != [b'{' as u16, b'}' as u16]
+        {
+            return Ok(InputHandling::Pass);
+        }
+        let text = state.to_text(&[PERCENT; 2])?;
+        let mut plan = state
+            .change_by_range(|selection| {
+                let from = selection.from();
+                Ok(RangeEdit {
+                    changes: ChangeSet::of(
+                        state.text().len(),
+                        [Change::new(from..selection.to(), text.clone())],
+                    )?,
+                    selection: EditorSelection::cursor(from + 1, None, None, None),
+                    effects: Vec::new(),
+                })
+            })?
+            .into_plan();
+        plan.annotations
+            .push(Transaction::user_event_annotation().of("input.type".into()));
+        plan.scroll_into_view = true;
+        let prepared = state.prepare_transaction(&[plan.as_spec()])?;
+        Ok(InputHandling::Propose(Box::new(prepared)))
+    })
 }
 
 fn percent_pair(state: &EditorState) -> Result<Transaction, EditError> {

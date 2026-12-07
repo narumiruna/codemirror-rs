@@ -97,16 +97,17 @@ pub(in crate::language) fn stock_completion_support() -> Extension {
 }
 
 pub(in crate::language) fn markdown_html_completion_support() -> Extension {
-    static SUPPORT: LazyLock<Extension> = LazyLock::new(|| {
-        // Stock Markdown reuses one configured HTML source across bundles.
-        // Its identity is separate from the public default HTML source.
-        Extension::group([
-            html_completion_support(new_stock_source()),
-            javascript_completion_support(false),
-            css_completion_support(),
-        ])
-    });
+    static SUPPORT: LazyLock<Extension> = LazyLock::new(fresh_completion_support);
     SUPPORT.clone()
+}
+
+/// Support of a fresh upstream `html()` call, not the shared default source.
+pub(in crate::language) fn fresh_completion_support() -> Extension {
+    Extension::group([
+        html_completion_support(new_stock_source()),
+        javascript_completion_support(false),
+        css_completion_support(),
+    ])
 }
 
 const LT: u16 = b'<' as u16;
@@ -427,6 +428,7 @@ fn item(
         label,
         kind: Some(kind.encode_utf16().collect()),
         insert,
+        apply: None,
         snippet: None,
         commit_characters: None,
         boost,
@@ -434,6 +436,7 @@ fn item(
         sort_text: None,
         detail: None,
         info: None,
+        info_markdown: false,
         section: None,
     })
 }

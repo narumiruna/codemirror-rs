@@ -39,6 +39,8 @@ use super::{
 };
 
 mod brackets;
+mod byte_input;
+pub(in crate::language) use byte_input::ByteInput;
 mod completion;
 mod highlight;
 mod indent;
@@ -259,6 +261,7 @@ pub struct GoDocument {
     verified: bool,
     ordered: OnceLock<bool>,
     cache: Option<Box<parser::Cache>>,
+    bodies: Option<Box<byte_input::ByteCache>>,
     editor_lines: Option<Text>,
     lone_cr_breaks: bool,
     // Standalone and mounted parses keep their existing data routing.
@@ -271,13 +274,36 @@ impl GoDocument {
     }
 
     pub(crate) fn parse_editor(text: Text, lone_cr_breaks: bool) -> Self {
-        Self::parse_with_prefix(text, None, lone_cr_breaks)
+        Self::parse_with_prefix(text, None, lone_cr_breaks, None)
     }
 
     pub(crate) fn parse_editor_strict(
         text: Text,
         lone_cr_breaks: bool,
     ) -> Result<Self, ParseError> {
+        Self::strict_revision(text, lone_cr_breaks, None)
+    }
+
+    pub(crate) fn strict_edit(&self, text: Text, changes: &ChangeSet) -> Result<Self, ParseError> {
+        let desc = changes.desc(self.text.len()).expect("validated byte edit");
+        Self::strict_revision(
+            text,
+            self.lone_cr_breaks,
+            self.bodies.as_deref().map(|c| (c, &desc)),
+        )
+    }
+
+    fn strict_revision(
+        text: Text,
+        lone_cr_breaks: bool,
+        previous: Option<(&byte_input::ByteCache, &crate::ChangeDesc)>,
+    ) -> Result<Self, ParseError> {
+        if let Some(result) = byte_input::attached(&text, lone_cr_breaks, true, previous) {
+            let (parsed, cache) = result?;
+            let mut doc = Self::from_parse(text, parsed, lone_cr_breaks);
+            doc.bodies = Some(Box::new(cache));
+            return Ok(doc);
+        }
         let nodes = parser::parse_editor_strict(&text, lone_cr_breaks)?;
         Ok(Self::from_parse(
             text,
@@ -318,7 +344,13 @@ impl GoDocument {
             .next()
             .map_or(text.len(), |(range, _)| range.start);
         let prefix = self.cache.as_deref().map(|cache| (cache, end));
-        let mut next = Self::parse_with_prefix(text, prefix, self.lone_cr_breaks);
+        let desc = changes.desc(self.text.len())?;
+        let mut next = Self::parse_with_prefix(
+            text,
+            prefix,
+            self.lone_cr_breaks,
+            self.bodies.as_deref().map(|c| (c, &desc)),
+        );
         next.node_types = self.node_types.clone();
         Ok(next)
     }
@@ -336,8 +368,23 @@ impl GoDocument {
         text: Text,
         prefix: Option<(&parser::Cache, usize)>,
         lone_cr_breaks: bool,
+        previous: Option<(&byte_input::ByteCache, &crate::ChangeDesc)>,
     ) -> Self {
-        let parsed = parser::parse(&text, prefix, lone_cr_breaks);
+        // Keep the byte parser's verified checkpoints when it has them. Use
+        // physical fragments for other large files, including anonymous repeats.
+        // Neither the presence of braces nor the size of a named block proves reuse.
+        let initial = previous
+            .is_none()
+            .then(|| parser::parse(&text, prefix, lone_cr_breaks));
+        if initial.as_ref().is_none_or(|p| p.cache.is_none())
+            && let Some(Ok((parsed, cache))) =
+                byte_input::attached(&text, lone_cr_breaks, false, previous)
+        {
+            let mut doc = Self::from_parse(text, parsed, lone_cr_breaks);
+            doc.bodies = Some(Box::new(cache));
+            return doc;
+        }
+        let parsed = initial.unwrap_or_else(|| parser::parse(&text, prefix, lone_cr_breaks));
         Self::from_parse(text, parsed, lone_cr_breaks)
     }
 
@@ -362,6 +409,7 @@ impl GoDocument {
             verified: parsed.verified,
             ordered: OnceLock::new(),
             cache: parsed.cache.map(Box::new),
+            bodies: None,
             node_types: None,
         }
     }
@@ -371,11 +419,13 @@ impl GoDocument {
         tree: &super::lezer::SyntaxTree,
         lone_cr_breaks: bool,
     ) -> Self {
+        let nodes = parser::published_nodes(tree);
+        let recovered = nodes.iter().any(|n| n.term == 0);
         Self::from_parse(
             text,
             parser::Parsed {
-                nodes: parser::published_nodes(tree),
-                recovered: false,
+                nodes,
+                recovered,
                 verified: true,
                 cache: None,
             },

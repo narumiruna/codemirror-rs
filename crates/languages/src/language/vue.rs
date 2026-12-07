@@ -30,9 +30,12 @@ mod unit_syntax;
 
 pub use completion::vue_extension;
 pub use unit_syntax::{
-    VueUnitExpression, VueUnitSyntax, VueUnitTemplate, vue_syntax_utf16, vue_utf16_extension,
+    VueUnitExpression, VueUnitSyntax, VueUnitTemplate, vue_language_utf16_extension,
+    vue_syntax_utf16, vue_utf16_extension, vue_utf16_with_html_base,
 };
-pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
+pub(super) use unit_syntax::{
+    expression_kind, is_directive, region_grammar, region_top, syntax_in_context,
+};
 
 /// The entry points bundled in the stock Vue provider.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -19,7 +19,7 @@ use crate::{
             },
             mount_parent,
         },
-        less::{LESS_UNIT_PARSER, less_syntax_utf16},
+        less::{LESS_FRAGMENT_PARSER, LESS_UNIT_PARSER, less_syntax_utf16},
         lezer::{SyntaxNode, SyntaxTree},
         markdown::markdown_syntax_utf16,
         sass::{SassDialect, SassTop, sass_syntax_utf16, unit_parser as sass_unit_parser},
@@ -126,11 +126,13 @@ pub fn css_property_cache_extension(
     }))
 }
 
-/// Attach synchronous CSS syntax and the stock completion datum, as in `css()`.
-/// Use [`super::super::CssLanguage::utf16_extension`] for syntax alone. No
-/// completion session, input handlers, or viewport workers are installed.
+/// Install the stock parser, its view worker, and the stock completion source.
+/// State updates spend up to one 20 ms slice before publishing syntax.
 pub fn css_extension() -> Extension {
-    Extension::group([css_language().utf16_extension(), css_completion_support()])
+    Extension::group([
+        css_language().viewport_extension(crate::language::css::timed::stock_budget()),
+        css_completion_support(),
+    ])
 }
 
 /// Register the stock completion datum without installing a parser. Use this
@@ -145,8 +147,9 @@ pub fn css_completion_support() -> Extension {
 /// Get the shared stock CSS callback. It applies the CSS variable predicate
 /// to the published stylesheet tree, including the other stylesheet dialects
 /// in standalone syntax, Markdown code overlays, and YAML front matter bodies.
-/// It also queries stock CSS mounts in HTML, Angular, and Vue. It resolves on
-/// the preceding side of a UTF-16 position and does not parse, rank, or filter.
+/// It also queries HTML stylesheet mounts, including those in Angular and Vue.
+/// It resolves on the preceding side of a UTF-16 position and does not parse,
+/// rank, or filter.
 /// Malformed input can give different results if the tree recovers differently.
 pub fn css_completion_source() -> &'static CompletionSource {
     static SOURCE: LazyLock<CompletionSource> =
@@ -168,8 +171,8 @@ type VariablePredicate = dyn Fn(CssVariableNode<'_>) -> bool + Send + Sync;
 
 /// Create a source with a custom variable predicate. Query current CSS, Less,
 /// Sass, and SCSS trees, including Markdown code overlays and YAML front matter
-/// bodies. Also query stock-facet CSS mounts in HTML, Angular, and Vue. The
-/// callback does not install syntax or register data. Fixed options and validity
+/// bodies. Also query HTML stylesheet mounts regardless of their root data facet.
+/// The callback does not install syntax or register data. Fixed options and validity
 /// rules are unchanged. As in the pin, the first variable result for a large root is
 /// shared by sources that use that tree.
 pub fn define_css_completion_source(
@@ -323,6 +326,11 @@ fn complete_stylesheet(
         );
     }
     if let Some(context) = SparseCompletionContext::active(state)? {
+        if let Some(base) = context.base_before(pos)
+            && let Some(cache) = base.services.css_variables()
+        {
+            return complete_at(state, base.root(), None, cache, pos, explicit, variables);
+        }
         let Some((html, mount)) = context.mount_before(pos) else {
             return Ok(None);
         };
@@ -355,19 +363,25 @@ fn complete_stylesheet(
     )
 }
 
-// Direct calls depend on the body's grammar, not its language data or rows.
-fn is_stylesheet_tree(tree: &SyntaxTree) -> bool {
+// Direct calls depend on the grammar, not its language data or rows.
+pub(in crate::language) fn is_stylesheet_tree(tree: &SyntaxTree) -> bool {
+    // Do not initialize the stylesheet parsers for unrelated custom mounts.
+    if !matches!(tree.root().name(), "StyleSheet" | "Styles") {
+        return false;
+    }
     let raw = tree.raw();
-    [CssTop::Sheet, CssTop::Styles]
-        .into_iter()
-        .any(|top| raw.belongs_to(top.raw_parser().raw()))
-        || raw.belongs_to(LESS_UNIT_PARSER.raw())
+    [CssTop::Sheet, CssTop::Styles].into_iter().any(|top| {
+        raw.belongs_to(top.raw_parser().raw()) || raw.belongs_to(top.physical_parser().raw())
+    }) || raw.belongs_to(LESS_UNIT_PARSER.raw())
+        || raw.belongs_to(LESS_FRAGMENT_PARSER.raw())
         || [SassDialect::Scss, SassDialect::Indented]
             .into_iter()
             .any(|dialect| {
-                [SassTop::Sheet, SassTop::Styles]
-                    .into_iter()
-                    .any(|top| raw.belongs_to(sass_unit_parser(dialect, top).raw()))
+                [SassTop::Sheet, SassTop::Styles].into_iter().any(|top| {
+                    raw.belongs_to(sass_unit_parser(dialect, top).raw())
+                        || raw
+                            .belongs_to(crate::language::sass::physical_parser(dialect, top).raw())
+                })
             })
 }
 
@@ -379,9 +393,6 @@ fn complete_mount<'a>(
     explicit: bool,
     variables: VariableSyntax<'_>,
 ) -> Result<Option<CompletionSourceResult>, EditError> {
-    if mount.data_facet() != Some(css_language().data_facet()) {
-        return Ok(None);
-    }
     let Some(cache) = mount.css_variables() else {
         return Ok(None);
     };

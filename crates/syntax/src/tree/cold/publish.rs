@@ -37,6 +37,9 @@ impl Builder<'_> {
             self.spend(1)?;
             match task {
                 Task::Object(id) => {
+                    if self.publish_wast_object(id, &mut nodes, &mut ready)? {
+                        continue;
+                    }
                     let object = &self.objects[id];
                     match &object.body {
                         Body::Tree { term, children, .. } => {
@@ -77,7 +80,10 @@ impl Builder<'_> {
                     let stop = usize::from(limit) / WORDS;
                     // Keep native output if the packed words do not form a
                     // traversable named tree.
-                    if term >= parser.eof
+                    // An unknown flat leaf has no named record. Its physical
+                    // slot remains observable through fallible traversal.
+                    if (term >= parser.eof
+                        && !(self.packed_json_terms.is_some() && stop == next + 1))
                         || from > to
                         || limit % WORDS as u16 != 0
                         || stop <= next
@@ -132,14 +138,15 @@ impl Builder<'_> {
                     self.spend(2 * usize::from(len != 0) + len)?;
                     let children = ready.split_off(base);
                     let id = nodes.len();
-                    self.push(
-                        nodes.unshared(),
+                    nodes.push_metered(
                         Node {
                             term,
                             packed,
                             range,
                             children,
                         },
+                        self.end,
+                        self.work,
                     )?;
                     self.push(&mut ready, id)?;
                 }
@@ -151,7 +158,9 @@ impl Builder<'_> {
             nodes,
             incremental: None,
             cold_layout: None,
+            wast: None,
             json_recovery: None,
+            go_byte_ranges: None,
         }))
     }
 }

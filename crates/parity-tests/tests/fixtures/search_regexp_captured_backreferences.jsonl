@@ -1,5 +1,9 @@
 {"kind":"pin","name":"@codemirror/search","version":"6.7.3","integrity":"sha512-pD3bONMUhzkg4+cTpk3mkh3UAveJbZ5fhqPlRhYsP7mgBPEGhyy+8aUvy7Nggsc8MlZMkS1SKGzC7iFGh4YkUw=="}
 {"kind":"pin","name":"@codemirror/state","version":"6.7.6","integrity":"sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w=="}
+{"id":"a captured forward number consumes no text","doc":"ab aab","pattern":"(a)(\\3)(b)","replace":"[$1/$2/$3]","kind":"search","matches":[[0,2,["ab","a","","b"]],[4,6,["ab","a","","b"]]],"after":"[a//b] a[a//b]"}
+{"id":"captured forward name and later copy","doc":"bb b","pattern":"(\\k<n>)(?<n>b)\\2","replace":"[$1/$2]","kind":"search","matches":[[0,2,["bb","","b"]]],"after":"[/b] b"}
+{"id":"bounded enclosing named reference","doc":"ab a","pattern":"(?<n>a(\\k<n>b?))","replace":"[$1/$2]","kind":"search","matches":[[0,2,["ab","ab","b"]],[3,4,["a","a",""]]],"after":"[ab/b] [a/]"}
+{"id":"forward duplicate slot beside a closed one","doc":"aa!b","pattern":"(?:(?<n>a)(\\k<n>)|(?<n>b))","replace":"[$1/$2/$3]","kind":"search","matches":[[0,2,["aa","a","a",null]],[3,4,["b",null,null,"b"]]],"after":"[a/a/undefined]![undefined/undefined/b]"}
 {"id":"a later group captures a copy","doc":"🦀 ab ababb abab","pattern":"(ab)(\\1)","replace":"<$2:$1>","kind":"search","matches":[[8,12,["abab","ab","ab"]],[14,18,["abab","ab","ab"]]],"after":"🦀 ab <ab:ab>b <ab:ab>"}
 {"id":"a parent copies a completed child","doc":"🦀é éé\néé","pattern":"((é)\\2)","replace":"[$1/$2]","kind":"search","matches":[[7,11,["éé","éé","é"]],[12,16,["éé","éé","é"]]],"after":"🦀é [éé/é]\n[éé/é]"}
 {"id":"captured copies can feed later references","doc":"🦀aabab aab aabab","pattern":"(a)(\\1b)(\\2)","replace":"[$3/$2/$1]","kind":"search","matches":[[4,9,["aabab","a","ab","ab"]],[14,19,["aabab","a","ab","ab"]]],"after":"🦀[ab/ab/a] aab [ab/ab/a]"}

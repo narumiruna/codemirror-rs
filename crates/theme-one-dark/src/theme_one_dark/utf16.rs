@@ -8,7 +8,9 @@ use std::sync::{Arc, LazyLock};
 
 use codemirror_state::utf16::{EditorState, Extension, Facet};
 use codemirror_view::view::{
-    stock_paint::{PaintLayer, ViewPaint},
+    gutters::GutterSide,
+    panels::PanelPlacement,
+    stock_paint::{PaintLayer, ViewPaint, utf16::PAINT_LAYERS as PAINT},
     utf16::selection_layers::{SelectionPlatform, installed_draw_config},
 };
 
@@ -18,7 +20,9 @@ use crate::language::{
 };
 
 use super::{
+    FramedSurfaceStyle, GutterStyle, SurfaceStyle,
     focus_outline::{editor_focus_outline_from, focus_outline_layer},
+    install::{gutter_style_from, panel_style_from, text_field_style_from, tooltip_surface},
     selection::{
         drop_cursor_color_from, focused_content_paint_from, native_selection_background_from,
         selection_paint_from,
@@ -35,8 +39,10 @@ pub use super::{
     ViewStyle,
 };
 
+mod stock;
+pub use stock::*;
+
 const VIEW: PaintLayer = PaintLayer::View(ViewPaint::OneDark);
-static PAINT: LazyLock<Facet<PaintLayer, Vec<PaintLayer>>> = LazyLock::new(Facet::collect);
 static HIGHLIGHTS: LazyLock<Facet<HighlightLayer<'static>, Vec<HighlightLayer<'static>>>> =
     LazyLock::new(Facet::collect);
 static COLORS: LazyLock<Facet<ViewColorLayer, ViewColors>> = LazyLock::new(|| {
@@ -91,6 +97,91 @@ pub fn editor_surface_colors_in_root(
     state: &EditorState,
 ) -> EditorSurfaceColors {
     stock_cascade::editor_surface(shared_view(root, &layers(state)))
+}
+
+/// Resolve gutter wrapper and active cell colors and physical separator edges.
+#[must_use]
+pub fn gutter_style(state: &EditorState, side: GutterSide) -> GutterStyle {
+    gutter_style_from(
+        dark_appearance_enabled(state),
+        side,
+        local_view(&layers(state)),
+    )
+}
+
+/// Resolve wrapper and cell declarations in the shared paint root.
+#[must_use]
+pub fn gutter_style_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    side: GutterSide,
+) -> GutterStyle {
+    gutter_style_from(
+        dark_appearance_enabled(state),
+        side,
+        stock_cascade::mounted_view(root, &layers(state)),
+    )
+}
+
+/// Resolve the colors and connecting border of a top or bottom panel group.
+#[must_use]
+pub fn panel_style(state: &EditorState, placement: PanelPlacement) -> FramedSurfaceStyle {
+    let paint = layers(state);
+    panel_style_from(
+        dark_appearance_enabled(state),
+        paint.contains(&VIEW),
+        &colors(state),
+        placement,
+        local_view(&paint),
+    )
+}
+
+/// Resolve panel paint after a peer changes mounted declaration order.
+#[must_use]
+pub fn panel_style_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    placement: PanelPlacement,
+) -> FramedSurfaceStyle {
+    let paint = layers(state);
+    panel_style_from(
+        dark_appearance_enabled(state),
+        paint.contains(&VIEW),
+        &colors(state),
+        placement,
+        stock_cascade::mounted_view(root, &paint),
+    )
+}
+
+/// Resolve a stock panel text field. Pass the immediate parent's colors,
+/// including a transparent background when only an ancestor paints the fill.
+#[must_use]
+pub fn text_field_style(state: &EditorState, parent: SurfaceStyle) -> FramedSurfaceStyle {
+    text_field_style_from(dark_appearance_enabled(state), parent)
+}
+
+/// Resolve ordinary tooltip colors, including inherited light tooltip text.
+#[must_use]
+pub fn tooltip_surface_colors(state: &EditorState, inherited_foreground: Color) -> SurfaceStyle {
+    tooltip_surface(
+        dark_appearance_enabled(state),
+        inherited_foreground,
+        local_view(&layers(state)),
+    )
+}
+
+/// Resolve tooltip declarations and inherited editor text in the same root.
+#[must_use]
+pub fn tooltip_surface_colors_in_root(
+    root: &HighlightPaintRoot<'_>,
+    state: &EditorState,
+    inherited_foreground: Color,
+) -> SurfaceStyle {
+    tooltip_surface(
+        dark_appearance_enabled(state),
+        inherited_foreground,
+        stock_cascade::mounted_view(root, &layers(state)),
+    )
 }
 
 /// Resolve draw-selection and native caret paint. The host supplies focus,

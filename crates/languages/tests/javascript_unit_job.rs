@@ -165,33 +165,16 @@ fn contextual_tokens_in_fresh_accepted_and_strict_views() {
                     matches!(stage, Err(ParseError::UnexpectedToken { .. })),
                     "{label}: expected a strict cutoff error: {stage:?}"
                 );
-            } else if case["witness"] == true && !strict {
-                // Both branches scanned through the cutoff. The recovery
-                // stage does not select the same branch as pinned stopAt.
-                let (native, complete, parsed_to) = stage.unwrap();
-                assert_eq!((complete, parsed_to), (false, 15));
-                assert_eq!(native[0][4], 16);
-                assert_eq!(view["stage"][0][4], 17);
-                for (rows, node) in [
-                    (&native, "InstantiationExpression"),
-                    (&view["stage"], "BitOp"),
-                ] {
-                    assert!(rows.as_array().unwrap().iter().any(|row| row[2] == node));
-                }
             } else {
+                let expected_stage = (view["stage"].clone(), false, cutoff);
+                assert_eq!(stage.unwrap(), expected_stage, "{label}: stage");
+                let repeat = resumed.advance(cutoff, 0).unwrap();
+                assert_eq!(repeat.rounds, 0, "{label}: repeated stage");
+                let out = repeat.output.unwrap();
                 assert_eq!(
-                    stage.unwrap(),
-                    (view["stage"].clone(), false, cutoff),
-                    "{label}: stage"
-                );
-                assert_eq!(
-                    resumed
-                        .advance(cutoff, 0)
-                        .unwrap()
-                        .output
-                        .unwrap()
-                        .parsed_to,
-                    cutoff
+                    (rows(&out.tree), out.complete, out.parsed_to),
+                    expected_stage,
+                    "{label}: repeated stage"
                 );
             }
             check_complete(advance(&mut resumed, len, len), expected, len, &label);

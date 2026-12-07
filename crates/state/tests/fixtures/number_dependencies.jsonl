@@ -1,0 +1,7 @@
+{"step":"start","field":0.25,"inputs":[1.25],"watch":[0],"same":null,"log":["project","select","watch"]}
+{"step":"empty","field":0.25,"inputs":[1.25],"watch":[0],"same":[true,true],"log":[]}
+{"step":"same","field":0.25,"inputs":[1.25],"watch":[0],"same":[true,true],"log":["select"]}
+{"step":"same floor","field":0.75,"inputs":[1.75],"watch":[0],"same":[false,true],"log":["project","select"]}
+{"step":"new floor","field":1.5,"inputs":[2.5],"watch":[1],"same":[false,false],"log":["project","select","watch"]}
+{"step":"replace equal","field":1.5,"inputs":[2.5],"watch":[1],"same":[true,true],"log":[]}
+{"step":"restore","field":1.5,"inputs":[2.5],"watch":[1],"same":[true,true],"log":["project","select"]}

@@ -60,6 +60,11 @@ pub use unit_syntax::{
 };
 pub(crate) use unit_syntax::{RustUnitMode, install_rust_utf16};
 
+/// Install the stock Rust language and its timed parse worker.
+pub fn rust_extension_utf16() -> crate::utf16::Extension {
+    crate::language_data::rust_language().viewport_with_budget(super::lezer::timed::stock_budget())
+}
+
 /// Plan Rust isolation marks from the published viewport syntax and its
 /// configured rows. A private stage or uncovered node cannot supply a mark.
 /// The host supplies visible ranges and draws the result.

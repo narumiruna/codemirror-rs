@@ -99,9 +99,9 @@ impl State {
         }
     }
 
-    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> Option<usize> {
+    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> Option<i128> {
         match &self.0 {
-            Scan::Cobol(state) => Some(state.indent()),
+            Scan::Cobol(state) => Some(state.indent() as i128),
             Scan::Smalltalk(state) => Some(state.indent(text_after, indent_unit)),
             _ => None,
         }

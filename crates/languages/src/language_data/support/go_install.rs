@@ -6,6 +6,7 @@ use crate::{
     language::{
         LanguageData,
         go::{GoDocument, go_local_completion, go_snippet_completion, stock_data_facet},
+        lezer::LrPublication,
     },
 };
 
@@ -55,6 +56,9 @@ fn complete(
     explicit: bool,
     source: fn(&GoDocument, usize, bool) -> Option<SourceResult>,
 ) -> Option<SourceResult> {
+    if let Some((doc, _)) = LrPublication::go_document(state) {
+        return source(doc, at, explicit);
+    }
     let doc = attached_language_snapshot(state)?;
     let NativeSyntax::Go(doc) = doc.syntax() else {
         return None;

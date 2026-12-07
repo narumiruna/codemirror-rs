@@ -4,16 +4,16 @@ use codemirror_autocomplete::autocomplete::{
     SectionRank,
     session::CompletionItem,
     utf16::{
-        CompletionSourceResult, CompletionSourceSession, PickedCompletion, completion_sources_at,
-        picked_completion,
+        Completion, CompletionSourceResult, CompletionSourceSession, PickedCompletion,
+        completion_sources_at, picked_completion,
     },
 };
 use codemirror_languages::{
     language::{
         sql::{
             SqlDialect, SqlDialectSpec, SqlLanguage, SqlNamespace, SqlSchemaConfig,
-            SqlSchemaOption, keyword_completion_support_utf16, schema_completion_source_utf16,
-            schema_completion_support_utf16, sql_syntax_utf16,
+            SqlSchemaOption, SqlUnitSchemaConfig, keyword_completion_support_utf16,
+            schema_completion_source_utf16, schema_completion_support_utf16, sql_syntax_utf16,
         },
         yaml::frontmatter_language::utf16::YamlUnitFrontmatterLanguage,
     },
@@ -43,6 +43,7 @@ impl Replay {
                 ("custom", "«", true),
                 ("bracket", "[", false),
                 ("astral", "😀", false),
+                ("insensitive", "\"", true),
             ]
             .into_iter()
             .map(|(name, identifier_quotes, case_insensitive_identifiers)| {
@@ -88,7 +89,9 @@ impl Replay {
         build: impl FnOnce(SqlSchemaConfig<'_>) -> T,
     ) -> T {
         let config = &self.configs[key];
-        let schema = config.get("schema").map(namespace);
+        let schema = config
+            .get("schema")
+            .map(|value| namespace(value, |v| str(v).to_owned(), item));
         let extras = |key| {
             config[key]
                 .as_array()
@@ -175,22 +178,28 @@ fn item(value: &Value) -> CompletionItem {
     }
 }
 
-fn namespace(value: &Value) -> SqlNamespace {
+fn namespace<T, K>(
+    value: &Value,
+    name: fn(&Value) -> K,
+    item: fn(&Value) -> T,
+) -> SqlNamespace<T, K> {
     if let Some(options) = value.as_array() {
         SqlNamespace::Completions(
             options
                 .iter()
                 .map(|value| {
-                    value
-                        .as_str()
-                        .map_or_else(|| SqlSchemaOption::from(item(value)), SqlSchemaOption::from)
+                    if value.is_string() || value.get("units").is_some() {
+                        SqlSchemaOption::Name(name(value))
+                    } else {
+                        SqlSchemaOption::Item(Box::new(item(value)))
+                    }
                 })
                 .collect(),
         )
     } else if let Some(own) = value.get("self") {
         SqlNamespace::WithSelf {
             completion: Box::new(item(own)),
-            children: Box::new(namespace(&value["children"])),
+            children: Box::new(namespace(&value["children"], name, item)),
         }
     } else {
         SqlNamespace::Namespaces(
@@ -198,7 +207,7 @@ fn namespace(value: &Value) -> SqlNamespace {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|entry| (str(&entry[0]).to_owned(), namespace(&entry[1])))
+                .map(|entry| (name(&entry[0]), namespace(&entry[1], name, item)))
                 .collect(),
         )
     }
@@ -286,7 +295,11 @@ fn assert_pick(state: &EditorState, expected: &Value) {
 #[test]
 fn direct_and_registered_queries_and_string_picks_match_the_offline_pin() {
     let replay = Replay::new();
-    for row in replay.rows.iter().filter(|row| row["kind"] == "query") {
+    for row in replay
+        .rows
+        .iter()
+        .filter(|row| row["kind"] == "query" && row["key"] != "units")
+    {
         let key = str(&row["key"]);
         let (lang, spec) = replay.language(str(&row["dialect"]));
         let source = replay.with_config(key, spec, schema_completion_source_utf16);
@@ -316,6 +329,79 @@ fn direct_and_registered_queries_and_string_picks_match_the_offline_pin() {
         assert_eq!(sources.len(), usize::from(host == "SQL" && key != "none"));
         if let [registered] = sources.as_slice() {
             replay.assert_result(&state, row, registered(&state, pos, explicit).unwrap());
+        }
+        if let Some(expected) = row.get("pick") {
+            assert_pick(&state, expected);
+        }
+    }
+}
+
+fn name_units(v: &Value) -> Vec<u16> {
+    if let Some(s) = v.as_str() {
+        s.encode_utf16().collect()
+    } else {
+        serde_json::from_value(v["units"].clone()).unwrap()
+    }
+}
+
+fn exact_item(v: &Value) -> Arc<PickedCompletion> {
+    Arc::new(PickedCompletion {
+        kind: v.get("type").map(name_units),
+        insert: v.get("apply").map(name_units),
+        detail: v.get("detail").map(name_units),
+        ..PickedCompletion::from(&Completion::new(&name_units(&v["label"])))
+    })
+}
+
+#[test]
+fn exact_schema_direct_queries_and_installed_picks_match_the_pin() {
+    let replay = Replay::new();
+    let cfg = &replay.configs["units"];
+    let schema = namespace(&cfg["schema"], name_units, exact_item);
+    let extras = |k: &str| {
+        cfg[k]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(exact_item)
+            .collect::<Vec<_>>()
+    };
+    let config = SqlUnitSchemaConfig {
+        schema: Some(&schema),
+        default_schema: Some(&name_units(&cfg["defaultSchema"])),
+        default_table: Some(&name_units(&cfg["defaultTable"])),
+        tables: &extras("tables"),
+        schemas: &extras("schemas"),
+        ..Default::default()
+    };
+    for row in replay.rows.iter().filter(|row| row["key"] == "units") {
+        let (lang, dialect) = replay.language(str(&row["dialect"]));
+        let direct = SqlUnitSchemaConfig { dialect, ..config }.completion_source();
+        let at = index(&row["at"]);
+        let explicit = row["explicit"].as_bool().unwrap();
+        let state = editor(
+            &text(&row["lines"]),
+            at,
+            lang.utf16_support_units(false, config, false),
+            row,
+        );
+        let sources = completion_sources_at(&state, at).unwrap();
+        assert_eq!(sources.len(), 2);
+        for source in [&direct, &sources[0]] {
+            let result = source(&state, at, explicit).unwrap();
+            let shared: Vec<_> = config
+                .tables
+                .iter()
+                .chain(config.schemas)
+                .map(|item| {
+                    result
+                        .as_ref()
+                        .and_then(|r| r.options.iter().position(|o| Arc::ptr_eq(o, item)))
+                        .map_or(-1, |index| index as i32)
+                })
+                .collect();
+            assert_eq!(json!(shared), row["shared"], "{}", row["label"]);
+            replay.assert_result(&state, row, result);
         }
         if let Some(expected) = row.get("pick") {
             assert_pick(&state, expected);

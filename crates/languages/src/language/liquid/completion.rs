@@ -132,6 +132,10 @@ pub(crate) fn complete(
         (position, Arc::clone(&catalog.filters))
     } else if node.kind() == TagName {
         (node.range().start, Arc::clone(&catalog.tags))
+    } else if matches!(node.kind(), Text | RawText)
+        && let Some(from) = doc.html().and_then(|html| html.tag_name_before(position))
+    {
+        (from, Arc::clone(&catalog.tags))
     } else if explicit && before == TagStart {
         (position, Arc::clone(&catalog.tags))
     } else if let Some(from) = recovered_end_tag_name(text, node, position) {

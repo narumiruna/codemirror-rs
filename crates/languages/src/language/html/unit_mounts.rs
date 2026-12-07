@@ -11,6 +11,7 @@ use codemirror_syntax::ColdMountBoundary;
 
 use crate::{
     Assoc, ConfigurationError, LanguageData,
+    language::UnitMountParser,
     language::{
         css::{CssLanguage, CssTop, css_language, utf16::Options},
         javascript::{
@@ -18,16 +19,18 @@ use crate::{
         },
         lezer::{LanguageFacet, ParseError, SyntaxNode, SyntaxTree, UnitNode, disjoint_contains},
     },
-    language_data::JsonLanguage,
-    utf16::{StateContext, Text},
+    utf16::{ChangeDesc, StateContext, Text},
 };
 
+const ELEMENT: u16 = 21;
 const ATTRIBUTE: u16 = 24;
 const ATTRIBUTE_NAME: u16 = 25;
 const QUOTED: u16 = 27;
 const UNQUOTED: u16 = 28;
 const SCRIPT_TEXT: u16 = 29;
 const STYLE_TEXT: u16 = 32;
+const TEXTAREA_TEXT: u16 = 35;
+const CLOSE_TAG: u16 = 38;
 // @lezer/common's DefaultBufferLength, used by the pinned HTML parser.
 const BUFFER_LENGTH: usize = 1024;
 
@@ -48,17 +51,40 @@ pub type HtmlUnitAttributes<'a> = BTreeMap<&'a [u16], &'a [u16]>;
 
 type Predicate = dyn Fn(&HtmlUnitAttributes<'_>) -> bool + Send + Sync;
 
-#[derive(Clone)]
-pub(super) struct JsonScriptMount {
-    pub(super) accepts: Arc<Predicate>,
-    pub(super) language: JsonLanguage,
+/// A raw HTML body node selected by the HTML grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HtmlRawBody {
+    Script,
+    Style,
+    Textarea,
 }
 
-impl fmt::Debug for JsonScriptMount {
+#[derive(Clone)]
+pub(super) enum Route {
+    Raw {
+        body: HtmlRawBody,
+        accepts: Arc<Predicate>,
+        parser: UnitMountParser,
+    },
+    Element {
+        tag: Vec<u16>,
+        accepts: Arc<Predicate>,
+        parser: UnitMountParser,
+    },
+    Attribute {
+        name: Vec<u16>,
+        tag: Option<Vec<u16>>,
+        parser: UnitMountParser,
+    },
+}
+
+impl fmt::Debug for Route {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("JsonScriptMount")
-            .field(&self.language.name())
-            .finish()
+        match self {
+            Self::Raw { body, .. } => body.fmt(f),
+            Self::Attribute { name, .. } => name.fmt(f),
+            Self::Element { tag, .. } => tag.fmt(f),
+        }
     }
 }
 
@@ -66,10 +92,22 @@ impl fmt::Debug for JsonScriptMount {
 enum Parser<'a> {
     Css(CssTop),
     Javascript(JavascriptOptions, JavascriptTop),
-    Json(&'a JsonLanguage),
+    Custom(&'a UnitMountParser),
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn stylesheet(self) -> Option<&'a UnitMountParser> {
+        static SHEET: LazyLock<UnitMountParser> =
+            LazyLock::new(|| UnitMountParser::css(css_language()));
+        static STYLES: LazyLock<UnitMountParser> =
+            LazyLock::new(|| UnitMountParser::css(styles_language()));
+        match self {
+            Self::Css(CssTop::Sheet) => Some(&SHEET),
+            Self::Css(CssTop::Styles) => Some(&STYLES),
+            Self::Custom(parser) if parser.stylesheet_grammar().is_some() => Some(parser),
+            _ => None,
+        }
+    }
     fn parse(self, units: &[u16], retain_jsx_layout: bool) -> Result<SyntaxTree, ParseError> {
         match self {
             Self::Css(CssTop::Sheet) => css_language().parse_utf16(units),
@@ -82,7 +120,7 @@ impl Parser<'_> {
             Self::Javascript(options, top) => {
                 javascript_language(options).parse_top_utf16(top, units)
             }
-            Self::Json(language) => language.parse_units(units),
+            Self::Custom(_) => unreachable!("custom parsers receive document ranges"),
         }
     }
 
@@ -90,14 +128,18 @@ impl Parser<'_> {
         self,
         units: &[u16],
         ranges: &[Range<usize>],
-    ) -> Result<SyntaxTree, ParseError> {
+    ) -> Result<Arc<SyntaxTree>, ParseError> {
         match self {
-            Self::Css(CssTop::Sheet) => css_language().parse_utf16_ranges(units, ranges),
-            Self::Css(CssTop::Styles) => styles_language().parse_utf16_ranges(units, ranges),
-            Self::Javascript(options, top) => {
-                javascript_language(options).parse_top_utf16_ranges(top, units, ranges)
-            }
-            Self::Json(language) => language.parse_utf16_ranges(units, ranges),
+            Self::Css(CssTop::Sheet) => css_language()
+                .parse_utf16_ranges(units, ranges)
+                .map(Arc::new),
+            Self::Css(CssTop::Styles) => styles_language()
+                .parse_utf16_ranges(units, ranges)
+                .map(Arc::new),
+            Self::Javascript(options, top) => javascript_language(options)
+                .parse_top_utf16_ranges(top, units, ranges)
+                .map(Arc::new),
+            Self::Custom(parser) => parser.parse(units, ranges),
         }
     }
 }
@@ -109,11 +151,12 @@ fn styles_language() -> &'static CssLanguage {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Kind {
+pub(in crate::language) enum Kind {
     Body {
         blocks_left_edge: bool,
         blocks_neutral_edge: bool,
     },
+    Element,
     Quoted,
     Unquoted,
 }
@@ -124,20 +167,109 @@ pub struct HtmlUnitMount {
     range: Range<usize>,
     segments: Vec<Range<usize>>,
     text: Text,
-    tree: SyntaxTree,
+    tree: Arc<SyntaxTree>,
     kind: Kind,
     anchor: Range<usize>,
     services: ChildServices,
+    stylesheet: Option<UnitMountParser>,
 }
 
 #[derive(Debug)]
-enum ChildServices {
+pub(in crate::language) enum ChildServices {
     Css(OnceLock<Options>),
     Javascript { scopes: LocalScopes, jsx: bool },
     None,
 }
 
+impl ChildServices {
+    pub(in crate::language) fn for_tree(tree: &SyntaxTree) -> Self {
+        if let Some(id) = tree.root().language_id() {
+            for typescript in [false, true] {
+                for jsx in [false, true] {
+                    let dialect = JavascriptOptions { typescript, jsx };
+                    if id
+                        == crate::language_data::NativeLanguage::Javascript(dialect).highlight_id()
+                    {
+                        return Self::Javascript {
+                            scopes: LocalScopes::default(),
+                            jsx,
+                        };
+                    }
+                }
+            }
+        }
+        if crate::language::css::utf16::is_stylesheet_tree(tree) {
+            Self::Css(OnceLock::new())
+        } else {
+            Self::None
+        }
+    }
+    pub(in crate::language) fn css_variables(&self) -> Option<&OnceLock<Options>> {
+        match self {
+            ChildServices::Css(cache) => Some(cache),
+            _ => None,
+        }
+    }
+
+    pub(in crate::language) fn local_scopes(&self) -> Option<&LocalScopes> {
+        match self {
+            ChildServices::Javascript { scopes, .. } => Some(scopes),
+            _ => None,
+        }
+    }
+}
+
 impl HtmlUnitMount {
+    pub(in crate::language) fn from_template_layer(
+        layer: crate::language::TemplateLayer,
+        kind: Kind,
+        text: &Text,
+        stylesheet: Option<UnitMountParser>,
+    ) -> Self {
+        let range = layer
+            .overlay
+            .and_then(|mut ranges| ranges.pop())
+            .unwrap_or_else(|| layer.anchor.clone());
+        Self {
+            stylesheet,
+            services: ChildServices::for_tree(&layer.tree),
+            tree: Arc::new(layer.tree),
+            text: text
+                .slice(range.clone())
+                .expect("template mount in document"),
+            range,
+            anchor: layer.anchor,
+            segments: layer.included,
+            kind,
+        }
+    }
+
+    pub(in crate::language) fn is_stylesheet_donor(&self) -> bool {
+        self.stylesheet.is_some()
+    }
+
+    pub(in crate::language) fn shared_tree(&self) -> Arc<SyntaxTree> {
+        self.tree.clone()
+    }
+
+    pub(in crate::language) fn reused_template_body(
+        tree: Arc<SyntaxTree>,
+        range: Range<usize>,
+        kind: Kind,
+        text: &Text,
+    ) -> Self {
+        Self {
+            stylesheet: None,
+            services: ChildServices::for_tree(&tree),
+            tree,
+            segments: Vec::new(),
+            text: text.slice(range.clone()).expect("reused body in document"),
+            kind,
+            anchor: range.clone(),
+            range,
+        }
+    }
+
     /// The document UTF-16 range. Attribute delimiters are not included.
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
@@ -157,7 +289,9 @@ impl HtmlUnitMount {
         &self.text
     }
 
-    /// The typed child tree, with the first included unit at offset zero.
+    /// The typed child tree, with the first parsed unit at offset zero. For
+    /// mounted syntax lookup, place its root at `range().start`, even when
+    /// an enclosing template excludes the start of that range.
     pub fn tree(&self) -> &SyntaxTree {
         &self.tree
     }
@@ -167,22 +301,19 @@ impl HtmlUnitMount {
         self.tree.root().node_type()?.data_facet()
     }
 
+    pub(in crate::language) fn is_element_body(&self) -> bool {
+        matches!(self.kind, Kind::Element)
+    }
+
     pub(in crate::language) fn is_overlay(&self) -> bool {
         !matches!(self.kind, Kind::Body { .. })
     }
 
     pub(in crate::language) fn css_variables(&self) -> Option<&OnceLock<Options>> {
-        match &self.services {
-            ChildServices::Css(cache) => Some(cache),
-            _ => None,
-        }
+        self.services.css_variables()
     }
-
     pub(in crate::language) fn local_scopes(&self) -> Option<&LocalScopes> {
-        match &self.services {
-            ChildServices::Javascript { scopes, .. } => Some(scopes),
-            _ => None,
-        }
+        self.services.local_scopes()
     }
 
     pub(in crate::language) fn data_at(
@@ -192,7 +323,12 @@ impl HtmlUnitMount {
         position: usize,
         side: Option<Assoc>,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
-        self.data_at_numeric(root, state, position, side, None, |_, _| None)
+        let numeric_side = match side {
+            Some(Assoc::Before) => -1.0,
+            None => 0.0,
+            Some(Assoc::After) => 1.0,
+        };
+        self.data_at_numeric(root, state, position, side, Some(numeric_side), |_, _| None)
     }
 
     pub(super) fn data_at_numeric(
@@ -220,6 +356,9 @@ impl HtmlUnitMount {
                     .filter(|&local| inner.holds_for_numeric_resolve(local, side));
                 if let Some(local) = local {
                     self.jsx_enter(local, side)
+                } else if self.is_overlay() {
+                    // resolve (unlike resolveInner) cannot climb out of an overlay.
+                    Some(false)
                 } else {
                     resolve_host(probe, side)
                 }
@@ -254,8 +393,10 @@ impl HtmlUnitMount {
             .raw()
             .cold_name_at(local, side)
             .or_else(|| {
-                // DontCare uses the same forward order in explicit and packed nodes.
-                (side == 4.0).then(|| inner.resolve_numeric_root(local, side).syntax().name())
+                // Normal selectors select a containing child. Positive selectors
+                // scan forward in both Trees and TreeBuffers. Do not restart
+                // in the HTML host when a recovered root holds the probe.
+                (side >= -1.0).then(|| inner.resolve_numeric_root(local, side).syntax().name())
             })
             .map(|name| name.starts_with("JSX"))
     }
@@ -307,7 +448,7 @@ impl HtmlUnitMount {
                     && !(at == text_len && side != Some(Assoc::Before))
             }
             Kind::Quoted => (range.start..=range.end).contains(&at),
-            Kind::Unquoted => match side {
+            Kind::Element | Kind::Unquoted => match side {
                 Some(Assoc::Before) => range.start < at && at <= range.end,
                 Some(Assoc::After) => range.contains(&at),
                 None => range.start < at && at < range.end,
@@ -316,7 +457,21 @@ impl HtmlUnitMount {
     }
 }
 
-pub(super) struct MountRouting<F> {
+pub(in crate::language) type PreviousStyles<'a> = (&'a [HtmlUnitMount], &'a ChangeDesc);
+
+pub(in crate::language) fn stylesheet_donor<'a>(
+    mounts: &'a [HtmlUnitMount],
+    style: &UnitMountParser,
+    old_start: usize,
+) -> Option<(&'a Arc<SyntaxTree>, &'a [Range<usize>])> {
+    let index = mounts.partition_point(|m| m.range.start < old_start);
+    let mount = mounts.get(index)?;
+    (mount.range.start == old_start && style.same_stylesheet(mount.stylesheet.as_ref()?))
+        .then(|| (&mount.tree, mount.included_ranges()))
+}
+
+pub(super) struct MountRouting<'a, F> {
+    pub(super) previous: Option<PreviousStyles<'a>>,
     pub(super) replaces_attribute: fn(&[u16]) -> bool,
     pub(super) on_mount: F,
     pub(super) retain_jsx_layout: bool,
@@ -327,25 +482,17 @@ pub(super) fn collect<'a>(
     text: &Text,
     source: &[u16],
     config: Mounts,
-    json_scripts: &[JsonScriptMount],
-    routing: MountRouting<impl FnMut(SyntaxNode<'a>)>,
+    routes: &[Route],
+    routing: MountRouting<'_, impl FnMut(SyntaxNode<'a>)>,
 ) -> Result<Vec<HtmlUnitMount>, ParseError> {
-    collect_inner(
-        tree.root(),
-        text,
-        source,
-        config,
-        json_scripts,
-        routing,
-        None,
-    )
+    collect_inner(tree.root(), text, source, config, routes, routing, None)
 }
 
 /// A configured HTML tree over selected source ranges.
 #[derive(Debug)]
 pub(in crate::language) struct SparseHtml {
     pub(in crate::language) ranges: Vec<Range<usize>>,
-    pub(in crate::language) tree: SyntaxTree,
+    pub(in crate::language) tree: Arc<SyntaxTree>,
     pub(in crate::language) mounts: Vec<HtmlUnitMount>,
 }
 
@@ -428,81 +575,113 @@ fn root_data(
     }
 }
 
-pub(super) fn collect_inner<'a>(
+struct Selection<'a, 'r> {
+    node: SyntaxNode<'a>,
+    parser: Parser<'r>,
+    kind: Kind,
+    range: Range<usize>,
+    segments: Vec<Range<usize>>,
+    element: Option<Range<usize>>,
+    masked: bool,
+}
+
+// Use the same route order and punched input ranges for direct and staged trees.
+fn scan<'a, 'r, E>(
     root: SyntaxNode<'a>,
-    text: &Text,
     source: &[u16],
     config: Mounts,
-    json_scripts: &[JsonScriptMount],
-    MountRouting {
-        replaces_attribute,
-        mut on_mount,
-        retain_jsx_layout,
-    }: MountRouting<impl FnMut(SyntaxNode<'a>)>,
+    routes: &'r [Route],
     included: Option<&[Range<usize>]>,
-) -> Result<Vec<HtmlUnitMount>, ParseError> {
-    let mut mounts: Vec<HtmlUnitMount> = Vec::new();
+    routing: (usize, fn(&[u16]) -> bool),
+    mut visit: impl FnMut(Selection<'a, 'r>) -> Result<bool, E>,
+) -> Result<(), E> {
+    let (cutoff, replaces_attribute) = routing;
+    let mut previous = None;
     let css = !matches!(config, Mounts::None);
-    if !css && json_scripts.is_empty() {
-        return Ok(mounts);
+    if !css && routes.is_empty() {
+        return Ok(());
     }
     let scripts = matches!(config, Mounts::Stock);
-    let mut pending: Vec<(SyntaxNode<'_>, Option<SyntaxNode<'_>>)> = vec![(root, None)];
+    let has_elements = routes
+        .iter()
+        .any(|route| matches!(route, Route::Element { .. }));
+    let mut pending = vec![(root, None::<SyntaxNode<'_>>)];
     while let Some((node, parent)) = pending.pop() {
         let anchor = node.range();
+        if anchor.start >= cutoff {
+            continue;
+        }
+        let masked = node.term() == ATTRIBUTE && replaces_attribute(&source[anchor.clone()]);
         let route = match node.term() {
-            STYLE_TEXT | SCRIPT_TEXT => parent.and_then(|element| {
+            ELEMENT if has_elements => element_overlay(node, source, routes),
+            STYLE_TEXT | SCRIPT_TEXT | TEXTAREA_TEXT => parent.and_then(|element| {
                 let open = element.children().next()?;
-                let parser = match node.term() {
-                    STYLE_TEXT if css => {
-                        let (mime, lang) = type_and_lang(open, source);
-                        accepts_css(mime, lang).then_some(Parser::Css(CssTop::Sheet))
-                    }
-                    SCRIPT_TEXT => json_script_parser(open, source, json_scripts).or_else(|| {
-                        if scripts {
+                let body = match node.term() {
+                    SCRIPT_TEXT => HtmlRawBody::Script,
+                    STYLE_TEXT => HtmlRawBody::Style,
+                    _ => HtmlRawBody::Textarea,
+                };
+                let parser =
+                    raw_parser(body, open, source, routes).or_else(|| match node.term() {
+                        STYLE_TEXT if css => {
                             let (mime, lang) = type_and_lang(open, source);
-                            script_parser(mime, lang)
-                        } else {
-                            None
+                            accepts_css(mime, lang).then_some(Parser::Css(CssTop::Sheet))
                         }
-                    }),
-                    _ => None,
-                }?;
+                        SCRIPT_TEXT => {
+                            if scripts {
+                                let (mime, lang) = type_and_lang(open, source);
+                                script_parser(mime, lang)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    })?;
                 let mut replaced_attribute = false;
                 let mut masked_overlay = false;
                 for child in open.children().filter(|child| {
                     child.term() == ATTRIBUTE && replaces_attribute(&source[child.range()])
                 }) {
                     replaced_attribute = true;
-                    masked_overlay |= attribute_overlay(child, source, scripts).is_some();
+                    masked_overlay |=
+                        has_attribute_overlay(child, Some(open), source, config, routes);
                 }
                 let kind = body_kind(
                     element,
                     open,
                     &anchor,
-                    mounts.last(),
+                    previous.as_ref(),
                     replaced_attribute,
                     masked_overlay,
                 );
                 Some((parser, kind, anchor.clone()))
             }),
-            ATTRIBUTE if css && !replaces_attribute(&source[anchor.clone()]) => {
-                attribute_overlay(node, source, scripts)
-            }
+            ATTRIBUTE => custom_attribute(node, parent, source, routes).or_else(|| {
+                (css && !masked)
+                    .then(|| attribute_overlay(node, source, scripts))
+                    .flatten()
+            }),
             _ => None,
         };
         if let Some((parser, kind, range)) = route {
-            let (range, segments) = match included {
+            // parseMixed intersects parser input with the enclosing overlay,
+            // but keeps the original mount position and extent for tree lookup.
+            // Attribute mounts on the opener are outside the body overlay.
+            if matches!(kind, Kind::Element)
+                && let Some(open) = node.children().next()
+            {
+                pending.push((open, Some(node)));
+            }
+            let segments = match included {
                 Some(included) if !range.is_empty() => {
-                    let mut segments = intersect(included, range);
-                    let Some(first) = segments.first() else {
+                    let mut segments = intersect(included, range.clone());
+                    if segments.is_empty() {
                         continue;
-                    };
-                    let span = first.start..segments.last().unwrap().end;
-                    if segments.len() == 1 {
+                    }
+                    if segments.as_slice() == std::slice::from_ref(&range) {
                         segments.clear();
                     }
-                    (span, segments)
+                    segments
                 }
                 Some(included)
                     if !disjoint_contains(included, range.start, Some(Assoc::Before))
@@ -510,43 +689,170 @@ pub(super) fn collect_inner<'a>(
                 {
                     continue;
                 }
-                _ => (range, Vec::new()),
+                _ => Vec::new(),
             };
-            let parsed = if segments.is_empty() {
+            if visit(Selection {
+                element: parent
+                    .filter(|_| node.term() == SCRIPT_TEXT)
+                    .map(SyntaxNode::range),
+                node,
+                parser,
+                kind,
+                range,
+                segments,
+                masked,
+            })? {
+                previous = Some(anchor);
+            }
+        } else {
+            pending.extend(node.children().rev().map(|child| (child, Some(node))));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn collect_inner<'a>(
+    root: SyntaxNode<'a>,
+    text: &Text,
+    source: &[u16],
+    config: Mounts,
+    routes: &[Route],
+    MountRouting {
+        replaces_attribute,
+        mut on_mount,
+        retain_jsx_layout,
+        previous,
+    }: MountRouting<'_, impl FnMut(SyntaxNode<'a>)>,
+    included: Option<&[Range<usize>]>,
+) -> Result<Vec<HtmlUnitMount>, ParseError> {
+    let mut mounts = Vec::new();
+    let previous = previous.map(|(mounts, changes)| (mounts, changes, changes.inverted()));
+    scan(
+        root,
+        source,
+        config,
+        routes,
+        included,
+        (usize::MAX, replaces_attribute),
+        |Selection {
+             node,
+             parser,
+             kind,
+             range,
+             segments,
+             masked,
+             ..
+         }| {
+            let style = parser.stylesheet();
+            let parsed = if let Some(style) = style {
+                let ranges = if segments.is_empty() {
+                    std::slice::from_ref(&range)
+                } else {
+                    &segments
+                };
+                let donor = previous.as_ref().and_then(|(mounts, changes, inverse)| {
+                    let start =
+                        inverse.map_pos(range.start, Assoc::After, crate::MapMode::Simple)?;
+                    let (tree, ranges) = stylesheet_donor(mounts, style, start)?;
+                    Some((tree, ranges, *changes))
+                });
+                style.parse_with_previous(source, ranges, donor)
+            } else if matches!(parser, Parser::Custom(_)) && segments.is_empty() {
+                parser.parse_ranges(source, std::slice::from_ref(&range))
+            } else if segments.is_empty() {
                 parser
                     .parse(&source[range.clone()], retain_jsx_layout)
+                    .map(Arc::new)
                     .map_err(|error| error.map_offset(|at| range.start + at))
             } else {
                 parser.parse_ranges(source, &segments)
             };
             let tree = match parsed {
                 Ok(tree) => tree,
-                Err(_) if included.is_some() && !matches!(parser, Parser::Json(_)) => continue,
+                Err(_) if included.is_some() && !matches!(parser, Parser::Custom(_)) => {
+                    return Ok(false);
+                }
                 Err(error) => return Err(error),
             };
+            // The base wrapper runs first. Its configured parser can reject
+            // the update even if Angular or Vue later replaces this attribute.
+            if masked {
+                return Ok(false);
+            }
             let text = text.slice(range.clone()).expect("HTML mount in source");
             on_mount(node);
             mounts.push(HtmlUnitMount {
+                stylesheet: style.cloned(),
                 range,
                 segments,
                 text,
-                tree,
                 kind,
-                anchor,
+                anchor: node.range(),
                 services: match parser {
                     Parser::Css(_) => ChildServices::Css(OnceLock::new()),
                     Parser::Javascript(options, _) => ChildServices::Javascript {
                         scopes: LocalScopes::default(),
                         jsx: options.jsx,
                     },
-                    Parser::Json(_) => ChildServices::None,
+                    Parser::Custom(_) => ChildServices::for_tree(&tree),
                 },
+                tree,
             });
-        } else {
-            pending.extend(node.children().rev().map(|child| (child, Some(node))));
-        }
+            Ok(true)
+        },
+    )?;
+    if mounts.iter().any(HtmlUnitMount::is_element_body) {
+        mounts.sort_by_key(|mount| mount.range.start);
     }
     Ok(mounts)
+}
+
+pub(super) fn mixed_children(
+    root: SyntaxNode<'_>,
+    source: &[u16],
+    config: Mounts,
+    routes: &[Route],
+    included: &[Range<usize>],
+    cutoff: usize,
+    replaces: fn(&[u16]) -> bool,
+) -> Vec<crate::language::template_mixed::Child> {
+    use crate::language::template_mixed::{Child, LayerParser};
+    let mut children = Vec::new();
+    let result: Result<_, std::convert::Infallible> = scan(
+        root,
+        source,
+        config,
+        routes,
+        Some(included),
+        (cutoff, replaces),
+        |s| {
+            let parser = match s.parser {
+                Parser::Css(_) => LayerParser::Stylesheet(s.parser.stylesheet().unwrap().clone()),
+                Parser::Javascript(options, top) => {
+                    LayerParser::Javascript(javascript_language(options).clone(), top)
+                }
+                Parser::Custom(custom) => LayerParser::custom(custom),
+            };
+            let overlay = !matches!(s.kind, Kind::Body { .. });
+            let mut child = Child::new(
+                parser,
+                s.node.range(),
+                if s.segments.is_empty() {
+                    vec![s.range.clone()]
+                } else {
+                    s.segments
+                },
+            );
+            child.overlay = overlay.then(|| vec![s.range]);
+            child.element = s.element;
+            child.html_kind = Some(s.kind);
+            child.hidden = s.masked;
+            children.push(child);
+            Ok(!s.masked)
+        },
+    );
+    let Ok(()) = result;
+    children
 }
 
 fn intersect(included: &[Range<usize>], span: Range<usize>) -> Vec<Range<usize>> {
@@ -565,15 +871,49 @@ pub(in crate::language) fn mount_on<'a>(
     mounts: &'a [HtmlUnitMount],
     node: SyntaxNode<'_>,
 ) -> Option<&'a HtmlUnitMount> {
-    if !matches!(node.name(), "ScriptText" | "StyleText" | "Attribute") {
-        return None;
-    }
     let span = node.range();
-    let index = mounts
-        .binary_search_by_key(&span.start, |mount| mount.anchor.start)
-        .ok()?;
-    let mount = &mounts[index];
-    (mount.anchor == span && (node.name() == "Attribute") == mount.is_overlay()).then_some(mount)
+    let start = match node.name() {
+        "Element" => node.children().next()?.range().end,
+        "ScriptText" | "StyleText" | "TextareaText" => span.start,
+        "Attribute" => attribute_value(node)?.1.start,
+        _ => return None,
+    };
+    let first = mounts.partition_point(|mount| mount.range.start < start);
+    mounts[first..]
+        .iter()
+        .take_while(|mount| mount.range.start == start)
+        .find(|mount| {
+            mount.anchor == span
+                && match node.name() {
+                    "Element" => mount.is_element_body(),
+                    "Attribute" => matches!(mount.kind, Kind::Quoted | Kind::Unquoted),
+                    _ => !mount.is_overlay(),
+                }
+        })
+}
+
+pub(in crate::language) fn mount_regions(
+    mounts: &[HtmlUnitMount],
+    facet: &LanguageFacet,
+) -> Vec<Range<usize>> {
+    let mut regions: Vec<Range<usize>> = Vec::new();
+    for mount in mounts
+        .iter()
+        .filter(|mount| mount.data_facet() == Some(facet))
+    {
+        if mount.is_element_body() {
+            // findRegions stops at a matching mount on the Element; it does
+            // not visit matching attribute mounts in that element's opener.
+            while regions
+                .last()
+                .is_some_and(|range| range.start >= mount.anchor.start)
+            {
+                regions.pop();
+            }
+        }
+        regions.push(mount.range());
+    }
+    regions
 }
 
 pub(in crate::language) fn mount_parent<'a>(
@@ -598,7 +938,7 @@ fn body_kind(
     element: SyntaxNode<'_>,
     open: SyntaxNode<'_>,
     body: &Range<usize>,
-    previous: Option<&HtmlUnitMount>,
+    previous: Option<&Range<usize>>,
     replaced_attribute: bool,
     masked_overlay: bool,
 ) -> Kind {
@@ -606,8 +946,8 @@ fn body_kind(
     let span = element.range();
     // Angular replaces attributes after stock nesting. A masked stock
     // overlay still affects that first pass.
-    let opener_has_overlay = masked_overlay
-        || previous.is_some_and(|m| open.start <= m.anchor.start && m.anchor.end <= open.end);
+    let opener_has_overlay =
+        masked_overlay || previous.is_some_and(|m| open.start <= m.start && m.end <= open.end);
     // A neutral lookup skips the opener at its end. It still cannot enter
     // an anonymous tree that starts at the body edge. This wrapper comes
     // from splitting the shared buffer at an attribute overlay, or from
@@ -675,21 +1015,97 @@ fn type_and_lang<'a>(open: SyntaxNode<'_>, source: &'a [u16]) -> (&'a [u16], &'a
     (mime, lang)
 }
 
-fn json_script_parser<'a>(
-    open: SyntaxNode<'_>,
+fn element_overlay<'a>(
+    element: SyntaxNode<'_>,
     source: &[u16],
-    routes: &'a [JsonScriptMount],
-) -> Option<Parser<'a>> {
-    if routes.is_empty() {
+    routes: &'a [Route],
+) -> Option<(Parser<'a>, Kind, Range<usize>)> {
+    let open = element.children().next()?;
+    let tag = source_tag(open, source);
+    let close = element.children().next_back()?;
+    // Raw and noMatch closers have the same name, not the same term.
+    let range = open.range().end..if close.term() == CLOSE_TAG {
+        close.range().start
+    } else {
+        element.range().end
+    };
+    if range.is_empty() {
         return None;
     }
-    let attrs = named_attributes(open, source)
-        .map(|(name, attr)| (name, route_attribute_value(attr, source)))
-        .collect();
-    routes
-        .iter()
-        .find(|route| (route.accepts)(&attrs))
-        .map(|route| Parser::Json(&route.language))
+    let mut attrs = None;
+    routes.iter().find_map(|route| match route {
+        Route::Element {
+            tag: target,
+            accepts,
+            parser,
+        } if tag == target
+            && accepts(attrs.get_or_insert_with(|| {
+                named_attributes(open, source)
+                    .map(|(name, attr)| (name, route_attribute_value(attr, source)))
+                    .collect()
+            })) =>
+        {
+            Some((Parser::Custom(parser), Kind::Element, range.clone()))
+        }
+        _ => None,
+    })
+}
+
+fn raw_parser<'a>(
+    body: HtmlRawBody,
+    open: SyntaxNode<'_>,
+    source: &[u16],
+    routes: &'a [Route],
+) -> Option<Parser<'a>> {
+    let mut attrs = None;
+    routes.iter().find_map(|route| match route {
+        Route::Raw {
+            body: target,
+            accepts,
+            parser,
+        } if *target == body
+            && accepts(attrs.get_or_insert_with(|| {
+                named_attributes(open, source)
+                    .map(|(name, attr)| (name, route_attribute_value(attr, source)))
+                    .collect()
+            })) =>
+        {
+            Some(Parser::Custom(parser))
+        }
+        _ => None,
+    })
+}
+
+// The pin returns a space, not the empty string, for a missing TagName.
+fn source_tag<'a>(open: SyntaxNode<'_>, source: &'a [u16]) -> &'a [u16] {
+    open.children()
+        .find(|n| n.name() == "TagName")
+        .map_or(&[32], |n| &source[n.range()])
+}
+
+fn custom_attribute<'a>(
+    node: SyntaxNode<'_>,
+    open: Option<SyntaxNode<'_>>,
+    source: &[u16],
+    routes: &'a [Route],
+) -> Option<(Parser<'a>, Kind, Range<usize>)> {
+    let name = &source[node.children().next()?.range()];
+    let (kind, range) = attribute_value(node)?;
+    let parser = routes.iter().find_map(|route| match route {
+        Route::Attribute {
+            name: target,
+            tag,
+            parser,
+        } if name == target
+            && tag
+                .as_ref()
+                .is_none_or(|tag| open.is_some_and(|open| source_tag(open, source) == tag)) =>
+        {
+            Some(parser)
+        }
+        _ => None,
+    })?;
+    Some((Parser::Custom(parser), kind, range))
 }
 
 // The pins use case-insensitive regexps without Unicode folding. No space
@@ -765,8 +1181,16 @@ fn is_json_type(subtype: &[u16]) -> bool {
         })
 }
 
-pub(super) fn has_stock_attribute_overlay(node: SyntaxNode<'_>, source: &[u16]) -> bool {
-    attribute_overlay(node, source, true).is_some()
+pub(super) fn has_attribute_overlay(
+    node: SyntaxNode<'_>,
+    parent: Option<SyntaxNode<'_>>,
+    source: &[u16],
+    mounts: Mounts,
+    routes: &[Route],
+) -> bool {
+    custom_attribute(node, parent, source, routes).is_some()
+        || (!matches!(mounts, Mounts::None)
+            && attribute_overlay(node, source, matches!(mounts, Mounts::Stock)).is_some())
 }
 
 fn attribute_overlay(

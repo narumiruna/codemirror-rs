@@ -69,6 +69,32 @@ impl Parsers {
         .unwrap()
     }
 
+    /// Match the oracle's ensureSyntaxTree(state, state.doc.length) and publication.
+    fn full_editor(&self, text: &Text) -> EditorState {
+        use codemirror_rs::{
+            language::markdown::markdown_code_worker_utf16, view::utf16::EditorView,
+        };
+        let mut view = EditorView::new(self.editor(text, false));
+        let worker = markdown_code_worker_utf16();
+        while let Some(ticket) = worker.pending(&view).unwrap() {
+            assert!(
+                worker
+                    .run(&mut view, &ticket, usize::MAX, ())
+                    .unwrap()
+                    .unwrap()
+                    .published
+            );
+        }
+        assert_eq!(
+            markdown_syntax_utf16(view.state())
+                .unwrap()
+                .unwrap()
+                .parsed_to(),
+            text.len()
+        );
+        view.state().clone()
+    }
+
     fn overlays(&self, state: &EditorState, summary_only: bool) -> Value {
         assert!(wast_syntax_utf16(state).unwrap().is_none());
         let syntax = markdown_syntax_utf16(state).unwrap().unwrap();
@@ -223,7 +249,7 @@ fn replays_pinned_wast_mounts_and_edit_snapshots() {
     let mut prior = rows.next().unwrap();
     let mut state = parsers.editor(&stored(&prior), true);
     parsers.check(&state, &prior);
-    for row in rows.filter(|row| row.get("lines").is_some()) {
+    for row in rows.filter(|row| row.get("lines").is_some() || row.get("failure").is_some()) {
         if row["name"] == "permissive recovery" {
             parsers.check(&parsers.editor(&stored(&row), false), &row);
         } else {
@@ -231,15 +257,22 @@ fn replays_pinned_wast_mounts_and_edit_snapshots() {
                 serde_json::from_value(row["edit"].clone()).unwrap();
             let change = Change::new(from..to, Text::from_units(&insert).unwrap());
             let changes = ChangeSet::of(state.text().len(), [change]).unwrap();
-            let next = state
+            let candidate = state
                 .prepare_transaction(&[TransactionSpec {
                     changes: Some(TransactionChanges::Prepared(&changes)),
                     ..Default::default()
                 }])
-                .unwrap()
-                .apply()
-                .unwrap()
-                .state;
+                .unwrap();
+            if let Some(failure) = row["failure"].as_u64() {
+                assert!(
+                    matches!(candidate.state(), Err(codemirror_rs::EditError::Configuration(
+                    codemirror_rs::ConfigurationError::StrictSyntax(codemirror_rs::language::lezer::ParseError::UnexpectedToken { offset, .. })
+                )) if offset as u64 == failure)
+                );
+                parsers.check(&state, &prior);
+                continue;
+            }
+            let next = candidate.apply().unwrap().state;
             parsers.check(&next, &row);
             parsers.check(&state, &prior);
             state = next;
@@ -272,12 +305,47 @@ fn repeated_block_misses_fit_existing_budget_across_quote_and_list_gaps() {
             .map(|line| line.encode_utf16().collect::<Vec<_>>())
             .collect();
         let text = Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
-        let state = parsers.editor(&text, false);
+        let state = parsers.full_editor(&text);
         assert_eq!(
             parsers.overlays(&state, true),
             row["overlays"],
             "{}",
             row["name"]
+        );
+    }
+}
+
+#[test]
+fn string_miss_spans_keep_the_pinned_ranges_across_quote_and_list_gaps() {
+    let parsers = parsers();
+    let segment = "\\\"".repeat(64) + "😀";
+    for row in rows().filter(|r| r["name"] == "string scan") {
+        let (start, prefix) = if row["mode"] == "quote" {
+            ("> ", "> ")
+        } else {
+            ("- ", "  ")
+        };
+        let mut lines = vec![format!("{start}```wast").encode_utf16().collect::<Vec<_>>()];
+        for i in 0..40 {
+            let mut line: Vec<_> = prefix.encode_utf16().collect();
+            if i == 0 {
+                line.push(u16::from(b'"'));
+            }
+            line.extend(segment.encode_utf16());
+            if i == 39 {
+                line.extend(serde_json::from_value::<Vec<u16>>(row["tail"].clone()).unwrap());
+            }
+            lines.push(line);
+        }
+        lines.push(format!("{prefix}```").encode_utf16().collect());
+        let text = Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
+        let state = parsers.full_editor(&text);
+        assert_eq!(
+            parsers.overlays(&state, true),
+            row["overlays"],
+            "{} {}",
+            row["mode"],
+            row["tail"]
         );
     }
 }

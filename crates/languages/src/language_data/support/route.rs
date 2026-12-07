@@ -529,6 +529,11 @@ fn html<'a>(
                     };
                     javascript(doc, NativeLanguage::Javascript(options), nested, false)
                 }
+                HtmlEmbeddedDocument::Custom(_)
+                    if let Some(style) = mount.configured_stylesheet() =>
+                {
+                    native(style.kind, &style.syntax, nested)
+                }
                 HtmlEmbeddedDocument::Custom(_) => {
                     let Some(doc) = mount.json_document().filter(|_| {
                         mount.data_contains(document.text().as_str(), query.at, query.side)

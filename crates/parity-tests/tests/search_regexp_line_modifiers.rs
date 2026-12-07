@@ -66,12 +66,13 @@ fn scoped_line_modifiers_match_the_pinned_cursor_and_query() {
 }
 
 #[test]
-fn invalid_or_over_budget_modifier_groups_are_not_admitted() {
+fn invalid_modifier_groups_are_rejected_but_static_limits_use_fallback() {
     for row in rows("invalid").chain(rows("nativeBound")) {
         for pattern in row["patterns"].as_array().unwrap() {
             let pattern = pattern.as_str().unwrap();
             assert!(
-                !SearchQuery::from_input(pattern, options(true)).is_valid(),
+                SearchQuery::from_input(pattern, options(true)).is_valid()
+                    == (row["kind"] == "nativeBound"),
                 "{pattern}"
             );
         }

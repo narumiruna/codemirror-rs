@@ -1,0 +1,12 @@
+glyph=deletion-initial value=#e5c07b
+paint=deletion-initial value=#ffcccc
+glyph=deletion-no-changes value=#e5c07b
+paint=deletion-no-changes value=#ffffff
+glyph=deletion-no-syntax value=#000000
+paint=deletion-no-syntax value=#ffcccc
+glyph=deletion-no-layer value=#000000
+paint=deletion-no-layer value=#ffcccc
+deletion=initial text="alpha": 12345, runs=0..1:#98c379:0|1..6:#98c379:1|6..7:#98c379:0|7..8:#abb2bf:0|8..9:#000000:0|9..14:#e5c07b:1|14..15:#abb2bf:0
+deletion=no-changes text="alpha": 12345, runs=0..7:#98c379:0|7..8:#abb2bf:0|8..9:#000000:0|9..14:#e5c07b:0|14..15:#abb2bf:0
+deletion=no-syntax text="alpha": 12345, runs=0..1:#000000:0|1..6:#000000:1|6..9:#000000:0|9..14:#000000:1|14..15:#000000:0
+deletion=no-layer text="alpha": 12345, runs=0..1:#000000:0|1..6:#000000:1|6..9:#000000:0|9..14:#000000:1|14..15:#000000:0

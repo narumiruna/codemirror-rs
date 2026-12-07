@@ -1,0 +1,57 @@
+[
+  {
+    "exports": ["EditorView", "BlockInfo", "BlockType", "Decoration", "WidgetType"],
+    "evidence": "Mounted comparisons cover measured and estimated block lookup, offscreen gaps, mapped scroll anchoring, a distant reveal, and the lifecycle of a real widget element: mount, equivalent reuse, update, pointer action, eviction, remount and removal. Chromium AX and private AT-SPI report the updated button name. The public native integration test also installs and reconfigures a replacement through a compartment while using the GPUI text input interface.",
+    "open": "Height index updates still scan block metadata; long paragraphs are shaped in full. Graduating needs incremental edits and resize/ancestor scroll tests at scale, styled marks and line classes, widget size invalidation and general event/coordinate overrides. No DOM API is implied."
+  },
+  {
+    "exports": ["Direction", "BidiSpan"],
+    "evidence": "utf16_bidi.rs and utf16_move_by_char.rs check span order and movement. The mounted mixed row uses the platform font faces and Parley cluster order. Its 18 character boxes match Chromium on both unrounded horizontal edges, including the 53.5 px Hebrew boundary; 12 rounded caret rectangles match.",
+    "open": "Bind configured isolate layers, paragraph base direction, embedding-level caret state, and all movement commands to the same measured surface. This scene has an LTR base."
+  },
+  {
+    "exports": ["drawSelection", "getDrawSelectionConfig", "RectangleMarker", "layer"],
+    "evidence": "The mounted editor paints stock selection and cursor markers; XGetImage checks selected and unselected Hebrew glyph backgrounds. view_selection_layers.rs checks the host-neutral layer contracts.",
+    "open": "General custom layer lifecycle, multiline edge fill, cursor blinking, native selection outside the editor, touch handles, and per-run vertical metrics."
+  },
+  {
+    "exports": ["keymap", "runScopeHandlers"],
+    "evidence": "The editor routes a physical Mod-z through the installed UTF-16 key dispatcher to the history field. The view restores the primary selection and text in a single undo.",
+    "open": "Complete physical key naming and layout fallback, non-editor scopes, dead-key shortcuts, and integration with the full command catalog."
+  },
+  {
+    "exports": ["ViewPlugin", "ViewUpdate", "logException"],
+    "evidence": "utf16_view_plugins.rs, utf16_view_batch.rs and view_exceptions.rs cover accepted update order, lifecycle and failure routing. The mounted editor uses that view for actual state and layout reports.",
+    "open": "Physical keydown, mousedown, mousemove and wheel events enter the host router. Extend this to the remaining events, widget target ownership, plugin decoration and measurement lifetimes."
+  },
+  {
+    "exports": ["BlockWrapper", "MatchDecorator", "highlightActiveLine", "highlightSpecialChars", "highlightTrailingWhitespace", "highlightWhitespace", "placeholder"],
+    "evidence": "utf16_display_block_wrappers.rs, view_matches.rs, view_highlights.rs, utf16_special_chars.rs, view_utf16_whitespace.rs and view_utf16_placeholder.rs check logical projections.",
+    "open": "Install each projection in this renderer, including styled text, dynamic match invalidation, replacement sizes and accessible placeholder content."
+  },
+  {
+    "exports": ["GutterMarker", "gutter", "gutterLineClass", "gutterWidgetClass", "gutters", "highlightActiveLineGutter", "lineNumberMarkers", "lineNumberWidgetMarker", "lineNumbers"],
+    "evidence": "view_gutters.rs, view_gutter_widgets.rs and utf16_line_numbers.rs cover marker/line/spacer planning. The separate X11 gutter scene checks a physical gutter action.",
+    "open": "Mount stock gutter elements alongside wrapped rows and block widgets in this surface. Measure reusable spacers; wire marker events, visual classes and accessible names."
+  },
+  {
+    "exports": ["crosshairCursor", "dropCursor", "rectangularSelection", "scrollPastEnd"],
+    "evidence": "view_utf16_rectangle.rs, view_text_drop.rs, view_pointer_auto_scroll.rs and view_utf16_scroll_past_end.rs test separate planners. The mounted scene verifies ordinary drag selection and vertical wheel/reveal, not text drag-and-drop.",
+    "open": "Modifier-driven rectangular selection, crosshair and drop cursor paint, move/copy drop payloads, drag outside the surface with automatic scrolling, and scroll-past-end padding."
+  },
+  {
+    "exports": ["getDialog", "getPanel", "panels", "showDialog", "showPanel"],
+    "evidence": "utf16_dialogs.rs and view_panels.rs cover panel ordering, selection and close effects. Separate goto and search X11 scenes mount individual panels.",
+    "open": "Install arbitrary panel/dialog factories in this surface; preserve child focus, layout margins, events, destruction and return focus on close."
+  },
+  {
+    "exports": ["activateHover", "closeHoverTooltip", "closeHoverTooltips", "getTooltip", "hasHoverTooltips", "hoverTooltip", "repositionTooltips", "showTooltip", "tooltips"],
+    "evidence": "view_utf16_hover_state.rs, utf16_hover_timing.rs and view_tooltip_box_lifetime.rs test the state, timing and measurement contracts. Separate X11 LSP/lint probes check specific popups.",
+    "open": "Bind all sources to physical pointer and keyboard input, drive the timer queue, retain popup elements, and place them against the actual scroll clip, overlap and resize geometry."
+  },
+  {
+    "exports": ["__test"],
+    "evidence": "Runtime export name verified from the pinned module. No public application API is inferred from its members.",
+    "open": "No native browser-internal test object."
+  }
+]

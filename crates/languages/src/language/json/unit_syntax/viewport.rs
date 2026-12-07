@@ -3,14 +3,14 @@ use std::sync::{Arc, LazyLock};
 use crate::{
     ConfigurationError, EditError,
     language::{
-        json::{JsonParseStep, JsonUnitParseJob, job::StagedFragment},
-        lezer::ParseError,
+        json::{JsonParseStep, JsonUnitParseJob},
+        lezer::{ParseError, PrefixBudget},
         unit_language::viewport::{Publication, Revision},
     },
     utf16::{EditorState, StateEffectType, StateUpdate, Text, Transaction, TransactionPlan},
 };
 
-use super::{ActiveJson, Attachment, JsonUnitMode, JsonUnitSyntax, attachment};
+use super::{ActiveJson, Attachment, JsonUnitMode, JsonUnitSyntax, PhysicalFragments, attachment};
 
 mod clock;
 mod scheduler;
@@ -26,10 +26,14 @@ pub(super) fn initial_prefix(
     active: &ActiveJson,
     text: &Text,
 ) -> Result<Option<Arc<JsonUnitSyntax>>, ConfigurationError> {
-    match active.mode {
-        JsonUnitMode::StockViewport { .. } => {
-            parse_prefix(active, text, text.len().min(INIT_TARGET), INIT_TARGET + 1)
-        }
+    match &active.mode {
+        JsonUnitMode::StockViewport(PrefixBudget::Rounds(_)) => parse_prefix(
+            active,
+            text,
+            text.len().min(INIT_TARGET),
+            &PrefixBudget::Rounds(INIT_TARGET + 1),
+            &PhysicalFragments::default(),
+        ),
         _ => Ok(None),
     }
 }
@@ -38,12 +42,12 @@ fn parse_prefix(
     active: &ActiveJson,
     text: &Text,
     target: usize,
-    rounds: usize,
+    budget: &PrefixBudget,
+    fragments: &PhysicalFragments,
 ) -> Result<Option<Arc<JsonUnitSyntax>>, ConfigurationError> {
-    let output = active
-        .language
-        .parse_job_utf16(text)
-        .advance_prefix(target, rounds);
+    let mut job = active.language.parse_job_utf16(text);
+    job.use_fragments(fragments);
+    let output = job.advance_prefix(target, budget);
     match output {
         Err(error) if active.language.is_strict() => Err(ConfigurationError::StrictSyntax(error)),
         Err(_) | Ok(None) => Ok(None),
@@ -57,50 +61,134 @@ fn parse_prefix(
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Progress {
+    ready: Option<Ready>,
+    // changes() takes the pending tree after saving the old fragments.
+    // Its frontier sets the next target, not the donor boundaries.
+    frontier: usize,
+}
+
+#[derive(Clone)]
+struct Ready {
+    syntax: Arc<JsonUnitSyntax>,
+    fragments: PhysicalFragments,
+}
+
 pub(super) fn update(
     previous: &Arc<Attachment>,
     revision: &Arc<Revision>,
     update: &StateUpdate<'_>,
 ) -> Result<Arc<Attachment>, ConfigurationError> {
-    if !update.changes().is_empty() {
-        let text = update.state().text();
-        let syntax = match previous.active.mode {
-            JsonUnitMode::StockViewport { edit_rounds } => {
-                parse_prefix(&previous.active, text, text.len(), edit_rounds.get())?
-            }
-            _ => None,
-        };
-        let fragment = match previous.active.mode {
-            JsonUnitMode::StockViewport { .. } => previous
-                .syntax
-                .as_ref()
-                .zip(syntax.as_deref())
-                .and_then(|(old, edited)| StagedFragment::from_edit(old, edited, update.changes())),
-            _ => None,
+    if let (Some(cx), JsonUnitMode::StockViewport(budget)) =
+        (&previous.timed, &previous.active.mode)
+    {
+        let Some(next) = cx.update(
+            revision,
+            previous.syntax.as_ref(),
+            update,
+            &PUBLISH,
+            budget,
+            JsonUnitSyntax::coverage,
+        )?
+        else {
+            return Ok(previous.clone());
         };
         return Ok(Arc::new(Attachment {
             active: previous.active.clone(),
-            syntax,
-            revision: Some(revision.changed(update.changes())),
-            fragment,
+            timed: Some(next.context),
+            syntax: next.syntax,
+            revision: Some(next.revision),
+            private: Default::default(),
+            fragments: PhysicalFragments::default(),
         }));
     }
-    if let Some(syntax) = Publication::newest(
+    let Progress {
+        ready: private,
+        frontier,
+    } = previous.private.lock().unwrap().clone();
+    if !update.changes().is_empty() {
+        let text = update.state().text();
+        let changes = update.changes();
+        let (donors, covered) = private.as_ref().map_or_else(
+            || {
+                (
+                    &previous.fragments,
+                    previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                )
+            },
+            |r| (&r.fragments, r.syntax.parsed_to()),
+        );
+        let mapped = donors.apply_changes(changes.gaps(), changes.length(), changes.new_length());
+        let syntax = match &previous.active.mode {
+            JsonUnitMode::StockViewport(budget) => parse_prefix(
+                &previous.active,
+                text,
+                revision.edit_target(changes, covered.max(frontier)),
+                budget,
+                &mapped,
+            )?,
+            _ => None,
+        };
+        let fragments = syntax
+            .as_ref()
+            .map(|s| mapped.add_tree(s.tree.raw()))
+            .unwrap_or(mapped);
+        return Ok(Arc::new(Attachment {
+            active: previous.active.clone(),
+            timed: None,
+            syntax,
+            revision: Some(revision.changed(update.changes())),
+            private: Default::default(),
+            fragments,
+        }));
+    }
+    let effect = Publication::newest(
         &PUBLISH,
         revision,
         previous.syntax.as_ref(),
         update,
         JsonUnitSyntax::coverage,
-    ) {
-        Ok(Arc::new(Attachment {
-            active: previous.active.clone(),
-            syntax: Some(syntax.clone()),
-            revision: Some(revision.clone()),
-            fragment: None,
-        }))
+    );
+    let ready = if let Some(syntax) = effect {
+        private
+            .filter(|r| Arc::ptr_eq(&r.syntax, syntax))
+            .unwrap_or_else(|| Ready {
+                syntax: syntax.clone(),
+                fragments: previous.fragments.add_tree(syntax.tree.raw()),
+            })
+    } else if let Some(mut ready) = private {
+        // A selection transaction also runs LanguageState.apply. It can
+        // publish previously private work; the old snapshot does not change.
+        if let JsonUnitMode::StockViewport(budget) = &previous.active.mode {
+            let target =
+                revision.edit_target(update.changes(), ready.syntax.parsed_to().max(frontier));
+            if !ready.syntax.covers(target)
+                && let Some(next) = parse_prefix(
+                    &previous.active,
+                    update.state().text(),
+                    target,
+                    budget,
+                    &ready.fragments,
+                )?
+                && next.coverage() > ready.syntax.coverage()
+            {
+                ready.fragments = ready.fragments.add_tree(next.tree.raw());
+                ready.syntax = next;
+            }
+        }
+        ready
     } else {
-        Ok(previous.clone())
-    }
+        return Ok(previous.clone());
+    };
+    Ok(Arc::new(Attachment {
+        active: previous.active.clone(),
+        timed: None,
+        syntax: Some(ready.syntax),
+        revision: Some(revision.clone()),
+        fragments: ready.fragments,
+        private: Default::default(),
+    }))
 }
 
 /// Failure to parse the current input or to publish a staged tree.
@@ -110,10 +198,10 @@ pub enum JsonUnitViewportError {
     State(EditError),
 }
 
-/// A caller-driven worker for lossless JSON viewport attachments.
-/// Live work and ready trees stay outside editor state. Use one worker for
-/// each host editor and pass that editor's current state on each request.
-/// An inactive viewport has no coverage and cannot publish a staged tree.
+/// Caller-driven work for lossless JSON viewport attachments. For a timed
+/// attachment, each caller advances the same private parse context. State
+/// services see only the published tree. For cold and round-budget attachments,
+/// retain the worker across requests to keep its live job.
 #[derive(Default)]
 pub struct JsonUnitViewport {
     binding: Option<Binding>,
@@ -122,7 +210,10 @@ pub struct JsonUnitViewport {
 struct Binding {
     revision: Arc<Revision>,
     job: JsonUnitParseJob,
+    fragments: PhysicalFragments,
+    restart: bool,
     ready: Option<Arc<JsonUnitSyntax>>,
+    refresh: std::sync::atomic::AtomicBool,
     error: Option<ParseError>,
 }
 
@@ -137,7 +228,8 @@ impl JsonUnitViewport {
             return Ok(false);
         };
         Ok(self
-            .ready(revision)
+            .ready_for(&attachment, revision)
+            .as_ref()
             .into_iter()
             .chain(attachment.syntax.iter())
             .any(|out| out.covers(upto)))
@@ -148,6 +240,22 @@ impl JsonUnitViewport {
             .as_ref()
             .filter(|live| Arc::ptr_eq(revision, &live.revision))
             .and_then(|live| live.ready.as_ref())
+    }
+
+    fn ready_for(
+        &self,
+        attachment: &Attachment,
+        revision: &Arc<Revision>,
+    ) -> Option<Arc<JsonUnitSyntax>> {
+        if let Some(cx) = &attachment.timed {
+            return cx.ready();
+        }
+        let private = attachment.private.lock().unwrap();
+        self.ready(revision)
+            .into_iter()
+            .chain(private.ready.as_ref().map(|r| &r.syntax))
+            .max_by_key(|s| s.coverage())
+            .cloned()
     }
 
     /// Do at most `rounds` live parser rounds without publishing. Return the
@@ -161,6 +269,14 @@ impl JsonUnitViewport {
         upto: usize,
         rounds: usize,
     ) -> Result<(usize, Option<Arc<JsonUnitSyntax>>), JsonUnitViewportError> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|a| a.timed.clone())
+        {
+            return cx
+                .ensure(upto, rounds)
+                .map_err(JsonUnitViewportError::Parse);
+        }
         self.ensure_slice(state, upto, rounds, false)
     }
 
@@ -198,6 +314,12 @@ impl JsonUnitViewport {
         if upto > state.text().len() {
             return Ok((0, None));
         }
+        let private = attachment.private.lock().unwrap().ready.clone();
+        if let Some(ready) = &private
+            && ready.syntax.covers(upto)
+        {
+            return Ok((0, Some(ready.syntax.clone())));
+        }
         if self
             .binding
             .as_ref()
@@ -208,24 +330,39 @@ impl JsonUnitViewport {
             }
             let retained = self.binding.take().and_then(|mut live| {
                 let changes = revision.changes_from(&live.revision)?;
-                (live.error.is_none() && live.job.rebind_unread_tail(state.text(), changes))
-                    .then_some(live.job)
+                (attachment.fragments.is_empty()
+                    && live.error.is_none()
+                    && live.job.rebind_unread_tail(state.text(), changes))
+                .then_some(live.job)
             });
             let job = retained.unwrap_or_else(|| {
-                attachment
-                    .active
-                    .language
-                    .parse_job_utf16(state.text())
-                    .with_staged_fragment(attachment.fragment.as_ref())
+                let mut job = attachment.active.language.parse_job_utf16(state.text());
+                if attachment.active.mode.stock() {
+                    job.use_fragments(&attachment.fragments);
+                }
+                job
             });
             self.binding = Some(Binding {
                 revision: revision.clone(),
                 job,
+                fragments: attachment.fragments.clone(),
+                restart: false,
+                refresh: Default::default(),
                 ready: None,
                 error: None,
             });
         }
         let live = self.binding.as_mut().expect("bound viewport");
+        if let Some(ready) = private
+            && live
+                .ready
+                .as_ref()
+                .is_none_or(|s| s.coverage() < ready.syntax.coverage())
+        {
+            live.ready = Some(ready.syntax);
+            live.fragments = ready.fragments;
+            live.restart = true;
+        }
         let covered = live
             .ready
             .iter()
@@ -245,6 +382,13 @@ impl JsonUnitViewport {
             .map(|syntax| syntax.parsed_to())
             .max()
             .unwrap_or(0);
+        if std::mem::take(&mut live.restart) {
+            let mut job = attachment.active.language.parse_job_utf16(state.text());
+            // A completed stopAt or takeTree starts the next ParseContext
+            // job from its fragments, even when no donor can be shifted.
+            job.use_fragments(&live.fragments);
+            live.job = job;
+        }
         let step = advance(&mut live.job, covered).map_err(|error| {
             live.error = Some(error);
             JsonUnitViewportError::Parse(error)
@@ -257,9 +401,31 @@ impl JsonUnitViewport {
                 output.parsed_to,
                 output.complete,
             ));
+            if attachment.active.mode.stock() {
+                live.fragments = live.fragments.add_tree(syntax.tree.raw());
+                live.restart = !output.complete;
+                let mut private = attachment.private.lock().unwrap();
+                if private
+                    .ready
+                    .as_ref()
+                    .is_none_or(|r| r.syntax.coverage() <= syntax.coverage())
+                {
+                    private.ready = Some(Ready {
+                        syntax: syntax.clone(),
+                        fragments: live.fragments.clone(),
+                    });
+                }
+            }
             live.ready = Some(syntax.clone());
             Ok((step.rounds, Some(syntax)))
         } else {
+            if step.rounds != 0
+                && attachment.active.mode.stock()
+                && let Some(pos) = live.job.position()
+            {
+                let mut private = attachment.private.lock().unwrap();
+                private.frontier = private.frontier.max(pos);
+            }
             Ok((step.rounds, None))
         }
     }
@@ -272,18 +438,26 @@ impl JsonUnitViewport {
         &self,
         state: &EditorState,
     ) -> Result<Option<TransactionPlan>, EditError> {
-        let Some(live) = &self.binding else {
-            return Ok(None);
-        };
-        let Some(syntax) = &live.ready else {
-            return Ok(None);
-        };
         let Some(attachment) = attachment(state)? else {
+            return Ok(None);
+        };
+        let Some(revision) = attachment.revision.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(cx) = &attachment.timed {
+            return cx.plan(
+                &PUBLISH,
+                revision,
+                attachment.syntax.as_ref(),
+                JsonUnitSyntax::coverage,
+            );
+        }
+        let Some(syntax) = self.ready_for(&attachment, revision) else {
             return Ok(None);
         };
         Publication::plan(
             &PUBLISH,
-            (&live.revision, syntax),
+            (revision, &syntax),
             (attachment.revision.as_ref(), attachment.syntax.as_ref()),
             state.text().len(),
             JsonUnitSyntax::coverage,

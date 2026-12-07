@@ -144,13 +144,22 @@ impl StdioCodec {
             max: self.max_body_bytes,
         };
         write(&mut body).map_err(|_| FrameError::BodyTooLarge)?;
-        let header = format!("Content-Length: {}\r\n\r\n", body.bytes.len());
+        self.frame_body(&body.bytes)
+    }
+
+    /// Frame an already encoded JSON body, including lossless session output. The limits
+    /// apply to UTF-8 bytes. This method does not parse or change the JSON.
+    pub fn frame_body(&self, body: &[u8]) -> Result<Vec<u8>, FrameError> {
+        if body.len() > self.max_body_bytes {
+            return Err(FrameError::BodyTooLarge);
+        }
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
         if header.len() > self.max_header_bytes {
             return Err(FrameError::HeaderTooLarge);
         }
-        let mut frame = Vec::with_capacity(header.len() + body.bytes.len());
+        let mut frame = Vec::with_capacity(header.len() + body.len());
         frame.extend_from_slice(header.as_bytes());
-        frame.extend_from_slice(&body.bytes);
+        frame.extend_from_slice(body);
         Ok(frame)
     }
 

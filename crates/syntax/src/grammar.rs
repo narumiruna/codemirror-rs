@@ -5,6 +5,7 @@ use super::{
     Tables, Tokenizer, action, context::ErasedTracker, tokenize,
 };
 
+pub(crate) mod compact;
 mod json;
 
 pub use json::STOCK_JSON_GRAMMAR;
@@ -74,10 +75,18 @@ impl std::error::Error for GrammarError {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FragmentLookbehind {
+    None,
+    Unit,
+    Line,
+}
+
 /// A validated v14 parser for strict LR, bounded GLR, and bounded recovery.
 #[derive(Debug)]
 pub struct Parser {
     pub(super) tables: Tables,
+    pub(super) transitions: Option<compact::Transitions>,
     pub(super) names: Arc<[Box<str>]>,
     pub(super) top_rule: [u16; 2],
     pub(super) eof: u16,
@@ -89,6 +98,13 @@ pub struct Parser {
     pub(super) context_tracker: Option<ErasedTracker>,
     pub(super) prune_recovery_frontier: bool,
     pub(super) go_glr_profile: bool,
+    pub(super) xml_recovery_profile: bool,
+    pub(super) cpp_recovery_profile: bool,
+    pub(super) packed_unit_output: bool,
+    pub(super) forward_unit_fragments: bool,
+    pub(super) fragment_lookbehind: FragmentLookbehind,
+    pub(super) lezer_recovery_stages: bool,
+    pub(super) buffer_length: usize,
     // Only the unmodified stock configuration can produce JSON GLR proofs.
     pub(super) json_recovery_id: Option<Arc<()>>,
 }
@@ -217,6 +233,7 @@ impl Parser {
             .map_err(|offset| GrammarError::InvalidTokenPrecedence { offset })?;
         Ok(Self {
             tables,
+            transitions: None,
             names,
             top_rule: spec.top_rule,
             eof,
@@ -228,6 +245,13 @@ impl Parser {
             context_tracker: None,
             prune_recovery_frontier: false,
             go_glr_profile: false,
+            xml_recovery_profile: false,
+            cpp_recovery_profile: false,
+            packed_unit_output: false,
+            forward_unit_fragments: false,
+            fragment_lookbehind: FragmentLookbehind::None,
+            lezer_recovery_stages: false,
+            buffer_length: crate::tree::cold::BUFFER,
             json_recovery_id: None,
         })
     }
@@ -289,12 +313,49 @@ impl Parser {
         Ok(self)
     }
 
+    /// Index exact transitions for a compact grammar. Larger grammars and
+    /// grammars with wildcard rows keep the packed table walk.
+    #[doc(hidden)]
+    pub fn with_compact_transitions(mut self) -> Self {
+        if let Some(index) = compact::Transitions::build(&self) {
+            // Saved checkpoints include work spent with the old lookup path.
+            Arc::make_mut(&mut self.names);
+            self.json_recovery_id = None;
+            self.transitions = Some(index);
+        }
+        self
+    }
+
     // Use the pinned normal-round score cap in bounded recovery only.
     #[doc(hidden)]
     pub fn with_pruned_recovery(mut self) -> Self {
         self.prune_recovery_frontier = true;
         self.json_recovery_id = None;
         self
+    }
+
+    /// Pack named records from the winning Lezer grammar recovery branch at
+    /// an editor cutoff. This profile uses only built-in DFA tokenizers.
+    #[doc(hidden)]
+    pub fn with_lezer_recovery(mut self) -> Self {
+        self.lezer_recovery_stages = true;
+        self.with_pruned_recovery().with_packed_unit_output()
+    }
+
+    /// Keep stock C++ forks until the whole position advances. Count large
+    /// reductions even when external tokenizers participate in the parse.
+    #[doc(hidden)]
+    pub fn with_cpp_recovery(mut self) -> Self {
+        self.cpp_recovery_profile = true;
+        self.with_pruned_recovery()
+    }
+
+    /// Use shared recovery stacks and memoized attribute text for stock XML.
+    /// Keep the ordinary work and progress budgets.
+    #[doc(hidden)]
+    pub fn with_xml_recovery(mut self) -> Self {
+        self.xml_recovery_profile = true;
+        self.with_pruned_recovery().with_packed_unit_output()
     }
 
     /// Use the bounded GLR profile for the stock Go grammar. This does not
@@ -306,8 +367,68 @@ impl Parser {
         self
     }
 
+    /// Use the cold builder for ordinary permissive output and byte or unit
+    /// job cutoffs. Eligible normal forks record bounded winner histories.
+    /// This does not change parser work, progress, or frontier limits.
+    #[doc(hidden)]
+    pub fn with_packed_unit_output(mut self) -> Self {
+        self.packed_unit_output = true;
+        self.json_recovery_id = None;
+        self
+    }
+
+    /// Permit physical Tree reuse for an immutable grammar with forward-only
+    /// token reads. Its tokenizer decisions must be valid inside an accepted
+    /// LR reduction, and specializers must be immutable. A state attachment
+    /// must still opt in to capturing and mapping its own published records.
+    #[doc(hidden)]
+    pub fn with_forward_unit_fragments(mut self) -> Self {
+        self.forward_unit_fragments = true;
+        self.with_packed_unit_output()
+    }
+
+    /// Like `with_forward_unit_fragments`, but a tokenizer can inspect one
+    /// preceding selected UTF-16 unit. The fragment cursor must prove that
+    /// unit at the left cut, even when the host marks the cut closed.
+    #[doc(hidden)]
+    pub fn with_predecessor_unit_fragments(mut self) -> Self {
+        self.fragment_lookbehind = FragmentLookbehind::Unit;
+        self.with_forward_unit_fragments()
+    }
+
+    /// Physical output for a strict indentation tracker. Tokenizers
+    /// may inspect preceding selected units through the previous LF. A reused
+    /// Tree must have the current context hash and an identity reuse transition.
+    #[doc(hidden)]
+    pub fn with_indent_unit_fragments(mut self) -> Self {
+        self.fragment_lookbehind = FragmentLookbehind::Line;
+        self.with_forward_unit_fragments()
+    }
+
+    pub(super) fn tracks_fragment_history(&self) -> bool {
+        self.xml_recovery_profile || self.forward_unit_fragments
+    }
+
     pub(super) fn is_token_term(&self, term: u16) -> bool {
         is_token_term(term, self.names.len(), self.eof, self.max_term)
+    }
+
+    /// Maximum span, in UTF-16 units, of an ordinary packed TreeBuffer.
+    /// The Lezer default is 1024; zero keeps nonempty spans out of buffers.
+    pub fn buffer_length(&self) -> usize {
+        self.buffer_length
+    }
+
+    /// Configure the physical layout without changing the grammar's tokens
+    /// or reductions. Do not import checkpoints produced for another layout.
+    pub fn with_buffer_length(mut self, length: usize) -> Self {
+        if length != self.buffer_length {
+            Arc::make_mut(&mut self.names);
+            self.json_recovery_id = None;
+            self.buffer_length = length;
+            self.packed_unit_output = true;
+        }
+        self
     }
 
     pub fn tables(&self) -> &Tables {

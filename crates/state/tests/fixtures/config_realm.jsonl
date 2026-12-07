@@ -1,0 +1,9 @@
+{"name":"intl","result":"1.234,50","events":[]}
+{"name":"replace","result":"012","events":[["b",0],["a",1],["a",2]]}
+{"name":"receiver","result":[true,true,7],"events":["probe",7]}
+{"name":"delete default","result":[["getPlaceholder",1],["parent",4]],"events":["delete"]}
+{"name":"throw","result":{"error":"RangeError"},"events":["x"]}
+{"name":"bigint","result":"7","events":[true]}
+{"name":"brand","result":{"error":"TypeError"},"events":[]}
+{"name":"iterator close","result":{"error":"RangeError"},"events":["next","get","next","rule","finally"]}
+{"name":"iterator throws","result":{"error":"SyntaxError"},"events":["next","get","next","finally"]}

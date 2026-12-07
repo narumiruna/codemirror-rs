@@ -75,6 +75,12 @@ fn replay_regex_command_transactions_in_units() {
             .unwrap()
             .extend(std::iter::repeat_n(u16::from(b'x'), pad));
         let doc = Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
+        let cut: Option<[usize; 2]> = serde_json::from_value(row["cut"].clone()).unwrap();
+        let doc = if let Some([a, b]) = cut {
+            doc.replace(a..b, &Text::default()).unwrap()
+        } else {
+            doc
+        };
         let before: Vec<[usize; 2]> = serde_json::from_value(row["before"].clone()).unwrap();
         let selection_before = EditorSelection::new(
             before
@@ -89,6 +95,18 @@ fn replay_regex_command_transactions_in_units() {
             .with_read_only(row["readOnly"] == true);
         let state =
             EditorState::new_with_config(TextInput::Text(&doc), selection_before, config).unwrap();
+        let state = if let Some(prime) = row["prime"].as_str() {
+            let pattern = prime.encode_utf16().collect::<Vec<_>>();
+            select_regexp_matches(&state, &pattern, false)
+                .unwrap()
+                .unwrap()
+                .transaction
+                .apply(&state)
+                .unwrap()
+                .state
+        } else {
+            state
+        };
         let pattern: Vec<u16> = serde_json::from_value(row["pattern"].clone()).unwrap();
         let ignore_case = row["ignoreCase"].as_bool().unwrap();
         let action = row["action"].as_str().unwrap();
@@ -119,11 +137,7 @@ fn replay_regex_command_transactions_in_units() {
         assert_eq!(command.is_some(), !expected.is_null(), "{name}");
         let Some(command) = command else { continue };
         let scroll = command.scroll_target().map(range);
-        assert_eq!(
-            command.transaction.scroll_into_view,
-            scroll.is_some(),
-            "{name}"
-        );
+        assert!(!command.transaction.scroll_into_view, "{name}");
         assert_eq!(command.transaction.changes.length(), doc.len(), "{name}");
         let changes = wire(&command.transaction.changes);
         let selected = command
@@ -249,6 +263,112 @@ fn regex_options_match_pinned_windows_and_callback_order() {
     }
 }
 
+#[path = "fixtures/search_copy_windows.rs"]
+mod copies;
+
+#[test]
+fn installed_query_and_stock_form_resolve_long_copy_windows() {
+    use codemirror_rs::utf16::{Extension, search::*, view::EditorView};
+    for c in copies::cases() {
+        let line: Vec<_> = c.line.encode_utf16().collect();
+        let text = Text::from_lines(&[&[79, 75], &line]).unwrap();
+        let state = EditorState::new_with_extensions(
+            TextInput::Text(&text),
+            EditorSelection::single(0, 0),
+            Extension::group([
+                extension(SearchConfig {
+                    regexp: Some(true),
+                    ..Default::default()
+                }),
+                extension(SearchConfig {
+                    case_sensitive: Some(true),
+                    ..Default::default()
+                }),
+            ]),
+        )
+        .unwrap();
+        let mut view = EditorView::new(state);
+        let open = open_search_panel(view.state(), SearchPanelInput::Missing)
+            .unwrap()
+            .unwrap();
+        view.dispatch(&[open.as_spec()]).unwrap();
+        assert!(get_search_panel::<StockSearchPanel>(&view).is_some());
+        let state = view.state().clone();
+        let form = stock_search_form_mut(&mut view).unwrap();
+        assert!(form.fields().regexp && form.fields().case_sensitive && form.shows_replacement());
+        form.fields_mut().search = c.pattern.encode_utf16().collect();
+        form.fields_mut().replacement = "<$1|$2|$8|$9>".encode_utf16().collect();
+        let query = form.commit(&state).unwrap().unwrap();
+        view.dispatch(&[query.as_spec()]).unwrap();
+
+        let stored = get_search_query(view.state());
+        let mut cursor = stored.cursor(view.state(), 0..text.len()).unwrap();
+        assert_eq!(cursor.try_next().unwrap().unwrap().range, 0..2);
+        if let Some(groups) = &c.captures {
+            let hit = cursor.try_next().unwrap().unwrap();
+            assert_eq!(hit.range, 3..text.len());
+            assert_eq!(
+                hit.captures,
+                groups
+                    .iter()
+                    .map(|s| Some(s.encode_utf16().collect()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(cursor.try_next().unwrap().is_none());
+        drop(cursor);
+        let form = get_search_panel::<StockSearchPanel>(&view).unwrap().form();
+        let Some(QueryCommandResult::Update(next)) =
+            form.enter(&view, SearchPanelField::Search, false).unwrap()
+        else {
+            panic!("missing Find")
+        };
+        view.dispatch(&[next.transaction.as_spec()]).unwrap();
+        let selected = view.state().selection().main();
+        assert_eq!(selected.from()..selected.to(), 0..2);
+        let QueryCommandResult::Update(replace) = QueryCommand::ReplaceAll
+            .run(&view, SearchPanelInput::Focused)
+            .unwrap()
+        else {
+            panic!("missing Replace All")
+        };
+        view.dispatch(&[replace.transaction.as_spec()]).unwrap();
+        assert_eq!(
+            view.state().text().to_lines(),
+            c.replaced()
+                .split('\n')
+                .map(|s| s.encode_utf16().collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn second_read_of_a_mandatory_capture_rejects_an_incompatible_suffix() {
+    // Group 1 has a second, independent read. This is not an equal-half copy.
+    let units: Vec<_> = format!("{}bb", "a".repeat(8192)).encode_utf16().collect();
+    let pattern: Vec<_> = format!(r"OK|^{}(b|c)\9\1\2\3\4\5\6\7\8\1$", "(a+)".repeat(8))
+        .encode_utf16()
+        .collect();
+    let doc = Text::from_lines(&[&[79, 75], &units]).unwrap();
+    let state = EditorState::new(doc.clone(), EditorSelection::single(0, 2)).unwrap();
+    let mut cursor =
+        StateRegExpCursor::new(&state, &pattern, 0..doc.len(), Default::default()).unwrap();
+    assert_eq!(cursor.try_next().unwrap().unwrap().range, 0..2);
+    assert_eq!(cursor.try_next(), Ok(None));
+
+    let end = EditorState::new(doc.clone(), EditorSelection::single(doc.len(), doc.len())).unwrap();
+    for result in [
+        replace_all_regexp_command(&state, &pattern, &[98], false, false),
+        select_regexp_matches(&state, &pattern, false),
+        replace_next_regexp(&state, &pattern, &[98], false, false),
+        find_next_regexp(&state, &pattern, false),
+        find_previous_regexp(&end, &pattern, false),
+    ] {
+        assert!(result.is_ok());
+    }
+}
+
 #[test]
 fn regex_commands_ignore_empty_patterns_and_report_pattern_errors() {
     let doc = Text::from_lines(&[&[0xd83d, 0xde00]]).unwrap();
@@ -270,7 +390,7 @@ fn regex_commands_ignore_empty_patterns_and_report_pattern_errors() {
             .unwrap()
             .is_none()
     );
-    for pattern in ["(", "(?=.+)."] {
+    for pattern in ["(", r"(?=(.+))\2"] {
         let pattern: Vec<_> = pattern.encode_utf16().collect();
         let error = select_regexp_matches(&state, &pattern, false).unwrap_err();
         assert!(matches!(

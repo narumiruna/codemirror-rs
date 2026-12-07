@@ -51,26 +51,34 @@ fn missing_attribute_closers_match_pinned_less_services() {
 }
 
 #[test]
-fn other_bracket_errors_keep_the_existing_fallback() {
-    // A missing name or value can also produce a single empty GLR error.
-    // Do not accept that result as a missing closer.
-    for source in [
-        ".a[ { color: red; }",
-        ".a[data-x= { color: red; }",
-        ".a[data-x=\"x\", .b { color: red; }",
-        ".a[data-x=\"x\" { color: red;",
-        "@a: @theme[key { color: red; }",
-        ".a[data-x=\"{ { color: red; }",
-        ".a[data-x /* x { color: red; }",
-        ".a[data-x=\"x\" { color: red; }\n.b[data-x=\"y\" { color: red; }",
+fn malformed_attribute_and_subscript_errors_keep_pinned_declarations() {
+    for (source, declarations) in [
+        (".a[ { color: red; }", vec!["color: red"]),
+        (".a[data-x= { color: red; }", vec!["color: red"]),
+        (".a[data-x=\"x\", .b { color: red; }", vec!["color: red"]),
+        (".a[data-x=\"x\" { color: red;", vec!["color: red"]),
+        (
+            "@a: @theme[key { color: red; }",
+            vec!["@a: @theme[key { color: red"],
+        ),
+        (".a[data-x=\"{ { color: red; }", vec!["color: red"]),
+        (".a[data-x /* x { color: red; }", vec!["color: red"]),
+        (
+            ".a[data-x=\"x\" { color: red; }\n.b[data-x=\"y\" { color: red; }",
+            vec!["color: red", "color: red"],
+        ),
     ] {
         let doc = LessDocument::parse(Text::new(source));
         assert!(
             doc.nodes().any(|node| node.kind() == LessNodeKind::Error),
             "{source:?}"
         );
-        assert!(
-            !doc.nodes().any(|node| node.kind() == LessNodeKind::RuleSet),
+        assert_eq!(
+            doc.nodes()
+                .filter(|n| n.kind() == LessNodeKind::Declaration)
+                .map(|n| &source[n.range()])
+                .collect::<Vec<_>>(),
+            declarations,
             "{source:?}"
         );
     }

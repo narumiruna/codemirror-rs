@@ -31,6 +31,9 @@ use codemirror_rs::{
 };
 use serde_json::{Value, json};
 
+#[path = "fixtures/deep_glr.rs"]
+mod deep_glr;
+
 fn fixture(kind: &str) -> impl Iterator<Item = Value> {
     include_str!("fixtures/go_language_handle.jsonl")
         .lines()
@@ -273,30 +276,41 @@ fn strict_edits_and_reconfiguration_are_atomic() {
 }
 
 #[test]
-fn checked_limits_do_not_publish_strict_trees_or_raw_editor_fallback() {
+fn deep_go_ambiguity_matches_the_pinned_rows() {
+    let row = deep_glr::fixture("go");
+    let source = row["source"].as_str().unwrap();
+    let units: Vec<_> = source.encode_utf16().collect();
+    for strict in [false, true] {
+        let handle = go_language().configure(Some(strict), None);
+        let rows = |s: &str, tree: &SyntaxTree| raw_rows(tree, s);
+        for tree in [
+            handle.parse(source).unwrap(),
+            handle.parse_utf16(&units).unwrap(),
+        ] {
+            assert_eq!(rows(source, &tree), row["full"]);
+            assert_eq!(deep_glr::packed(&tree), row["packed"]["full"]);
+        }
+        let state = EditorState::with_extensions(source, handle.extension()).unwrap();
+        let snapshot = snapshot(&state);
+        assert!(!go(&snapshot).is_recovered());
+        assert_eq!(editor_rows(go(&snapshot)), row["full"]);
+
+        deep_glr::disjoint(
+            &row,
+            |input, ranges| handle.parse_utf16_ranges(input, ranges),
+            rows,
+        );
+        let mut job = handle.parse_job_utf16(units.clone());
+        deep_glr::staged(&row, strict, |stop, rounds| job.advance(stop, rounds), rows);
+        let mut job = handle.parse_job(codemirror_rs::Text::new(source));
+        deep_glr::staged(&row, strict, |stop, rounds| job.advance(stop, rounds), rows);
+    }
+}
+
+#[test]
+fn go_stack_cut_preserves_the_checked_depth_failure() {
     let stock = go_language();
     let strict = stock.configure(Some(true), None);
-    let source = format!("var v={}0{}\n", "f[T](".repeat(24), ")".repeat(24));
-    let limit = stock.parse(&source).expect_err("expected a work limit");
-    assert!(matches!(limit, ParseError::LimitExceeded { offset } if offset <= source.len()));
-    for handle in [stock, &strict] {
-        assert_eq!(handle.parse(&source).unwrap_err(), limit);
-        let mut job = handle.parse_job(codemirror_rs::Text::new(source.as_str()));
-        assert_eq!(job.advance(source.len(), 500).unwrap_err(), limit);
-        assert!(job.advance(source.len(), 500).unwrap().output.is_none());
-    }
-    assert_eq!(
-        EditorState::with_extensions(source.as_str(), strict.extension()).err(),
-        Some(ConfigurationError::StrictSyntax(limit))
-    );
-    let state = EditorState::with_extensions(source.as_str(), stock.extension()).unwrap();
-    let snapshot = snapshot(&state);
-    let doc = go(&snapshot);
-    assert!(doc.is_recovered());
-    assert_eq!(
-        editor_rows(doc),
-        json!({"rows": [[0, 3, 0, source.len()], [1, 0, 0, source.len()]]})
-    );
     let row = fixture("depth").next().unwrap();
     let depth = byte(&row["depth"]);
     let source = format!("var x = {}1{};\n", "(".repeat(depth), ")".repeat(depth));
@@ -314,7 +328,7 @@ fn checked_limits_do_not_publish_strict_trees_or_raw_editor_fallback() {
 }
 
 #[test]
-fn checked_recovery_matches_the_pin_or_keeps_only_a_verified_prefix() {
+fn checked_recovery_matches_the_pin_across_repeated_force_trials() {
     let stock = go_language();
     let strict = stock.configure(Some(true), None);
     let row = fixture("recovery").next().unwrap();
@@ -335,30 +349,17 @@ fn checked_recovery_matches_the_pin_or_keeps_only_a_verified_prefix() {
     assert!(go(&recovered).is_recovered());
     assert_eq!(editor_rows(go(&recovered)), row["recovered"]);
 
-    // A harder malformed tail still exhausts bounded recovery. Only the
-    // synchronous permissive parser can publish a verified prefix and error.
-    let prefix = "package p\r\nvar café = 1\r\n";
-    let incomplete = format!("func {}\r\n", "f(".repeat(8));
-    let source = prefix.to_owned() + &incomplete.repeat(32);
-    assert!(matches!(
-        stock.parse(&source).err(),
-        Some(ParseError::LimitExceeded { offset })
-            if offset >= prefix.len() && source.is_char_boundary(offset)
-    ));
-    let state = EditorState::with_extensions(source.as_str(), stock.extension()).unwrap();
-    let fallback = snapshot(&state);
-    let doc = go(&fallback);
-    assert!(doc.is_recovered());
-    let children = doc
-        .root()
-        .children()
-        .map(|node| (node.term(), node.range()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        children,
-        [(4, 0..9), (111, 11..24), (0, prefix.len()..source.len())]
-    );
-    assert_eq!(fallback.reuse_stats(), Default::default());
+    for tail in fixture("recovery-tail") {
+        let source = tail["source"].as_str().unwrap();
+        assert_eq!(
+            raw_rows(&stock.parse(source).unwrap(), source),
+            tail["recovered"]
+        );
+        let state = EditorState::with_extensions(source, stock.extension()).unwrap();
+        let syntax = snapshot(&state);
+        assert!(go(&syntax).is_recovered());
+        assert_eq!(editor_rows(go(&syntax)), tail["recovered"]);
+    }
 }
 
 fn load_go() -> Arc<NativeLanguageSupport> {

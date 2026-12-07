@@ -112,11 +112,9 @@ try {
     });
     emit({name: 'valid', ...capture(initial, install(strict))});
     emit({name: 'shifted', edit: [0, 0, units(prefix)], ...capture(shifted, install(strict))});
-    // The host accepts a failed overlay without substituting the fallback.
-    const omit = markdown({codeLanguages: word => word === 'wast' ? null : word === '\ud800' ? strict : wastLanguage});
-    emit({name: 'strict omission', edit: [at, at, units('\ud800 ')], failure, ...capture(broken, omit)});
+    emit({name: 'strict rejection', edit: [at, at, units('\ud800 ')], failure});
     emit({name: 'permissive recovery', ...capture(broken, install(named))});
-    emit({name: 'strict repair', edit: [at, at + 2, []], ...capture(shifted, install(strict))});
+    emit({name: 'valid after rejection', edit: [at, at, [32]], ...capture(shifted.replace(at, at, Text.of([' '])), install(strict))});
 
     // Each opener scans across the remaining gaps to EOF. Close the fallback
     // Apps on each line without ever producing a block comment closer `;)`.
@@ -126,6 +124,13 @@ try {
         : ['- ```wast', ...Array(64).fill('  ' + repeated), '  ```']);
     for (const mode of ['quote', 'list']) {
         emit({name: `bounded ${mode}`, ...capture(stress(mode), install(named.configure({bufferLength: 0})), true)});
+        const prefix = mode === 'quote' ? '> ' : '  ';
+        const open = mode === 'quote' ? '> ```wast' : '- ```wast';
+        const segment = '\\"'.repeat(64) + '😀';
+        for (const tail of ['', '"', '\udc00(ok "next")']) {
+            const body = Array.from({length: 40}, (_, i) => prefix + (i === 0 ? '"' : '') + segment + (i === 39 ? tail : ''));
+            emit({name: 'string scan', mode, tail: units(tail), ...capture(Text.of([open, ...body, prefix + '```']), install(named), true)});
+        }
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

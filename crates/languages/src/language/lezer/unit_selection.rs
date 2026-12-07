@@ -11,6 +11,7 @@ use crate::{
     utf16::{ChangeSet, EditorSelection, EditorState, TransactionPlan},
 };
 
+use codemirror_commands::utf16::number as number_motion;
 use std::ops::Range;
 
 use super::{CLOSED_BY, OPENED_BY, SyntaxNode, SyntaxTree, UnitNode};
@@ -137,12 +138,36 @@ impl MotionNode for MarkdownUnitNode<'_> {
 
 fn syntax_target(
     state: &EditorState,
-    mut node: impl MotionNode,
+    node: impl MotionNode,
     head: usize,
     direction: Assoc,
 ) -> Result<usize, EditError> {
-    while let Some(child) = node.enter(head) {
-        node = child;
+    let (edge, bracket) = syntax_edge(node, head as f64, direction, |r| state.slice_doc(r))?;
+    if let Some(pos) = bracket
+        && let Some(mate) = match_brackets(state, pos, direction, BracketConfig::default())?
+            .filter(|m| m.matched)
+            .and_then(|m| m.end)
+    {
+        return Ok(if direction == Assoc::After {
+            mate.end
+        } else {
+            mate.start
+        });
+    }
+    Ok(edge)
+}
+
+// Return the node edge and the optional bracket origin in document coordinates.
+fn syntax_edge(
+    mut node: impl MotionNode,
+    head: f64,
+    direction: Assoc,
+    mut slice: impl FnMut(Range<usize>) -> Result<Vec<u16>, EditError>,
+) -> Result<(usize, Option<usize>), EditError> {
+    if head >= 0. && head.fract() == 0. && head <= node.range().end as f64 {
+        while let Some(child) = node.enter(head as usize) {
+            node = child;
+        }
     }
     let forward = direction == Assoc::After;
     let mut at = head;
@@ -153,38 +178,104 @@ fn syntax_target(
         children.next_back()
     } {
         let range = child.range();
-        if (forward && range.end <= at) || (!forward && range.start >= at) {
+        if (forward && range.end as f64 <= at) || (!forward && range.start as f64 >= at) {
             continue;
         }
         if child.has_bracket_role(forward)
             || range.len() > 2
             || child.children().next().is_some()
             || (!range.is_empty()
-                && state
-                    .slice_doc(range.clone())?
+                && slice(range.clone())?
                     .into_iter()
                     .any(|unit| !is_indent_whitespace(unit) && !matches!(unit, 44 | 46 | 59 | 58)))
         {
             node = child;
             children = node.children();
         } else {
-            at = if forward { range.end } else { range.start };
+            at = if forward { range.end } else { range.start } as f64;
         }
     }
     let range = node.range();
-    if node.has_bracket_role(forward)
-        && let Some(found) = match_brackets(
-            state,
-            if forward { range.start } else { range.end },
-            direction,
-            BracketConfig::default(),
-        )?
-        && found.matched
-        && let Some(mate) = found.end
-    {
-        return Ok(if forward { mate.end } else { mate.start });
+    Ok((
+        if forward { range.end } else { range.start },
+        node.has_bracket_role(forward)
+            .then_some(if forward { range.start } else { range.end }),
+    ))
+}
+
+/// Number motion reads the same published field without re-parsing the text.
+/// Negative heads resolve at the root; childAfter/Before still compare the
+/// original coordinate, not zero.
+pub fn number_syntax_motion(
+    state: &crate::utf16::numeric::EditorState,
+    dir: Assoc,
+    extend: bool,
+) -> Result<Option<crate::utf16::numeric::TransactionPlan>, EditError> {
+    let tree = unit_language::number_tree(state)?;
+    number_motion::syntax_motion(state, dir, extend, |head| {
+        let Some(tree) = tree else { return Ok(0.) };
+        let root = UnitNode::unmounted(tree.root());
+        let (edge, bracket) = syntax_edge(root, head, dir, |r| {
+            Ok(state
+                .snapshot()
+                .slice_doc(r.start as f64, Some(r.end as f64)))
+        })?;
+        if let Some(pos) = bracket
+            && let Some(mate) =
+                crate::language::utf16::match_number_brackets(state, pos as f64, dir)?
+                    .filter(|m| m.matched)
+                    .and_then(|m| m.end)
+        {
+            return Ok(if dir == Assoc::After {
+                mate.end
+            } else {
+                mate.start
+            });
+        }
+        Ok(edge as f64)
+    })
+}
+
+pub fn number_parent_syntax(
+    state: &crate::utf16::numeric::EditorState,
+) -> Result<Option<crate::utf16::numeric::TransactionPlan>, EditError> {
+    use crate::utf16::numeric::{EditorSelection as Sel, SelectionRange as R};
+    let Some(tree) = unit_language::number_tree(state)? else {
+        return Ok(None);
+    };
+    let before = state.snapshot().selection();
+    let mut ranges = Vec::new();
+    for range in before.ranges() {
+        let r = range.ok_or(EditError::InvalidSelection)?;
+        // No document node can contain a negative lower bound.
+        if r.from < 0. {
+            ranges.push(r);
+            continue;
+        }
+        let checked = r.to_checked()?;
+        let span = checked.from()..checked.to();
+        let parent = choose_parent(&span, |side| {
+            resolve_parent(
+                tree.root(),
+                ParentQuery {
+                    selection: &span,
+                    at: span.start,
+                    side,
+                    include_root: false,
+                },
+                SyntaxNode::range,
+                SyntaxNode::children,
+                Some,
+            )
+        });
+        ranges.push(parent.map_or(r, |p| R::undirectional_range(p.start as f64, p.end as f64)));
     }
-    Ok(if forward { range.end } else { range.start })
+    let next = Sel::create(ranges, before.main_index())?;
+    if next.equals(before, false)? {
+        Ok(None)
+    } else {
+        number_motion::selection_plan(state, next, true).map(Some)
+    }
 }
 
 /// Expand each selection to a larger non-root node of the active lossless LR
@@ -203,10 +294,10 @@ pub fn select_lr_parent_syntax_utf16(
         Some(syntax @ (UnitSyntax::Html(_) | UnitSyntax::Vue(_))) => {
             select_mounted_parent(state, syntax.unit_root())
         }
-        Some(UnitSyntax::Php(php)) if php.html().is_some() => {
+        Some(UnitSyntax::Php(php)) if php.base_overlay().is_some() => {
             select_mounted_parent(state, UnitNode::php(&php))
         }
-        Some(UnitSyntax::Template(template)) if template.html_overlay().is_some() => {
+        Some(UnitSyntax::Template(template)) if template.base_overlay().is_some() => {
             select_mounted_parent(state, UnitNode::template(&template))
         }
         Some(syntax) => select_unit_parent_in_tree(state, syntax.tree()),

@@ -137,19 +137,26 @@ impl PhpHtml {
         }
     }
 
-    pub(super) fn foldable(&self, line_start: usize, line_end: usize) -> Option<Range<usize>> {
-        let project = |at| {
-            let index = self.segments.partition_point(|s| s.source.end <= at);
-            self.segments
-                .get(index)
-                .map_or(self.document.text().len(), |s| {
-                    s.projected.start + at.saturating_sub(s.source.start)
-                })
-        };
+    fn project(&self, at: usize) -> usize {
+        let index = self.segments.partition_point(|s| s.source.end <= at);
+        self.segments
+            .get(index)
+            .map_or(self.document.text().len(), |s| {
+                s.projected.start + at.saturating_sub(s.source.start)
+            })
+    }
+
+    pub(super) fn foldable(
+        &self,
+        line_start: usize,
+        line_end: usize,
+        outer: Option<(Range<usize>, Range<usize>)>,
+    ) -> Option<Range<usize>> {
         projected_html_fold(
             &self.document,
             line_start..line_end,
-            project(line_start)..project(line_end),
+            self.project(line_start)..self.project(line_end),
+            outer,
             |at, side| {
                 let index = self.segments.partition_point(|s| {
                     s.projected.end < at || (s.projected.end == at && side == Assoc::After)

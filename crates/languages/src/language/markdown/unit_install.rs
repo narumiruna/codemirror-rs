@@ -91,7 +91,20 @@ fn install_parser(parser: ActiveMarkdown) -> Extension {
             }),
         ])
     });
-    Extension::group([unit_language::register_markdown(parser), SERVICES.clone()])
+    let staged = stages_code(&parser);
+    let extension = Extension::group([unit_language::register_markdown(parser), SERVICES.clone()]);
+    if staged {
+        super::unit_viewport::markdown_code_worker_utf16().with_syntax(extension)
+    } else {
+        extension
+    }
+}
+
+fn stages_code(parser: &ActiveMarkdown) -> bool {
+    parser
+        .code
+        .as_ref()
+        .is_some_and(MarkdownUnitCodeSelection::stages_code)
 }
 
 /// Attach the CommonMark projection with heading folds and the prose HTML
@@ -226,8 +239,9 @@ pub fn markdown_utf16_with_html_base(
 /// Attach lossless CommonMark with the stock Markdown support and one
 /// configured JSON fence rule. The JSON tree and its language data and
 /// regions are published without installing JSON support or bindings.
-/// Inner parse failures and limits omit the affected overlay, not the outer
-/// tree. Replacing the rule or parser handle rebuilds the snapshot.
+/// A live strict JSON error rejects the edit or publication at its document
+/// offset. A work limit omits the affected overlay. Replacing the rule or
+/// parser handle rebuilds the snapshot.
 /// The JSON tree supplies clipped highlights, eligible folds, indentation,
 /// and bracket matching within the included source ranges.
 pub fn markdown_utf16_with_json_fence(
@@ -239,11 +253,15 @@ pub fn markdown_utf16_with_json_fence(
 
 /// Attach lossless CommonMark with stock Markdown support and configured
 /// code overlays. A block uses only its nonempty `CodeText` ranges, without
-/// joining them or rewriting source units. Failed inner parses do not reject
-/// edits. Published overlays supply unit syntax services and root language
+/// joining them or rewriting source units. A strict syntax error in a CSS,
+/// JavaScript, JSON, or Lezer grammar mount rejects publication at its document
+/// offset. Published overlays supply unit syntax services and root language
 /// data without installing the selected languages' editor extensions.
-/// Reusing the same ordered rules and parser handles retains the snapshot
-/// on reconfiguration without document changes.
+/// JSON, Lezer, Rust, SQL, WAST, and XML fences stage the initial 3,000 UTF-16 units. The current
+/// Markdown block and its final token may end later. Deliver idle work through
+/// [`super::markdown_code_worker_utf16`] to publish further mounted syntax.
+/// Strict grammar rules apply only to the stage being parsed. Reusing the same ordered
+/// rules and parser handles retains the snapshot on support-only changes.
 pub fn markdown_utf16_with_code_languages(
     config: MarkdownConfig,
     code: MarkdownUnitCodeConfig,
@@ -255,16 +273,16 @@ pub fn markdown_utf16_with_code_languages(
 }
 
 /// Attach lossless CommonMark with stock Markdown support and a synchronous
-/// code-language resolver. On each parse, call it once per fence with nonempty
+/// code-language resolver. Call it for each newly parsed fence with nonempty
 /// `CodeInfo`, even if the fence has no body. Pass only the first word, without
 /// case folding or decoding. ECMAScript whitespace ends the word, which can
 /// be empty. Fences without info and indented blocks use the default directly.
-/// A document edit rebuilds the snapshot, so unchanged fences can be selected
-/// again. Reading a snapshot does not call the resolver.
+/// Reusing a complete mounted block or reading a snapshot does not call the resolver.
 ///
 /// Returning a parser selects it without installing its editor extension.
-/// Returning `None` selects the default, if present. A parse failure omits
-/// the overlay and does not try the default. Reuse the same resolver `Arc`
+/// Returning `None` selects the default, if present. A selected parser follows
+/// the same error rules as [`markdown_utf16_with_code_languages`]. Failure
+/// does not select the default. Reuse the same resolver `Arc`
 /// and default parser handle to retain the snapshot on reconfiguration when
 /// the document does not change.
 pub fn markdown_utf16_with_code_language_resolver(
@@ -371,7 +389,7 @@ pub fn prepare_markdown_code_refresh_utf16(
     let Some(source) = markdown_syntax_utf16(state)? else {
         return Ok(None);
     };
-    let Some(published) = source.refresh_code() else {
+    let Some(published) = source.refresh_code()? else {
         return Ok(None);
     };
     Ok(Some(state.prepare_transaction(&[TransactionSpec {
@@ -393,6 +411,11 @@ static SYNTAX: LazyLock<StateField<Option<Arc<MarkdownUnitSyntax>>>> = LazyLock:
         let same_parser =
             unit_language::active_markdown(&update.start().context())?.as_ref() == Some(&config);
         if update.changes().is_empty() && same_parser {
+            if let Some(old) = previous
+                && let Some(next) = super::unit_viewport::adopt(old, update)
+            {
+                return Ok(Some(next.clone()));
+            }
             if let Some(source) = previous
                 && let Some(refresh) = update
                     .transaction()
@@ -432,9 +455,63 @@ fn parse(
     reuse: Option<(&MarkdownUnitSyntax, &ChangeDesc)>,
 ) -> Result<Option<Arc<MarkdownUnitSyntax>>, ConfigurationError> {
     let text = state.text();
-    let Some(mut syntax) = MarkdownUnitSyntax::parse_with_dialect(
+    let staged = stages_code(&config);
+    let (target, revision) = if staged {
+        reuse.map_or_else(
+            || {
+                (
+                    crate::view::INITIAL_PARSE_UNITS.min(text.len()),
+                    Arc::default(),
+                )
+            },
+            |(old, changes)| {
+                (
+                    old.revision.edit_target(changes, old.coverage),
+                    old.revision.changed(changes),
+                )
+            },
+        )
+    } else {
+        (text.len(), Arc::default())
+    };
+    let mut jobs = Vec::new();
+    let Some(mut syntax) = prepare(
+        text,
+        config,
+        target,
+        revision,
+        reuse,
+        staged.then_some(&mut jobs),
+    )?
+    else {
+        return Ok(None);
+    };
+    for mut job in jobs {
+        match job.advance(usize::MAX) {
+            Ok(step) => {
+                if let Some(output) = step.output {
+                    syntax.mount_result(job, output);
+                }
+            }
+            Err(error) => job.check_error(error)?,
+        }
+    }
+    Ok(Some(Arc::new(syntax)))
+}
+
+pub(super) fn prepare(
+    text: &crate::utf16::Text,
+    config: ActiveMarkdown,
+    target: usize,
+    revision: Arc<unit_language::viewport::Revision>,
+    reuse: Option<(&MarkdownUnitSyntax, &ChangeDesc)>,
+    jobs: Option<&mut Vec<super::unit_code::CodeWork>>,
+) -> Result<Option<MarkdownUnitSyntax>, ConfigurationError> {
+    let Some(mut syntax) = MarkdownUnitSyntax::parse_to(
         MarkdownSyntaxSource::Stored(text.clone()),
         config.dialect,
+        target,
+        revision,
     ) else {
         return Ok(None);
     };
@@ -442,9 +519,9 @@ fn parse(
         syntax = syntax.with_html(text, &html)?;
     }
     if let Some(code) = config.code {
-        syntax = syntax.with_code_languages(&code, reuse);
+        syntax = syntax.with_code_languages(&code, reuse, jobs)?;
     }
-    Ok(Some(Arc::new(syntax)))
+    Ok(Some(syntax))
 }
 
 /// Read the accepted Markdown snapshot without parsing. Return `None`

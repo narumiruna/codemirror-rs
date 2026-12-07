@@ -79,8 +79,40 @@ impl Parser {
         self.0.with_dynamic_precedence(entries).map(Self)
     }
 
+    pub(in crate::language) fn with_compact_transitions(self) -> Self {
+        Self(self.0.with_compact_transitions())
+    }
+
+    pub(in crate::language) fn with_lezer_recovery(self) -> Self {
+        Self(self.0.with_lezer_recovery())
+    }
+
+    pub(in crate::language) fn with_cpp_recovery(self) -> Self {
+        Self(self.0.with_cpp_recovery())
+    }
+
+    pub(in crate::language) fn with_xml_recovery(self) -> Self {
+        Self(self.0.with_xml_recovery())
+    }
+
     pub(in crate::language) fn with_pruned_recovery(self) -> Self {
         Self(self.0.with_pruned_recovery())
+    }
+
+    pub(in crate::language) fn with_packed_unit_output(self) -> Self {
+        Self(self.0.with_packed_unit_output())
+    }
+
+    pub(in crate::language) fn with_forward_unit_fragments(self) -> Self {
+        Self(self.0.with_forward_unit_fragments())
+    }
+
+    pub(in crate::language) fn with_predecessor_unit_fragments(self) -> Self {
+        Self(self.0.with_predecessor_unit_fragments())
+    }
+
+    pub(in crate::language) fn with_indent_unit_fragments(self) -> Self {
+        Self(self.0.with_indent_unit_fragments())
     }
 
     pub(in crate::language) fn with_go_glr_profile(self) -> Self {
@@ -135,6 +167,18 @@ impl Parser {
         self.0
             .parse_incremental_fragments(source, &runtime_fragments(fragments))
             .map(SyntaxTree::from_raw)
+    }
+
+    /// Preserve strict prefix checkpoints when GLR or recovery supplies the tree.
+    /// See [`runtime::Parser::parse_incremental_with_glr`] for error semantics.
+    pub fn parse_incremental_with_glr(
+        &self,
+        source: &str,
+        fragments: &[TreeFragment<'_>],
+    ) -> Result<(SyntaxTree, Option<ParseError>), ParseError> {
+        self.0
+            .parse_incremental_with_glr(source, &runtime_fragments(fragments))
+            .map(|(tree, error)| (SyntaxTree::from_raw(tree), error))
     }
 
     /// Try strict incremental parsing first. On failure, run bounded recovery

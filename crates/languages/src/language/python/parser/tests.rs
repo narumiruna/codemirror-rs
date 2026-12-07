@@ -94,12 +94,67 @@ fn strict_markdown_error_is_at_the_selected_eof() {
 }
 
 #[test]
+fn large_inputs_use_grammar_work_not_an_absolute_size_cutoff() {
+    use crate::language::python::PythonDocument;
+    for line in include_str!("../../../../tests/fixtures/python_large_input.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let source = format!(
+            "{}{}{}",
+            row["prefix"].as_str().unwrap(),
+            row["fill"]
+                .as_str()
+                .unwrap()
+                .repeat(row["count"].as_u64().unwrap() as usize),
+            row["tail"].as_str().unwrap()
+        );
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let parts = row.get("ranges").map(ranges);
+        for (strict, key) in [(true, "strict"), (false, "recovering")] {
+            let (parsed, origin) = match &parts {
+                Some(parts) => (
+                    parse_raw_utf16_ranges(&units, parts, strict),
+                    parts[0].start,
+                ),
+                None => (parse_raw_utf16(&units, strict), 0),
+            };
+            let actual = match parsed {
+                Ok(tree) => {
+                    let mut nodes = Vec::new();
+                    let mut stack = vec![(0, tree.root_at(origin).unwrap())];
+                    while let Some((depth, node)) = stack.pop() {
+                        let r = node.range();
+                        nodes.push(json!([depth, node.name(), r.start, r.end]));
+                        stack.extend(node.children().rev().map(|n| (depth + 1, n)));
+                    }
+                    json!({"nodes": nodes})
+                }
+                Err(ParseError::UnexpectedToken { offset, .. }) => json!({"offset": offset}),
+                Err(e) => panic!("{e}"),
+            };
+            assert_eq!(actual, row[key], "{key}: {}", row["tail"]);
+        }
+        if let Some(expected) = row.get("bytes") {
+            let doc = PythonDocument::parse(Text::new(source));
+            let actual: Vec<_> = doc
+                .nodes()
+                .map(|node| {
+                    let r = node.range();
+                    let depth = std::iter::successors(node.parent(), |n| n.parent()).count();
+                    json!([depth, node.name(), r.start, r.end])
+                })
+                .collect();
+            assert_eq!(
+                json!({"nodes": actual}),
+                *expected,
+                "bytes: {}",
+                row["tail"]
+            );
+        }
+    }
+}
+
+#[test]
 fn range_checks_and_stack_errors_use_absolute_coordinates() {
-    let source = vec![0; MAX_PARSE_UNITS + 12];
-    assert!(matches!(
-        parse_raw_utf16_ranges(&source, &[10..11, MAX_PARSE_UNITS + 10..source.len()], true),
-        Err(ParseError::LimitExceeded { offset: 10 })
-    ));
     for (parts, offset, end) in [
         (vec![1..3, 2..4], 2, 4),
         (vec![1..2, 3..3, 5..6], 3, 3),

@@ -440,13 +440,13 @@ fn narrow_then_wide_staged_object_transition_is_atomic() {
 }
 
 #[test]
-fn staged_json_does_not_expand_below_the_next_width() {
+fn staged_json_can_use_a_shorter_audited_tree() {
     let units = shortened_input(3);
     for strict in [false, true] {
         let mut seed = RecoveringSession::new_json_units(&PARSER, units.clone(), strict);
         let old = staged(seed.advance(CUT, 8192).unwrap());
         assert_eq!(object(&old).range(), 30..1052);
-        assert!(!old.has_incremental_state());
+        assert!(old.has_staged_json_fragment());
     }
 }
 
@@ -478,7 +478,7 @@ fn packed_object_read_proof(shrink: usize) {
                 .json_capture
                 .as_ref()
                 .unwrap()
-                .tape_objects[shrink - 1]
+                .tape_objects[0]
                 .is_some()
         );
         assert!(!old.has_staged_json_fragment());

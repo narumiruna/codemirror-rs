@@ -6,12 +6,13 @@ use crate::{
     EditError,
     autocomplete::{
         AutocompleteCommand,
-        utf16::{CompletionAction, CompletionSession, CompletionSourceSession},
+        utf16::{
+            CompletionSession, CompletionSourceSession, CompletionStatus, ViewCompletions,
+            completion_active_effect, set_selected_completion,
+        },
     },
     utf16::{
-        EditorState,
-        language::IndentContext,
-        setup::BASIC_SETUP,
+        EditorState, PreparedTransaction, TransactionSpec,
         view::{
             EditorView, ViewUpdate,
             keymap::{KeyModifiers, KeyPlatform},
@@ -61,8 +62,8 @@ pub enum CompletionCommitSession<'a> {
 /// Pass the raw key name in UTF-16, not a normalized binding name or input text.
 /// Only one exact unit matches. Meta and Control decline, except Windows
 /// Control+Alt without Meta. The selected row must be current and enabled.
-/// This does not wait for the completion interaction delay. Like other native
-/// picks, it does not edit a read-only state.
+/// This listener does not check interaction delay or read-only. Ordinary
+/// input after the pick remains subject to the editor's input policy.
 ///
 /// A returned update is the pick only, not key consumption. Process it and
 /// forward its steps to the source session, if any, before routing the same
@@ -85,7 +86,7 @@ pub fn commit_completion_character(
         return Ok(None);
     }
     let state = view.state().clone();
-    if !*state.facet(&BASIC_SETUP)? {
+    if ViewCompletions::get(view).is_none() {
         return Ok(None);
     }
     let ready = match &session {
@@ -117,17 +118,102 @@ pub(super) fn run(
     view: &mut EditorView,
     route: Option<KeyRoute<'_, '_>>,
     now: Duration,
+    visible_rows: Option<usize>,
 ) -> Result<Option<Accepted>, EditError> {
-    let Some(route) = route else {
-        return Ok(None);
-    };
-    if !*state.facet(&BASIC_SETUP)? {
+    if ViewCompletions::get(view).is_none() {
         return Ok(None);
     }
     match route {
-        KeyRoute::Ready(context) => run_ready(command, state, view, context, now),
-        KeyRoute::Sources(context) => run_sources(command, state, view, context, now),
+        Some(KeyRoute::Ready(context)) => run_ready(command, state, view, context, now),
+        Some(KeyRoute::Sources(context)) => run_sources(command, state, view, context, now),
+        None => run_installed(command, state, view, now, visible_rows),
     }
+}
+
+fn run_installed(
+    command: AutocompleteCommand,
+    state: &EditorState,
+    view: &mut EditorView,
+    now: Duration,
+    visible_rows: Option<usize>,
+) -> Result<Option<Accepted>, EditError> {
+    use AutocompleteCommand::*;
+    let Some(driver) = ViewCompletions::get(view) else {
+        return Ok(None);
+    };
+    let effect =
+        match command {
+            StartCompletion => completion_active_effect(true),
+            CloseCompletion if driver.session.status() != CompletionStatus::Inactive => {
+                completion_active_effect(false)
+            }
+            NextCompletion
+            | PreviousCompletion
+            | NextCompletionPage
+            | PreviousCompletionPage
+            | AcceptCompletion => {
+                let Some(ready) = driver
+                    .session
+                    .keyboard_ready(driver.now(), driver.interaction_delay())
+                else {
+                    return Ok(None);
+                };
+                if command == AcceptCompletion {
+                    let Some(candidate) = pick_candidate(ready, state, now, None)? else {
+                        return Ok(None);
+                    };
+                    return Ok(Some(Accepted {
+                        update: Some(view.dispatch_prepared(candidate)?),
+                        ..Default::default()
+                    }));
+                }
+                let page = matches!(command, NextCompletionPage | PreviousCompletionPage)
+                    .then(|| visible_rows.map_or(1, |count| count.saturating_sub(1).max(2)));
+                set_selected_completion(ready.selection_after_move(
+                    matches!(command, NextCompletion | NextCompletionPage),
+                    page,
+                ))
+            }
+            _ => return Ok(None),
+        };
+    let update = view.dispatch(&[TransactionSpec {
+        effects: &[effect],
+        annotations: &[command_time(now)],
+        ..Default::default()
+    }])?;
+    Ok(Some(Accepted {
+        update: Some(update),
+        ..Default::default()
+    }))
+}
+
+/// Apply a commit key to the installed source session before keymap dispatch.
+/// The accepted step goes through the plugin like an ordinary editor update.
+pub(super) fn commit_installed(
+    view: &mut EditorView,
+    key: &str,
+    modifiers: KeyModifiers,
+    platform: KeyPlatform,
+    now: Duration,
+) -> Result<Option<ViewUpdate>, EditError> {
+    let mut units = key.encode_utf16();
+    let Some(ch) = units.next() else {
+        return Ok(None);
+    };
+    if units.next().is_some()
+        || modifiers.meta
+        || modifiers.control && !(platform == KeyPlatform::Windows && modifiers.alt)
+    {
+        return Ok(None);
+    }
+    let Some(ready) = ViewCompletions::get(view).and_then(|driver| driver.session.ready()) else {
+        return Ok(None);
+    };
+    let state = view.state().clone();
+    ready
+        .accept_commit_character(&state, ch, &[command_time(now)])?
+        .map(|candidate| view.dispatch_prepared(candidate))
+        .transpose()
 }
 
 fn run_ready(
@@ -190,7 +276,7 @@ fn run_sources(
         StartCompletion => {
             session.start_completion(now);
         }
-        CloseCompletion => return Ok(session.close_completion().then_some(accepted)),
+        CloseCompletion => return Ok(session.close_completion_at(now).then_some(accepted)),
         _ if !interactive(context.opened_at, now) => return Ok(None),
         NextCompletion | PreviousCompletion => {
             return Ok(session
@@ -227,28 +313,21 @@ fn pick(
     now: Duration,
     commit_character: Option<u16>,
 ) -> Result<Option<ViewUpdate>, EditError> {
-    let Some(selected) = session.selected_index() else {
-        return Ok(None);
-    };
-    let row = &session.rows()[selected];
-    if commit_character.is_some_and(|character| {
-        !row.commit_characters
-            .iter()
-            .any(|key| key.as_slice() == [character])
-    }) {
-        return Ok(None);
-    }
-    session
-        .accept_with_action(state, row, &[command_time(now)], |row| {
-            let Some(snippet) = &row.item.snippet else {
-                return Ok(CompletionAction::Text);
-            };
-            let indent = IndentContext::new(state, Default::default())?;
-            Ok(CompletionAction::Snippet {
-                snippet: (**snippet).clone(),
-                indent_unit: indent.indent_string(indent.unit()),
-            })
-        })?
+    pick_candidate(session, state, now, commit_character)?
         .map(|candidate| view.dispatch_prepared(candidate))
         .transpose()
+}
+
+fn pick_candidate<'a>(
+    session: &CompletionSession,
+    state: &'a EditorState,
+    now: Duration,
+    commit_character: Option<u16>,
+) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+    let annotations = [command_time(now)];
+    if let Some(character) = commit_character {
+        session.accept_commit_character(state, character, &annotations)
+    } else {
+        session.accept_selected_with_annotations(state, &annotations)
+    }
 }

@@ -57,7 +57,11 @@ fn computed_language_data_matches_pinned_order_dependencies_and_cache() {
             let (off, on) = (provider("off"), provider("on"));
             move |active| {
                 calls.lock().unwrap().push("field");
-                if *active { on.clone() } else { off.clone() }
+                if *active {
+                    on.clone().into()
+                } else {
+                    off.clone().into()
+                }
             }
         })
         .with_precedence(Precedence::High);
@@ -67,9 +71,9 @@ fn computed_language_data_matches_pinned_order_dependencies_and_cache() {
         move |state| {
             calls.lock().unwrap().push("doc");
             Ok(if state.text().len() < 7 {
-                early.clone()
+                early.clone().into()
             } else {
-                late.clone()
+                late.clone().into()
             })
         }
     });
@@ -80,7 +84,7 @@ fn computed_language_data_matches_pinned_order_dependencies_and_cache() {
             move |state| {
                 calls.lock().unwrap().push("selection");
                 Ok(if state.selection().main().head() == 2 {
-                    both.to_vec()
+                    both.clone().map(Into::into).to_vec()
                 } else {
                     Vec::new()
                 })
@@ -92,7 +96,7 @@ fn computed_language_data_matches_pinned_order_dependencies_and_cache() {
         Extension::group([
             from_field.clone(),
             single.clone(),
-            LANGUAGE_DATA.of(fixed.clone()),
+            LANGUAGE_DATA.of(fixed.clone().into()),
             many.clone(),
         ])
     };

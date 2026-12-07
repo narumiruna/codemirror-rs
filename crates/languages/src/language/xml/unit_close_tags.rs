@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    unit_syntax::{synchronous_xml_syntax_utf16, viewport_xml_language},
+    unit_syntax::{manual_viewport_xml_language, synchronous_xml_syntax_utf16},
     xml_syntax_utf16,
 };
 
@@ -37,10 +37,10 @@ const MAX_PREVIEW_ROUNDS: usize = 4096;
 /// HTML at other selections. Publish typing and completion in one update,
 /// with separate hooks.
 ///
-/// A viewport requires a published starting tree. The handler parses the
-/// accepted default in a private job without advancing the viewport. It
-/// leaves only the default if either document exceeds 64 Ki units or the
-/// preview fails to finish in 4,096 rounds.
+/// A viewport requires a published starting tree. In a stock viewport, read
+/// only the accepted default's published syntax, even if it is partial. A
+/// manual viewport can instead try a private preview. That preview requires
+/// both documents to fit in 64 Ki units and must finish in 4,096 rounds.
 pub fn auto_close_tag_input_utf16() -> Extension {
     static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
         input_handler(|input| {
@@ -74,7 +74,7 @@ fn plan_after_input(
     post: &EditorState,
     typed: u16,
 ) -> Result<Option<TransactionPlan>, EditError> {
-    if let Some(xml) = synchronous_xml_syntax_utf16(post)? {
+    if let Some(xml) = xml_syntax_utf16(post)? {
         return plan_close_tags(post, &post.text().to_units(), typed, |_| {
             Some(xml.tree().root())
         });
@@ -99,7 +99,7 @@ fn plan_after_input(
     if start_len > MAX_PREVIEW_UNITS || len > MAX_PREVIEW_UNITS {
         return Ok(None);
     }
-    let Some(language) = viewport_xml_language(post)? else {
+    let Some(language) = manual_viewport_xml_language(post)? else {
         return Ok(None);
     };
     // A prefix cannot prove that the enclosing element has no closing tag.

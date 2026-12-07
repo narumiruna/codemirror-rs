@@ -68,6 +68,85 @@ fn editor_snapshot_resolves_projected_lines_like_the_pinned_dialog() {
 }
 
 #[test]
+fn edited_dialog_submits_opening_unit_offset_in_current_coordinates() {
+    use codemirror_rs::view::panels::get_dialog;
+    use codemirror_rs::{Change, ChangeSet, utf16};
+    let native_byte = |s: &str, mut pos: usize| {
+        for (at, ch) in s.char_indices() {
+            if pos < ch.len_utf16() {
+                return at;
+            }
+            pos -= ch.len_utf16();
+        }
+        assert_eq!(pos, 0);
+        s.len()
+    };
+    let unit_state = |s: &str, head| {
+        utf16::EditorState::new(
+            utf16::Text::from_units(&s.encode_utf16().collect::<Vec<_>>()).unwrap(),
+            utf16::EditorSelection::single(head, head),
+        )
+        .unwrap()
+    };
+    let mut count = 0;
+    for row in include_str!("../host-probes/x11/search/package-audit.txt").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        if row[0] != "edited goto" {
+            continue;
+        }
+        let [old, input, new] = [1, 3, 4].map(|i| row[i].as_str().unwrap());
+        let head = row[2].as_u64().unwrap() as usize;
+        let end = row[5].as_u64().unwrap() as usize;
+        let start = native_byte(old, head);
+        let mut state = EditorState::new(old);
+        state
+            .update(Transaction::default().with_selection(EditorSelection::single(start, start)))
+            .unwrap();
+        let search::OpenGotoLine::Open(dialog, tx) = search::open_goto_line(&state) else {
+            panic!("expected dialog")
+        };
+        state.update(tx).unwrap();
+        state
+            .update(
+                Transaction::new(ChangeSet::single(Change::new(0..old.len(), new)).unwrap())
+                    .with_selection(EditorSelection::single(0, 0)),
+            )
+            .unwrap();
+        let tx = dialog.finish(&state, Some(input)).unwrap();
+        let scroll = tx.effects().iter().find_map(|e| e.get(&SCROLL_INTO_VIEW));
+        let now = unit_state(new, 0);
+        let plan = search::utf16::goto_line_in(&unit_state(old, head), &now, input).unwrap();
+        if row[6].as_array().unwrap().is_empty() {
+            assert!(scroll.is_none());
+            assert!(plan.is_none());
+        } else {
+            assert_eq!(row[6], serde_json::json!([[end, "center"]]));
+            assert_eq!(
+                scroll.unwrap(),
+                &ScrollTarget {
+                    y: ScrollStrategy::Center,
+                    ..ScrollTarget::at(native_byte(new, end))
+                }
+            );
+            let applied = plan.unwrap().apply(&now).unwrap();
+            let reveal = applied
+                .effects
+                .iter()
+                .find_map(|e| e.get(&search::utf16::SEARCH_REVEAL))
+                .unwrap();
+            assert_eq!(reveal.y, ScrollStrategy::Center);
+            assert_eq!(reveal.range.head(), end);
+            assert_eq!(applied.state.selection().main().head(), end);
+        }
+        state.update(tx).unwrap();
+        assert_eq!(state.selection().main().head(), native_byte(new, end));
+        assert_eq!(row[7], get_dialog(&state, "cm-goto-line").is_none());
+        count += 1;
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
 fn resolves_absolute_relative_and_optional_line_input() {
     let text = Text::new(SOURCE);
     for (input, expected) in [

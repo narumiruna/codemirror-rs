@@ -13,12 +13,14 @@ use crate::{
 };
 
 use super::{
+    UnitMountParser,
     html::{
         HtmlLanguage, auto_close_tag_input_utf16, html_language, utf16::stock_completion_support,
     },
-    jinja::{self, jinja_language, jinja_syntax_utf16},
-    lezer::{GROUP, UnitNode},
-    liquid::{self, liquid_language, liquid_syntax_utf16},
+    jinja::{self, jinja_language},
+    lezer::{GROUP, LanguageFacet, UnitNode},
+    liquid::{self, liquid_language},
+    unit_language::{self, UnitSyntax},
 };
 
 type Options = Arc<[Arc<PickedCompletion>]>;
@@ -126,17 +128,13 @@ pub fn liquid_completion_source_with_utf16(
 /// Install stock lossless Jinja syntax, its HTML base and completion sources,
 /// tag closing, and percent-brace input. The host drives completion and input.
 pub fn jinja_utf16_extension() -> Extension {
-    static SUPPORT: LazyLock<Extension> =
-        LazyLock::new(|| stock_support(Dialect::Jinja, jinja_completion_source_utf16().clone()));
-    SUPPORT.clone()
+    jinja_utf16_with_completion(Default::default())
 }
 
 /// Install stock lossless Liquid syntax, its HTML base and completion sources,
 /// tag closing, and percent-brace input. The host drives completion and input.
 pub fn liquid_utf16_extension() -> Extension {
-    static SUPPORT: LazyLock<Extension> =
-        LazyLock::new(|| stock_support(Dialect::Liquid, liquid_completion_source_utf16().clone()));
-    SUPPORT.clone()
+    liquid_utf16_with_completion(Default::default())
 }
 
 /// Install the lossless Jinja bundle with configured template completions.
@@ -149,6 +147,23 @@ pub fn liquid_utf16_with_completion(config: TemplateUnitCompletionConfig) -> Ext
     stock_support(Dialect::Liquid, liquid_completion_source_with_utf16(config))
 }
 
+/// Install Jinja with a caller-supplied base parser and its support.
+/// Pass the base language's data facet to scope the extra brace rule.
+pub fn jinja_utf16_with_base_parser(
+    parser: UnitMountParser,
+    base_data: &LanguageFacet,
+    base_support: Extension,
+    config: TemplateUnitCompletionConfig,
+) -> Extension {
+    install_support(
+        Dialect::Jinja,
+        jinja_language().with_base_parser(parser).utf16_extension(),
+        base_data,
+        base_support,
+        jinja_completion_source_with_utf16(config),
+    )
+}
+
 /// Install lossless Jinja with a configured HTML base. Pass the base's
 /// support extensions separately. Do not include its parser attachment.
 pub fn jinja_utf16_with_html_base(
@@ -159,8 +174,26 @@ pub fn jinja_utf16_with_html_base(
     install_support(
         Dialect::Jinja,
         jinja_language().with_html_base(base).utf16_extension(),
+        base.data_facet(),
         base_support,
         jinja_completion_source_with_utf16(config),
+    )
+}
+
+/// Install Liquid with a caller-supplied base parser and its support.
+/// Pass the base language's data facet to scope the extra brace rule.
+pub fn liquid_utf16_with_base_parser(
+    parser: UnitMountParser,
+    base_data: &LanguageFacet,
+    base_support: Extension,
+    config: TemplateUnitCompletionConfig,
+) -> Extension {
+    install_support(
+        Dialect::Liquid,
+        liquid_language().with_base_parser(parser).utf16_extension(),
+        base_data,
+        base_support,
+        liquid_completion_source_with_utf16(config),
     )
 }
 
@@ -174,24 +207,29 @@ pub fn liquid_utf16_with_html_base(
     install_support(
         Dialect::Liquid,
         liquid_language().with_html_base(base).utf16_extension(),
+        base.data_facet(),
         base_support,
         liquid_completion_source_with_utf16(config),
     )
 }
 
 fn stock_support(dialect: Dialect, source: CompletionSource) -> Extension {
-    static JINJA: LazyLock<Extension> =
-        LazyLock::new(|| jinja_language().with_html_overlay().utf16_extension());
-    static LIQUID: LazyLock<Extension> =
-        LazyLock::new(|| liquid_language().with_html_overlay().utf16_extension());
-    let parser = match dialect {
-        Dialect::Jinja => &*JINJA,
-        Dialect::Liquid => &*LIQUID,
-    };
+    fn html_support() -> Extension {
+        Extension::group([stock_completion_support(), auto_close_tag_input_utf16()])
+    }
+    // Each package builds its base HTML support once, but constructs a new
+    // template completion source for each call to its factory.
+    static JINJA_BASE: LazyLock<Extension> = LazyLock::new(html_support);
+    static LIQUID_BASE: LazyLock<Extension> = LazyLock::new(html_support);
+    let parser = dialect.language().with_html_overlay().utf16_extension();
     install_support(
         dialect,
-        parser.clone(),
-        Extension::group([stock_completion_support(), auto_close_tag_input_utf16()]),
+        parser,
+        html_language().data_facet(),
+        match dialect {
+            Dialect::Jinja => JINJA_BASE.clone(),
+            Dialect::Liquid => LIQUID_BASE.clone(),
+        },
         source,
     )
 }
@@ -199,6 +237,7 @@ fn stock_support(dialect: Dialect, source: CompletionSource) -> Extension {
 fn install_support(
     dialect: Dialect,
     parser: Extension,
+    base_data: &LanguageFacet,
     base_support: Extension,
     source: CompletionSource,
 ) -> Extension {
@@ -208,14 +247,17 @@ fn install_support(
         dialect
             .language()
             .utf16_data(LanguageData::default().with("autocomplete", source)),
-        html_language().utf16_data(LanguageData::default().with(
+        base_data.of_utf16(LanguageData::default().with(
             "closeBrackets",
             CloseBracketData {
                 brackets: Some(vec![vec![u16::from(b'{')]]),
                 ..Default::default()
             },
         )),
-        jinja::close_percent_brace_input_utf16(),
+        match dialect {
+            Dialect::Jinja => jinja::close_percent_brace_input_utf16(),
+            Dialect::Liquid => liquid::close_percent_brace_input_utf16(),
+        },
     ])
 }
 
@@ -238,15 +280,32 @@ fn source(dialect: Dialect, config: TemplateUnitCompletionConfig) -> CompletionS
         },
     };
     Arc::new(move |state, position, explicit| {
-        let syntax = match dialect {
-            Dialect::Jinja => jinja_syntax_utf16(state)?,
-            Dialect::Liquid => liquid_syntax_utf16(state)?,
-        };
-        let Some(syntax) = syntax.filter(|_| position <= state.text().len()) else {
+        if position > state.text().len() {
             return Ok(None);
+        }
+        // These exported sources use the active syntax tree, not the language
+        // that registered the source. On an empty tree only matchBefore and
+        // the explicit-expression fallback apply.
+        let syntax = unit_language::syntax(state)?;
+        let angular = super::angular::angular_syntax_utf16(state)?;
+        let frontmatter =
+            super::yaml::frontmatter_language::utf16::yaml_frontmatter_syntax_utf16(state)?;
+        let root = match syntax.as_ref() {
+            Some(UnitSyntax::Template(t)) => Some(UnitNode::template(t)),
+            Some(UnitSyntax::Php(t)) => Some(UnitNode::php(t)),
+            Some(other) => Some(other.unit_root()),
+            None => angular
+                .as_deref()
+                .map(UnitNode::angular)
+                .or_else(|| frontmatter.as_deref().map(UnitNode::frontmatter)),
+        };
+        let Some(root) = root else {
+            return Ok(word_before(state, position)?
+                .or(explicit.then_some(position))
+                .and_then(|from| result(from, catalog.variables.clone())));
         };
         complete(
-            UnitNode::template(&syntax),
+            root,
             state,
             position,
             explicit,
@@ -298,10 +357,11 @@ fn complete(
                 return Ok(None);
             }
             let fallback = explicit
-                && !matches!(
-                    name,
-                    "CommentText" | "StringLiteral" | "NumberLiteral" | "InlineComment"
-                );
+                && (dialect == Dialect::Jinja
+                    || !matches!(
+                        name,
+                        "CommentText" | "StringLiteral" | "NumberLiteral" | "InlineComment"
+                    ));
             let Some(from) = word_before(state, position)?.or(fallback.then_some(position)) else {
                 return Ok(None);
             };
@@ -309,19 +369,23 @@ fn complete(
         };
         (from, catalog.variables.clone())
     };
+    Ok(result(from, options))
+}
+
+fn result(from: usize, options: Options) -> Option<CompletionSourceResult> {
     if options.is_empty() {
-        return Ok(None);
+        return None;
     }
     static VALID: LazyLock<crate::autocomplete::utf16::CompletionValidity> =
         LazyLock::new(|| Arc::new(|units, _, _| units.iter().copied().all(word)));
-    Ok(Some(CompletionSourceResult {
+    Some(CompletionSourceResult {
         from,
         to: None,
         options,
         filter: true,
         commit_characters: Vec::new(),
         valid_for: Some(VALID.clone()),
-    }))
+    })
 }
 
 fn child_before(node: UnitNode<'_>, position: usize) -> Option<UnitNode<'_>> {
@@ -397,7 +461,9 @@ fn property_options(
             return Ok(None);
         };
         match object.syntax().name() {
-            "VariableName" | "forloop" | "tablerowloop" => {
+            name if name == "VariableName"
+                || (dialect == Dialect::Liquid && matches!(name, "forloop" | "tablerowloop")) =>
+            {
                 let name = state.slice_doc(object.range())?;
                 if dialect == Dialect::Liquid {
                     match name.as_slice() {

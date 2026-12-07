@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, ops::Range};
+use std::ops::Range;
 
 use crate::Assoc;
 
@@ -26,15 +26,14 @@ pub(super) fn fold_range(node: JinjaNode<'_>) -> Option<Range<usize>> {
 
 pub(super) fn foldable(doc: &JinjaDocument, start: usize, end: usize) -> Option<Range<usize>> {
     doc.text().slice(start..end)?;
-    let jinja = doc
+    let outer = doc
         .path(end, true, false)
-        .filter_map(fold_range)
-        .find(|range| (start..=end).contains(&range.start) && end < range.end);
-    let html = doc.html().and_then(|html| html.foldable(start, end));
-    jinja
-        .into_iter()
-        .chain(html)
-        .min_by_key(|range| (range.start, Reverse(range.end)))
+        .filter_map(|node| Some((node.range(), fold_range(node)?)))
+        .find(|(_, fold)| (start..=end).contains(&fold.start) && end < fold.end);
+    match doc.html() {
+        Some(html) => html.foldable(start, end, outer),
+        None => outer.map(|(_, fold)| fold),
+    }
 }
 
 pub(super) fn indentation(

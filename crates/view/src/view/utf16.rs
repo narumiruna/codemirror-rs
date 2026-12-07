@@ -21,6 +21,7 @@ mod input;
 pub mod keymap;
 pub mod line_numbers;
 mod listeners;
+pub mod numeric;
 pub mod panels;
 mod placeholder;
 mod plugins;
@@ -53,7 +54,9 @@ pub use scroll::{
     ScrollBlock, ScrollOffset, ScrollRequest, ScrollSnapshot, ScrollSnapshotGeometry,
     ScrollStrategy, ScrollTarget, scroll_past_end,
 };
-pub use updates::{EditorView, TransactionStep, ViewUpdate};
+pub use updates::{
+    EditorView, PendingViewUpdate, TransactionStep, ViewUpdate, block_height_change,
+};
 pub use viewport::Viewport;
 pub use whitespace::{
     WhitespaceDecorations, highlight_trailing_whitespace, highlight_whitespace,

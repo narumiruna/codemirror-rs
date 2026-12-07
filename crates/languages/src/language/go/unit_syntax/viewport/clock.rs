@@ -17,7 +17,7 @@ pub use crate::language::unit_language::viewport::clock::Clock as GoUnitIdleCloc
 /// After expiry, only a focused wake renews the pool. A blurred wake can use
 /// time that remains. A focused update that changes text or sets a selection
 /// adds 50 ms once. Detachment resets the pool.
-pub struct GoUnitClockScheduler(ClockScheduler<GoUnitViewport>);
+pub struct GoUnitClockScheduler(pub(in crate::language) ClockScheduler<GoUnitViewport>);
 
 impl GoUnitClockScheduler {
     /// Bind to the accepted view and report initial work without parsing.
@@ -58,6 +58,15 @@ impl GoUnitClockScheduler {
     ) -> Result<Option<GoUnitIdleStep>, GoUnitViewportError> {
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
+                if let Some(cx) = super::attachment(state)
+                    .map_err(EditError::from)?
+                    .as_ref()
+                    .and_then(|v| v.timed.as_ref())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(GoUnitViewportError::Parse);
+                }
                 viewport
                     .ensure_with(state, target, |job, covered| {
                         let (mut step, used, exhausted) = slice.run(

@@ -1,0 +1,4 @@
+[0,3,true,"center"]
+[0,3,false,"nearest"]
+[0,3,false,"nearest"]
+[0,3,true,"center"]

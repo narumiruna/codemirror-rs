@@ -189,7 +189,21 @@ fn start(extension: Extension) -> SetupEditor<u8> {
 }
 
 #[test]
-fn commit_character_respects_read_only_stale_snapshots_and_setup_removal() {
+fn read_only_commit_applies_the_pick_without_inserting_the_character() {
+    let mut editor = start(READ_ONLY.of(true));
+    let mut session = session(editor.view().state(), "read-only");
+    key(
+        &mut editor,
+        &mut session,
+        KeyEvent::new("(", Default::default()),
+        "editor",
+    )
+    .unwrap();
+    assert_eq!(editor.view().state().text().as_str(), "😀 méthode");
+}
+
+#[test]
+fn commit_character_respects_stale_snapshots_and_setup_removal() {
     for mode in [
         "read-only",
         "stale-text",

@@ -1,0 +1,16 @@
+initial gap=true row=false chip=- mount=0 update=0 drop=0 clicks=0 head=0
+near gap=true row=true chip=Inspect row mount=1 update=0 drop=0 clicks=0 head=0
+clicked gap=true row=true chip=Inspect row mount=1 update=0 drop=0 clicks=1 head=0
+mapped gap=true row=true chip=Inspect row mount=1 update=0 drop=0 clicks=1 head=0
+anchor dy=0 scroll=72
+updated gap=true row=true chip=Inspect mapped row mount=1 update=1 drop=0 clicks=1 head=0
+equal gap=true row=true chip=Inspect mapped row mount=1 update=1 drop=0 clicks=1 head=0
+tall gap=true row=true chip=Inspect mapped row mount=1 update=1 drop=0 clicks=1 head=0
+anchor dy=61 scroll=0
+short gap=true row=true chip=Inspect mapped row mount=1 update=1 drop=0 clicks=1 head=0
+anchor dy=-61 scroll=0
+far gap=true row=false chip=- mount=1 update=1 drop=1 clicks=1 head=0
+back gap=true row=true chip=Inspect mapped row mount=2 update=1 drop=1 clicks=1 head=0
+removed gap=true row=true chip=- mount=2 update=1 drop=2 clicks=1 head=0
+ax text focus=true multiline=true editable=true value="p🐾ב\nx�z" selection=1..2 units=1..3 raw=55296
+ax select focus=true multiline=true editable=true value="p🐾ב\nx�z" selection=3..6 units=4..7 raw=55296

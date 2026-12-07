@@ -108,13 +108,11 @@ fn inspect(state: &EditorState, row: &Value, step: &str) {
         .and_then(|source| source(state, at, row["explicit"].as_bool().unwrap()));
     let expected = &probe["result"];
     if row["crossesGap"] == true {
-        // A native completion cannot replace the Markdown quote prefix.
+        // The pinned source replaces the whole quoted value in host coordinates.
         let range = byte(&expected["from"])..byte(&expected["to"]);
         assert!(state.text().slice(range).unwrap().contains("\r\n>"));
-        assert!(result.is_none(), "{name} {step}");
-    } else {
-        assert_eq!(&summarize(result), expected, "{name} {step}");
     }
+    assert_eq!(&summarize(result), expected, "{name} {step}");
 }
 
 #[test]

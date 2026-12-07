@@ -12,6 +12,11 @@ use super::{
     Side, Utf16Chunk, Utf16ChunkChange, unified_merge_state_utf16, utf16_inline::inline_chunk,
 };
 
+mod host;
+mod mounted;
+pub use host::{Utf16DeletionAction, Utf16DeletionHosts};
+pub use mounted::{Utf16MountedDeletion, Utf16UnifiedWidget, Utf16UnifiedWidgets};
+
 const EDGE_ROWS: usize = 1_000;
 
 /// Plaintext placement and change spans for a UTF-16 unified deletion widget.
@@ -233,17 +238,31 @@ fn plan(
     let Some(chunk) = merge.chunks().get(index) else {
         return Ok(None);
     };
+    let original = merge.original();
+    let hide = (allow_inline_diffs || merge.config().allow_inline_diffs.unwrap_or(false))
+        && inline_chunk(original, state.text(), chunk).is_some();
+    let highlight_changes = highlight_changes && merge.config().highlight_changes.unwrap_or(true);
+    deleted_rows(original, chunk, highlight_changes, hide, |gap| {
+        gap_plan(chunk, gap)
+    })
+    .map(Some)
+}
+
+fn deleted_rows(
+    original: &Text,
+    chunk: &Utf16Chunk,
+    highlight_changes: bool,
+    hide: bool,
+    gap_plan: impl FnOnce(GapOffsets) -> (GapOffsets, Option<Vec<u16>>),
+) -> Result<Utf16MergeDeletedBlock, ConfigurationError> {
     let mut block = Utf16MergeDeletedBlock {
         at: chunk.range(Side::B).start,
         lines: Vec::new(),
         gap: None,
     };
-    let original = merge.original();
     let range = chunk.range(Side::A);
-    if range.is_empty()
-        || allow_inline_diffs && inline_chunk(original, state.text(), chunk).is_some()
-    {
-        return Ok(Some(block));
+    if range.is_empty() || hide {
+        return Ok(block);
     }
     let end = chunk.end(Side::A);
     if end > original.len() {
@@ -261,7 +280,7 @@ fn plan(
         inside: false,
     };
     if let Some(gap) = gap_offsets(original, chunk) {
-        let (gap, label) = gap_plan(chunk, gap);
+        let (gap, label) = gap_plan(gap);
         rows.add(0..gap.left_end, &mut block.lines);
         let index = block.lines.len();
         rows.add(gap.right_start..rows.len, &mut block.lines);
@@ -281,7 +300,7 @@ fn plan(
     } else {
         rows.add(0..rows.len, &mut block.lines);
     }
-    Ok(Some(block))
+    Ok(block)
 }
 
 struct DeletedRows<'a> {

@@ -34,10 +34,11 @@ pub(super) fn initial_prefix(
 pub(super) fn edit_prefix(
     active: &ActiveCpp,
     text: &Text,
+    target: usize,
 ) -> Result<Option<Arc<CppUnitSyntax>>, ConfigurationError> {
     match active.mode {
         CppUnitMode::StockViewport { edit_rounds } => {
-            parse_prefix(active, text, text.len(), edit_rounds.get())
+            parse_prefix(active, text, target, edit_rounds.get())
         }
         _ => Ok(None),
     }

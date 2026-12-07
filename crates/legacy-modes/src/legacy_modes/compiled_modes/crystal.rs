@@ -97,7 +97,7 @@ impl State {
         style
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let text = text_after.trim_matches(js_space);
         let text = text
             .strip_prefix("{%")
@@ -109,7 +109,7 @@ impl State {
             .trim_end_matches(js_space);
         let dedent = matches!(text, ")" | "}" | "]") || in_words(DEDENT, word_prefix(text));
         let level = self.current_indent.saturating_sub(isize::from(dedent));
-        unit.saturating_mul(level.max(0).cast_unsigned())
+        unit as i128 * level as i128
     }
 
     fn read(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {

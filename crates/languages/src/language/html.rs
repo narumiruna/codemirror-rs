@@ -29,6 +29,7 @@ mod nesting;
 mod parser;
 mod projected_folding;
 mod quotes;
+mod stylesheet_mount;
 mod tables;
 mod tag_context;
 mod unit_close_tags;
@@ -57,8 +58,11 @@ pub(super) use nesting::{OriginalSource, projected_source_ranges};
 pub(super) use projected_folding::projected_html_fold;
 pub use unit_close_tags::auto_close_tag_input_utf16;
 pub(super) use unit_close_tags::{markdown_tag_input_utf16, template_tag_input_utf16};
-pub use unit_mounts::{HtmlUnitAttributes, HtmlUnitMount};
-pub(super) use unit_mounts::{SparseHtml, mount_on, mount_parent};
+pub(super) use unit_mounts::{
+    ChildServices, Kind as TemplateMountKind, PreviousStyles, SparseHtml, mount_on, mount_parent,
+    mount_regions, stylesheet_donor,
+};
+pub use unit_mounts::{HtmlRawBody, HtmlUnitAttributes, HtmlUnitMount};
 pub(crate) use unit_rows::HTML_DATA;
 pub use unit_syntax::{HtmlLanguage, HtmlUnitSyntax, html_language, html_syntax_utf16};
 pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
@@ -438,6 +442,13 @@ impl HtmlDocument {
         options: IndentOptions<'_>,
     ) -> Option<Option<usize>> {
         indent::indentation(self, position, settings, options)
+    }
+
+    /// A template completion source resolves the mounted tree to the left,
+    /// even when the caller selected its data facet on the right.
+    pub(super) fn tag_name_before(&self, position: usize) -> Option<Range<usize>> {
+        let node = self.path(position, Some(Assoc::Before)).last()?;
+        (node.kind() == HtmlNodeKind::TagName).then(|| node.range())
     }
 
     pub(super) fn path(

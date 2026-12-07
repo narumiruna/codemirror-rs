@@ -28,6 +28,10 @@ pub enum ActionKind {
 }
 
 impl Action {
+    pub(super) fn reduction(term: u16, depth: u16) -> Self {
+        Self((u32::from(depth) << DEPTH_SHIFT) | REDUCE | u32::from(term))
+    }
+
     pub(super) fn from_raw(raw: u32) -> Self {
         Self(raw)
     }

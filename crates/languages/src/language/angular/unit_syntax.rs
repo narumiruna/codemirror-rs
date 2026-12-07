@@ -10,13 +10,14 @@ use crate::{
     autocomplete::brackets::utf16::CloseBracketData,
     language::{
         HighlightTag, TagModifier,
-        html::{HtmlLanguage, HtmlOptions, HtmlUnitMount, HtmlUnitSyntax, html_language},
+        html::{HtmlLanguage, HtmlOptions, HtmlUnitSyntax, html_language},
         javascript::{JavascriptTop, LocalScopes, javascript_language},
         lezer::{
             CLOSED_BY, ISOLATE, Isolation, LanguageFacet, NodeTypes, OPENED_BY, ParseError,
             SyntaxNode, SyntaxTree, UnitNode, fold_unit_node, style_tags, unit_bracket_provider,
             unit_indent,
         },
+        template_mixed::attachment::{self, Config, Snapshot, Stage},
         unit_language,
         utf16::{
             FoldSyntax, IndentContext, IndentSyntax, fold_syntax_provider, indent_syntax_provider,
@@ -24,7 +25,7 @@ use crate::{
         },
     },
     language_data::NativeLanguage,
-    utf16::{EditorState, Extension, StateContext, StateField, Text},
+    utf16::{EditorState, Extension, StateContext, Text},
 };
 
 use super::{AngularRegionKind, CLOSE_BRACKETS, parser::parse_units_retaining_layout, tables};
@@ -32,63 +33,81 @@ use super::{AngularRegionKind, CLOSE_BRACKETS, parser::parse_units_retaining_lay
 const KIND: NativeLanguage = NativeLanguage::Angular;
 
 /// Attach stock Angular syntax to a lossless editor. Only the winning unit
-/// language parses. Edits reparse synchronously with one LF per stored break.
-/// Content units are unchanged. The native parsers use bounded recovery and
-/// can reject a state update on parser failure.
+/// language parses. Initial work targets 3000 UTF-16 units. Drive
+/// [`crate::language::template_view_worker_utf16`] to publish later coverage.
+/// Each stored break contributes one LF. Other units are unchanged.
 /// The mounted tree supplies positional data, highlights, folds, indentation,
 /// and bracket queries. Neutral language-data queries enter Angular replacements
 /// and their scripts only in the interior of their ranges.
 /// This extension does not install completion sources or input handlers.
 pub fn angular_utf16_extension() -> Extension {
-    static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
-        Extension::group([
-            unit_language::register(KIND, Some(html_language().data_facet())),
-            unit_language::metadata_provider(),
-            fold_syntax_provider(|state| {
-                angular_syntax_utf16(state)
-                    .expect("resolved Angular unit syntax")
-                    .map(|syntax| syntax as Arc<dyn FoldSyntax>)
-            }),
-            indent_syntax_provider(|state| {
-                angular_syntax_utf16(state)
-                    .expect("resolved Angular unit syntax")
-                    .map(|syntax| syntax as Arc<dyn IndentSyntax>)
-            }),
-            unit_bracket_provider(),
-        ])
+    Extension::group([angular_language_utf16_extension(), input_data()])
+}
+
+/// The pinned `angularLanguage`: stock mixed syntax without the bundle's input settings.
+/// Adding or removing stock support keeps this parser identity.
+pub fn angular_language_utf16_extension() -> Extension {
+    static LANGUAGE: LazyLock<Extension> = LazyLock::new(|| {
+        install(
+            html_language().with_stock_mounts().configure(
+                Some(HtmlOptions {
+                    self_closing_tags: true,
+                    ..HtmlOptions::default()
+                }),
+                None,
+            ),
+            true,
+        )
     });
-    EXTENSION.clone()
+    LANGUAGE.clone()
 }
 
-static SYNTAX: LazyLock<StateField<Option<Arc<AngularUnitSyntax>>>> = LazyLock::new(|| {
-    StateField::new(
-        parse_active,
-        |previous: &Option<Arc<AngularUnitSyntax>>, update| {
-            let state = update.state();
-            if update.changes().is_empty()
-                && unit_language::is_active(state, KIND)?
-                && let Some(previous) = previous
-            {
-                return Ok(Some(previous.clone()));
-            }
-            parse_active(state)
-        },
+fn input_data() -> Extension {
+    html_language().utf16_data(
+        LanguageData::default()
+            .with(
+                "closeBrackets",
+                CloseBracketData {
+                    brackets: Some(CLOSE_BRACKETS.map(|token| vec![token as u16]).into()),
+                    ..Default::default()
+                },
+            )
+            .with("indentOnInput", indent_on_input as fn(&[u16]) -> bool),
     )
-});
-
-pub(in crate::language) fn unit_syntax_field() -> Extension {
-    (&*SYNTAX).into()
 }
 
-fn parse_active(
-    state: &StateContext<'_>,
-) -> Result<Option<Arc<AngularUnitSyntax>>, ConfigurationError> {
-    if !unit_language::is_active(state, KIND)? {
-        return Ok(None);
-    }
-    AngularUnitSyntax::parse(state.text())
-        .map(Arc::new)
-        .map(Some)
+/// Attach Angular over the configured HTML parser and install the supplied base support.
+/// Angular preserves the base dialect.
+pub fn angular_utf16_with_html_base(base: &HtmlLanguage, base_support: Extension) -> Extension {
+    // Each call wraps the base in a distinct Angular parser, even when the
+    // caller supplies the same HTML handle a second time.
+    Extension::group([
+        install(base.configure(None, None), false),
+        base_support,
+        input_data(),
+    ])
+}
+
+fn install(base: HtmlLanguage, stock: bool) -> Extension {
+    Extension::group([
+        attachment::register(
+            Config::Angular(base),
+            stock,
+            Some(html_language().data_facet()),
+        ),
+        unit_language::metadata_provider(),
+        fold_syntax_provider(|state| {
+            angular_syntax_utf16(state)
+                .expect("resolved Angular unit syntax")
+                .map(|syntax| syntax as Arc<dyn FoldSyntax>)
+        }),
+        indent_syntax_provider(|state| {
+            angular_syntax_utf16(state)
+                .expect("resolved Angular unit syntax")
+                .map(|syntax| syntax as Arc<dyn IndentSyntax>)
+        }),
+        unit_bracket_provider(),
+    ])
 }
 
 /// Read the retained Angular snapshot without parsing. Return `None` if Angular is inactive.
@@ -101,9 +120,10 @@ pub fn angular_syntax_utf16(
 pub(in crate::language) fn syntax_in_context(
     state: &StateContext<'_>,
 ) -> Result<Option<Arc<AngularUnitSyntax>>, ConfigurationError> {
-    Ok(state
-        .field(&SYNTAX)?
-        .and_then(|value| value.as_ref().clone()))
+    Ok(match attachment::snapshot(state)? {
+        Some(Snapshot::Angular(syntax)) => Some(syntax),
+        _ => None,
+    })
 }
 
 impl FoldSyntax for AngularUnitSyntax {
@@ -112,7 +132,7 @@ impl FoldSyntax for AngularUnitSyntax {
             UnitNode::angular(self),
             state,
             line,
-            true,
+            self.host.tree().root().range().end == self.host.text().len(),
             self.host.text().len(),
         )
     }
@@ -147,47 +167,64 @@ struct AngularHostLookup {
 }
 
 impl AngularUnitSyntax {
-    fn parse(text: &Text) -> Result<Self, ConfigurationError> {
-        static HTML: LazyLock<HtmlLanguage> = LazyLock::new(|| {
-            html_language().with_stock_mounts().configure(
-                Some(HtmlOptions {
-                    self_closing_tags: true,
-                    ..HtmlOptions::default()
-                }),
-                None,
-            )
-        });
+    pub(in crate::language) fn build(
+        base: HtmlLanguage,
+        text: &Text,
+        stage: Option<Stage>,
+        previous: Option<crate::language::html::PreviousStyles<'_>>,
+    ) -> Result<Self, ConfigurationError> {
         let units = text.to_units();
-        let mut host = HtmlUnitSyntax::parse_units_retaining_layout(
-            HTML.clone(),
-            text,
-            &units,
-            is_angular_attribute,
-        )?;
+        let (mut host, mut staged) = match stage {
+            Some(stage) => {
+                let (host, regions) = stage.html_host(base, text);
+                (host, Some(regions.into_iter()))
+            }
+            None => (
+                HtmlUnitSyntax::parse_units_retaining_layout(
+                    base,
+                    text,
+                    &units,
+                    is_angular_attribute,
+                    previous,
+                )?,
+                None,
+            ),
+        };
         let mut regions = Vec::new();
         let mut first_phase = Vec::new();
         let mut second_phase = Vec::new();
         // The host mount collector and this walk visit anchors in source order.
         let mut html_index = 0;
-        let mut pending = vec![host.tree().root()];
-        while let Some(node) = pending.pop() {
+        let mut pending = vec![(host.tree().root(), None)];
+        while let Some((node, parent)) = pending.pop() {
             if host.mount_on(node).is_some() {
                 first_phase.push((node, Mount::Html(html_index)));
                 html_index += 1;
             }
             let range = node.range();
+            if host.covered_by_element(&range) {
+                continue;
+            }
             let source = &units[range.clone()];
-            let kind = match node.name() {
-                "Text" => AngularRegionKind::Content,
-                "Attribute" if is_angular_attribute(source) => AngularRegionKind::Attribute,
-                _ => {
-                    pending.extend(node.children().rev());
-                    continue;
+            let Some(kind) = region_kind(node, source) else {
+                pending.extend(node.children().rev().map(|child| (child, Some(node))));
+                continue;
+            };
+            let layer = match &mut staged {
+                Some(layers)
+                    if layers
+                        .as_slice()
+                        .first()
+                        .is_some_and(|s| s.layer.anchor == range) =>
+                {
+                    layers.next()
                 }
+                Some(_) => continue,
+                None => None,
             };
             let entry = (node, Mount::Angular(regions.len()));
             if kind == AngularRegionKind::Attribute
-                && HtmlUnitSyntax::has_stock_attribute_overlay(node, &units)
+                && host.has_attribute_overlay(node, parent, &units)
             {
                 // HTML promoted this anchor before Angular replaced its mount.
                 // Keep that phase, but use only the Angular boundary and data.
@@ -196,14 +233,17 @@ impl AngularUnitSyntax {
                 second_phase.push(entry);
             }
             regions.push(
-                AngularUnitRegion::parse(kind, source, range)
+                AngularUnitRegion::build(kind, source, range, layer)
                     .map_err(ConfigurationError::StrictSyntax)?,
             );
         }
         // JSX metadata can resolve back through the host. Keep that case on
         // the existing path until it can use the full mounted topology.
         let cold_lookup = if html_index == host.mounts().len()
-            && !host.mounts().iter().any(HtmlUnitMount::is_jsx)
+            && !host
+                .mounts()
+                .iter()
+                .any(|mount| mount.is_jsx() || mount.is_element_body())
         {
             let split = first_phase.len();
             let (anchors, mounts): (Vec<_>, Vec<_>) =
@@ -321,24 +361,16 @@ impl AngularUnitSyntax {
                 }
             }
         }
-        static DATA: LazyLock<Arc<LanguageData>> = LazyLock::new(|| {
-            Arc::new(
-                LanguageData::default()
-                    .with(
-                        "closeBrackets",
-                        CloseBracketData {
-                            brackets: Some(CLOSE_BRACKETS.map(|token| vec![token as u16]).into()),
-                            ..Default::default()
-                        },
-                    )
-                    .with("indentOnInput", indent_on_input as fn(&[u16]) -> bool),
-            )
-        });
-        let mut rows = self.host.language().data_facet().read_utf16(state)?;
-        // The stock HTML facet ends with its base row. Angular's support row
-        // goes before that default, and is visible only while Angular wins.
-        rows.insert(rows.len() - 1, DATA.clone());
-        Ok(rows)
+        let Some(facet) = self
+            .host
+            .tree()
+            .root()
+            .node_type()
+            .and_then(|ty| ty.data_facet())
+        else {
+            return Ok(Vec::new());
+        };
+        facet.read_utf16(state)
     }
 }
 
@@ -361,7 +393,44 @@ fn indent_on_input(prefix: &[u16]) -> bool {
     matches!(rest.next(), Some(93 | 125)) && rest.next().is_none()
 }
 
-fn is_angular_attribute(source: &[u16]) -> bool {
+pub(in crate::language) fn region_kind(
+    node: SyntaxNode<'_>,
+    source: &[u16],
+) -> Option<AngularRegionKind> {
+    match node.name() {
+        "Text" => Some(AngularRegionKind::Content),
+        "Attribute" if is_angular_attribute(source) => Some(AngularRegionKind::Attribute),
+        _ => None,
+    }
+}
+
+pub(in crate::language) fn script_top(
+    node: SyntaxNode<'_>,
+    parent: Option<SyntaxNode<'_>>,
+) -> Option<JavascriptTop> {
+    match node.name() {
+        "AttributeInterpolation"
+            if parent.is_some_and(|p| p.name() == "StatementAttributeValue") =>
+        {
+            Some(JavascriptTop::Script)
+        }
+        "InterpolationContent" | "AttributeInterpolation" => Some(JavascriptTop::SingleExpression),
+        _ => None,
+    }
+}
+
+pub(in crate::language) fn region_grammar(
+    kind: AngularRegionKind,
+) -> crate::language::template_mixed::Grammar {
+    (
+        super::parser::parser(kind).raw(),
+        rows().clone(),
+        KIND,
+        false,
+    )
+}
+
+pub(in crate::language) fn is_angular_attribute(source: &[u16]) -> bool {
     const PREFIXES: [u16; 4] = [b'*' as u16, b'#' as u16, b'(' as u16, b'[' as u16];
     const OPEN: [u16; 2] = [b'{' as u16; 2];
     source.first().is_some_and(|unit| PREFIXES.contains(unit))
@@ -379,36 +448,45 @@ pub struct AngularUnitRegion {
 }
 
 impl AngularUnitRegion {
-    fn parse(
+    fn build(
         kind: AngularRegionKind,
         source: &[u16],
         range: Range<usize>,
+        layer: Option<Stage>,
     ) -> Result<Self, ParseError> {
-        let mut tree = parse_units_retaining_layout(kind, source)
-            .map_err(|error| error.map_offset(|at| range.start + at))?
-            .with_node_types(KIND.highlight_id(), rows().clone());
+        let (mut tree, mut staged) = match layer {
+            Some(stage) => (stage.layer.tree, Some(stage.children.into_iter())),
+            None => (
+                parse_units_retaining_layout(kind, source)
+                    .map_err(|error| error.map_offset(|at| range.start + at))?
+                    .with_node_types(KIND.highlight_id(), rows().clone()),
+                None,
+            ),
+        };
         let mut scripts = Vec::new();
         let mut anchors = Vec::new();
-        let mut pending = vec![(tree.root(), JavascriptTop::SingleExpression)];
-        while let Some((node, parent_top)) = pending.pop() {
-            let top = match node.name() {
-                "InterpolationContent" => JavascriptTop::SingleExpression,
-                "AttributeInterpolation" => parent_top,
-                _ => {
-                    let top = if node.name() == "StatementAttributeValue" {
-                        JavascriptTop::Script
-                    } else {
-                        JavascriptTop::SingleExpression
-                    };
-                    pending.extend(node.children().rev().map(|child| (child, top)));
-                    continue;
-                }
+        let mut pending = vec![(tree.root(), None)];
+        while let Some((node, parent)) = pending.pop() {
+            let Some(top) = script_top(node, parent) else {
+                pending.extend(node.children().rev().map(|child| (child, Some(node))));
+                continue;
             };
             let local = node.range();
             let range = range.start + local.start..range.start + local.end;
-            let tree = javascript_language(Default::default())
-                .parse_top_utf16(top, &source[local])
-                .map_err(|error| error.map_offset(|at| range.start + at))?;
+            let tree = match &mut staged {
+                Some(layers)
+                    if layers
+                        .as_slice()
+                        .first()
+                        .is_some_and(|s| s.layer.anchor == range) =>
+                {
+                    layers.next().unwrap().layer.tree
+                }
+                Some(_) => continue,
+                None => javascript_language(Default::default())
+                    .parse_top_utf16(top, &source[local])
+                    .map_err(|error| error.map_offset(|at| range.start + at))?,
+            };
             anchors.push(node);
             scripts.push(AngularUnitScript {
                 range,

@@ -1,76 +1,41 @@
 //! Native Find and Replace transactions from `@codemirror/search` 6.7.3.
 
-use std::{
-    borrow::Cow,
-    ops::Range,
-    sync::{Arc, LazyLock},
-};
+use std::{borrow::Cow, ops::Range};
 
 use crate::{
-    ChangeSet, EditorSelection, EditorState, Extension, Facet, LINE_SEPARATOR, SelectionRange,
-    StateEffect, Transaction,
-    line_projection::command_line_projection,
-    view::{ANNOUNCE, SCROLL_INTO_VIEW, ScrollTarget},
+    ChangeSet, EditorSelection, EditorState, LINE_SEPARATOR, StateEffect, Transaction,
+    line_projection::command_line_projection, view::ANNOUNCE,
 };
 
-use super::{SearchLines, literal_window_bytes, query_state::stored_query, raw_explicit_lf_pair};
-
-type MatchScroll = Arc<dyn Fn(SelectionRange, &EditorState) -> StateEffect + Send + Sync>;
-
-static MATCH_SCROLL: LazyLock<Facet<MatchScroll, Option<MatchScroll>>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&MatchScroll]| inputs.first().map(|input| (*input).clone()))
-});
-
-/// Configure the effect that Find Next, Find Previous, and Replace Next add
-/// when they select a match. This does not install query state; use
-/// [`super::extension`] for that. The first callback in extension precedence
-/// order wins. Return [`SCROLL_INTO_VIEW`] with a custom [`ScrollTarget`] to
-/// change the reveal strategy, or return a different effect. Without a
-/// callback, the commands use the default scroll target.
-///
-/// The callback receives the start state and the proposed selection range in
-/// post-change UTF-8 byte offsets. It runs once before transaction filters.
-/// The returned effect replaces the default scroll effect and goes through
-/// normal effect mapping and filtering. Other search commands do not use it.
-pub fn scroll_to_match(
-    effect: impl Fn(SelectionRange, &EditorState) -> StateEffect + Send + Sync + 'static,
-) -> Extension {
-    MATCH_SCROLL.of(Arc::new(effect))
-}
-
-fn match_scroll_effect(state: &EditorState, range: SelectionRange) -> StateEffect {
-    let callback = state
-        .context()
-        .facet(&MATCH_SCROLL)
-        .expect("valid match scroll facet");
-    match callback.as_ref() {
-        Some(effect) => effect(range, state),
-        None => SCROLL_INTO_VIEW.of(ScrollTarget::new(range)),
-    }
-}
+use super::{
+    SearchLines, SearchTarget, literal_window_bytes, query_state::stored_query,
+    raw_explicit_lf_pair, request::match_scroll_effect,
+};
 
 /// Select the next match of the stored query, wrapping once. The host owns
 /// panel opening, focus, scrolling and delivery of the announcement effect.
-pub fn find_next(state: &EditorState) -> Option<Transaction> {
+pub fn find_next(target: &dyn SearchTarget) -> Option<Transaction> {
+    let state = target.state();
     let query = stored_query(state)?;
     let at = state.selection().main().range().end;
     let matched = query.in_state(state).find_next(at..at).ok()??;
     let range = matched.range;
-    Some(select_match(state, range))
+    Some(select_match(target, range))
 }
 
 /// Select the previous match of the stored query, wrapping once.
-pub fn find_previous(state: &EditorState) -> Option<Transaction> {
+pub fn find_previous(target: &dyn SearchTarget) -> Option<Transaction> {
+    let state = target.state();
     let query = stored_query(state)?;
     let at = state.selection().main().range().start;
     let matched = query.in_state(state).find_previous(at..at).ok()??;
-    Some(select_match(state, matched.range))
+    Some(select_match(target, matched.range))
 }
 
-fn select_match(state: &EditorState, range: Range<usize>) -> Transaction {
-    let announcement = match_announcement(state, &range);
+fn select_match(target: &dyn SearchTarget, range: Range<usize>) -> Transaction {
+    let announcement = match_announcement(target.state(), &range);
     let selection = EditorSelection::single(range.start, range.end);
-    let scroll = match_scroll_effect(state, selection.main());
+    let scroll = match_scroll_effect(target, selection.main());
     Transaction::default()
         .with_selection(selection)
         .with_effects([announcement, scroll])
@@ -81,7 +46,8 @@ fn select_match(state: &EditorState, range: Range<usize>) -> Transaction {
 /// current selection is not a match, select the match without changing text.
 /// For explicitly indexed text, keep replacements even if the inserted text
 /// and line boundaries match the original. A read-only state returns no transaction.
-pub fn replace_next(state: &EditorState) -> Option<Transaction> {
+pub fn replace_next(target: &dyn SearchTarget) -> Option<Transaction> {
+    let state = target.state();
     if state.read_only() {
         return None;
     }
@@ -110,7 +76,7 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
     }
     effects.push(match_announcement(state, &next.range));
     let selected = EditorSelection::single(next.range.start, next.range.end).map(&changes);
-    effects.push(match_scroll_effect(state, selected.main()));
+    effects.push(match_scroll_effect(target, selected.main()));
     Some(
         replacement_transaction(state, changes)
             .with_selection(selected)
@@ -122,7 +88,8 @@ pub fn replace_next(state: &EditorState) -> Option<Transaction> {
 /// Replace all precise, non-overlapping matches in one transaction. Keep
 /// same-text edits for explicitly indexed text, as in [`replace_next`]. A
 /// read-only state or missing precise matches yield no transaction.
-pub fn replace_all(state: &EditorState) -> Option<Transaction> {
+pub fn replace_all(target: &dyn SearchTarget) -> Option<Transaction> {
+    let state = target.state();
     if state.read_only() {
         return None;
     }

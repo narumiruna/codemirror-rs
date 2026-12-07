@@ -232,14 +232,16 @@ fn typed_publication_uses_result_coordinates_and_skips_invalid_ranges() {
         lint::marker_filter(|d, state| state.text().slice(d.range.clone()) != Some("x")),
     ]);
     let mut state = EditorState::with_extensions("x", extension).unwrap();
-    let publish = set_diagnostics_effect().of(vec![
+    let publish = set_diagnostics_effect().of([
         Diagnostic::new(0..4, Severity::Hint, "filtered"),
         diagnostic(0..4, "valid"),
         diagnostic(1..2, "split scalar"),
         diagnostic(4..5, "filtered by text"),
         diagnostic(4..8, "past document"),
         diagnostic(Range { start: 5, end: 4 }, "reversed"),
-    ]);
+    ]
+    .map(std::sync::Arc::new)
+    .into());
     let transaction = change(0..0, "🌿").with_effects([publish]);
     state.update(transaction).unwrap();
     assert_eq!(positions(&state), [("valid".into(), 0..4, 0..4)]);

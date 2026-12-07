@@ -354,10 +354,19 @@ fn invalid_positions_and_signature_payloads_do_not_make_plans() {
         )))
     ));
     let request = signature_request(&workspace, URI, 4, SignatureTrigger::Invoked, None).unwrap();
+    let other_kind = json!({"signatures":[{"label":"label","documentation":{"kind":"html","value":"<b>literal</b>"}}]});
+    let SignatureEffect::Show(plan) = request.resolve(&workspace, &other_kind, None).unwrap()
+    else {
+        panic!("expected inert signature documentation");
+    };
+    assert_eq!(
+        plan.signature().documentation,
+        Some(Documentation::Markdown("<b>literal</b>".into()))
+    );
     for result in [
         json!({}),
         json!({"signatures":[{"label":12}]}),
-        json!({"signatures":[{"label":"label","documentation":{"kind":"html","value":"markup"}}]}),
+        json!({"signatures":[{"label":"label","documentation":{"kind":42,"value":"markup"}}]}),
         json!({"signatures":[{"label":"😀x","parameters":[{"label":[1,2]}]}]}),
         json!({"signatures":[{"label":"😀x","parameters":[{"label":[3,2]}]}]}),
         json!({"signatures":[{"label":"😀x","parameters":[{"label":[2,4]}]}]}),

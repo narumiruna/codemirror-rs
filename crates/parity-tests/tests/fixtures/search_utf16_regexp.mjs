@@ -17,7 +17,22 @@ try {
     const high = '\ud83d', low = '\ude00', pair = high + low;
     const stored = ['A\nB\r', 'C\rD'];
 
-    for (const {name, lines, pattern, from = 0, to, ignoreCase = false, pad = 0} of [
+    const copy = String.raw`(ßs+)\1`, multi = copy + String.raw`|(?:\n)(?!)`;
+    const narrow = 'ßssßxxxxxxxxx';
+    for (const {name, lines, pattern, from = 0, to, ignoreCase = false, pad = 0, edits, prime} of [
+        {name: 'delete the last wide unit', lines: [narrow + 'Ω'], edits: [[13, 14]], pattern: copy, ignoreCase: true},
+        {name: 'delete the leading pair and keep its wide suffix', lines: [pair + narrow], edits: [[0, 2]], pattern: copy, ignoreCase: true},
+        {name: 'delete only a trail unit and capture the surviving lead', lines: [narrow + pair], edits: [[14, 15]], pattern: copy + String.raw`|(\p{Surrogate})`, ignoreCase: true},
+        {name: 'shorten retained wide line to 12 units', lines: [narrow + high], edits: [[13, 14], [12, 13]], pattern: copy, ignoreCase: true},
+        {name: 'an empty interior replace can compact a retained line', lines: [narrow + high], edits: [[13, 14], [6, 6]], pattern: copy, ignoreCase: true},
+        {name: 'join two short compact slices around a deleted surrogate', lines: ['ßssßxx' + low + 'xxxxxxx'], edits: [[6, 7]], pattern: copy, ignoreCase: true},
+        {name: 'retain line width across a stored break edit', lines: ['a', narrow + high], edits: [[15, 16], [1, 2]], pattern: copy, ignoreCase: true},
+        {name: 'cold flattened prefix', lines: [narrow, 'Ω'], pattern: multi, to: 13, ignoreCase: true},
+        {name: 'wide flatten primes a later folded reference', lines: [narrow, 'Ω'], prime: [[multi, 0, 15]], pattern: multi, to: 13, ignoreCase: true},
+        {name: 'non-VM flatten primes a later folded reference', lines: [narrow, low], prime: [['\\n', 0, 15]], pattern: multi, to: 13, ignoreCase: true},
+        {name: 'a disjoint request replaces the cached union', lines: [narrow, low], prime: [['\\n', 0, 15], ['\\n', 15, 15]], pattern: multi, to: 13, ignoreCase: true},
+        {name: 'a 12-unit request does not compact the union', lines: [narrow, low], prime: [['\\n', 0, 15], [multi, 0, 12]], pattern: multi, to: 13, ignoreCase: true},
+        {name: 'linewise probe cannot warm the union', lines: [narrow, 'Ω'], prime: [['.', 0, 15]], pattern: multi, to: 13, ignoreCase: true},
         {name: 'lone high, lone low and paired units in captures', lines: [high + 'x' + low + pair + high], pattern: '(\\p{Surrogate})|(' + pair + ')'},
         {name: 'raw low-surrogate pattern finds a low only when scanning to it', lines: ['x' + low + pair + 'x' + low], pattern: '(' + low + ')'},
         {name: 'raw high-surrogate pattern does not match a pair', lines: [high + pair + high], pattern: '(' + high + ')'},
@@ -81,8 +96,46 @@ try {
         {name: 'an open self-reference still succeeds inside a pair', lines: ['x' + pair + 'a'], pattern: String.raw`(\B\1)|(\B)`},
         {name: 'an open reference stays empty when repeated in lookbehind', lines: [pair + 'aX aaX'], pattern: String.raw`(?<=(a\1{2}))X`},
         {name: 'an open duplicate name is empty even inside a pair', lines: ['x' + pair + 'b'], pattern: String.raw`(?:(?<n>b)|(?<n>\B\k<n>))`},
+        ...[
+            String.raw`(?<word>.+?)\k<word>`,
+            String.raw`(?<=(\1(a+)))X`,
+            String.raw`(?<=\1(.+?))X`,
+            String.raw`(?=(.+?)\1)\1`,
+            String.raw`(?:(?<p>a+)|(?<p>b+))\k<p>`,
+            String.raw`((a)|(b))+\2\3`,
+            String.raw`(\B|a+)\1|(\B)`,
+            String.raw`(?!(.+?)\1)(.)`,
+            String.raw`(?i:(.+?))(?-i:\1)`,
+            String.raw`([\s\S]+?)\1`,
+        ].flatMap(pattern => [false, true].flatMap(ignoreCase =>
+            [[0, undefined], [2, 16]].map(([from, to]) => ({
+                name: 'VM ' + JSON.stringify([pattern, ignoreCase, from, to]),
+                lines: ['x' + pair + pair + high + high + ' aaX abba bbX Kk ſS 𐐀𐐨', 'AB', 'AB', low + low],
+                pattern, ignoreCase, from, to,
+            })))),
+        ...[12, 13, 14].flatMap(to => ['', '|(?:\\n)(?!)'].flatMap(suffix => [
+            {name: `VM retained parent width ${to} ${suffix}`, lines: ['ßssßxxxxxxxxxxΩ'],
+                pattern: String.raw`(ßs+)\1` + suffix, ignoreCase: true, to},
+            {name: `VM other line width ${to} ${suffix}`, lines: ['ßssßxxxxxxxxxx', 'Ω'],
+                pattern: String.raw`(ßs+)\1` + suffix, ignoreCase: true, to},
+        ])),
+        {name: 'VM shortened multiline window retains the larger cache width', lines: ['', 'ßssßΩ'],
+            pattern: String.raw`(ßs+)\1$|(?:\n)(?!)`, ignoreCase: true, pad: 4997, to: 5002},
+        {name: 'bounded syntax with a full folded copy in a wide window', lines: ['Ωßssß'], pattern: String.raw`(ßs)\1`, ignoreCase: true},
+        {name: 'scoped folding at the reference site needs a wide subject', lines: ['Ωßssß'], pattern: String.raw`(ßs)(?i:\1)`},
+        {name: 'VM Unicode folded copy in a wide window', lines: ['Ωßssß'], pattern: String.raw`(ßs+)\1`, ignoreCase: true},
+        {name: 'VM Unicode folded copy in a Latin-1 window', lines: ['ßssß'], pattern: String.raw`(ßs+)\1`, ignoreCase: true},
+        {name: 'VM partial pair cannot satisfy a quantified copy', lines: [high + pair + ' ' + high + high], pattern: String.raw`(\p{Surrogate}+)\1`},
+        {name: 'VM closed capture copied into two successive groups', lines: ['abcdabcdabcd x'], pattern: String.raw`(.+?)(\1)(\2)`},
+        {name: 'VM empty retry inside a pair in a multiline window', lines: ['x' + pair + 'a', 'aa'], pattern: String.raw`(\B|a+)\1|(\B)|(\n)`},
+        {name: 'VM right cut permits a lone lead copy', lines: [high + pair], pattern: String.raw`(.+)\1`, to: 2},
+        {name: 'VM lookbehind capture outside linewise scan', lines: ['AaAa'], pattern: String.raw`(?<=(A.+))\1`, from: 2},
+        {name: 'VM grows and retries the clipped multiline copy', lines: ['Qaa', 'aa'], pattern: String.raw`Q(a+)\n\1`, pad: 4999},
     ]) {
-        const doc = Text.of(lines.map((line, i) => i === 0 ? 'x'.repeat(pad) + line : line));
+        let doc = Text.of(lines.map((line, i) => i === 0 ? 'x'.repeat(pad) + line : line));
+        for (const [a, b] of edits ?? []) doc = doc.replace(a, b, Text.empty);
+        // The constructor requests its first window even without calling next().
+        for (const [p, a, b] of prime ?? []) new RegExpCursor(doc, p, {ignoreCase}, a, b);
         const end = to ?? doc.length;
         const matches = [];
         for (const hit of new RegExpCursor(doc, pattern, {ignoreCase}, from, end)) {
@@ -90,8 +143,18 @@ try {
             assert.ok(matches.length <= doc.length + 1, name);
             matches.push([hit.from, hit.to, Array.from(hit.match, part => part === undefined ? null : units(part))]);
         }
-        console.log(JSON.stringify({name, lines: lines.map(units), pattern: units(pattern), range: [from, end], ignoreCase, pad, matches}));
+        console.log(JSON.stringify({name, lines: lines.map(units), pattern: units(pattern), range: [from, end], ignoreCase, pad, edits, prime, matches}));
     }
+    // Equal unit sequences need not have the same backing or cache history.
+    const hits = (doc, pattern, to = doc.length) =>
+        Array.from(new RegExpCursor(doc, pattern, {ignoreCase: true}, 0, to), hit => [hit.from, hit.to]);
+    const cold = Text.of([narrow, 'Ω']), warmed = Text.of([narrow, 'Ω']);
+    assert.deepEqual(hits(cold, multi, 13), []);
+    assert.deepEqual(hits(warmed, multi), [[0, 4]]);
+    assert.deepEqual(hits(warmed, multi, 13), [[0, 4]]);
+    const edited = Text.of([narrow + 'Ω']).replace(13, 14, Text.empty);
+    assert.deepEqual(hits(Text.of([narrow]), copy), []);
+    assert.deepEqual(hits(edited, copy), [[0, 4]]);
 } finally {
     rmSync(scratch, {recursive: true, force: true});
 }

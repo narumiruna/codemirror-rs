@@ -34,15 +34,17 @@ impl<'a> ReplayRequest<'a> {
     pub(super) fn spec(&self, redo: bool, annotations: &'a [Annotation]) -> TransactionSpec<'a> {
         match self {
             Self::Selection(selection) => TransactionSpec {
-                selection: Some(selection),
+                selection: selection.checked(),
+                pending_selection: selection.pending(),
                 annotations,
                 user_event: Some(if redo { "select.redo" } else { "select.undo" }),
                 scroll_into_view: true,
                 ..TransactionSpec::default()
             },
             Self::Edit(edit) => TransactionSpec {
-                changes: Some(TransactionChanges::Prepared(&edit.changes)),
-                selection: Some(&edit.selection),
+                changes: edit.changes.as_ref().map(TransactionChanges::Prepared),
+                selection: edit.selection.as_ref().and_then(|s| s.checked()),
+                pending_selection: edit.selection.as_ref().and_then(|s| s.pending()),
                 effects: &edit.effects,
                 annotations,
                 user_event: Some(if redo { "redo" } else { "undo" }),
@@ -200,7 +202,10 @@ impl History {
         }
         let marker = AnnotationType::new();
         let annotation = [marker.of(())];
-        let Some(replay) = self.journal.prepare_replay(redo, only_selection)? else {
+        let Some(replay) =
+            self.journal
+                .prepare_replay(redo, only_selection, &self.state.selection().into())?
+        else {
             return Ok(None);
         };
         let prepared = self
@@ -220,7 +225,7 @@ impl History {
             AcceptedEdit {
                 changes: &plan.changes,
                 inverse: &tr.inverse,
-                start_selection: self.state.selection(),
+                start_selection: &self.state.selection().into(),
                 inverse_effects,
             },
             policy.min_depth,

@@ -93,7 +93,7 @@ impl Scan<'_> {
                 // A custom self-closing tag is inline. Hide the angle bracket
                 // from Pulldown's block tokenizer, not the inline scanner.
                 self.edits
-                    .push((start, BlockEdit::Html { len: 1, byte: b'!' }));
+                    .push((start, BlockEdit::Replace { len: 1, byte: b'!' }));
             }
             return;
         }
@@ -143,7 +143,7 @@ impl Scan<'_> {
                 .filter(|&(_, b)| b == b'_')
             {
                 self.edits
-                    .push((start + name + at, BlockEdit::Html { len: 1, byte: b'-' }));
+                    .push((start + name + at, BlockEdit::Replace { len: 1, byte: b'-' }));
             }
             for (at, ch) in line.char_indices() {
                 self.space(start + at, ch);
@@ -168,7 +168,7 @@ impl Scan<'_> {
         if js_space(ch) && !matches!(ch, ' ' | '\t' | '\r' | '\n') {
             self.edits.push((
                 at,
-                BlockEdit::Html {
+                BlockEdit::Replace {
                     len: ch.len_utf8(),
                     byte: b' ',
                 },
@@ -184,7 +184,13 @@ impl Scan<'_> {
                 break;
             }
             let content_break = original.contains(['\r', '\n']);
-            let base = scan_prefix(self.source, line, contexts, content_break.then_some(end));
+            let base = scan_prefix(
+                self.source,
+                line,
+                contexts,
+                content_break.then_some(end),
+                None,
+            );
             if !base.complete {
                 break;
             }

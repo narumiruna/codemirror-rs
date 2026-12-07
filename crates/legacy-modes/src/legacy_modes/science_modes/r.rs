@@ -307,7 +307,7 @@ fn dot_keyword(stream: &mut StringStream<'_>) -> bool {
     let mut chars = remaining(stream).chars();
     if let Some(ch) = chars
         .next()
-        .filter(|&ch| ch.len_utf16() == 1 && !js_line_terminator(ch))
+        .filter(|&ch| stream.unit_width(ch) == 1 && !js_line_terminator(ch))
         && let Some(next) = chars.next().filter(|&ch| ch == '.' || ch.is_ascii_digit())
     {
         stream

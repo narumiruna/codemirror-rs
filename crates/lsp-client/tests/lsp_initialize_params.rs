@@ -64,6 +64,6 @@ fn native_defaults_do_not_claim_browser_only_features() {
     assert!(params["capabilities"].get("window").is_none());
     assert_eq!(
         params["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"],
-        false
+        true
     );
 }

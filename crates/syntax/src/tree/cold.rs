@@ -9,6 +9,8 @@ use crate::tokenize::LOOKAHEAD_MARGIN;
 mod balance;
 mod lookup;
 mod publish;
+pub(in crate::tree) mod sql;
+pub(crate) mod wast;
 pub(super) use lookup::Layout;
 pub use lookup::{ColdMountBoundary, ColdMountLookup};
 #[cfg(test)]
@@ -16,7 +18,7 @@ mod test_rows;
 #[cfg(test)]
 pub(crate) use test_rows::probe;
 
-pub(super) const BUFFER: usize = 1024;
+pub(crate) const BUFFER: usize = 1024;
 const CUTOFF: usize = 2500;
 const WORDS: usize = 4;
 
@@ -53,6 +55,7 @@ enum Body {
 struct Frame {
     record: Record,
     floor: usize,
+    hash: i64,
     children: Vec<usize>, // In reverse order until the frame closes.
     ahead: usize,
     group_start: usize,
@@ -61,10 +64,11 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(record: Record, floor: usize, ahead: usize) -> Self {
+    fn new(record: Record, floor: usize, ahead: usize, hash: i64) -> Self {
         Self {
             record,
             floor,
+            hash,
             children: Vec::new(),
             ahead,
             group_start: 0,
@@ -86,9 +90,17 @@ struct Builder<'a> {
     pos: usize,
     objects: Vec<Object>,
     named: usize,
+    buffer_length: usize,
     end: usize,
     ahead: usize,
     exact_flat_records: bool,
+    // Only the physical JSON adapter exposes narrowed words as grammar terms.
+    packed_json_terms: Option<u16>,
+    unknown_packed_term: bool,
+    sql_hash: i64,
+    strict_sql: bool,
+    sql_hashes: sql::Hashes,
+    wast: Option<wast::Import<'a>>,
     work: &'a Work,
 }
 
@@ -116,6 +128,7 @@ pub(crate) fn build_with_layout(
             objects: builder.objects,
             root,
             named: builder.named,
+            sql_hashes: builder.sql_hashes,
         }));
     }
     Ok(tree)
@@ -128,9 +141,22 @@ impl<'a> Builder<'a> {
             pos: tape[0].len() + tape[1].len(),
             objects: Vec::new(),
             named: parser.names.len(),
+            buffer_length: parser.buffer_length(),
             end,
             ahead: 0,
             exact_flat_records: true,
+            packed_json_terms: None,
+            unknown_packed_term: false,
+            sql_hash: 0,
+            strict_sql: parser.tracks_indent_fragments()
+                || parser.top_rule[1] == super::sql::SCRIPT
+                    && parser.names.get(25).is_some_and(|n| n.as_ref() == "Script")
+                    && parser
+                        .context_tracker
+                        .as_ref()
+                        .is_some_and(|t| t.cold_hash.is_some()),
+            sql_hashes: Default::default(),
+            wast: None,
             work,
         }
     }
@@ -161,7 +187,7 @@ impl<'a> Builder<'a> {
             end: self.end,
             size: 0,
         };
-        self.push(&mut stack, Frame::new(record, 0, 0))?;
+        self.push(&mut stack, Frame::new(record, 0, 0, 0))?;
         loop {
             let depth = stack.len().checked_sub(2); // Exclude the synthetic top.
             let parent = stack.last_mut().expect("top frame");
@@ -175,9 +201,29 @@ impl<'a> Builder<'a> {
             }
             let record = self.read(self.pos)?;
             let repeat = (parent.record.id >= self.named).then_some(parent.record.id);
-            if Some(record.id) == repeat && !record.is_marker() {
+            if record.size == Record::REUSE {
+                // A reused named object is not part of its neighbors' buffers.
+                // The publisher reattaches its frozen children after packing.
+                let leaf = if self.wast.is_some() {
+                    self.import_wast_object(parent, record)?
+                } else {
+                    self.tree(record.id, record.start, record.end, vec![], 0)?
+                };
+                self.push(&mut parent.children, leaf)?;
+                self.pos -= 1;
+            } else if let Some(size) = record.sql_size() {
+                if depth.is_some_and(|depth| depth > CUTOFF) {
+                    self.exact_flat_records = false;
+                }
+                self.sql_group(parent, record, size)?;
+                self.pos -= size;
+            } else if Some(record.id) == repeat && !record.is_marker() {
                 // Same-type repeat boundaries don't open another frame.
-                if parent.group_end.saturating_sub(record.end) >= BUFFER {
+                if parent
+                    .group_end
+                    .checked_sub(record.end)
+                    .is_some_and(|span| span >= self.buffer_length)
+                {
                     self.repeat_leaf(parent, record.end)?;
                     parent.group_start = parent.children.len();
                     parent.group_end = record.end;
@@ -189,11 +235,9 @@ impl<'a> Builder<'a> {
                     self.push(&mut parent.children, node)?;
                 }
             } else if record.is_marker() {
-                if record.size == 0 {
-                    self.ahead = record.id;
-                }
+                self.read_marker(record);
                 self.pos -= 1;
-            } else if record.end - record.start <= BUFFER
+            } else if record.end - record.start <= self.buffer_length
                 && let Some(pack) = self.find_pack(parent.floor, repeat, record.end)?
             {
                 let node = self.copy_pack(pack, record.end)?;
@@ -203,7 +247,10 @@ impl<'a> Builder<'a> {
                 let floor = self.pos - record.size;
                 debug_assert!(floor >= parent.floor);
                 self.pos -= 1;
-                self.push(&mut stack, Frame::new(record, floor, self.ahead))?;
+                self.push(
+                    &mut stack,
+                    Frame::new(record, floor, self.ahead, self.sql_hash),
+                )?;
             }
         }
     }
@@ -217,10 +264,10 @@ impl<'a> Builder<'a> {
         let mut fork = self.pos;
         let mut pack = Pack::default();
         let mut result = Pack::default();
-        let min = end.saturating_sub(BUFFER);
-        while fork > floor {
+        let min = end.saturating_sub(self.buffer_length);
+        'scan: while fork > floor {
             let record = self.read(fork)?;
-            if record.is_marker() {
+            if record.is_marker() || record.is_reused() {
                 break;
             }
             if Some(record.id) == repeat {
@@ -234,17 +281,21 @@ impl<'a> Builder<'a> {
             if start < floor || record.start < min {
                 break;
             }
-            pack.size += record.size;
-            pack.start = record.start;
-            pack.skip += usize::from(record.id >= self.named);
+            let mut skip = usize::from(record.id >= self.named);
             fork -= 1;
             while fork > start {
                 let child = self.read(fork)?;
-                pack.skip += usize::from(child.is_marker() || child.id >= self.named);
+                if child.is_reused() {
+                    break 'scan;
+                }
+                skip += usize::from(child.is_marker() || child.id >= self.named);
                 fork -= 1;
             }
+            pack.skip += skip;
+            pack.size += record.size;
+            pack.start = record.start;
         }
-        if repeat.is_none() || fork == floor {
+        if repeat.is_none() || pack.size == self.pos - floor {
             result = pack;
         }
         Ok((result.size > 1).then_some(result))
@@ -252,6 +303,10 @@ impl<'a> Builder<'a> {
 
     fn copy_pack(&mut self, pack: Pack, end: usize) -> Result<usize, ParseError> {
         let mut index = pack.size - pack.skip;
+        // Configured buffers can exceed the 16-bit span or word count.
+        // Keep the exact native tree instead of publishing wrapped positions.
+        self.exact_flat_records &=
+            end - pack.start <= usize::from(u16::MAX) && index <= usize::from(u16::MAX) / WORDS;
         self.spend(index + 2)?;
         let mut data = vec![[0; WORDS]; index];
         let floor = self.pos - pack.size;
@@ -272,9 +327,9 @@ impl<'a> Builder<'a> {
             }
             let record = self.read(self.pos)?;
             self.pos -= 1;
-            if record.size == 0 {
-                self.ahead = record.id;
-            } else if !record.is_marker() && record.id < self.named {
+            if record.is_marker() {
+                self.read_marker(record);
+            } else if record.id < self.named {
                 let stop = self.pos + 1 - record.size;
                 self.push(&mut pending, (stop, index, record))?;
             }
@@ -285,12 +340,15 @@ impl<'a> Builder<'a> {
         let mut leaves = Vec::new();
         let mut stop_at = None;
         loop {
+            if record.is_reused() {
+                self.exact_flat_records = false;
+            }
             if record.size <= 1 || record.is_marker() {
                 if stop_at.is_some_and(|stop| record.start < stop) {
                     break;
                 }
                 if stop_at.is_none() {
-                    stop_at = record.end.checked_sub(BUFFER);
+                    stop_at = record.end.checked_sub(self.buffer_length);
                 }
                 // The pin emits even special records as raw words here.
                 self.push(&mut leaves, record)?;
@@ -316,13 +374,25 @@ impl<'a> Builder<'a> {
             .rev()
             .enumerate()
             .map(|(i, record)| {
-                self.exact_flat_records &= !record.is_marker()
-                    && offsets.contains(&record.start)
-                    && offsets.contains(&record.end);
+                self.unknown_packed_term |= self
+                    .packed_json_terms
+                    .is_some_and(|eof| record.id as u16 >= eof);
+                self.exact_flat_records &= self.packed_json_terms.is_some()
+                    || (!record.is_marker()
+                        && offsets.contains(&record.start)
+                        && offsets.contains(&record.end));
                 record.packed(start, i + 1)
             })
             .collect();
         self.object(start, end, 1, Body::Buffer(data)).map(Some)
+    }
+
+    fn read_marker(&mut self, r: Record) {
+        if r.size == 0 {
+            self.ahead = r.id;
+        } else if self.strict_sql {
+            self.sql_hash = r.id as i64;
+        }
     }
 
     fn repeat_leaf(&mut self, frame: &mut Frame, start: usize) -> Result<(), ParseError> {
@@ -335,6 +405,7 @@ impl<'a> Builder<'a> {
             children,
             frame.group_ahead,
         )?;
+        self.sql_hashes.set(object, self.sql_hash);
         self.push(&mut frame.children, object)
     }
 
@@ -350,7 +421,9 @@ impl<'a> Builder<'a> {
         if balance {
             self.balance(id, start, end, frame.children)
         } else {
-            self.tree(id, start, end, frame.children, frame.ahead)
+            let object = self.tree(id, start, end, frame.children, frame.ahead)?;
+            self.sql_hashes.set(object, frame.hash);
+            Ok(object)
         }
     }
 
@@ -420,10 +493,19 @@ impl<'a> Builder<'a> {
 }
 
 impl Record {
-    // Audited cutoff tape only. This stands for Lezer's -1 record, never
-    // for a named node or packed words. The cold builder never reads it.
+    // Lezer's -1 record: a reusable object, never new packed words.
     pub(crate) const REUSE: usize = usize::MAX;
     pub(crate) const CONTEXT: usize = usize::MAX - 1;
+    pub(crate) const SQL_REUSE: usize = usize::MAX - 2;
+
+    pub(crate) fn sql_size(self) -> Option<usize> {
+        (self.size > isize::MAX as usize && self.size <= Self::SQL_REUSE)
+            .then(|| Self::SQL_REUSE - self.size + 1)
+    }
+
+    pub(super) fn is_reused(self) -> bool {
+        self.size == Self::REUSE || self.sql_size().is_some()
+    }
 
     pub(crate) fn is_marker(self) -> bool {
         matches!(self.size, 0 | Self::CONTEXT)

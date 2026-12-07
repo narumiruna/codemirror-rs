@@ -150,6 +150,12 @@ try {
                 edit(0, 0, ['B\r', 'Q\nQ'], 3), 'undo', 'undo', 'undo', 'undo', 'redo', 'redo']});
     }
 
+    // A byte save has no removed text to recover for either of these maps.
+    scenario({name: 'two insertion-only branch maps', lines: ['a😀bz'], start: at(1), deferred: true,
+        prepare: [edit(0, 1, ['A'], 1), edit(4, 5, ['Z'], 5), {command: 'undo'},
+            {changes: [{from: 0, to: 0, insert: ['λ']}, {from: 3, to: 3, insert: ['🦀']}], record: false}],
+        replay: ['redo', 'undo', 'undo', 'redo', 'redo']});
+
     scenario({name: 'maps pass through a dropped top event', lines: ['A', '🐙', 'z'],
         start: at(0), deferred: true,
         prepare: [edit(0, 1, ['ä'], 1), edit(5, 6, ['x'], 6), edit(6, 6, ['🦀'], 8),

@@ -8,25 +8,12 @@
 //! Markdown mounts use the host separator policy for tokenization. The mounted
 //! indentation, bracket, and fold services map child syntax back to the
 //! original host bytes.
-//! The strict parser runs on documents up to 1 MiB and tracks up to 256 nested
-//! contexts, subject to the shared LR and GLR work limits. For unexpected tokens
-//! in up to 64 KiB of newline-normalized input, it can retry with closing syntax
-//! or retain a complete prefix.
-//! Lexical highlights cover any unparsed text; they do not produce syntax
-//! nodes or the same contextual tags as the full parse.
-//!
-//! Deterministic LR parses can reuse checkpoints in an unchanged prefix.
-//! GLR and recovery run from scratch. A missing assignment value, member name
-//! before a newline, semicolon, or end of input can retain its scope and later
-//! syntax if recovery inserts just one zero-width error. This also applies to
-//! a missing arithmetic operand or keyword value before a call's `,` or `)`,
-//! a missing parameter default before a function's `,` or `)`, and a missing
-//! colon before an indented function, class, or `for` suite (including a
-//! `for` loop's `else` suite). If a suite has no indented statement, a single
-//! insertion can preserve its empty body and the following dedented syntax.
-//! An empty subscript can keep its real `]` and member indentation when the
-//! missing index is the document's only error.
-//! Other malformed input can still lose scope information.
+//! A deterministic parse can reuse checkpoints in an unchanged prefix. On a
+//! fork or unexpected token, the parser can run the full grammar with GLR.
+//! Recovery can keep multiple malformed statements and their enclosing scopes.
+//! On failure, the byte path can retain a prefix and highlight the remaining
+//! text lexically. Lexical spans do not supply syntax nodes. After recovery,
+//! strict parsing can resume from a verified checkpoint before the failure.
 //! Completion includes syntax-scoped local names, global names, and snippets.
 
 use std::ops::Range;
@@ -176,6 +163,7 @@ pub struct PythonDocument {
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
     recovered: bool,
+    fallback_start: Option<usize>,
     strict: Option<Box<parser::Cache>>,
 }
 
@@ -190,7 +178,8 @@ impl PythonDocument {
 
     /// Apply byte edits and parse the new document. Reuse a validated LR
     /// checkpoint before the first edit when possible. Invalid edits leave
-    /// this document unchanged. GLR and recovered trees do not keep checkpoints.
+    /// this document unchanged. A recovered tree can retain checkpoints from
+    /// the strict prefix; its repaired nodes do not seed the next strict parse.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
@@ -222,6 +211,7 @@ impl PythonDocument {
             nodes: parsed.nodes,
             highlights: Vec::new(),
             recovered: parsed.recovered,
+            fallback_start: parsed.fallback_start,
             strict: parsed.strict.map(Box::new),
         };
         doc.highlights = highlight::collect(doc.root());

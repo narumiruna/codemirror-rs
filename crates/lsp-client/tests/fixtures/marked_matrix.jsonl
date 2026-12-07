@@ -1,0 +1,844 @@
+{"name":"replaced-quote-raw-state","input":"> - a & <kbd>\nfoo","html":"<blockquote>\n<ul>\n<li>a & <kbd>\nfoo</li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"replaced-quote-link-state","input":"> > www.e.t <a href=x>\nb","html":"<blockquote>\n<blockquote>\n<p>www.e.t <a href=x>\nb</p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"nested-list-top","input":"- +\n  body","html":"<ul>\n<li><ul>\n<li></li>\n</ul>\n<p>body</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"quote-list-top","input":"- > - x\n  b\n\n  rest","html":"<ul>\n<li><blockquote>\n<ul>\n<li>x\nb</li>\n</ul>\n</blockquote>\n<p>rest</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"quote-ls","input":"> x >   y\nnext","html":"<blockquote>\n<p>x   y\nnext</p>\n</blockquote>\n","calls":[]}
+{"name":"code-ps","input":"\tfoo   x\n","html":"<pre><code>foo x\n</code></pre>\n","calls":[[null,"foo x"]]}
+{"name":"nonletter-mark","input":"ͅ_ß_","html":"<p>ͅ<em>ß</em></p>\n","calls":[]}
+{"name":"repeated-inline-escape","input":"*a\\😀 \\😀 b*","html":"<p><em>a\\😀 \\😀 </em>*</p>\n","calls":[]}
+{"name":"quote-indent","input":"> x\n>   y","html":"<blockquote>\n<p>x\n  y</p>\n</blockquote>\n","calls":[]}
+{"name":"quote-hard","input":">  a  \n>   b  ","html":"<blockquote>\n<p> a<br>  b  </p>\n</blockquote>\n","calls":[]}
+{"name":"quote-lazy","input":"> a\n  b\n>   c","html":"<blockquote>\n<p>a\n  b\n  c</p>\n</blockquote>\n","calls":[]}
+{"name":"quote-setext","input":"> aaa\n===\n> xyz","html":"<blockquote>\n<p>aaa\n===\nxyz</p>\n</blockquote>\n","calls":[]}
+{"name":"quote-list","input":"> - one\n>     two\n  lazy\n> tail","html":"<blockquote>\n<ul>\n<li>one\n  two\nlazy<blockquote>\n<p>tail</p>\n</blockquote>\n</li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"list-indent","input":"- x\n    y\n      z","html":"<ul>\n<li>x\n  y\nz</li>\n</ul>\n","calls":[]}
+{"name":"loose-nested-task","input":"- [x] *one*\n\n  > - [ ] two\n\n- last  ","html":"<ul>\n<li><p><input checked=\"\" disabled=\"\" type=\"checkbox\"> \n<em>one</em></p>\n<blockquote>\n<ul>\n<li><input disabled=\"\" type=\"checkbox\"> two</li>\n</ul>\n</blockquote>\n</li>\n<li><p>last</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"item-blocks","input":"- # a\nb\n\n- a\n <!--x-->\n-    b","html":"<ul>\n<li><h1>a</h1>\n</li>\n</ul>\n<p>b</p>\n<ul>\n<li>a</li>\n</ul>\n <!--x-->\n<ul>\n<li>b</li>\n</ul>\n","calls":[]}
+{"name":"tab-item","input":"-\tfirst\n\tsecond\n\n- third","html":"<ul>\n<li><p>   first\n   second</p>\n</li>\n<li><p>third</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"quote-fence","input":">   ~~~ abc extra\n>     x\n>    y\n>   ~~~","html":"<blockquote>\n<pre><code class=\"language-abc\">    x\n   y\n</code></pre>\n</blockquote>\n","calls":[["abc extra","    x\n   y"]]}
+{"name":"mixed-fences","input":"  ```x\\+ extra\n x\n  y\n  ```~\n\n```\n```\n\n\t tail\n","html":"<pre><code class=\"language-x+\"> x\ny\n</code></pre>\n<pre><code>\n</code></pre>\n<pre><code> tail\n</code></pre>\n","calls":[["x+ extra"," x\ny"],["",""],[null," tail"]]}
+{"name":"fence-hook","input":"- > ```a b\n  > x\n  > y\n  > ```\n\n    ~~~\udfff\n    one\n    ~~~","html":"<ul>\n<li><blockquote>\n<pre><code class=\"language-a\">x\ny\n</code></pre>\n</blockquote>\n<pre><code class=\"language-\udfff\">  one\n</code></pre>\n</li>\n</ul>\n","calls":[["a b","x\ny"],["\udfff","  one"]]}
+{"name":"html-blocks","input":"<!-- --> trailing\n\n<?p?> after\n\n<![CDATA[a]]> and\n\n  <custom-tag>\nx\n \n","html":"<!-- --> trailing\n\n<?p?><p> after</p>\n<![CDATA[a]]><p> and</p>\n  <custom-tag>\nx\n \n","calls":[]}
+{"name":"raw-inline","input":"a <kbd>*bold* & <b> ~~strike~~ \\&</kbd> <a HREF=x>www.x.t</a> www.y.t","html":"<p>a <kbd><em>bold</em> & <b> <del>strike</del> &amp;</kbd> <a HREF=x>www.x.t</a> <a href=\"http://www.y.t\">www.y.t</a></p>\n","calls":[]}
+{"name":"raw-state","input":"a <code>x\n\ny & </code> &","html":"<p>a <code>x</p>\n<p>y & </code> &amp;</p>\n","calls":[]}
+{"name":"angle","input":"<a@localhost> <f:xyz> <a@b.c> WWW.foo.test","html":"<p>&lt;a@localhost&gt; &lt;f:xyz&gt; <a href=\"mailto:a@b.c\">a@b.c</a> WWW.foo.test</p>\n","calls":[]}
+{"name":"first-ref","input":"[b][A  b]\n\n[a b]: <x y> \"t\"\n[A B]: ignored","html":"<p><a href=\"x%20y\" title=\"t\">b</a></p>\n","calls":[]}
+{"name":"case-ref","input":"[ss] [ß] [σ] [ς]\n\n[ß]: /1\n[Σ]: /2","html":"<p>[ss] <a href=\"/1\">ß</a> <a href=\"/2\">σ</a> [ς]</p>\n","calls":[]}
+{"name":"space-ref","input":"[x][  a] [a ]\n\n[ a]: /a\n[a ]: /b","html":"<p><a href=\"/a\">x</a> <a href=\"/b\">a </a></p>\n","calls":[]}
+{"name":"def-continuation","input":"a\n[x]: /b\n\n[x]\n\n> [y]: /c\n\n[y]","html":"<p>a\n[x]: /b</p>\n<p>[x]</p>\n<blockquote>\n</blockquote>\n<p><a href=\"/c\">y</a></p>\n","calls":[]}
+{"name":"nested-label","input":"![*a **b** c* `[x]` \\&](a) [outer [inner](x)](y)","html":"<p><img src=\"a\" alt=\"a **b** c [x] &\"> <a href=\"y\">outer <a href=\"x\">inner</a></a></p>\n","calls":[]}
+{"name":"punctuation","input":"😀_a_𝒜 **~x~** ***`*`*** _[ref]_ and www.X.Y/a&amp;.\n\n[ref]: x","html":"<p>😀_a_𝒜 <strong><del>x</del></strong> <em><strong><code>*</code></strong></em> <em><a href=\"x\">ref</a></em> and <a href=\"http://www.X.Y/a\">www.X.Y/a</a>&amp;.</p>\n","calls":[]}
+{"name":"bad-uri","input":"![a & <b>](x\ud800) [*r*](\udfff) `<\ud800>`","html":"<p>a &amp; &lt;b&gt; <em>r</em> <code>&lt;\ud800&gt;</code></p>\n","calls":[]}
+{"name":"ragged-table","input":"a \\|b | c\n--:|:-\none\nextra|col|drop\nlast","html":"<table>\n<thead>\n<tr>\n<th align=\"right\">a |b</th>\n<th align=\"left\">c</th>\n</tr>\n</thead>\n<tbody><tr>\n<td align=\"right\">one</td>\n<td align=\"left\"></td>\n</tr>\n<tr>\n<td align=\"right\">extra</td>\n<td align=\"left\">col</td>\n</tr>\n<tr>\n<td align=\"right\">last</td>\n<td align=\"left\"></td>\n</tr>\n</tbody></table>\n","calls":[]}
+{"name":"paragraph-table","input":"above\nA | B\n--|--\nbody\n> next","html":"<p>above</p>\n<table>\n<thead>\n<tr>\n<th>A</th>\n<th>B</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>body</td>\n<td></td>\n</tr>\n</tbody></table>\n<blockquote>\n<p>next</p>\n</blockquote>\n","calls":[]}
+{"name":"entity-limits","input":"&a_1; &#0000000; &#00000000; &#Xabcdef; &#X0000000; \\&copy; &\\#65;","html":"<p>&a_1; &#0000000; &amp;#00000000; &#Xabcdef; &amp;#X0000000; &amp;copy; &amp;#65;</p>\n","calls":[]}
+{"name":"cross-0-0-0","input":"x\n  [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n","calls":[]}
+{"name":"cross-0-0-1","input":"x\n  **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n","calls":[]}
+{"name":"cross-0-0-2","input":"x\n  `&`\n\n[t]: <local:a b> \"A & B\"","html":"<p>x\n  <code>&amp;</code></p>\n","calls":[]}
+{"name":"cross-0-0-3","input":"x\n  <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<p>x\n  <kbd>&</p>\n","calls":[]}
+{"name":"cross-0-0-4","input":"x\n  www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n","calls":[]}
+{"name":"cross-0-0-5","input":"x\n  ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n","calls":[]}
+{"name":"cross-0-1-0","input":"x\n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<blockquote>\n<p>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-1-1","input":"x\n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<blockquote>\n<p>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-1-2","input":"x\n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<blockquote>\n<p>  <code>&amp;</code></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-1-3","input":"x\n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<blockquote>\n<p>  <kbd>&</p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-1-4","input":"x\n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<blockquote>\n<p>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-1-5","input":"x\n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<blockquote>\n<p>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-2-0","input":"x  \n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<p>x  </p>\n<blockquote>\n<p>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-2-1","input":"x  \n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<p>x  </p>\n<blockquote>\n<p>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-2-2","input":"x  \n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<p>x  </p>\n<blockquote>\n<p>  <code>&amp;</code></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-2-3","input":"x  \n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<p>x  </p>\n<blockquote>\n<p>  <kbd>&</p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-2-4","input":"x  \n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<p>x  </p>\n<blockquote>\n<p>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-2-5","input":"x  \n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<p>x  </p>\n<blockquote>\n<p>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-0-3-0","input":"x\n\n    [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<pre><code>[go][t]\n</code></pre>\n","calls":[[null,"[go][t]"]]}
+{"name":"cross-0-3-1","input":"x\n\n    **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<pre><code>**[t]**\n</code></pre>\n","calls":[[null,"**[t]**"]]}
+{"name":"cross-0-3-2","input":"x\n\n    `&`\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<pre><code>`&amp;`\n</code></pre>\n","calls":[[null,"`&`"]]}
+{"name":"cross-0-3-3","input":"x\n\n    <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<pre><code>&lt;kbd&gt;&amp;\n</code></pre>\n","calls":[[null,"<kbd>&"]]}
+{"name":"cross-0-3-4","input":"x\n\n    www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<pre><code>www.x.test\n</code></pre>\n","calls":[[null,"www.x.test"]]}
+{"name":"cross-0-3-5","input":"x\n\n    ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<p>x</p>\n<pre><code>![*a*](ref)\n</code></pre>\n","calls":[[null,"![*a*](ref)"]]}
+{"name":"cross-1-0-0","input":"> x\n  [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-0-1","input":"> x\n  **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-0-2","input":"> x\n  `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <code>&amp;</code></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-0-3","input":"> x\n  <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <kbd>&</p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-0-4","input":"> x\n  www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-0-5","input":"> x\n  ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-1-0","input":"> x\n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-1-1","input":"> x\n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-1-2","input":"> x\n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <code>&amp;</code></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-1-3","input":"> x\n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <kbd>&</p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-1-4","input":"> x\n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-1-5","input":"> x\n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-2-0","input":"> x  \n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x<br>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-2-1","input":"> x  \n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x<br>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-2-2","input":"> x  \n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x<br>  <code>&amp;</code></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-2-3","input":"> x  \n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x<br>  <kbd>&</p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-2-4","input":"> x  \n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x<br>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-2-5","input":"> x  \n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x<br>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n","calls":[]}
+{"name":"cross-1-3-0","input":"> x\n\n    [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x</p>\n</blockquote>\n<pre><code>[go][t]\n</code></pre>\n","calls":[[null,"[go][t]"]]}
+{"name":"cross-1-3-1","input":"> x\n\n    **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x</p>\n</blockquote>\n<pre><code>**[t]**\n</code></pre>\n","calls":[[null,"**[t]**"]]}
+{"name":"cross-1-3-2","input":"> x\n\n    `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x</p>\n</blockquote>\n<pre><code>`&amp;`\n</code></pre>\n","calls":[[null,"`&`"]]}
+{"name":"cross-1-3-3","input":"> x\n\n    <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x</p>\n</blockquote>\n<pre><code>&lt;kbd&gt;&amp;\n</code></pre>\n","calls":[[null,"<kbd>&"]]}
+{"name":"cross-1-3-4","input":"> x\n\n    www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x</p>\n</blockquote>\n<pre><code>www.x.test\n</code></pre>\n","calls":[[null,"www.x.test"]]}
+{"name":"cross-1-3-5","input":"> x\n\n    ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<p>x</p>\n</blockquote>\n<pre><code>![*a*](ref)\n</code></pre>\n","calls":[[null,"![*a*](ref)"]]}
+{"name":"cross-2-0-0","input":"> > x\n  [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-0-1","input":"> > x\n  **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-0-2","input":"> > x\n  `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <code>&amp;</code></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-0-3","input":"> > x\n  <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <kbd>&</p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-0-4","input":"> > x\n  www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-0-5","input":"> > x\n  ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-1-0","input":"> > x\n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-1-1","input":"> > x\n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-1-2","input":"> > x\n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <code>&amp;</code></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-1-3","input":"> > x\n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <kbd>&</p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-1-4","input":"> > x\n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-1-5","input":"> > x\n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-2-0","input":"> > x  \n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x<br>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-2-1","input":"> > x  \n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x<br>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-2-2","input":"> > x  \n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x<br>  <code>&amp;</code></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-2-3","input":"> > x  \n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x<br>  <kbd>&</p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-2-4","input":"> > x  \n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x<br>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-2-5","input":"> > x  \n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x<br>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"cross-2-3-0","input":"> > x\n\n    [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n<pre><code>[go][t]\n</code></pre>\n","calls":[[null,"[go][t]"]]}
+{"name":"cross-2-3-1","input":"> > x\n\n    **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n<pre><code>**[t]**\n</code></pre>\n","calls":[[null,"**[t]**"]]}
+{"name":"cross-2-3-2","input":"> > x\n\n    `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n<pre><code>`&amp;`\n</code></pre>\n","calls":[[null,"`&`"]]}
+{"name":"cross-2-3-3","input":"> > x\n\n    <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n<pre><code>&lt;kbd&gt;&amp;\n</code></pre>\n","calls":[[null,"<kbd>&"]]}
+{"name":"cross-2-3-4","input":"> > x\n\n    www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n<pre><code>www.x.test\n</code></pre>\n","calls":[[null,"www.x.test"]]}
+{"name":"cross-2-3-5","input":"> > x\n\n    ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n<pre><code>![*a*](ref)\n</code></pre>\n","calls":[[null,"![*a*](ref)"]]}
+{"name":"cross-3-0-0","input":"- x\n  [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x\n<a href=\"local:a%20b\" title=\"A &amp; B\">go</a></li>\n</ul>\n","calls":[]}
+{"name":"cross-3-0-1","input":"- x\n  **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x\n<strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></li>\n</ul>\n","calls":[]}
+{"name":"cross-3-0-2","input":"- x\n  `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x\n<code>&amp;</code></li>\n</ul>\n","calls":[]}
+{"name":"cross-3-0-3","input":"- x\n  <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x\n<kbd>&</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-0-4","input":"- x\n  www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x\n<a href=\"http://www.x.test\">www.x.test</a></li>\n</ul>\n","calls":[]}
+{"name":"cross-3-0-5","input":"- x\n  ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x\n<img src=\"ref\" alt=\"a\"></li>\n</ul>\n","calls":[]}
+{"name":"cross-3-1-0","input":"- x\n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x<blockquote>\n<p>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-1-1","input":"- x\n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x<blockquote>\n<p>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-1-2","input":"- x\n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x<blockquote>\n<p>  <code>&amp;</code></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-1-3","input":"- x\n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x<blockquote>\n<p>  <kbd>&</p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-1-4","input":"- x\n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x<blockquote>\n<p>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-1-5","input":"- x\n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x<blockquote>\n<p>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-2-0","input":"- x  \n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x  <blockquote>\n<p>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-2-1","input":"- x  \n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x  <blockquote>\n<p>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-2-2","input":"- x  \n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x  <blockquote>\n<p>  <code>&amp;</code></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-2-3","input":"- x  \n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x  <blockquote>\n<p>  <kbd>&</p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-2-4","input":"- x  \n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x  <blockquote>\n<p>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-2-5","input":"- x  \n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li>x  <blockquote>\n<p>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-3-0","input":"- x\n\n    [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li><p>x</p>\n<p>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-3-1","input":"- x\n\n    **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li><p>x</p>\n<p>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-3-2","input":"- x\n\n    `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li><p>x</p>\n<p>  <code>&amp;</code></p>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-3-3","input":"- x\n\n    <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li><p>x</p>\n<p>  <kbd>&</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-3-4","input":"- x\n\n    www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li><p>x</p>\n<p>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-3-3-5","input":"- x\n\n    ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ul>\n<li><p>x</p>\n<p>  <img src=\"ref\" alt=\"a\"></p>\n</li>\n</ul>\n","calls":[]}
+{"name":"cross-4-0-0","input":"> - x\n  [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<a href=\"local:a%20b\" title=\"A &amp; B\">go</a></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-0-1","input":"> - x\n  **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-0-2","input":"> - x\n  `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<code>&amp;</code></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-0-3","input":"> - x\n  <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<kbd>&</li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-0-4","input":"> - x\n  www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<a href=\"http://www.x.test\">www.x.test</a></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-0-5","input":"> - x\n  ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<img src=\"ref\" alt=\"a\"></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-1-0","input":"> - x\n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<a href=\"local:a%20b\" title=\"A &amp; B\">go</a></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-1-1","input":"> - x\n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-1-2","input":"> - x\n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<code>&amp;</code></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-1-3","input":"> - x\n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<kbd>&</li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-1-4","input":"> - x\n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<a href=\"http://www.x.test\">www.x.test</a></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-1-5","input":"> - x\n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x\n<img src=\"ref\" alt=\"a\"></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-2-0","input":"> - x  \n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x<br><a href=\"local:a%20b\" title=\"A &amp; B\">go</a></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-2-1","input":"> - x  \n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x<br><strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-2-2","input":"> - x  \n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x<br><code>&amp;</code></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-2-3","input":"> - x  \n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x<br><kbd>&</li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-2-4","input":"> - x  \n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x<br><a href=\"http://www.x.test\">www.x.test</a></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-2-5","input":"> - x  \n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x<br><img src=\"ref\" alt=\"a\"></li>\n</ul>\n</blockquote>\n","calls":[]}
+{"name":"cross-4-3-0","input":"> - x\n\n    [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x</li>\n</ul>\n</blockquote>\n<pre><code>[go][t]\n</code></pre>\n","calls":[[null,"[go][t]"]]}
+{"name":"cross-4-3-1","input":"> - x\n\n    **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x</li>\n</ul>\n</blockquote>\n<pre><code>**[t]**\n</code></pre>\n","calls":[[null,"**[t]**"]]}
+{"name":"cross-4-3-2","input":"> - x\n\n    `&`\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x</li>\n</ul>\n</blockquote>\n<pre><code>`&amp;`\n</code></pre>\n","calls":[[null,"`&`"]]}
+{"name":"cross-4-3-3","input":"> - x\n\n    <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x</li>\n</ul>\n</blockquote>\n<pre><code>&lt;kbd&gt;&amp;\n</code></pre>\n","calls":[[null,"<kbd>&"]]}
+{"name":"cross-4-3-4","input":"> - x\n\n    www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x</li>\n</ul>\n</blockquote>\n<pre><code>www.x.test\n</code></pre>\n","calls":[[null,"www.x.test"]]}
+{"name":"cross-4-3-5","input":"> - x\n\n    ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<blockquote>\n<ul>\n<li>x</li>\n</ul>\n</blockquote>\n<pre><code>![*a*](ref)\n</code></pre>\n","calls":[[null,"![*a*](ref)"]]}
+{"name":"cross-5-0-0","input":"1. > x\n  [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-0-1","input":"1. > x\n  **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-0-2","input":"1. > x\n  `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <code>&amp;</code></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-0-3","input":"1. > x\n  <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n</li>\n</ol>\n<p>  <kbd>&</p>\n","calls":[]}
+{"name":"cross-5-0-4","input":"1. > x\n  www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-0-5","input":"1. > x\n  ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-1-0","input":"1. > x\n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-1-1","input":"1. > x\n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-1-2","input":"1. > x\n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <code>&amp;</code></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-1-3","input":"1. > x\n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <kbd>&</p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-1-4","input":"1. > x\n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-1-5","input":"1. > x\n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x\n  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-2-0","input":"1. > x  \n>   [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x<br>  <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-2-1","input":"1. > x  \n>   **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x<br>  <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-2-2","input":"1. > x  \n>   `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x<br>  <code>&amp;</code></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-2-3","input":"1. > x  \n>   <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x<br>  <kbd>&</p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-2-4","input":"1. > x  \n>   www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x<br>  <a href=\"http://www.x.test\">www.x.test</a></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-2-5","input":"1. > x  \n>   ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x<br>  <img src=\"ref\" alt=\"a\"></p>\n</blockquote>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-3-0","input":"1. > x\n\n    [go][t]\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n<p> <a href=\"local:a%20b\" title=\"A &amp; B\">go</a></p>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-3-1","input":"1. > x\n\n    **[t]**\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n<p> <strong><a href=\"local:a%20b\" title=\"A &amp; B\">t</a></strong></p>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-3-2","input":"1. > x\n\n    `&`\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n<p> <code>&amp;</code></p>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-3-3","input":"1. > x\n\n    <kbd>&\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n<p> <kbd>&</p>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-3-4","input":"1. > x\n\n    www.x.test\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n<p> <a href=\"http://www.x.test\">www.x.test</a></p>\n</li>\n</ol>\n","calls":[]}
+{"name":"cross-5-3-5","input":"1. > x\n\n    ![*a*](ref)\n\n[t]: <local:a b> \"A & B\"","html":"<ol>\n<li><blockquote>\n<p>x</p>\n</blockquote>\n<p> <img src=\"ref\" alt=\"a\"></p>\n</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_1","input":"\tfoo\tbaz\t\tbim\n","html":"<pre><code>foo\tbaz\t\tbim\n</code></pre>\n","calls":[[null,"foo\tbaz\t\tbim"]]}
+{"name":"spec_test_2","input":"  \tfoo\tbaz\t\tbim\n","html":"<pre><code>\tfoo\tbaz\t\tbim\n</code></pre>\n","calls":[[null,"\tfoo\tbaz\t\tbim"]]}
+{"name":"spec_test_3","input":"    a\ta\n    ὐ\ta\n","html":"<pre><code>a\ta\nὐ\ta\n</code></pre>\n","calls":[[null,"a\ta\nὐ\ta"]]}
+{"name":"spec_test_4","input":"  - foo\n\n\tbar\n","html":"<ul>\n<li><p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_5","input":"- foo\n\n\t\tbar\n","html":"<ul>\n<li><p>foo</p>\n<pre><code>  bar\n</code></pre>\n</li>\n</ul>\n","calls":[[null,"  bar"]]}
+{"name":"spec_test_6","input":">\t\tfoo\n","html":"<blockquote>\n<pre><code>foo\n</code></pre>\n</blockquote>\n","calls":[[null,"foo"]]}
+{"name":"spec_test_7","input":"-\t\tfoo\n","html":"<ul>\n<li><pre><code>  foo\n</code></pre>\n</li>\n</ul>\n","calls":[[null,"  foo"]]}
+{"name":"spec_test_8","input":"    foo\n\tbar\n","html":"<pre><code>foo\nbar\n</code></pre>\n","calls":[[null,"foo\nbar"]]}
+{"name":"spec_test_9","input":" - foo\n   - bar\n\t - baz\n","html":"<ul>\n<li>foo<ul>\n<li>bar<ul>\n<li>baz</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_10","input":"#\tFoo\n","html":"<h1>Foo</h1>\n","calls":[]}
+{"name":"spec_test_11","input":"*\t*\t*\t\n","html":"<hr>\n","calls":[]}
+{"name":"spec_test_12","input":"\\!\\\"\\#\\$\\%\\&\\'\\(\\)\\*\\+\\,\\-\\.\\/\\:\\;\\<\\=\\>\\?\\@\\[\\\\\\]\\^\\_\\`\\{\\|\\}\\~\n","html":"<p>!&quot;#$%&amp;&#39;()*+,-./:;&lt;=&gt;?@[\\]^_`{|}~</p>\n","calls":[]}
+{"name":"spec_test_13","input":"\\\t\\A\\a\\ \\3\\φ\\«\n","html":"<p>\\\t\\A\\a\\ \\3\\φ\\«</p>\n","calls":[]}
+{"name":"spec_test_14","input":"\\*not emphasized*\n\\<br/> not a tag\n\\[not a link](/foo)\n\\`not code`\n1\\. not a list\n\\* not a list\n\\# not a heading\n\\[foo]: /url \"not a reference\"\n\\&ouml; not a character entity\n","html":"<p>*not emphasized*\n&lt;br/&gt; not a tag\n[not a link](/foo)\n`not code`\n1. not a list\n* not a list\n# not a heading\n[foo]: /url &quot;not a reference&quot;\n&amp;ouml; not a character entity</p>\n","calls":[]}
+{"name":"spec_test_15","input":"\\\\*emphasis*\n","html":"<p>\\<em>emphasis</em></p>\n","calls":[]}
+{"name":"spec_test_16","input":"foo\\\nbar\n","html":"<p>foo<br>bar</p>\n","calls":[]}
+{"name":"spec_test_17","input":"`` \\[\\` ``\n","html":"<p><code>\\[\\`</code></p>\n","calls":[]}
+{"name":"spec_test_18","input":"    \\[\\]\n","html":"<pre><code>\\[\\]\n</code></pre>\n","calls":[[null,"\\[\\]"]]}
+{"name":"spec_test_19","input":"~~~\n\\[\\]\n~~~\n","html":"<pre><code>\\[\\]\n</code></pre>\n","calls":[["","\\[\\]"]]}
+{"name":"spec_test_20","input":"<https://example.com?find=\\*>\n","html":"<p><a href=\"https://example.com?find=%5C*\">https://example.com?find=\\*</a></p>\n","calls":[]}
+{"name":"spec_test_21","input":"<a href=\"/bar\\/)\">\n","html":"<a href=\"/bar\\/)\">\n","calls":[]}
+{"name":"spec_test_22","input":"[foo](/bar\\* \"ti\\*tle\")\n","html":"<p><a href=\"/bar*\" title=\"ti*tle\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_23","input":"[foo]\n\n[foo]: /bar\\* \"ti\\*tle\"\n","html":"<p><a href=\"/bar*\" title=\"ti*tle\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_24","input":"``` foo\\+bar\nfoo\n```\n","html":"<pre><code class=\"language-foo+bar\">foo\n</code></pre>\n","calls":[["foo+bar","foo"]]}
+{"name":"spec_test_25","input":"&nbsp; &amp; &copy; &AElig; &Dcaron;\n&frac34; &HilbertSpace; &DifferentialD;\n&ClockwiseContourIntegral; &ngE;\n","html":"<p>&nbsp; &amp; &copy; &AElig; &Dcaron;\n&frac34; &HilbertSpace; &DifferentialD;\n&ClockwiseContourIntegral; &ngE;</p>\n","calls":[]}
+{"name":"spec_test_26","input":"&#35; &#1234; &#992; &#0;\n","html":"<p>&#35; &#1234; &#992; &#0;</p>\n","calls":[]}
+{"name":"spec_test_27","input":"&#X22; &#XD06; &#xcab;\n","html":"<p>&#X22; &#XD06; &#xcab;</p>\n","calls":[]}
+{"name":"spec_test_28","input":"&nbsp &x; &#; &#x;\n&#87654321;\n&#abcdef0;\n&ThisIsNotDefined; &hi?;\n","html":"<p>&amp;nbsp &x; &amp;#; &amp;#x;\n&amp;#87654321;\n&amp;#abcdef0;\n&ThisIsNotDefined; &amp;hi?;</p>\n","calls":[]}
+{"name":"spec_test_29","input":"&copy\n","html":"<p>&amp;copy</p>\n","calls":[]}
+{"name":"spec_test_30","input":"&MadeUpEntity;\n","html":"<p>&MadeUpEntity;</p>\n","calls":[]}
+{"name":"spec_test_31","input":"<a href=\"&ouml;&ouml;.html\">\n","html":"<a href=\"&ouml;&ouml;.html\">\n","calls":[]}
+{"name":"spec_test_32","input":"[foo](/f&ouml;&ouml; \"f&ouml;&ouml;\")\n","html":"<p><a href=\"/f&ouml;&ouml;\" title=\"f&ouml;&ouml;\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_33","input":"[foo]\n\n[foo]: /f&ouml;&ouml; \"f&ouml;&ouml;\"\n","html":"<p><a href=\"/f&ouml;&ouml;\" title=\"f&ouml;&ouml;\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_34","input":"``` f&ouml;&ouml;\nfoo\n```\n","html":"<pre><code class=\"language-f&ouml;&ouml;\">foo\n</code></pre>\n","calls":[["f&ouml;&ouml;","foo"]]}
+{"name":"spec_test_35","input":"`f&ouml;&ouml;`\n","html":"<p><code>f&amp;ouml;&amp;ouml;</code></p>\n","calls":[]}
+{"name":"spec_test_36","input":"    f&ouml;f&ouml;\n","html":"<pre><code>f&amp;ouml;f&amp;ouml;\n</code></pre>\n","calls":[[null,"f&ouml;f&ouml;"]]}
+{"name":"spec_test_37","input":"&#42;foo&#42;\n*foo*\n","html":"<p>&#42;foo&#42;\n<em>foo</em></p>\n","calls":[]}
+{"name":"spec_test_38","input":"&#42; foo\n\n* foo\n","html":"<p>&#42; foo</p>\n<ul>\n<li>foo</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_39","input":"foo&#10;&#10;bar\n","html":"<p>foo&#10;&#10;bar</p>\n","calls":[]}
+{"name":"spec_test_40","input":"&#9;foo\n","html":"<p>&#9;foo</p>\n","calls":[]}
+{"name":"spec_test_41","input":"[a](url &quot;tit&quot;)\n","html":"<p>[a](url &quot;tit&quot;)</p>\n","calls":[]}
+{"name":"spec_test_42","input":"- `one\n- two`\n","html":"<ul>\n<li>`one</li>\n<li>two`</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_43","input":"***\n---\n___\n","html":"<hr>\n<hr>\n<hr>\n","calls":[]}
+{"name":"spec_test_44","input":"+++\n","html":"<p>+++</p>\n","calls":[]}
+{"name":"spec_test_45","input":"===\n","html":"<p>===</p>\n","calls":[]}
+{"name":"spec_test_46","input":"--\n**\n__\n","html":"<p>--\n**\n__</p>\n","calls":[]}
+{"name":"spec_test_47","input":" ***\n  ***\n   ***\n","html":"<hr>\n<hr>\n<hr>\n","calls":[]}
+{"name":"spec_test_48","input":"    ***\n","html":"<pre><code>***\n</code></pre>\n","calls":[[null,"***"]]}
+{"name":"spec_test_49","input":"Foo\n    ***\n","html":"<p>Foo\n    ***</p>\n","calls":[]}
+{"name":"spec_test_50","input":"_____________________________________\n","html":"<hr>\n","calls":[]}
+{"name":"spec_test_51","input":" - - -\n","html":"<hr>\n","calls":[]}
+{"name":"spec_test_52","input":" **  * ** * ** * **\n","html":"<hr>\n","calls":[]}
+{"name":"spec_test_53","input":"-     -      -      -\n","html":"<hr>\n","calls":[]}
+{"name":"spec_test_54","input":"- - - -    \n","html":"<hr>\n","calls":[]}
+{"name":"spec_test_55","input":"_ _ _ _ a\n\na------\n\n---a---\n","html":"<p>_ _ _ _ a</p>\n<p>a------</p>\n<p>---a---</p>\n","calls":[]}
+{"name":"spec_test_56","input":" *-*\n","html":"<p> <em>-</em></p>\n","calls":[]}
+{"name":"spec_test_57","input":"- foo\n***\n- bar\n","html":"<ul>\n<li>foo</li>\n</ul>\n<hr>\n<ul>\n<li>bar</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_58","input":"Foo\n***\nbar\n","html":"<p>Foo</p>\n<hr>\n<p>bar</p>\n","calls":[]}
+{"name":"spec_test_59","input":"Foo\n---\nbar\n","html":"<h2>Foo</h2>\n<p>bar</p>\n","calls":[]}
+{"name":"spec_test_60","input":"* Foo\n* * *\n* Bar\n","html":"<ul>\n<li>Foo</li>\n</ul>\n<hr>\n<ul>\n<li>Bar</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_61","input":"- Foo\n- * * *\n","html":"<ul>\n<li>Foo</li>\n<li><hr>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_62","input":"# foo\n## foo\n### foo\n#### foo\n##### foo\n###### foo\n","html":"<h1>foo</h1>\n<h2>foo</h2>\n<h3>foo</h3>\n<h4>foo</h4>\n<h5>foo</h5>\n<h6>foo</h6>\n","calls":[]}
+{"name":"spec_test_63","input":"####### foo\n","html":"<p>####### foo</p>\n","calls":[]}
+{"name":"spec_test_64","input":"#5 bolt\n\n#hashtag\n","html":"<p>#5 bolt</p>\n<p>#hashtag</p>\n","calls":[]}
+{"name":"spec_test_65","input":"\\## foo\n","html":"<p>## foo</p>\n","calls":[]}
+{"name":"spec_test_66","input":"# foo *bar* \\*baz\\*\n","html":"<h1>foo <em>bar</em> *baz*</h1>\n","calls":[]}
+{"name":"spec_test_67","input":"#                  foo                     \n","html":"<h1>foo</h1>\n","calls":[]}
+{"name":"spec_test_68","input":" ### foo\n  ## foo\n   # foo\n","html":"<h3>foo</h3>\n<h2>foo</h2>\n<h1>foo</h1>\n","calls":[]}
+{"name":"spec_test_69","input":"    # foo\n","html":"<pre><code># foo\n</code></pre>\n","calls":[[null,"# foo"]]}
+{"name":"spec_test_70","input":"foo\n    # bar\n","html":"<p>foo\n    # bar</p>\n","calls":[]}
+{"name":"spec_test_71","input":"## foo ##\n  ###   bar    ###\n","html":"<h2>foo</h2>\n<h3>bar</h3>\n","calls":[]}
+{"name":"spec_test_72","input":"# foo ##################################\n##### foo ##\n","html":"<h1>foo</h1>\n<h5>foo</h5>\n","calls":[]}
+{"name":"spec_test_73","input":"### foo ###     \n","html":"<h3>foo</h3>\n","calls":[]}
+{"name":"spec_test_74","input":"### foo ### b\n","html":"<h3>foo ### b</h3>\n","calls":[]}
+{"name":"spec_test_75","input":"# foo#\n","html":"<h1>foo#</h1>\n","calls":[]}
+{"name":"spec_test_76","input":"### foo \\###\n## foo #\\##\n# foo \\#\n","html":"<h3>foo ###</h3>\n<h2>foo ###</h2>\n<h1>foo #</h1>\n","calls":[]}
+{"name":"spec_test_77","input":"****\n## foo\n****\n","html":"<hr>\n<h2>foo</h2>\n<hr>\n","calls":[]}
+{"name":"spec_test_78","input":"Foo bar\n# baz\nBar foo\n","html":"<p>Foo bar</p>\n<h1>baz</h1>\n<p>Bar foo</p>\n","calls":[]}
+{"name":"spec_test_79","input":"## \n#\n### ###\n","html":"<h2></h2>\n<h1></h1>\n<h3></h3>\n","calls":[]}
+{"name":"spec_test_80","input":"Foo *bar*\n=========\n\nFoo *bar*\n---------\n","html":"<h1>Foo <em>bar</em></h1>\n<h2>Foo <em>bar</em></h2>\n","calls":[]}
+{"name":"spec_test_81","input":"Foo *bar\nbaz*\n====\n","html":"<h1>Foo <em>bar\nbaz</em></h1>\n","calls":[]}
+{"name":"spec_test_82","input":"  Foo *bar\nbaz*\t\n====\n","html":"<h1>  Foo <em>bar\nbaz</em>\t</h1>\n","calls":[]}
+{"name":"spec_test_83","input":"Foo\n-------------------------\n\nFoo\n=\n","html":"<h2>Foo</h2>\n<h1>Foo</h1>\n","calls":[]}
+{"name":"spec_test_84","input":"   Foo\n---\n\n  Foo\n-----\n\n  Foo\n  ===\n","html":"<h2>   Foo</h2>\n<h2>  Foo</h2>\n<h1>  Foo</h1>\n","calls":[]}
+{"name":"spec_test_85","input":"    Foo\n    ---\n\n    Foo\n---\n","html":"<pre><code>Foo\n---\n\nFoo\n</code></pre>\n<hr>\n","calls":[[null,"Foo\n---\n\nFoo"]]}
+{"name":"spec_test_86","input":"Foo\n   ----      \n","html":"<h2>Foo</h2>\n","calls":[]}
+{"name":"spec_test_87","input":"Foo\n    ---\n","html":"<p>Foo\n    ---</p>\n","calls":[]}
+{"name":"spec_test_88","input":"Foo\n= =\n\nFoo\n--- -\n","html":"<p>Foo\n= =</p>\n<p>Foo</p>\n<hr>\n","calls":[]}
+{"name":"spec_test_89","input":"Foo  \n-----\n","html":"<h2>Foo  </h2>\n","calls":[]}
+{"name":"spec_test_90","input":"Foo\\\n----\n","html":"<h2>Foo\\</h2>\n","calls":[]}
+{"name":"spec_test_91","input":"`Foo\n----\n`\n\n<a title=\"a lot\n---\nof dashes\"/>\n","html":"<h2>`Foo</h2>\n<p>`</p>\n<h2>&lt;a title=&quot;a lot</h2>\n<p>of dashes&quot;/&gt;</p>\n","calls":[]}
+{"name":"spec_test_92","input":"> Foo\n---\n","html":"<blockquote>\n<p>Foo</p>\n</blockquote>\n<hr>\n","calls":[]}
+{"name":"spec_test_93","input":"> foo\nbar\n===\n","html":"<blockquote>\n<p>foo\nbar\n    ===</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_94","input":"- Foo\n---\n","html":"<ul>\n<li>Foo</li>\n</ul>\n<hr>\n","calls":[]}
+{"name":"spec_test_95","input":"Foo\nBar\n---\n","html":"<h2>Foo\nBar</h2>\n","calls":[]}
+{"name":"spec_test_96","input":"---\nFoo\n---\nBar\n---\nBaz\n","html":"<hr>\n<h2>Foo</h2>\n<h2>Bar</h2>\n<p>Baz</p>\n","calls":[]}
+{"name":"spec_test_97","input":"\n====\n","html":"<p>====</p>\n","calls":[]}
+{"name":"spec_test_98","input":"---\n---\n","html":"<hr>\n<hr>\n","calls":[]}
+{"name":"spec_test_99","input":"- foo\n-----\n","html":"<ul>\n<li>foo</li>\n</ul>\n<hr>\n","calls":[]}
+{"name":"spec_test_100","input":"    foo\n---\n","html":"<pre><code>foo\n</code></pre>\n<hr>\n","calls":[[null,"foo"]]}
+{"name":"spec_test_101","input":"> foo\n-----\n","html":"<blockquote>\n<p>foo</p>\n</blockquote>\n<hr>\n","calls":[]}
+{"name":"spec_test_102","input":"\\> foo\n------\n","html":"<h2>&gt; foo</h2>\n","calls":[]}
+{"name":"spec_test_103","input":"Foo\n\nbar\n---\nbaz\n","html":"<p>Foo</p>\n<h2>bar</h2>\n<p>baz</p>\n","calls":[]}
+{"name":"spec_test_104","input":"Foo\nbar\n\n---\n\nbaz\n","html":"<p>Foo\nbar</p>\n<hr>\n<p>baz</p>\n","calls":[]}
+{"name":"spec_test_105","input":"Foo\nbar\n* * *\nbaz\n","html":"<p>Foo\nbar</p>\n<hr>\n<p>baz</p>\n","calls":[]}
+{"name":"spec_test_106","input":"Foo\nbar\n\\---\nbaz\n","html":"<p>Foo\nbar\n---\nbaz</p>\n","calls":[]}
+{"name":"spec_test_107","input":"    a simple\n      indented code block\n","html":"<pre><code>a simple\n  indented code block\n</code></pre>\n","calls":[[null,"a simple\n  indented code block"]]}
+{"name":"spec_test_108","input":"  - foo\n\n    bar\n","html":"<ul>\n<li><p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_109","input":"1.  foo\n\n    - bar\n","html":"<ol>\n<li><p>foo</p>\n<ul>\n<li>bar</li>\n</ul>\n</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_110","input":"    <a/>\n    *hi*\n\n    - one\n","html":"<pre><code>&lt;a/&gt;\n*hi*\n\n- one\n</code></pre>\n","calls":[[null,"<a/>\n*hi*\n\n- one"]]}
+{"name":"spec_test_111","input":"    chunk1\n\n    chunk2\n  \n \n \n    chunk3\n","html":"<pre><code>chunk1\n\nchunk2\n\n\n\nchunk3\n</code></pre>\n","calls":[[null,"chunk1\n\nchunk2\n\n\n\nchunk3"]]}
+{"name":"spec_test_112","input":"    chunk1\n      \n      chunk2\n","html":"<pre><code>chunk1\n  \n  chunk2\n</code></pre>\n","calls":[[null,"chunk1\n  \n  chunk2"]]}
+{"name":"spec_test_113","input":"Foo\n    bar\n\n","html":"<p>Foo\n    bar</p>\n","calls":[]}
+{"name":"spec_test_114","input":"    foo\nbar\n","html":"<pre><code>foo\n</code></pre>\n<p>bar</p>\n","calls":[[null,"foo"]]}
+{"name":"spec_test_115","input":"# Heading\n    foo\nHeading\n------\n    foo\n----\n","html":"<h1>Heading</h1>\n<pre><code>foo\n</code></pre>\n<h2>Heading</h2>\n<pre><code>foo\n</code></pre>\n<hr>\n","calls":[[null,"foo"],[null,"foo"]]}
+{"name":"spec_test_116","input":"        foo\n    bar\n","html":"<pre><code>    foo\nbar\n</code></pre>\n","calls":[[null,"    foo\nbar"]]}
+{"name":"spec_test_117","input":"\n    \n    foo\n    \n\n","html":"<pre><code>foo\n</code></pre>\n","calls":[[null,"foo"]]}
+{"name":"spec_test_118","input":"    foo  \n","html":"<pre><code>foo  \n</code></pre>\n","calls":[[null,"foo  "]]}
+{"name":"spec_test_119","input":"```\n<\n >\n```\n","html":"<pre><code>&lt;\n &gt;\n</code></pre>\n","calls":[["","<\n >"]]}
+{"name":"spec_test_120","input":"~~~\n<\n >\n~~~\n","html":"<pre><code>&lt;\n &gt;\n</code></pre>\n","calls":[["","<\n >"]]}
+{"name":"spec_test_121","input":"``\nfoo\n``\n","html":"<p><code>foo</code></p>\n","calls":[]}
+{"name":"spec_test_122","input":"```\naaa\n~~~\n```\n","html":"<pre><code>aaa\n~~~\n</code></pre>\n","calls":[["","aaa\n~~~"]]}
+{"name":"spec_test_123","input":"~~~\naaa\n```\n~~~\n","html":"<pre><code>aaa\n```\n</code></pre>\n","calls":[["","aaa\n```"]]}
+{"name":"spec_test_124","input":"````\naaa\n```\n``````\n","html":"<pre><code>aaa\n```\n</code></pre>\n","calls":[["","aaa\n```"]]}
+{"name":"spec_test_125","input":"~~~~\naaa\n~~~\n~~~~\n","html":"<pre><code>aaa\n~~~\n</code></pre>\n","calls":[["","aaa\n~~~"]]}
+{"name":"spec_test_126","input":"```\n","html":"<pre><code>\n</code></pre>\n","calls":[["",""]]}
+{"name":"spec_test_127","input":"`````\n\n```\naaa\n","html":"<pre><code>\n```\naaa\n</code></pre>\n","calls":[["","\n```\naaa"]]}
+{"name":"spec_test_128","input":"> ```\n> aaa\n\nbbb\n","html":"<blockquote>\n<pre><code>aaa\n</code></pre>\n</blockquote>\n<p>bbb</p>\n","calls":[["","aaa"]]}
+{"name":"spec_test_129","input":"```\n\n  \n```\n","html":"<pre><code>\n  \n</code></pre>\n","calls":[["","\n  "]]}
+{"name":"spec_test_130","input":"```\n```\n","html":"<pre><code>\n</code></pre>\n","calls":[["",""]]}
+{"name":"spec_test_131","input":" ```\n aaa\naaa\n```\n","html":"<pre><code>aaa\naaa\n</code></pre>\n","calls":[["","aaa\naaa"]]}
+{"name":"spec_test_132","input":"  ```\naaa\n  aaa\naaa\n  ```\n","html":"<pre><code>aaa\naaa\naaa\n</code></pre>\n","calls":[["","aaa\naaa\naaa"]]}
+{"name":"spec_test_133","input":"   ```\n   aaa\n    aaa\n  aaa\n   ```\n","html":"<pre><code>aaa\n aaa\n  aaa\n</code></pre>\n","calls":[["","aaa\n aaa\n  aaa"]]}
+{"name":"spec_test_134","input":"    ```\n    aaa\n    ```\n","html":"<pre><code>```\naaa\n```\n</code></pre>\n","calls":[[null,"```\naaa\n```"]]}
+{"name":"spec_test_135","input":"```\naaa\n  ```\n","html":"<pre><code>aaa\n</code></pre>\n","calls":[["","aaa"]]}
+{"name":"spec_test_136","input":"   ```\naaa\n  ```\n","html":"<pre><code>aaa\n</code></pre>\n","calls":[["","aaa"]]}
+{"name":"spec_test_137","input":"```\naaa\n    ```\n","html":"<pre><code>aaa\n    ```\n</code></pre>\n","calls":[["","aaa\n    ```"]]}
+{"name":"spec_test_138","input":"``` ```\naaa\n","html":"<p><code> </code>\naaa</p>\n","calls":[]}
+{"name":"spec_test_139","input":"~~~~~~\naaa\n~~~ ~~\n","html":"<pre><code>aaa\n~~~ ~~\n</code></pre>\n","calls":[["","aaa\n~~~ ~~"]]}
+{"name":"spec_test_140","input":"foo\n```\nbar\n```\nbaz\n","html":"<p>foo</p>\n<pre><code>bar\n</code></pre>\n<p>baz</p>\n","calls":[["","bar"]]}
+{"name":"spec_test_141","input":"foo\n---\n~~~\nbar\n~~~\n# baz\n","html":"<h2>foo</h2>\n<pre><code>bar\n</code></pre>\n<h1>baz</h1>\n","calls":[["","bar"]]}
+{"name":"spec_test_142","input":"```ruby\ndef foo(x)\n  return 3\nend\n```\n","html":"<pre><code class=\"language-ruby\">def foo(x)\n  return 3\nend\n</code></pre>\n","calls":[["ruby","def foo(x)\n  return 3\nend"]]}
+{"name":"spec_test_143","input":"~~~~    ruby startline=3 $%@#$\ndef foo(x)\n  return 3\nend\n~~~~~~~\n","html":"<pre><code class=\"language-ruby\">def foo(x)\n  return 3\nend\n</code></pre>\n","calls":[["ruby startline=3 $%@#$","def foo(x)\n  return 3\nend"]]}
+{"name":"spec_test_144","input":"````;\n````\n","html":"<pre><code class=\"language-;\">\n</code></pre>\n","calls":[[";",""]]}
+{"name":"spec_test_145","input":"``` aa ```\nfoo\n","html":"<p><code>aa</code>\nfoo</p>\n","calls":[]}
+{"name":"spec_test_146","input":"~~~ aa ``` ~~~\nfoo\n~~~\n","html":"<pre><code class=\"language-aa\">foo\n</code></pre>\n","calls":[["aa ``` ~~~","foo"]]}
+{"name":"spec_test_147","input":"```\n``` aaa\n```\n","html":"<pre><code>``` aaa\n</code></pre>\n","calls":[["","``` aaa"]]}
+{"name":"spec_test_148","input":"<table><tr><td>\n<pre>\n**Hello**,\n\n_world_.\n</pre>\n</td></tr></table>\n","html":"<table><tr><td>\n<pre>\n**Hello**,\n\n<p><em>world</em>.\n</pre></p>\n</td></tr></table>\n","calls":[]}
+{"name":"spec_test_149","input":"<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table>\n\nokay.\n","html":"<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table>\n\n<p>okay.</p>\n","calls":[]}
+{"name":"spec_test_150","input":" <div>\n  *hello*\n         <foo><a>\n","html":" <div>\n  *hello*\n         <foo><a>\n","calls":[]}
+{"name":"spec_test_151","input":"</div>\n*foo*\n","html":"</div>\n*foo*\n","calls":[]}
+{"name":"spec_test_152","input":"<DIV CLASS=\"foo\">\n\n*Markdown*\n\n</DIV>\n","html":"<DIV CLASS=\"foo\">\n\n<p><em>Markdown</em></p>\n</DIV>\n","calls":[]}
+{"name":"spec_test_153","input":"<div id=\"foo\"\n  class=\"bar\">\n</div>\n","html":"<div id=\"foo\"\n  class=\"bar\">\n</div>\n","calls":[]}
+{"name":"spec_test_154","input":"<div id=\"foo\" class=\"bar\n  baz\">\n</div>\n","html":"<div id=\"foo\" class=\"bar\n  baz\">\n</div>\n","calls":[]}
+{"name":"spec_test_155","input":"<div>\n*foo*\n\n*bar*\n","html":"<div>\n*foo*\n\n<p><em>bar</em></p>\n","calls":[]}
+{"name":"spec_test_156","input":"<div id=\"foo\"\n*hi*\n","html":"<div id=\"foo\"\n*hi*\n","calls":[]}
+{"name":"spec_test_157","input":"<div class\nfoo\n","html":"<div class\nfoo\n","calls":[]}
+{"name":"spec_test_158","input":"<div *???-&&&-<---\n*foo*\n","html":"<div *???-&&&-<---\n*foo*\n","calls":[]}
+{"name":"spec_test_159","input":"<div><a href=\"bar\">*foo*</a></div>\n","html":"<div><a href=\"bar\">*foo*</a></div>\n","calls":[]}
+{"name":"spec_test_160","input":"<table><tr><td>\nfoo\n</td></tr></table>\n","html":"<table><tr><td>\nfoo\n</td></tr></table>\n","calls":[]}
+{"name":"spec_test_161","input":"<div></div>\n``` c\nint x = 33;\n```\n","html":"<div></div>\n``` c\nint x = 33;\n```\n","calls":[]}
+{"name":"spec_test_162","input":"<a href=\"foo\">\n*bar*\n</a>\n","html":"<a href=\"foo\">\n*bar*\n</a>\n","calls":[]}
+{"name":"spec_test_163","input":"<Warning>\n*bar*\n</Warning>\n","html":"<Warning>\n*bar*\n</Warning>\n","calls":[]}
+{"name":"spec_test_164","input":"<i class=\"foo\">\n*bar*\n</i>\n","html":"<i class=\"foo\">\n*bar*\n</i>\n","calls":[]}
+{"name":"spec_test_165","input":"</ins>\n*bar*\n","html":"</ins>\n*bar*\n","calls":[]}
+{"name":"spec_test_166","input":"<del>\n*foo*\n</del>\n","html":"<del>\n*foo*\n</del>\n","calls":[]}
+{"name":"spec_test_167","input":"<del>\n\n*foo*\n\n</del>\n","html":"<del>\n\n<p><em>foo</em></p>\n</del>\n","calls":[]}
+{"name":"spec_test_168","input":"<del>*foo*</del>\n","html":"<p><del><em>foo</em></del></p>\n","calls":[]}
+{"name":"spec_test_169","input":"<pre language=\"haskell\"><code>\nimport Text.HTML.TagSoup\n\nmain :: IO ()\nmain = print $ parseTags tags\n</code></pre>\nokay\n","html":"<pre language=\"haskell\"><code>\nimport Text.HTML.TagSoup\n\nmain :: IO ()\nmain = print $ parseTags tags\n</code></pre>\n<p>okay</p>\n","calls":[]}
+{"name":"spec_test_170","input":"<script type=\"text/javascript\">\n// JavaScript example\n\ndocument.getElementById(\"demo\").innerHTML = \"Hello JavaScript!\";\n</script>\nokay\n","html":"<script type=\"text/javascript\">\n// JavaScript example\n\ndocument.getElementById(\"demo\").innerHTML = \"Hello JavaScript!\";\n</script>\n<p>okay</p>\n","calls":[]}
+{"name":"spec_test_171","input":"<textarea>\n\n*foo*\n\n_bar_\n\n</textarea>\n","html":"<textarea>\n\n*foo*\n\n_bar_\n\n</textarea>\n","calls":[]}
+{"name":"spec_test_172","input":"<style\n  type=\"text/css\">\nh1 {color:red;}\n\np {color:blue;}\n</style>\nokay\n","html":"<style\n  type=\"text/css\">\nh1 {color:red;}\n\np {color:blue;}\n</style>\n<p>okay</p>\n","calls":[]}
+{"name":"spec_test_173","input":"<style\n  type=\"text/css\">\n\nfoo\n","html":"<style\n  type=\"text/css\">\n\nfoo\n","calls":[]}
+{"name":"spec_test_174","input":"> <div>\n> foo\n\nbar\n","html":"<blockquote>\n<div>\nfoo</blockquote>\n<p>bar</p>\n","calls":[]}
+{"name":"spec_test_175","input":"- <div>\n- foo\n","html":"<ul>\n<li><div></li>\n<li>foo</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_176","input":"<style>p{color:red;}</style>\n*foo*\n","html":"<style>p{color:red;}</style>\n<p><em>foo</em></p>\n","calls":[]}
+{"name":"spec_test_177","input":"<!-- foo -->*bar*\n*baz*\n","html":"<!-- foo -->*bar*\n<p><em>baz</em></p>\n","calls":[]}
+{"name":"spec_test_178","input":"<script>\nfoo\n</script>1. *bar*\n","html":"<script>\nfoo\n</script>1. *bar*\n","calls":[]}
+{"name":"spec_test_179","input":"<!-- Foo\n\nbar\n   baz -->\nokay\n","html":"<!-- Foo\n\nbar\n   baz -->\n<p>okay</p>\n","calls":[]}
+{"name":"spec_test_180","input":"<?php\n\n  echo '>';\n\n?>\nokay\n","html":"<?php\n\n  echo '>';\n\n?>\n<p>okay</p>\n","calls":[]}
+{"name":"spec_test_181","input":"<!DOCTYPE html>\n","html":"<!DOCTYPE html>\n","calls":[]}
+{"name":"spec_test_182","input":"<![CDATA[\nfunction matchwo(a,b)\n{\n  if (a < b && a < 0) then {\n    return 1;\n\n  } else {\n\n    return 0;\n  }\n}\n]]>\nokay\n","html":"<![CDATA[\nfunction matchwo(a,b)\n{\n  if (a < b && a < 0) then {\n    return 1;\n\n  } else {\n\n    return 0;\n  }\n}\n]]>\n<p>okay</p>\n","calls":[]}
+{"name":"spec_test_183","input":"  <!-- foo -->\n\n    <!-- foo -->\n","html":"  <!-- foo -->\n\n<pre><code>&lt;!-- foo --&gt;\n</code></pre>\n","calls":[[null,"<!-- foo -->"]]}
+{"name":"spec_test_184","input":"  <div>\n\n    <div>\n","html":"  <div>\n\n<pre><code>&lt;div&gt;\n</code></pre>\n","calls":[[null,"<div>"]]}
+{"name":"spec_test_185","input":"Foo\n<div>\nbar\n</div>\n","html":"<p>Foo</p>\n<div>\nbar\n</div>\n","calls":[]}
+{"name":"spec_test_186","input":"<div>\nbar\n</div>\n*foo*\n","html":"<div>\nbar\n</div>\n*foo*\n","calls":[]}
+{"name":"spec_test_187","input":"Foo\n<a href=\"bar\">\nbaz\n","html":"<p>Foo\n<a href=\"bar\">\nbaz</p>\n","calls":[]}
+{"name":"spec_test_188","input":"<div>\n\n*Emphasized* text.\n\n</div>\n","html":"<div>\n\n<p><em>Emphasized</em> text.</p>\n</div>\n","calls":[]}
+{"name":"spec_test_189","input":"<div>\n*Emphasized* text.\n</div>\n","html":"<div>\n*Emphasized* text.\n</div>\n","calls":[]}
+{"name":"spec_test_190","input":"<table>\n\n<tr>\n\n<td>\nHi\n</td>\n\n</tr>\n\n</table>\n","html":"<table>\n\n<tr>\n\n<td>\nHi\n</td>\n\n</tr>\n\n</table>\n","calls":[]}
+{"name":"spec_test_191","input":"<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>\n","html":"<table>\n\n  <tr>\n\n<pre><code>&lt;td&gt;\n  Hi\n&lt;/td&gt;\n</code></pre>\n  </tr>\n\n</table>\n","calls":[[null,"<td>\n  Hi\n</td>"]]}
+{"name":"spec_test_192","input":"[foo]: /url \"title\"\n\n[foo]\n","html":"<p><a href=\"/url\" title=\"title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_193","input":"   [foo]: \n      /url  \n           'the title'  \n\n[foo]\n","html":"<p><a href=\"/url\" title=\"the title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_194","input":"[Foo*bar\\]]:my_(url) 'title (with parens)'\n\n[Foo*bar\\]]\n","html":"<p><a href=\"my_(url)\" title=\"title (with parens)\">Foo*bar]</a></p>\n","calls":[]}
+{"name":"spec_test_195","input":"[Foo bar]:\n<my url>\n'title'\n\n[Foo bar]\n","html":"<p><a href=\"my%20url\" title=\"title\">Foo bar</a></p>\n","calls":[]}
+{"name":"spec_test_196","input":"[foo]: /url '\ntitle\nline1\nline2\n'\n\n[foo]\n","html":"<p><a href=\"/url\" title=\"\ntitle\nline1\nline2\n\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_197","input":"[foo]: /url 'title\n\nwith blank line'\n\n[foo]\n","html":"<p>[foo]: /url &#39;title</p>\n<p>with blank line&#39;</p>\n<p>[foo]</p>\n","calls":[]}
+{"name":"spec_test_198","input":"[foo]:\n/url\n\n[foo]\n","html":"<p><a href=\"/url\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_199","input":"[foo]:\n\n[foo]\n","html":"<p>[foo]:</p>\n<p>[foo]</p>\n","calls":[]}
+{"name":"spec_test_200","input":"[foo]: <>\n\n[foo]\n","html":"<p><a href=\"\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_201","input":"[foo]: <bar>(baz)\n\n[foo]\n","html":"<p>[foo]: <bar>(baz)</p>\n<p>[foo]</p>\n","calls":[]}
+{"name":"spec_test_202","input":"[foo]: /url\\bar\\*baz \"foo\\\"bar\\baz\"\n\n[foo]\n","html":"<p><a href=\"/url%5Cbar*baz\" title=\"foo&quot;bar\\baz\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_203","input":"[foo]\n\n[foo]: url\n","html":"<p><a href=\"url\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_204","input":"[foo]\n\n[foo]: first\n[foo]: second\n","html":"<p><a href=\"first\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_205","input":"[FOO]: /url\n\n[Foo]\n","html":"<p><a href=\"/url\">Foo</a></p>\n","calls":[]}
+{"name":"spec_test_206","input":"[ΑΓΩ]: /φου\n\n[αγω]\n","html":"<p><a href=\"/%CF%86%CE%BF%CF%85\">αγω</a></p>\n","calls":[]}
+{"name":"spec_test_207","input":"[foo]: /url\n","html":"","calls":[]}
+{"name":"spec_test_208","input":"[\nfoo\n]: /url\nbar\n","html":"<p>bar</p>\n","calls":[]}
+{"name":"spec_test_209","input":"[foo]: /url \"title\" ok\n","html":"<p>[foo]: /url &quot;title&quot; ok</p>\n","calls":[]}
+{"name":"spec_test_210","input":"[foo]: /url\n\"title\" ok\n","html":"<p>&quot;title&quot; ok</p>\n","calls":[]}
+{"name":"spec_test_211","input":"    [foo]: /url \"title\"\n\n[foo]\n","html":"<pre><code>[foo]: /url &quot;title&quot;\n</code></pre>\n<p>[foo]</p>\n","calls":[[null,"[foo]: /url \"title\""]]}
+{"name":"spec_test_212","input":"```\n[foo]: /url\n```\n\n[foo]\n","html":"<pre><code>[foo]: /url\n</code></pre>\n<p>[foo]</p>\n","calls":[["","[foo]: /url"]]}
+{"name":"spec_test_213","input":"Foo\n[bar]: /baz\n\n[bar]\n","html":"<p>Foo\n[bar]: /baz</p>\n<p>[bar]</p>\n","calls":[]}
+{"name":"spec_test_214","input":"# [Foo]\n[foo]: /url\n> bar\n","html":"<h1><a href=\"/url\">Foo</a></h1>\n<blockquote>\n<p>bar</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_215","input":"[foo]: /url\nbar\n===\n[foo]\n","html":"<h1>bar</h1>\n<p><a href=\"/url\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_216","input":"[foo]: /url\n===\n[foo]\n","html":"<p>===\n<a href=\"/url\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_217","input":"[foo]: /foo-url \"foo\"\n[bar]: /bar-url\n  \"bar\"\n[baz]: /baz-url\n\n[foo],\n[bar],\n[baz]\n","html":"<p><a href=\"/foo-url\" title=\"foo\">foo</a>,\n<a href=\"/bar-url\" title=\"bar\">bar</a>,\n<a href=\"/baz-url\">baz</a></p>\n","calls":[]}
+{"name":"spec_test_218","input":"[foo]\n\n> [foo]: /url\n","html":"<p><a href=\"/url\">foo</a></p>\n<blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_219","input":"aaa\n\nbbb\n","html":"<p>aaa</p>\n<p>bbb</p>\n","calls":[]}
+{"name":"spec_test_220","input":"aaa\nbbb\n\nccc\nddd\n","html":"<p>aaa\nbbb</p>\n<p>ccc\nddd</p>\n","calls":[]}
+{"name":"spec_test_221","input":"aaa\n\n\nbbb\n","html":"<p>aaa</p>\n<p>bbb</p>\n","calls":[]}
+{"name":"spec_test_222","input":"  aaa\n bbb\n","html":"<p>  aaa\n bbb</p>\n","calls":[]}
+{"name":"spec_test_223","input":"aaa\n             bbb\n                                       ccc\n","html":"<p>aaa\n             bbb\n                                       ccc</p>\n","calls":[]}
+{"name":"spec_test_224","input":"   aaa\nbbb\n","html":"<p>   aaa\nbbb</p>\n","calls":[]}
+{"name":"spec_test_225","input":"    aaa\nbbb\n","html":"<pre><code>aaa\n</code></pre>\n<p>bbb</p>\n","calls":[[null,"aaa"]]}
+{"name":"spec_test_226","input":"aaa     \nbbb     \n","html":"<p>aaa<br>bbb     </p>\n","calls":[]}
+{"name":"spec_test_227","input":"  \n\naaa\n  \n\n# aaa\n\n  \n","html":"<p>aaa</p>\n<h1>aaa</h1>\n","calls":[]}
+{"name":"spec_test_228","input":"> # Foo\n> bar\n> baz\n","html":"<blockquote>\n<h1>Foo</h1>\n<p>bar\nbaz</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_229","input":"># Foo\n>bar\n> baz\n","html":"<blockquote>\n<h1>Foo</h1>\n<p>bar\nbaz</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_230","input":"   > # Foo\n   > bar\n > baz\n","html":"<blockquote>\n<h1>Foo</h1>\n<p>bar\nbaz</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_231","input":"    > # Foo\n    > bar\n    > baz\n","html":"<pre><code>&gt; # Foo\n&gt; bar\n&gt; baz\n</code></pre>\n","calls":[[null,"> # Foo\n> bar\n> baz"]]}
+{"name":"spec_test_232","input":"> # Foo\n> bar\nbaz\n","html":"<blockquote>\n<h1>Foo</h1>\n<p>bar\nbaz</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_233","input":"> bar\nbaz\n> foo\n","html":"<blockquote>\n<p>bar\nbaz\nfoo</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_234","input":"> foo\n---\n","html":"<blockquote>\n<p>foo</p>\n</blockquote>\n<hr>\n","calls":[]}
+{"name":"spec_test_235","input":"> - foo\n- bar\n","html":"<blockquote>\n<ul>\n<li>foo</li>\n</ul>\n</blockquote>\n<ul>\n<li>bar</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_236","input":">     foo\n    bar\n","html":"<blockquote>\n<pre><code>foo\n</code></pre>\n</blockquote>\n<pre><code>bar\n</code></pre>\n","calls":[[null,"foo"],[null,"bar"]]}
+{"name":"spec_test_237","input":"> ```\nfoo\n```\n","html":"<blockquote>\n<pre><code>\n</code></pre>\n</blockquote>\n<p>foo</p>\n<pre><code>\n</code></pre>\n","calls":[["",""],["",""]]}
+{"name":"spec_test_238","input":"> foo\n    - bar\n","html":"<blockquote>\n<p>foo\n- bar</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_239","input":">\n","html":"<blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_240","input":">\n>  \n> \n","html":"<blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_241","input":">\n> foo\n>  \n","html":"<blockquote>\n<p>foo\n </p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_242","input":"> foo\n\n> bar\n","html":"<blockquote>\n<p>foo</p>\n</blockquote>\n<blockquote>\n<p>bar</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_243","input":"> foo\n> bar\n","html":"<blockquote>\n<p>foo\nbar</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_244","input":"> foo\n>\n> bar\n","html":"<blockquote>\n<p>foo</p>\n<p>bar</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_245","input":"foo\n> bar\n","html":"<p>foo</p>\n<blockquote>\n<p>bar</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_246","input":"> aaa\n***\n> bbb\n","html":"<blockquote>\n<p>aaa</p>\n</blockquote>\n<hr>\n<blockquote>\n<p>bbb</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_247","input":"> bar\nbaz\n","html":"<blockquote>\n<p>bar\nbaz</p>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_248","input":"> bar\n\nbaz\n","html":"<blockquote>\n<p>bar</p>\n</blockquote>\n<p>baz</p>\n","calls":[]}
+{"name":"spec_test_249","input":"> bar\n>\nbaz\n","html":"<blockquote>\n<p>bar</p>\n</blockquote>\n<p>baz</p>\n","calls":[]}
+{"name":"spec_test_250","input":"> > > foo\nbar\n","html":"<blockquote>\n<blockquote>\n<blockquote>\n<p>foo\nbar</p>\n</blockquote>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_251","input":">>> foo\n> bar\n>>baz\n","html":"<blockquote>\n<blockquote>\n<blockquote>\n<p>foo\nbar\nbaz</p>\n</blockquote>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_252","input":">     code\n\n>    not code\n","html":"<blockquote>\n<pre><code>code\n</code></pre>\n</blockquote>\n<blockquote>\n<p>   not code</p>\n</blockquote>\n","calls":[[null,"code"]]}
+{"name":"spec_test_253","input":"A paragraph\nwith two lines.\n\n    indented code\n\n> A block quote.\n","html":"<p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n","calls":[[null,"indented code"]]}
+{"name":"spec_test_254","input":"1.  A paragraph\n    with two lines.\n\n        indented code\n\n    > A block quote.\n","html":"<ol>\n<li><p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n</li>\n</ol>\n","calls":[[null,"indented code"]]}
+{"name":"spec_test_255","input":"- one\n\n two\n","html":"<ul>\n<li>one</li>\n</ul>\n<p> two</p>\n","calls":[]}
+{"name":"spec_test_256","input":"- one\n\n  two\n","html":"<ul>\n<li><p>one</p>\n<p>two</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_257","input":" -    one\n\n     two\n","html":"<ul>\n<li>one</li>\n</ul>\n<pre><code> two\n</code></pre>\n","calls":[[null," two"]]}
+{"name":"spec_test_258","input":" -    one\n\n      two\n","html":"<ul>\n<li><p>one</p>\n<p>two</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_259","input":"   > > 1.  one\n>>\n>>     two\n","html":"<blockquote>\n<blockquote>\n<ol>\n<li><p>one</p>\n<p>two</p>\n</li>\n</ol>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_260","input":">>- one\n>>\n  >  > two\n","html":"<blockquote>\n<blockquote>\n<ul>\n<li>one</li>\n</ul>\n<p>two</p>\n</blockquote>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_261","input":"-one\n\n2.two\n","html":"<p>-one</p>\n<p>2.two</p>\n","calls":[]}
+{"name":"spec_test_262","input":"- foo\n\n\n  bar\n","html":"<ul>\n<li><p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_263","input":"1.  foo\n\n    ```\n    bar\n    ```\n\n    baz\n\n    > bam\n","html":"<ol>\n<li><p>foo</p>\n<pre><code>bar\n</code></pre>\n<p>baz</p>\n<blockquote>\n<p>bam</p>\n</blockquote>\n</li>\n</ol>\n","calls":[["","bar"]]}
+{"name":"spec_test_264","input":"- Foo\n\n      bar\n\n\n      baz\n","html":"<ul>\n<li><p>Foo</p>\n<pre><code>bar\n\n\nbaz\n</code></pre>\n</li>\n</ul>\n","calls":[[null,"bar\n\n\nbaz"]]}
+{"name":"spec_test_265","input":"123456789. ok\n","html":"<ol start=\"123456789\">\n<li>ok</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_266","input":"1234567890. not ok\n","html":"<p>1234567890. not ok</p>\n","calls":[]}
+{"name":"spec_test_267","input":"0. ok\n","html":"<ol start=\"0\">\n<li>ok</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_268","input":"003. ok\n","html":"<ol start=\"3\">\n<li>ok</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_269","input":"-1. not ok\n","html":"<p>-1. not ok</p>\n","calls":[]}
+{"name":"spec_test_270","input":"- foo\n\n      bar\n","html":"<ul>\n<li><p>foo</p>\n<pre><code>bar\n</code></pre>\n</li>\n</ul>\n","calls":[[null,"bar"]]}
+{"name":"spec_test_271","input":"  10.  foo\n\n           bar\n","html":"<ol start=\"10\">\n<li><p>foo</p>\n<pre><code>bar\n</code></pre>\n</li>\n</ol>\n","calls":[[null,"bar"]]}
+{"name":"spec_test_272","input":"    indented code\n\nparagraph\n\n    more code\n","html":"<pre><code>indented code\n</code></pre>\n<p>paragraph</p>\n<pre><code>more code\n</code></pre>\n","calls":[[null,"indented code"],[null,"more code"]]}
+{"name":"spec_test_273","input":"1.     indented code\n\n   paragraph\n\n       more code\n","html":"<ol>\n<li><pre><code>indented code\n</code></pre>\n<p>paragraph</p>\n<pre><code>more code\n</code></pre>\n</li>\n</ol>\n","calls":[[null,"indented code"],[null,"more code"]]}
+{"name":"spec_test_274","input":"1.      indented code\n\n   paragraph\n\n       more code\n","html":"<ol>\n<li><pre><code> indented code\n</code></pre>\n<p>paragraph</p>\n<pre><code>more code\n</code></pre>\n</li>\n</ol>\n","calls":[[null," indented code"],[null,"more code"]]}
+{"name":"spec_test_275","input":"   foo\n\nbar\n","html":"<p>   foo</p>\n<p>bar</p>\n","calls":[]}
+{"name":"spec_test_276","input":"-    foo\n\n  bar\n","html":"<ul>\n<li>foo</li>\n</ul>\n<p>  bar</p>\n","calls":[]}
+{"name":"spec_test_277","input":"-  foo\n\n   bar\n","html":"<ul>\n<li><p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_278","input":"-\n  foo\n-\n  ```\n  bar\n  ```\n-\n      baz\n","html":"<ul>\n<li>foo</li>\n<li><pre><code>bar\n</code></pre>\n</li>\n<li><pre><code>baz\n</code></pre>\n</li>\n</ul>\n","calls":[["","bar"],[null,"baz"]]}
+{"name":"spec_test_279","input":"-   \n  foo\n","html":"<ul>\n<li>foo</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_280","input":"-\n\n  foo\n","html":"<ul>\n<li></li>\n</ul>\n<p>  foo</p>\n","calls":[]}
+{"name":"spec_test_281","input":"- foo\n-\n- bar\n","html":"<ul>\n<li>foo</li>\n<li></li>\n<li>bar</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_282","input":"- foo\n-   \n- bar\n","html":"<ul>\n<li>foo</li>\n<li></li>\n<li>bar</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_283","input":"1. foo\n2.\n3. bar\n","html":"<ol>\n<li>foo</li>\n<li></li>\n<li>bar</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_284","input":"*\n","html":"<ul>\n<li></li>\n</ul>\n","calls":[]}
+{"name":"spec_test_285","input":"foo\n*\n\nfoo\n1.\n","html":"<p>foo\n*</p>\n<p>foo\n1.</p>\n","calls":[]}
+{"name":"spec_test_286","input":" 1.  A paragraph\n     with two lines.\n\n         indented code\n\n     > A block quote.\n","html":"<ol>\n<li><p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n</li>\n</ol>\n","calls":[[null,"indented code"]]}
+{"name":"spec_test_287","input":"  1.  A paragraph\n      with two lines.\n\n          indented code\n\n      > A block quote.\n","html":"<ol>\n<li><p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n</li>\n</ol>\n","calls":[[null,"indented code"]]}
+{"name":"spec_test_288","input":"   1.  A paragraph\n       with two lines.\n\n           indented code\n\n       > A block quote.\n","html":"<ol>\n<li><p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n</li>\n</ol>\n","calls":[[null,"indented code"]]}
+{"name":"spec_test_289","input":"    1.  A paragraph\n        with two lines.\n\n            indented code\n\n        > A block quote.\n","html":"<pre><code>1.  A paragraph\n    with two lines.\n\n        indented code\n\n    &gt; A block quote.\n</code></pre>\n","calls":[[null,"1.  A paragraph\n    with two lines.\n\n        indented code\n\n    > A block quote."]]}
+{"name":"spec_test_290","input":"  1.  A paragraph\nwith two lines.\n\n          indented code\n\n      > A block quote.\n","html":"<ol>\n<li><p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n</li>\n</ol>\n","calls":[[null,"indented code"]]}
+{"name":"spec_test_291","input":"  1.  A paragraph\n    with two lines.\n","html":"<ol>\n<li>A paragraph\nwith two lines.</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_292","input":"> 1. > Blockquote\ncontinued here.\n","html":"<blockquote>\n<ol>\n<li><blockquote>\n<p>Blockquote\ncontinued here.</p>\n</blockquote>\n</li>\n</ol>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_293","input":"> 1. > Blockquote\n> continued here.\n","html":"<blockquote>\n<ol>\n<li><blockquote>\n<p>Blockquote\ncontinued here.</p>\n</blockquote>\n</li>\n</ol>\n</blockquote>\n","calls":[]}
+{"name":"spec_test_294","input":"- foo\n  - bar\n    - baz\n      - boo\n","html":"<ul>\n<li>foo<ul>\n<li>bar<ul>\n<li>baz<ul>\n<li>boo</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_295","input":"- foo\n - bar\n  - baz\n   - boo\n","html":"<ul>\n<li>foo</li>\n<li>bar</li>\n<li>baz</li>\n<li>boo</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_296","input":"10) foo\n    - bar\n","html":"<ol start=\"10\">\n<li>foo<ul>\n<li>bar</li>\n</ul>\n</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_297","input":"10) foo\n   - bar\n","html":"<ol start=\"10\">\n<li>foo</li>\n</ol>\n<ul>\n<li>bar</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_298","input":"- - foo\n","html":"<ul>\n<li><ul>\n<li>foo</li>\n</ul>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_299","input":"1. - 2. foo\n","html":"<ol>\n<li><ul>\n<li><ol start=\"2\">\n<li>foo</li>\n</ol>\n</li>\n</ul>\n</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_300","input":"- # Foo\n- Bar\n  ---\n  baz\n","html":"<ul>\n<li><h1>Foo</h1>\n</li>\n<li><h2>Bar</h2>\nbaz</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_301","input":"- foo\n- bar\n+ baz\n","html":"<ul>\n<li>foo</li>\n<li>bar</li>\n</ul>\n<ul>\n<li>baz</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_302","input":"1. foo\n2. bar\n3) baz\n","html":"<ol>\n<li>foo</li>\n<li>bar</li>\n</ol>\n<ol start=\"3\">\n<li>baz</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_303","input":"Foo\n- bar\n- baz\n","html":"<p>Foo</p>\n<ul>\n<li>bar</li>\n<li>baz</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_304","input":"The number of windows in my house is\n14.  The number of doors is 6.\n","html":"<p>The number of windows in my house is\n14.  The number of doors is 6.</p>\n","calls":[]}
+{"name":"spec_test_305","input":"The number of windows in my house is\n1.  The number of doors is 6.\n","html":"<p>The number of windows in my house is</p>\n<ol>\n<li>The number of doors is 6.</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_306","input":"- foo\n\n- bar\n\n\n- baz\n","html":"<ul>\n<li><p>foo</p>\n</li>\n<li><p>bar</p>\n</li>\n<li><p>baz</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_307","input":"- foo\n  - bar\n    - baz\n\n\n      bim\n","html":"<ul>\n<li>foo<ul>\n<li>bar<ul>\n<li><p>baz</p>\n<p>bim</p>\n</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_308","input":"- foo\n- bar\n\n<!-- -->\n\n- baz\n- bim\n","html":"<ul>\n<li>foo</li>\n<li>bar</li>\n</ul>\n<!-- -->\n\n<ul>\n<li>baz</li>\n<li>bim</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_309","input":"-   foo\n\n    notcode\n\n-   foo\n\n<!-- -->\n\n    code\n","html":"<ul>\n<li><p>foo</p>\n<p>notcode</p>\n</li>\n<li><p>foo</p>\n</li>\n</ul>\n<!-- -->\n\n<pre><code>code\n</code></pre>\n","calls":[[null,"code"]]}
+{"name":"spec_test_310","input":"- a\n - b\n  - c\n   - d\n  - e\n - f\n- g\n","html":"<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n<li>d</li>\n<li>e</li>\n<li>f</li>\n<li>g</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_311","input":"1. a\n\n  2. b\n\n   3. c\n","html":"<ol>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n<li><p>c</p>\n</li>\n</ol>\n","calls":[]}
+{"name":"spec_test_312","input":"- a\n - b\n  - c\n   - d\n    - e\n","html":"<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n<li>d\n- e</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_313","input":"1. a\n\n  2. b\n\n    3. c\n","html":"<ol>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n</ol>\n<pre><code>3. c\n</code></pre>\n","calls":[[null,"3. c"]]}
+{"name":"spec_test_314","input":"- a\n- b\n\n- c\n","html":"<ul>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n<li><p>c</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_315","input":"* a\n*\n\n* c\n","html":"<ul>\n<li><p>a</p>\n</li>\n<li></li>\n<li><p>c</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_316","input":"- a\n- b\n\n  c\n- d\n","html":"<ul>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n<p>c</p>\n</li>\n<li><p>d</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_317","input":"- a\n- b\n\n  [ref]: /url\n- d\n","html":"<ul>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n<li><p>d</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_318","input":"- a\n- ```\n  b\n\n\n  ```\n- c\n","html":"<ul>\n<li>a</li>\n<li><pre><code>b\n\n</code></pre>\n</li>\n<li>c</li>\n</ul>\n","calls":[["","b\n\n"]]}
+{"name":"spec_test_319","input":"- a\n  - b\n\n    c\n- d\n","html":"<ul>\n<li>a<ul>\n<li><p>b</p>\n<p>c</p>\n</li>\n</ul>\n</li>\n<li>d</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_320","input":"* a\n  > b\n  >\n* c\n","html":"<ul>\n<li>a<blockquote>\n<p>b</p>\n</blockquote>\n</li>\n<li>c</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_321","input":"- a\n  > b\n  ```\n  c\n  ```\n- d\n","html":"<ul>\n<li>a<blockquote>\n<p>b</p>\n</blockquote>\n<pre><code>c\n</code></pre>\n</li>\n<li>d</li>\n</ul>\n","calls":[["","c"]]}
+{"name":"spec_test_322","input":"- a\n","html":"<ul>\n<li>a</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_323","input":"- a\n  - b\n","html":"<ul>\n<li>a<ul>\n<li>b</li>\n</ul>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_324","input":"1. ```\n   foo\n   ```\n\n   bar\n","html":"<ol>\n<li><pre><code>foo\n</code></pre>\n<p>bar</p>\n</li>\n</ol>\n","calls":[["","foo"]]}
+{"name":"spec_test_325","input":"* foo\n  * bar\n\n  baz\n","html":"<ul>\n<li><p>foo</p>\n<ul>\n<li>bar</li>\n</ul>\n<p>baz</p>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_326","input":"- a\n  - b\n  - c\n\n- d\n  - e\n  - f\n","html":"<ul>\n<li><p>a</p>\n<ul>\n<li>b</li>\n<li>c</li>\n</ul>\n</li>\n<li><p>d</p>\n<ul>\n<li>e</li>\n<li>f</li>\n</ul>\n</li>\n</ul>\n","calls":[]}
+{"name":"spec_test_327","input":"`hi`lo`\n","html":"<p><code>hi</code>lo`</p>\n","calls":[]}
+{"name":"spec_test_328","input":"`foo`\n","html":"<p><code>foo</code></p>\n","calls":[]}
+{"name":"spec_test_329","input":"`` foo ` bar ``\n","html":"<p><code>foo ` bar</code></p>\n","calls":[]}
+{"name":"spec_test_330","input":"` `` `\n","html":"<p><code>``</code></p>\n","calls":[]}
+{"name":"spec_test_331","input":"`  ``  `\n","html":"<p><code> `` </code></p>\n","calls":[]}
+{"name":"spec_test_332","input":"` a`\n","html":"<p><code> a</code></p>\n","calls":[]}
+{"name":"spec_test_333","input":"` b `\n","html":"<p><code> b </code></p>\n","calls":[]}
+{"name":"spec_test_334","input":"` `\n`  `\n","html":"<p><code> </code>\n<code>  </code></p>\n","calls":[]}
+{"name":"spec_test_335","input":"``\nfoo\nbar  \nbaz\n``\n","html":"<p><code>foo bar   baz</code></p>\n","calls":[]}
+{"name":"spec_test_336","input":"``\nfoo \n``\n","html":"<p><code>foo </code></p>\n","calls":[]}
+{"name":"spec_test_337","input":"`foo   bar \nbaz`\n","html":"<p><code>foo   bar  baz</code></p>\n","calls":[]}
+{"name":"spec_test_338","input":"`foo\\`bar`\n","html":"<p><code>foo\\</code>bar`</p>\n","calls":[]}
+{"name":"spec_test_339","input":"``foo`bar``\n","html":"<p><code>foo`bar</code></p>\n","calls":[]}
+{"name":"spec_test_340","input":"` foo `` bar `\n","html":"<p><code>foo `` bar</code></p>\n","calls":[]}
+{"name":"spec_test_341","input":"*foo`*`\n","html":"<p>*foo<code>*</code></p>\n","calls":[]}
+{"name":"spec_test_342","input":"[not a `link](/foo`)\n","html":"<p>[not a <code>link](/foo</code>)</p>\n","calls":[]}
+{"name":"spec_test_343","input":"`<a href=\"`\">`\n","html":"<p><code>&lt;a href=&quot;</code>&quot;&gt;`</p>\n","calls":[]}
+{"name":"spec_test_344","input":"<a href=\"`\">`\n","html":"<p><a href=\"`\">`</p>\n","calls":[]}
+{"name":"spec_test_345","input":"`<https://foo.bar.`baz>`\n","html":"<p><code>&lt;https://foo.bar.</code>baz&gt;`</p>\n","calls":[]}
+{"name":"spec_test_346","input":"<https://foo.bar.`baz>`\n","html":"<p><a href=\"https://foo.bar.%60baz\">https://foo.bar.`baz</a>`</p>\n","calls":[]}
+{"name":"spec_test_347","input":"```foo``\n","html":"<p>```foo``</p>\n","calls":[]}
+{"name":"spec_test_348","input":"`foo\n","html":"<p>`foo</p>\n","calls":[]}
+{"name":"spec_test_349","input":"`foo``bar``\n","html":"<p>`foo<code>bar</code></p>\n","calls":[]}
+{"name":"spec_test_350","input":"*foo bar*\n","html":"<p><em>foo bar</em></p>\n","calls":[]}
+{"name":"spec_test_351","input":"a * foo bar*\n","html":"<p>a * foo bar*</p>\n","calls":[]}
+{"name":"spec_test_352","input":"a*\"foo\"*\n","html":"<p>a*&quot;foo&quot;*</p>\n","calls":[]}
+{"name":"spec_test_353","input":"* a *\n","html":"<p>* a *</p>\n","calls":[]}
+{"name":"spec_test_354","input":"*$*alpha.\n\n*£*bravo.\n\n*€*charlie.\n","html":"<p>*$*alpha.</p>\n<p>*£*bravo.</p>\n<p>*€*charlie.</p>\n","calls":[]}
+{"name":"spec_test_355","input":"foo*bar*\n","html":"<p>foo<em>bar</em></p>\n","calls":[]}
+{"name":"spec_test_356","input":"5*6*78\n","html":"<p>5<em>6</em>78</p>\n","calls":[]}
+{"name":"spec_test_357","input":"_foo bar_\n","html":"<p><em>foo bar</em></p>\n","calls":[]}
+{"name":"spec_test_358","input":"_ foo bar_\n","html":"<p>_ foo bar_</p>\n","calls":[]}
+{"name":"spec_test_359","input":"a_\"foo\"_\n","html":"<p>a_&quot;foo&quot;_</p>\n","calls":[]}
+{"name":"spec_test_360","input":"foo_bar_\n","html":"<p>foo_bar_</p>\n","calls":[]}
+{"name":"spec_test_361","input":"5_6_78\n","html":"<p>5_6_78</p>\n","calls":[]}
+{"name":"spec_test_362","input":"пристаням_стремятся_\n","html":"<p>пристаням_стремятся_</p>\n","calls":[]}
+{"name":"spec_test_363","input":"aa_\"bb\"_cc\n","html":"<p>aa_&quot;bb&quot;_cc</p>\n","calls":[]}
+{"name":"spec_test_364","input":"foo-_(bar)_\n","html":"<p>foo-<em>(bar)</em></p>\n","calls":[]}
+{"name":"spec_test_365","input":"_foo*\n","html":"<p>_foo*</p>\n","calls":[]}
+{"name":"spec_test_366","input":"*foo bar *\n","html":"<p>*foo bar *</p>\n","calls":[]}
+{"name":"spec_test_367","input":"*foo bar\n*\n","html":"<p>*foo bar\n*</p>\n","calls":[]}
+{"name":"spec_test_368","input":"*(*foo)\n","html":"<p>*(*foo)</p>\n","calls":[]}
+{"name":"spec_test_369","input":"*(*foo*)*\n","html":"<p><em>(<em>foo</em>)</em></p>\n","calls":[]}
+{"name":"spec_test_370","input":"*foo*bar\n","html":"<p><em>foo</em>bar</p>\n","calls":[]}
+{"name":"spec_test_371","input":"_foo bar _\n","html":"<p>_foo bar _</p>\n","calls":[]}
+{"name":"spec_test_372","input":"_(_foo)\n","html":"<p>_(_foo)</p>\n","calls":[]}
+{"name":"spec_test_373","input":"_(_foo_)_\n","html":"<p><em>(<em>foo</em>)</em></p>\n","calls":[]}
+{"name":"spec_test_374","input":"_foo_bar\n","html":"<p>_foo_bar</p>\n","calls":[]}
+{"name":"spec_test_375","input":"_пристаням_стремятся\n","html":"<p>_пристаням_стремятся</p>\n","calls":[]}
+{"name":"spec_test_376","input":"_foo_bar_baz_\n","html":"<p><em>foo_bar_baz</em></p>\n","calls":[]}
+{"name":"spec_test_377","input":"_(bar)_.\n","html":"<p><em>(bar)</em>.</p>\n","calls":[]}
+{"name":"spec_test_378","input":"**foo bar**\n","html":"<p><strong>foo bar</strong></p>\n","calls":[]}
+{"name":"spec_test_379","input":"** foo bar**\n","html":"<p>** foo bar**</p>\n","calls":[]}
+{"name":"spec_test_380","input":"a**\"foo\"**\n","html":"<p>a**&quot;foo&quot;**</p>\n","calls":[]}
+{"name":"spec_test_381","input":"foo**bar**\n","html":"<p>foo<strong>bar</strong></p>\n","calls":[]}
+{"name":"spec_test_382","input":"__foo bar__\n","html":"<p><strong>foo bar</strong></p>\n","calls":[]}
+{"name":"spec_test_383","input":"__ foo bar__\n","html":"<p>__ foo bar__</p>\n","calls":[]}
+{"name":"spec_test_384","input":"__\nfoo bar__\n","html":"<p>__\nfoo bar__</p>\n","calls":[]}
+{"name":"spec_test_385","input":"a__\"foo\"__\n","html":"<p>a__&quot;foo&quot;__</p>\n","calls":[]}
+{"name":"spec_test_386","input":"foo__bar__\n","html":"<p>foo__bar__</p>\n","calls":[]}
+{"name":"spec_test_387","input":"5__6__78\n","html":"<p>5__6__78</p>\n","calls":[]}
+{"name":"spec_test_388","input":"пристаням__стремятся__\n","html":"<p>пристаням__стремятся__</p>\n","calls":[]}
+{"name":"spec_test_389","input":"__foo, __bar__, baz__\n","html":"<p><strong>foo, <strong>bar</strong>, baz</strong></p>\n","calls":[]}
+{"name":"spec_test_390","input":"foo-__(bar)__\n","html":"<p>foo-<strong>(bar)</strong></p>\n","calls":[]}
+{"name":"spec_test_391","input":"**foo bar **\n","html":"<p>**foo bar **</p>\n","calls":[]}
+{"name":"spec_test_392","input":"**(**foo)\n","html":"<p>**(**foo)</p>\n","calls":[]}
+{"name":"spec_test_393","input":"*(**foo**)*\n","html":"<p><em>(<strong>foo</strong>)</em></p>\n","calls":[]}
+{"name":"spec_test_394","input":"**Gomphocarpus (*Gomphocarpus physocarpus*, syn.\n*Asclepias physocarpa*)**\n","html":"<p><strong>Gomphocarpus (<em>Gomphocarpus physocarpus</em>, syn.\n<em>Asclepias physocarpa</em>)</strong></p>\n","calls":[]}
+{"name":"spec_test_395","input":"**foo \"*bar*\" foo**\n","html":"<p><strong>foo &quot;<em>bar</em>&quot; foo</strong></p>\n","calls":[]}
+{"name":"spec_test_396","input":"**foo**bar\n","html":"<p><strong>foo</strong>bar</p>\n","calls":[]}
+{"name":"spec_test_397","input":"__foo bar __\n","html":"<p>__foo bar __</p>\n","calls":[]}
+{"name":"spec_test_398","input":"__(__foo)\n","html":"<p>__(__foo)</p>\n","calls":[]}
+{"name":"spec_test_399","input":"_(__foo__)_\n","html":"<p><em>(<strong>foo</strong>)</em></p>\n","calls":[]}
+{"name":"spec_test_400","input":"__foo__bar\n","html":"<p>__foo__bar</p>\n","calls":[]}
+{"name":"spec_test_401","input":"__пристаням__стремятся\n","html":"<p>__пристаням__стремятся</p>\n","calls":[]}
+{"name":"spec_test_402","input":"__foo__bar__baz__\n","html":"<p><strong>foo__bar__baz</strong></p>\n","calls":[]}
+{"name":"spec_test_403","input":"__(bar)__.\n","html":"<p><strong>(bar)</strong>.</p>\n","calls":[]}
+{"name":"spec_test_404","input":"*foo [bar](/url)*\n","html":"<p><em>foo <a href=\"/url\">bar</a></em></p>\n","calls":[]}
+{"name":"spec_test_405","input":"*foo\nbar*\n","html":"<p><em>foo\nbar</em></p>\n","calls":[]}
+{"name":"spec_test_406","input":"_foo __bar__ baz_\n","html":"<p><em>foo <strong>bar</strong> baz</em></p>\n","calls":[]}
+{"name":"spec_test_407","input":"_foo _bar_ baz_\n","html":"<p><em>foo <em>bar</em> baz</em></p>\n","calls":[]}
+{"name":"spec_test_408","input":"__foo_ bar_\n","html":"<p><em><em>foo</em> bar</em></p>\n","calls":[]}
+{"name":"spec_test_409","input":"*foo *bar**\n","html":"<p><em>foo <em>bar</em></em></p>\n","calls":[]}
+{"name":"spec_test_410","input":"*foo **bar** baz*\n","html":"<p><em>foo <strong>bar</strong> baz</em></p>\n","calls":[]}
+{"name":"spec_test_411","input":"*foo**bar**baz*\n","html":"<p><em>foo<strong>bar</strong>baz</em></p>\n","calls":[]}
+{"name":"spec_test_412","input":"*foo**bar*\n","html":"<p><em>foo**bar</em></p>\n","calls":[]}
+{"name":"spec_test_413","input":"***foo** bar*\n","html":"<p><em><strong>foo</strong> bar</em></p>\n","calls":[]}
+{"name":"spec_test_414","input":"*foo **bar***\n","html":"<p><em>foo <strong>bar</strong></em></p>\n","calls":[]}
+{"name":"spec_test_415","input":"*foo**bar***\n","html":"<p><em>foo<strong>bar</strong></em></p>\n","calls":[]}
+{"name":"spec_test_416","input":"foo***bar***baz\n","html":"<p>foo<em><strong>bar</strong></em>baz</p>\n","calls":[]}
+{"name":"spec_test_417","input":"foo******bar*********baz\n","html":"<p>foo<strong><strong><strong>bar</strong></strong></strong>***baz</p>\n","calls":[]}
+{"name":"spec_test_418","input":"*foo **bar *baz* bim** bop*\n","html":"<p><em>foo <strong>bar <em>baz</em> bim</strong> bop</em></p>\n","calls":[]}
+{"name":"spec_test_419","input":"*foo [*bar*](/url)*\n","html":"<p><em>foo <a href=\"/url\"><em>bar</em></a></em></p>\n","calls":[]}
+{"name":"spec_test_420","input":"** is not an empty emphasis\n","html":"<p>** is not an empty emphasis</p>\n","calls":[]}
+{"name":"spec_test_421","input":"**** is not an empty strong emphasis\n","html":"<p>**** is not an empty strong emphasis</p>\n","calls":[]}
+{"name":"spec_test_422","input":"**foo [bar](/url)**\n","html":"<p><strong>foo <a href=\"/url\">bar</a></strong></p>\n","calls":[]}
+{"name":"spec_test_423","input":"**foo\nbar**\n","html":"<p><strong>foo\nbar</strong></p>\n","calls":[]}
+{"name":"spec_test_424","input":"__foo _bar_ baz__\n","html":"<p><strong>foo <em>bar</em> baz</strong></p>\n","calls":[]}
+{"name":"spec_test_425","input":"__foo __bar__ baz__\n","html":"<p><strong>foo <strong>bar</strong> baz</strong></p>\n","calls":[]}
+{"name":"spec_test_426","input":"____foo__ bar__\n","html":"<p><strong><strong>foo</strong> bar</strong></p>\n","calls":[]}
+{"name":"spec_test_427","input":"**foo **bar****\n","html":"<p><strong>foo <strong>bar</strong></strong></p>\n","calls":[]}
+{"name":"spec_test_428","input":"**foo *bar* baz**\n","html":"<p><strong>foo <em>bar</em> baz</strong></p>\n","calls":[]}
+{"name":"spec_test_429","input":"**foo*bar*baz**\n","html":"<p><strong>foo<em>bar</em>baz</strong></p>\n","calls":[]}
+{"name":"spec_test_430","input":"***foo* bar**\n","html":"<p><strong><em>foo</em> bar</strong></p>\n","calls":[]}
+{"name":"spec_test_431","input":"**foo *bar***\n","html":"<p><strong>foo <em>bar</em></strong></p>\n","calls":[]}
+{"name":"spec_test_432","input":"**foo *bar **baz**\nbim* bop**\n","html":"<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n","calls":[]}
+{"name":"spec_test_433","input":"**foo [*bar*](/url)**\n","html":"<p><strong>foo <a href=\"/url\"><em>bar</em></a></strong></p>\n","calls":[]}
+{"name":"spec_test_434","input":"__ is not an empty emphasis\n","html":"<p>__ is not an empty emphasis</p>\n","calls":[]}
+{"name":"spec_test_435","input":"____ is not an empty strong emphasis\n","html":"<p>____ is not an empty strong emphasis</p>\n","calls":[]}
+{"name":"spec_test_436","input":"foo ***\n","html":"<p>foo ***</p>\n","calls":[]}
+{"name":"spec_test_437","input":"foo *\\**\n","html":"<p>foo <em>*</em></p>\n","calls":[]}
+{"name":"spec_test_438","input":"foo *_*\n","html":"<p>foo <em>_</em></p>\n","calls":[]}
+{"name":"spec_test_439","input":"foo *****\n","html":"<p>foo *****</p>\n","calls":[]}
+{"name":"spec_test_440","input":"foo **\\***\n","html":"<p>foo <strong>*</strong></p>\n","calls":[]}
+{"name":"spec_test_441","input":"foo **_**\n","html":"<p>foo <strong>_</strong></p>\n","calls":[]}
+{"name":"spec_test_442","input":"**foo*\n","html":"<p>*<em>foo</em></p>\n","calls":[]}
+{"name":"spec_test_443","input":"*foo**\n","html":"<p><em>foo</em>*</p>\n","calls":[]}
+{"name":"spec_test_444","input":"***foo**\n","html":"<p>*<strong>foo</strong></p>\n","calls":[]}
+{"name":"spec_test_445","input":"****foo*\n","html":"<p>***<em>foo</em></p>\n","calls":[]}
+{"name":"spec_test_446","input":"**foo***\n","html":"<p><strong>foo</strong>*</p>\n","calls":[]}
+{"name":"spec_test_447","input":"*foo****\n","html":"<p><em>foo</em>***</p>\n","calls":[]}
+{"name":"spec_test_448","input":"foo ___\n","html":"<p>foo ___</p>\n","calls":[]}
+{"name":"spec_test_449","input":"foo _\\__\n","html":"<p>foo <em>_</em></p>\n","calls":[]}
+{"name":"spec_test_450","input":"foo _*_\n","html":"<p>foo <em>*</em></p>\n","calls":[]}
+{"name":"spec_test_451","input":"foo _____\n","html":"<p>foo _____</p>\n","calls":[]}
+{"name":"spec_test_452","input":"foo __\\___\n","html":"<p>foo <strong>_</strong></p>\n","calls":[]}
+{"name":"spec_test_453","input":"foo __*__\n","html":"<p>foo <strong>*</strong></p>\n","calls":[]}
+{"name":"spec_test_454","input":"__foo_\n","html":"<p>_<em>foo</em></p>\n","calls":[]}
+{"name":"spec_test_455","input":"_foo__\n","html":"<p><em>foo</em>_</p>\n","calls":[]}
+{"name":"spec_test_456","input":"___foo__\n","html":"<p>_<strong>foo</strong></p>\n","calls":[]}
+{"name":"spec_test_457","input":"____foo_\n","html":"<p>___<em>foo</em></p>\n","calls":[]}
+{"name":"spec_test_458","input":"__foo___\n","html":"<p><strong>foo</strong>_</p>\n","calls":[]}
+{"name":"spec_test_459","input":"_foo____\n","html":"<p><em>foo</em>___</p>\n","calls":[]}
+{"name":"spec_test_460","input":"**foo**\n","html":"<p><strong>foo</strong></p>\n","calls":[]}
+{"name":"spec_test_461","input":"*_foo_*\n","html":"<p><em><em>foo</em></em></p>\n","calls":[]}
+{"name":"spec_test_462","input":"__foo__\n","html":"<p><strong>foo</strong></p>\n","calls":[]}
+{"name":"spec_test_463","input":"_*foo*_\n","html":"<p><em><em>foo</em></em></p>\n","calls":[]}
+{"name":"spec_test_464","input":"****foo****\n","html":"<p><strong><strong>foo</strong></strong></p>\n","calls":[]}
+{"name":"spec_test_465","input":"____foo____\n","html":"<p><strong><strong>foo</strong></strong></p>\n","calls":[]}
+{"name":"spec_test_466","input":"******foo******\n","html":"<p><strong><strong><strong>foo</strong></strong></strong></p>\n","calls":[]}
+{"name":"spec_test_467","input":"***foo***\n","html":"<p><em><strong>foo</strong></em></p>\n","calls":[]}
+{"name":"spec_test_468","input":"_____foo_____\n","html":"<p><em><strong><strong>foo</strong></strong></em></p>\n","calls":[]}
+{"name":"spec_test_469","input":"*foo _bar* baz_\n","html":"<p><em>foo _bar</em> baz_</p>\n","calls":[]}
+{"name":"spec_test_470","input":"*foo __bar *baz bim__ bam*\n","html":"<p><em>foo <strong>bar *baz bim</strong> bam</em></p>\n","calls":[]}
+{"name":"spec_test_471","input":"**foo **bar baz**\n","html":"<p>**foo <strong>bar baz</strong></p>\n","calls":[]}
+{"name":"spec_test_472","input":"*foo *bar baz*\n","html":"<p>*foo <em>bar baz</em></p>\n","calls":[]}
+{"name":"spec_test_473","input":"*[bar*](/url)\n","html":"<p>*<a href=\"/url\">bar*</a></p>\n","calls":[]}
+{"name":"spec_test_474","input":"_foo [bar_](/url)\n","html":"<p>_foo <a href=\"/url\">bar_</a></p>\n","calls":[]}
+{"name":"spec_test_475","input":"*<img src=\"foo\" title=\"*\"/>\n","html":"<p>*<img src=\"foo\" title=\"*\"/></p>\n","calls":[]}
+{"name":"spec_test_476","input":"**<a href=\"**\">\n","html":"<p>**<a href=\"**\"></p>\n","calls":[]}
+{"name":"spec_test_477","input":"__<a href=\"__\">\n","html":"<p>__<a href=\"__\"></p>\n","calls":[]}
+{"name":"spec_test_478","input":"*a `*`*\n","html":"<p><em>a <code>*</code></em></p>\n","calls":[]}
+{"name":"spec_test_479","input":"_a `_`_\n","html":"<p><em>a <code>_</code></em></p>\n","calls":[]}
+{"name":"spec_test_480","input":"**a<https://foo.bar/?q=**>\n","html":"<p>**a<a href=\"https://foo.bar/?q=**\">https://foo.bar/?q=**</a></p>\n","calls":[]}
+{"name":"spec_test_481","input":"__a<https://foo.bar/?q=__>\n","html":"<p>__a<a href=\"https://foo.bar/?q=__\">https://foo.bar/?q=__</a></p>\n","calls":[]}
+{"name":"spec_test_482","input":"[link](/uri \"title\")\n","html":"<p><a href=\"/uri\" title=\"title\">link</a></p>\n","calls":[]}
+{"name":"spec_test_483","input":"[link](/uri)\n","html":"<p><a href=\"/uri\">link</a></p>\n","calls":[]}
+{"name":"spec_test_484","input":"[](./target.md)\n","html":"<p><a href=\"./target.md\"></a></p>\n","calls":[]}
+{"name":"spec_test_485","input":"[link]()\n","html":"<p><a href=\"\">link</a></p>\n","calls":[]}
+{"name":"spec_test_486","input":"[link](<>)\n","html":"<p><a href=\"\">link</a></p>\n","calls":[]}
+{"name":"spec_test_487","input":"[]()\n","html":"<p><a href=\"\"></a></p>\n","calls":[]}
+{"name":"spec_test_488","input":"[link](/my uri)\n","html":"<p>[link](/my uri)</p>\n","calls":[]}
+{"name":"spec_test_489","input":"[link](</my uri>)\n","html":"<p><a href=\"/my%20uri\">link</a></p>\n","calls":[]}
+{"name":"spec_test_490","input":"[link](foo\nbar)\n","html":"<p>[link](foo\nbar)</p>\n","calls":[]}
+{"name":"spec_test_491","input":"[link](<foo\nbar>)\n","html":"<p>[link](<foo\nbar>)</p>\n","calls":[]}
+{"name":"spec_test_492","input":"[a](<b)c>)\n","html":"<p><a href=\"b)c\">a</a></p>\n","calls":[]}
+{"name":"spec_test_493","input":"[link](<foo\\>)\n","html":"<p>[link](&lt;foo&gt;)</p>\n","calls":[]}
+{"name":"spec_test_494","input":"[a](<b)c\n[a](<b)c>\n[a](<b>c)\n","html":"<p>[a](&lt;b)c\n[a](&lt;b)c&gt;\n[a](<b>c)</p>\n","calls":[]}
+{"name":"spec_test_495","input":"[link](\\(foo\\))\n","html":"<p><a href=\"(foo)\">link</a></p>\n","calls":[]}
+{"name":"spec_test_496","input":"[link](foo(and(bar)))\n","html":"<p><a href=\"foo(and(bar))\">link</a></p>\n","calls":[]}
+{"name":"spec_test_497","input":"[link](foo(and(bar))\n","html":"<p>[link](foo(and(bar))</p>\n","calls":[]}
+{"name":"spec_test_498","input":"[link](foo\\(and\\(bar\\))\n","html":"<p><a href=\"foo(and(bar)\">link</a></p>\n","calls":[]}
+{"name":"spec_test_499","input":"[link](<foo(and(bar)>)\n","html":"<p><a href=\"foo(and(bar)\">link</a></p>\n","calls":[]}
+{"name":"spec_test_500","input":"[link](foo\\)\\:)\n","html":"<p><a href=\"foo):\">link</a></p>\n","calls":[]}
+{"name":"spec_test_501","input":"[link](#fragment)\n\n[link](https://example.com#fragment)\n\n[link](https://example.com?foo=3#frag)\n","html":"<p><a href=\"#fragment\">link</a></p>\n<p><a href=\"https://example.com#fragment\">link</a></p>\n<p><a href=\"https://example.com?foo=3#frag\">link</a></p>\n","calls":[]}
+{"name":"spec_test_502","input":"[link](foo\\bar)\n","html":"<p><a href=\"foo%5Cbar\">link</a></p>\n","calls":[]}
+{"name":"spec_test_503","input":"[link](foo%20b&auml;)\n","html":"<p><a href=\"foo%20b&auml;\">link</a></p>\n","calls":[]}
+{"name":"spec_test_504","input":"[link](\"title\")\n","html":"<p><a href=\"%22title%22\">link</a></p>\n","calls":[]}
+{"name":"spec_test_505","input":"[link](/url \"title\")\n[link](/url 'title')\n[link](/url (title))\n","html":"<p><a href=\"/url\" title=\"title\">link</a>\n<a href=\"/url\" title=\"title\">link</a>\n<a href=\"/url\" title=\"title\">link</a></p>\n","calls":[]}
+{"name":"spec_test_506","input":"[link](/url \"title \\\"&quot;\")\n","html":"<p><a href=\"/url\" title=\"title &quot;&quot;\">link</a></p>\n","calls":[]}
+{"name":"spec_test_507","input":"[link](/url \"title\")\n","html":"<p><a href=\"/url%C2%A0%22title%22\">link</a></p>\n","calls":[]}
+{"name":"spec_test_508","input":"[link](/url \"title \"and\" title\")\n","html":"<p>[link](/url &quot;title &quot;and&quot; title&quot;)</p>\n","calls":[]}
+{"name":"spec_test_509","input":"[link](/url 'title \"and\" title')\n","html":"<p><a href=\"/url\" title=\"title &quot;and&quot; title\">link</a></p>\n","calls":[]}
+{"name":"spec_test_510","input":"[link](   /uri\n  \"title\"  )\n","html":"<p><a href=\"/uri\" title=\"title\">link</a></p>\n","calls":[]}
+{"name":"spec_test_511","input":"[link] (/uri)\n","html":"<p>[link] (/uri)</p>\n","calls":[]}
+{"name":"spec_test_512","input":"[link [foo [bar]]](/uri)\n","html":"<p>[link [foo [bar]]](/uri)</p>\n","calls":[]}
+{"name":"spec_test_513","input":"[link] bar](/uri)\n","html":"<p>[link] bar](/uri)</p>\n","calls":[]}
+{"name":"spec_test_514","input":"[link [bar](/uri)\n","html":"<p>[link <a href=\"/uri\">bar</a></p>\n","calls":[]}
+{"name":"spec_test_515","input":"[link \\[bar](/uri)\n","html":"<p><a href=\"/uri\">link [bar</a></p>\n","calls":[]}
+{"name":"spec_test_516","input":"[link *foo **bar** `#`*](/uri)\n","html":"<p><a href=\"/uri\">link <em>foo <strong>bar</strong> <code>#</code></em></a></p>\n","calls":[]}
+{"name":"spec_test_517","input":"[![moon](moon.jpg)](/uri)\n","html":"<p><a href=\"/uri\"><img src=\"moon.jpg\" alt=\"moon\"></a></p>\n","calls":[]}
+{"name":"spec_test_518","input":"[foo [bar](/uri)](/uri)\n","html":"<p><a href=\"/uri\">foo <a href=\"/uri\">bar</a></a></p>\n","calls":[]}
+{"name":"spec_test_519","input":"[foo *[bar [baz](/uri)](/uri)*](/uri)\n","html":"<p>[foo <em><a href=\"/uri\">bar <a href=\"/uri\">baz</a></a></em>](/uri)</p>\n","calls":[]}
+{"name":"spec_test_520","input":"![[[foo](uri1)](uri2)](uri3)\n","html":"<p>![<a href=\"uri2\"><a href=\"uri1\">foo</a></a>](uri3)</p>\n","calls":[]}
+{"name":"spec_test_521","input":"*[foo*](/uri)\n","html":"<p>*<a href=\"/uri\">foo*</a></p>\n","calls":[]}
+{"name":"spec_test_522","input":"[foo *bar](baz*)\n","html":"<p><a href=\"baz*\">foo *bar</a></p>\n","calls":[]}
+{"name":"spec_test_523","input":"*foo [bar* baz]\n","html":"<p><em>foo [bar</em> baz]</p>\n","calls":[]}
+{"name":"spec_test_524","input":"[foo <bar attr=\"](baz)\">\n","html":"<p><a href=\"baz\">foo &lt;bar attr=&quot;</a>&quot;&gt;</p>\n","calls":[]}
+{"name":"spec_test_525","input":"[foo`](/uri)`\n","html":"<p>[foo<code>](/uri)</code></p>\n","calls":[]}
+{"name":"spec_test_526","input":"[foo<https://example.com/?search=](uri)>\n","html":"<p><a href=\"uri\">foo&lt;https://example.com/?search=</a>&gt;</p>\n","calls":[]}
+{"name":"spec_test_527","input":"[foo][bar]\n\n[bar]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_528","input":"[link [foo [bar]]][ref]\n\n[ref]: /uri\n","html":"<p>[link [foo [bar]]]<a href=\"/uri\">ref</a></p>\n","calls":[]}
+{"name":"spec_test_529","input":"[link \\[bar][ref]\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">link [bar</a></p>\n","calls":[]}
+{"name":"spec_test_530","input":"[link *foo **bar** `#`*][ref]\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">link <em>foo <strong>bar</strong> <code>#</code></em></a></p>\n","calls":[]}
+{"name":"spec_test_531","input":"[![moon](moon.jpg)][ref]\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\"><img src=\"moon.jpg\" alt=\"moon\"></a></p>\n","calls":[]}
+{"name":"spec_test_532","input":"[foo [bar](/uri)][ref]\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">foo <a href=\"/uri\">bar</a></a></p>\n","calls":[]}
+{"name":"spec_test_533","input":"[foo *bar [baz][ref]*][ref]\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">foo <em>bar <a href=\"/uri\">baz</a></em></a></p>\n","calls":[]}
+{"name":"spec_test_534","input":"*[foo*][ref]\n\n[ref]: /uri\n","html":"<p>*<a href=\"/uri\">foo*</a></p>\n","calls":[]}
+{"name":"spec_test_535","input":"[foo *bar][ref]*\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">foo *bar</a>*</p>\n","calls":[]}
+{"name":"spec_test_536","input":"[foo <bar attr=\"][ref]\">\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">foo &lt;bar attr=&quot;</a>&quot;&gt;</p>\n","calls":[]}
+{"name":"spec_test_537","input":"[foo`][ref]`\n\n[ref]: /uri\n","html":"<p>[foo<code>][ref]</code></p>\n","calls":[]}
+{"name":"spec_test_538","input":"[foo<https://example.com/?search=][ref]>\n\n[ref]: /uri\n","html":"<p><a href=\"/uri\">foo&lt;https://example.com/?search=</a>&gt;</p>\n","calls":[]}
+{"name":"spec_test_539","input":"[foo][BaR]\n\n[bar]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_540","input":"[ẞ]\n\n[SS]: /url\n","html":"<p>[ẞ]</p>\n","calls":[]}
+{"name":"spec_test_541","input":"[Foo\n  bar]: /url\n\n[Baz][Foo bar]\n","html":"<p><a href=\"/url\">Baz</a></p>\n","calls":[]}
+{"name":"spec_test_542","input":"[foo] [bar]\n\n[bar]: /url \"title\"\n","html":"<p>[foo] <a href=\"/url\" title=\"title\">bar</a></p>\n","calls":[]}
+{"name":"spec_test_543","input":"[foo]\n[bar]\n\n[bar]: /url \"title\"\n","html":"<p>[foo]\n<a href=\"/url\" title=\"title\">bar</a></p>\n","calls":[]}
+{"name":"spec_test_544","input":"[foo]: /url1\n\n[foo]: /url2\n\n[bar][foo]\n","html":"<p><a href=\"/url1\">bar</a></p>\n","calls":[]}
+{"name":"spec_test_545","input":"[bar][foo\\!]\n\n[foo!]: /url\n","html":"<p>[bar][foo!]</p>\n","calls":[]}
+{"name":"spec_test_546","input":"[foo][ref[]\n\n[ref[]: /uri\n","html":"<p>[foo][ref[]</p>\n<p>[ref[]: /uri</p>\n","calls":[]}
+{"name":"spec_test_547","input":"[foo][ref[bar]]\n\n[ref[bar]]: /uri\n","html":"<p>[foo][ref[bar]]</p>\n<p>[ref[bar]]: /uri</p>\n","calls":[]}
+{"name":"spec_test_548","input":"[[[foo]]]\n\n[[[foo]]]: /url\n","html":"<p>[[[foo]]]</p>\n<p>[[[foo]]]: /url</p>\n","calls":[]}
+{"name":"spec_test_549","input":"[foo][ref\\[]\n\n[ref\\[]: /uri\n","html":"<p><a href=\"/uri\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_550","input":"[bar\\\\]: /uri\n\n[bar\\\\]\n","html":"<p><a href=\"/uri\">bar\\</a></p>\n","calls":[]}
+{"name":"spec_test_551","input":"[]\n\n[]: /uri\n","html":"<p>[]</p>\n<p>[]: /uri</p>\n","calls":[]}
+{"name":"spec_test_552","input":"[\n ]\n\n[\n ]: /uri\n","html":"<p>[\n ]</p>\n<p>[\n ]: /uri</p>\n","calls":[]}
+{"name":"spec_test_553","input":"[foo][]\n\n[foo]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_554","input":"[*foo* bar][]\n\n[*foo* bar]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\"><em>foo</em> bar</a></p>\n","calls":[]}
+{"name":"spec_test_555","input":"[Foo][]\n\n[foo]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">Foo</a></p>\n","calls":[]}
+{"name":"spec_test_556","input":"[foo] \n[]\n\n[foo]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">foo</a> \n[]</p>\n","calls":[]}
+{"name":"spec_test_557","input":"[foo]\n\n[foo]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_558","input":"[*foo* bar]\n\n[*foo* bar]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\"><em>foo</em> bar</a></p>\n","calls":[]}
+{"name":"spec_test_559","input":"[[*foo* bar]]\n\n[*foo* bar]: /url \"title\"\n","html":"<p>[<a href=\"/url\" title=\"title\"><em>foo</em> bar</a>]</p>\n","calls":[]}
+{"name":"spec_test_560","input":"[[bar [foo]\n\n[foo]: /url\n","html":"<p>[[bar <a href=\"/url\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_561","input":"[Foo]\n\n[foo]: /url \"title\"\n","html":"<p><a href=\"/url\" title=\"title\">Foo</a></p>\n","calls":[]}
+{"name":"spec_test_562","input":"[foo] bar\n\n[foo]: /url\n","html":"<p><a href=\"/url\">foo</a> bar</p>\n","calls":[]}
+{"name":"spec_test_563","input":"\\[foo]\n\n[foo]: /url \"title\"\n","html":"<p>[foo]</p>\n","calls":[]}
+{"name":"spec_test_564","input":"[foo*]: /url\n\n*[foo*]\n","html":"<p>*<a href=\"/url\">foo*</a></p>\n","calls":[]}
+{"name":"spec_test_565","input":"[foo][bar]\n\n[foo]: /url1\n[bar]: /url2\n","html":"<p><a href=\"/url2\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_566","input":"[foo][]\n\n[foo]: /url1\n","html":"<p><a href=\"/url1\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_567","input":"[foo]()\n\n[foo]: /url1\n","html":"<p><a href=\"\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_568","input":"[foo](not a link)\n\n[foo]: /url1\n","html":"<p><a href=\"/url1\">foo</a>(not a link)</p>\n","calls":[]}
+{"name":"spec_test_569","input":"[foo][bar][baz]\n\n[baz]: /url\n","html":"<p>[foo]<a href=\"/url\">bar</a></p>\n","calls":[]}
+{"name":"spec_test_570","input":"[foo][bar][baz]\n\n[baz]: /url1\n[bar]: /url2\n","html":"<p><a href=\"/url2\">foo</a><a href=\"/url1\">baz</a></p>\n","calls":[]}
+{"name":"spec_test_571","input":"[foo][bar][baz]\n\n[baz]: /url1\n[foo]: /url2\n","html":"<p>[foo]<a href=\"/url1\">bar</a></p>\n","calls":[]}
+{"name":"spec_test_572","input":"![foo](/url \"title\")\n","html":"<p><img src=\"/url\" alt=\"foo\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_573","input":"![foo *bar*]\n\n[foo *bar*]: train.jpg \"train & tracks\"\n","html":"<p><img src=\"train.jpg\" alt=\"foo bar\" title=\"train &amp; tracks\"></p>\n","calls":[]}
+{"name":"spec_test_574","input":"![foo ![bar](/url)](/url2)\n","html":"<p><img src=\"/url2\" alt=\"foo bar\"></p>\n","calls":[]}
+{"name":"spec_test_575","input":"![foo [bar](/url)](/url2)\n","html":"<p><img src=\"/url2\" alt=\"foo bar\"></p>\n","calls":[]}
+{"name":"spec_test_576","input":"![foo *bar*][]\n\n[foo *bar*]: train.jpg \"train & tracks\"\n","html":"<p><img src=\"train.jpg\" alt=\"foo bar\" title=\"train &amp; tracks\"></p>\n","calls":[]}
+{"name":"spec_test_577","input":"![foo *bar*][foobar]\n\n[FOOBAR]: train.jpg \"train & tracks\"\n","html":"<p><img src=\"train.jpg\" alt=\"foo bar\" title=\"train &amp; tracks\"></p>\n","calls":[]}
+{"name":"spec_test_578","input":"![foo](train.jpg)\n","html":"<p><img src=\"train.jpg\" alt=\"foo\"></p>\n","calls":[]}
+{"name":"spec_test_579","input":"My ![foo bar](/path/to/train.jpg  \"title\"   )\n","html":"<p>My <img src=\"/path/to/train.jpg\" alt=\"foo bar\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_580","input":"![foo](<url>)\n","html":"<p><img src=\"url\" alt=\"foo\"></p>\n","calls":[]}
+{"name":"spec_test_581","input":"![](/url)\n","html":"<p><img src=\"/url\" alt=\"\"></p>\n","calls":[]}
+{"name":"spec_test_582","input":"![foo][bar]\n\n[bar]: /url\n","html":"<p><img src=\"/url\" alt=\"foo\"></p>\n","calls":[]}
+{"name":"spec_test_583","input":"![foo][bar]\n\n[BAR]: /url\n","html":"<p><img src=\"/url\" alt=\"foo\"></p>\n","calls":[]}
+{"name":"spec_test_584","input":"![foo][]\n\n[foo]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"foo\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_585","input":"![*foo* bar][]\n\n[*foo* bar]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"foo bar\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_586","input":"![Foo][]\n\n[foo]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"Foo\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_587","input":"![foo] \n[]\n\n[foo]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"foo\" title=\"title\"> \n[]</p>\n","calls":[]}
+{"name":"spec_test_588","input":"![foo]\n\n[foo]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"foo\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_589","input":"![*foo* bar]\n\n[*foo* bar]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"foo bar\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_590","input":"![[foo]]\n\n[[foo]]: /url \"title\"\n","html":"<p>![[foo]]</p>\n<p>[[foo]]: /url &quot;title&quot;</p>\n","calls":[]}
+{"name":"spec_test_591","input":"![Foo]\n\n[foo]: /url \"title\"\n","html":"<p><img src=\"/url\" alt=\"Foo\" title=\"title\"></p>\n","calls":[]}
+{"name":"spec_test_592","input":"!\\[foo]\n\n[foo]: /url \"title\"\n","html":"<p>![foo]</p>\n","calls":[]}
+{"name":"spec_test_593","input":"\\![foo]\n\n[foo]: /url \"title\"\n","html":"<p>!<a href=\"/url\" title=\"title\">foo</a></p>\n","calls":[]}
+{"name":"spec_test_594","input":"<http://foo.bar.baz>\n","html":"<p><a href=\"http://foo.bar.baz\">http://foo.bar.baz</a></p>\n","calls":[]}
+{"name":"spec_test_595","input":"<https://foo.bar.baz/test?q=hello&id=22&boolean>\n","html":"<p><a href=\"https://foo.bar.baz/test?q=hello&id=22&boolean\">https://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean</a></p>\n","calls":[]}
+{"name":"spec_test_596","input":"<irc://foo.bar:2233/baz>\n","html":"<p><a href=\"irc://foo.bar:2233/baz\">irc://foo.bar:2233/baz</a></p>\n","calls":[]}
+{"name":"spec_test_597","input":"<MAILTO:FOO@BAR.BAZ>\n","html":"<p><a href=\"MAILTO:FOO@BAR.BAZ\">MAILTO:FOO@BAR.BAZ</a></p>\n","calls":[]}
+{"name":"spec_test_598","input":"<a+b+c:d>\n","html":"<p><a href=\"a+b+c:d\">a+b+c:d</a></p>\n","calls":[]}
+{"name":"spec_test_599","input":"<made-up-scheme://foo,bar>\n","html":"<p><a href=\"made-up-scheme://foo,bar\">made-up-scheme://foo,bar</a></p>\n","calls":[]}
+{"name":"spec_test_600","input":"<https://../>\n","html":"<p><a href=\"https://../\">https://../</a></p>\n","calls":[]}
+{"name":"spec_test_601","input":"<localhost:5001/foo>\n","html":"<p><a href=\"localhost:5001/foo\">localhost:5001/foo</a></p>\n","calls":[]}
+{"name":"spec_test_602","input":"<https://foo.bar/baz bim>\n","html":"<p>&lt;<a href=\"https://foo.bar/baz\">https://foo.bar/baz</a> bim&gt;</p>\n","calls":[]}
+{"name":"spec_test_603","input":"<https://example.com/\\[\\>\n","html":"<p><a href=\"https://example.com/%5C%5B%5C\">https://example.com/\\[\\</a></p>\n","calls":[]}
+{"name":"spec_test_604","input":"<foo@bar.example.com>\n","html":"<p><a href=\"mailto:foo@bar.example.com\">foo@bar.example.com</a></p>\n","calls":[]}
+{"name":"spec_test_605","input":"<foo+special@Bar.baz-bar0.com>\n","html":"<p><a href=\"mailto:foo+special@Bar.baz-bar0.com\">foo+special@Bar.baz-bar0.com</a></p>\n","calls":[]}
+{"name":"spec_test_606","input":"<foo\\+@bar.example.com>\n","html":"<p>&lt;foo+@bar.example.com&gt;</p>\n","calls":[]}
+{"name":"spec_test_607","input":"<>\n","html":"<p>&lt;&gt;</p>\n","calls":[]}
+{"name":"spec_test_608","input":"< https://foo.bar >\n","html":"<p>&lt; <a href=\"https://foo.bar\">https://foo.bar</a> &gt;</p>\n","calls":[]}
+{"name":"spec_test_609","input":"<m:abc>\n","html":"<p>&lt;m:abc&gt;</p>\n","calls":[]}
+{"name":"spec_test_610","input":"<foo.bar.baz>\n","html":"<p>&lt;foo.bar.baz&gt;</p>\n","calls":[]}
+{"name":"spec_test_611","input":"https://example.com\n","html":"<p><a href=\"https://example.com\">https://example.com</a></p>\n","calls":[]}
+{"name":"spec_test_612","input":"foo@bar.example.com\n","html":"<p><a href=\"mailto:foo@bar.example.com\">foo@bar.example.com</a></p>\n","calls":[]}
+{"name":"spec_test_613","input":"<a><bab><c2c>\n","html":"<p><a><bab><c2c></p>\n","calls":[]}
+{"name":"spec_test_614","input":"<a/><b2/>\n","html":"<p><a/><b2/></p>\n","calls":[]}
+{"name":"spec_test_615","input":"<a  /><b2\ndata=\"foo\" >\n","html":"<p><a  /><b2\ndata=\"foo\" ></p>\n","calls":[]}
+{"name":"spec_test_616","input":"<a foo=\"bar\" bam = 'baz <em>\"</em>'\n_boolean zoop:33=zoop:33 />\n","html":"<p><a foo=\"bar\" bam = 'baz <em>\"</em>'\n_boolean zoop:33=zoop:33 /></p>\n","calls":[]}
+{"name":"spec_test_617","input":"Foo <responsive-image src=\"foo.jpg\" />\n","html":"<p>Foo <responsive-image src=\"foo.jpg\" /></p>\n","calls":[]}
+{"name":"spec_test_618","input":"<33> <__>\n","html":"<p>&lt;33&gt; &lt;__&gt;</p>\n","calls":[]}
+{"name":"spec_test_619","input":"<a h*#ref=\"hi\">\n","html":"<p>&lt;a h*#ref=&quot;hi&quot;&gt;</p>\n","calls":[]}
+{"name":"spec_test_620","input":"<a href=\"hi'> <a href=hi'>\n","html":"<p>&lt;a href=&quot;hi&#39;&gt; &lt;a href=hi&#39;&gt;</p>\n","calls":[]}
+{"name":"spec_test_621","input":"< a><\nfoo><bar/ >\n<foo bar=baz\nbim!bop />\n","html":"<p>&lt; a&gt;&lt;\nfoo&gt;&lt;bar/ &gt;\n&lt;foo bar=baz\nbim!bop /&gt;</p>\n","calls":[]}
+{"name":"spec_test_622","input":"<a href='bar'title=title>\n","html":"<p>&lt;a href=&#39;bar&#39;title=title&gt;</p>\n","calls":[]}
+{"name":"spec_test_623","input":"</a></foo >\n","html":"<p></a></foo ></p>\n","calls":[]}
+{"name":"spec_test_624","input":"</a href=\"foo\">\n","html":"<p>&lt;/a href=&quot;foo&quot;&gt;</p>\n","calls":[]}
+{"name":"spec_test_625","input":"foo <!-- this is a --\ncomment - with hyphens -->\n","html":"<p>foo <!-- this is a --\ncomment - with hyphens --></p>\n","calls":[]}
+{"name":"spec_test_626","input":"foo <!--> foo -->\n\nfoo <!---> foo -->\n","html":"<p>foo <!--> foo --&gt;</p>\n<p>foo <!---> foo --&gt;</p>\n","calls":[]}
+{"name":"spec_test_627","input":"foo <?php echo $a; ?>\n","html":"<p>foo <?php echo $a; ?></p>\n","calls":[]}
+{"name":"spec_test_628","input":"foo <!ELEMENT br EMPTY>\n","html":"<p>foo <!ELEMENT br EMPTY></p>\n","calls":[]}
+{"name":"spec_test_629","input":"foo <![CDATA[>&<]]>\n","html":"<p>foo <![CDATA[>&<]]></p>\n","calls":[]}
+{"name":"spec_test_630","input":"foo <a href=\"&ouml;\">\n","html":"<p>foo <a href=\"&ouml;\"></p>\n","calls":[]}
+{"name":"spec_test_631","input":"foo <a href=\"\\*\">\n","html":"<p>foo <a href=\"\\*\"></p>\n","calls":[]}
+{"name":"spec_test_632","input":"<a href=\"\\\"\">\n","html":"<p>&lt;a href=&quot;&quot;&quot;&gt;</p>\n","calls":[]}
+{"name":"spec_test_633","input":"foo  \nbaz\n","html":"<p>foo<br>baz</p>\n","calls":[]}
+{"name":"spec_test_634","input":"foo\\\nbaz\n","html":"<p>foo<br>baz</p>\n","calls":[]}
+{"name":"spec_test_635","input":"foo       \nbaz\n","html":"<p>foo<br>baz</p>\n","calls":[]}
+{"name":"spec_test_636","input":"foo  \n     bar\n","html":"<p>foo<br>     bar</p>\n","calls":[]}
+{"name":"spec_test_637","input":"foo\\\n     bar\n","html":"<p>foo<br>     bar</p>\n","calls":[]}
+{"name":"spec_test_638","input":"*foo  \nbar*\n","html":"<p><em>foo<br>bar</em></p>\n","calls":[]}
+{"name":"spec_test_639","input":"*foo\\\nbar*\n","html":"<p><em>foo<br>bar</em></p>\n","calls":[]}
+{"name":"spec_test_640","input":"`code  \nspan`\n","html":"<p><code>code   span</code></p>\n","calls":[]}
+{"name":"spec_test_641","input":"`code\\\nspan`\n","html":"<p><code>code\\ span</code></p>\n","calls":[]}
+{"name":"spec_test_642","input":"<a href=\"foo  \nbar\">\n","html":"<p><a href=\"foo  \nbar\"></p>\n","calls":[]}
+{"name":"spec_test_643","input":"<a href=\"foo\\\nbar\">\n","html":"<p><a href=\"foo\\\nbar\"></p>\n","calls":[]}
+{"name":"spec_test_644","input":"foo\\\n","html":"<p>foo\\</p>\n","calls":[]}
+{"name":"spec_test_645","input":"foo  \n","html":"<p>foo  </p>\n","calls":[]}
+{"name":"spec_test_646","input":"### foo\\\n","html":"<h3>foo\\</h3>\n","calls":[]}
+{"name":"spec_test_647","input":"### foo  \n","html":"<h3>foo</h3>\n","calls":[]}
+{"name":"spec_test_648","input":"foo\nbaz\n","html":"<p>foo\nbaz</p>\n","calls":[]}
+{"name":"spec_test_649","input":"foo \n baz\n","html":"<p>foo \n baz</p>\n","calls":[]}
+{"name":"spec_test_650","input":"hello $.;'there\n","html":"<p>hello $.;&#39;there</p>\n","calls":[]}
+{"name":"spec_test_651","input":"Foo χρῆν\n","html":"<p>Foo χρῆν</p>\n","calls":[]}
+{"name":"spec_test_652","input":"Multiple     spaces\n","html":"<p>Multiple     spaces</p>\n","calls":[]}
+{"name":"gfm_table_test_1","input":"| foo | bar |\n| --- | --- |\n| baz | bim |\n","html":"<table>\n<thead>\n<tr>\n<th>foo</th>\n<th>bar</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>baz</td>\n<td>bim</td>\n</tr>\n</tbody></table>\n","calls":[]}
+{"name":"gfm_table_test_2","input":"| abc | defghi |\n:-: | -----------:\nbar | baz\n","html":"<table>\n<thead>\n<tr>\n<th align=\"center\">abc</th>\n<th align=\"right\">defghi</th>\n</tr>\n</thead>\n<tbody><tr>\n<td align=\"center\">bar</td>\n<td align=\"right\">baz</td>\n</tr>\n</tbody></table>\n","calls":[]}
+{"name":"gfm_table_test_3","input":"| f\\|oo  |\n| ------ |\n| b `\\|` az |\n| b **\\|** im |\n","html":"<table>\n<thead>\n<tr>\n<th>f|oo</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>b <code>|</code> az</td>\n</tr>\n<tr>\n<td>b <strong>|</strong> im</td>\n</tr>\n</tbody></table>\n","calls":[]}
+{"name":"gfm_table_test_4","input":"| abc | def |\n| --- | --- |\n| bar | baz |\n> bar\n","html":"<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>bar</td>\n<td>baz</td>\n</tr>\n</tbody></table>\n<blockquote>\n<p>bar</p>\n</blockquote>\n","calls":[]}
+{"name":"gfm_table_test_5","input":"| abc | def |\n| --- | --- |\n| bar | baz |\nbar\n\nbar\n","html":"<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>bar</td>\n<td>baz</td>\n</tr>\n<tr>\n<td>bar</td>\n<td></td>\n</tr>\n</tbody></table>\n<p>bar</p>\n","calls":[]}
+{"name":"gfm_table_test_6","input":"| abc | def |\n| --- |\n| bar |\n","html":"<p>| abc | def |\n| --- |\n| bar |</p>\n","calls":[]}
+{"name":"gfm_table_test_7","input":"| abc | def |\n| --- | --- |\n| bar |\n| bar | baz | boo |\n","html":"<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>bar</td>\n<td></td>\n</tr>\n<tr>\n<td>bar</td>\n<td>baz</td>\n</tr>\n</tbody></table>\n","calls":[]}
+{"name":"gfm_table_test_8","input":"| abc | def |\n| --- | --- |\n","html":"<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n</table>\n","calls":[]}
+{"name":"gfm_table_test_9","input":"Hello World\n| abc | def |\n| --- | --- |\n| bar | baz |\n","html":"<p>Hello World</p>\n<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>bar</td>\n<td>baz</td>\n</tr>\n</tbody></table>\n","calls":[]}
+{"name":"gfm_strikethrough_test_1","input":"~~Hi~~ Hello, ~there~ world!\n","html":"<p><del>Hi</del> Hello, <del>there</del> world!</p>\n","calls":[]}
+{"name":"gfm_strikethrough_test_2","input":"This ~~has a\n\nnew paragraph~~.\n","html":"<p>This ~~has a</p>\n<p>new paragraph~~.</p>\n","calls":[]}
+{"name":"gfm_strikethrough_test_3","input":"This will ~~~not~~~ strike.\n","html":"<p>This will ~~~not~~~ strike.</p>\n","calls":[]}
+{"name":"gfm_tasklist_test_1","input":"- [ ] foo\n- [x] bar\n","html":"<ul>\n<li><input disabled=\"\" type=\"checkbox\"> foo</li>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> bar</li>\n</ul>\n","calls":[]}
+{"name":"gfm_tasklist_test_2","input":"- [x] foo\n  - [ ] bar\n  - [x] baz\n- [ ] bim\n","html":"<ul>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> foo<ul>\n<li><input disabled=\"\" type=\"checkbox\"> bar</li>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> baz</li>\n</ul>\n</li>\n<li><input disabled=\"\" type=\"checkbox\"> bim</li>\n</ul>\n","calls":[]}

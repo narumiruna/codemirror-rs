@@ -21,7 +21,7 @@ try {
     const {NodeProp} = await load('@lezer/common');
     const {EditorState, Compartment, Prec} = await load('@codemirror/state');
     const {CompletionContext} = await load('@codemirror/autocomplete');
-    const {defineLanguageFacet, languageDataProp, syntaxTree} = await load('@codemirror/language');
+    const {defineLanguageFacet, ensureSyntaxTree, languageDataProp, syntaxTree} = await load('@codemirror/language');
     const {languages} = await load('@codemirror/language-data');
     const emit = (kind, fields) => console.log(JSON.stringify({kind, ...fields}));
     const make = (doc, extensions) => EditorState.create({doc, extensions});
@@ -133,6 +133,17 @@ try {
     assert(recovered.rows.some(row => row[1] === 0));
     emit('recovery', {source: malformed, strictRaw: raw(malformed, strict),
         strictEditor: editor(malformed, strict), recovered});
+
+    for (const suffix of [('func ' + 'f('.repeat(8) + '\r\n').repeat(32),
+        '@\r\n' + ('var v = ' + 'f['.repeat(8) + '\r\n').repeat(32)]) {
+        const tail = 'package p\r\nvar café = 1\r\n' + suffix;
+        const tailState = make(tail, stock);
+        const tailTree = ensureSyntaxTree(tailState, tailState.doc.length, 5000);
+        assert.equal(tailTree.length, tailState.doc.length);
+        const tailRows = result(() => tailTree, projectedOffsets(tail).byteAt);
+        assert.deepEqual(raw(tail, stock), tailRows);
+        emit('recovery-tail', {source: tail, recovered: tailRows});
+    }
 
     const slot = new Compartment();
     let installed = make(source, slot.of(stock));

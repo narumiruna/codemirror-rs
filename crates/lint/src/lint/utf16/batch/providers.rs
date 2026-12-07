@@ -1,4 +1,4 @@
-//! Caller-driven provider scheduling for lossless batch lint.
+//! Per-editor scheduling and state-only worker support for lossless batch lint.
 
 use std::{
     future::{Future, ready},
@@ -12,9 +12,17 @@ use codemirror_state::{
     utf16::{ChangeDesc, EditorState, Extension, PhraseMap},
 };
 
-use codemirror_view::view::utf16::ViewUpdate;
+use codemirror_view::view::utf16::{EditorView, ViewUpdate};
 
 use crate::lint::{debounce::Debounce, providers::combine_callbacks};
+
+mod hosted;
+mod retained;
+pub use hosted::{force_linting, lint_wait_time, poll_linting};
+pub use retained::{
+    LintHost, LintViewDriver, LintViewSnapshot, LocalLintFuture, RetainedLintBatch,
+    RetainedLintView,
+};
 
 use super::{
     Diagnostic,
@@ -25,11 +33,19 @@ use super::{
 
 pub type LintResult = Result<Vec<Arc<Diagnostic>>, String>;
 pub type LintFuture = Pin<Box<dyn Future<Output = LintResult> + Send>>;
-type RunSource = dyn Fn(&EditorState) -> LintFuture + Send + Sync;
+type RunSource = dyn Fn(&EditorState, Option<&EditorView>) -> LintFuture + Send + Sync;
 
-/// A provider called with the accepted state at the start of a run.
+type RunRetained = dyn Fn(RetainedLintView) -> LocalLintFuture + Send + Sync;
+
 #[derive(Clone)]
-pub struct LintSource(Arc<RunSource>);
+enum Source {
+    Worker(Arc<RunSource>),
+    Retained(Arc<RunRetained>),
+}
+
+/// A provider called with the accepted state, a borrowed view, or a retained view.
+#[derive(Clone)]
+pub struct LintSource(Source);
 
 impl LintSource {
     pub fn new(run: impl Fn(&EditorState) -> Vec<Arc<Diagnostic>> + Send + Sync + 'static) -> Self {
@@ -41,11 +57,45 @@ impl LintSource {
     where
         F: Future<Output = LintResult> + Send + 'static,
     {
-        Self(Arc::new(move |state| Box::pin(run(state))))
+        Self(Source::Worker(Arc::new(move |state, _| {
+            Box::pin(run(state))
+        })))
+    }
+
+    /// Read the live view, including its current viewport, when the scheduler starts the run.
+    pub fn with_view(
+        run: impl Fn(&EditorView) -> Vec<Arc<Diagnostic>> + Send + Sync + 'static,
+    ) -> Self {
+        Self::asynchronous_with_view(move |view| ready(Ok(run(view))))
+    }
+
+    /// Capture view data before returning the future. For live access after an await, use
+    /// [`Self::with_retained_view`]. Use [`force_linting`] or [`poll_linting`] for borrowed access;
+    /// the state-only scheduler reports a source error rather than inventing a viewport.
+    pub fn asynchronous_with_view<F>(run: impl Fn(&EditorView) -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = LintResult> + Send + 'static,
+    {
+        Self(Source::Worker(Arc::new(move |_, view| match view {
+            Some(view) => Box::pin(run(view)),
+            None => Box::pin(ready(Err("lint source requires an EditorView".into()))),
+        })))
+    }
+
+    /// The callback may keep the handle across awaits and issue synchronous reads,
+    /// dispatches and focus requests on the owning UI thread. Start the installed
+    /// scheduler through [`LintViewDriver`]. No view borrow crosses an await.
+    pub fn with_retained_view<F>(
+        run: impl Fn(RetainedLintView) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = LintResult> + 'static,
+    {
+        Self(Source::Retained(Arc::new(move |view| Box::pin(run(view)))))
     }
 }
 
-/// Accepted update data supplied by the host. This is not a view plugin update.
+/// Accepted update data. The installed linter also supplies the complete view update.
 /// Supply the composed changes for a group of transactions, and set
 /// `selection_set` if any accepted transaction explicitly set a selection.
 /// An explicit selection can be unchanged; a mapped selection is not explicit.
@@ -54,6 +104,8 @@ pub struct LintUpdate<'a> {
     pub state: &'a EditorState,
     pub changes: &'a ChangeDesc,
     pub selection_set: bool,
+    /// Includes viewport and focus changes. `None` for a state-only update.
+    pub view_update: Option<&'a ViewUpdate>,
 }
 
 impl LintUpdate<'_> {
@@ -77,11 +129,15 @@ pub struct LintConfig {
     pub needs_refresh: Option<NeedsRefresh>,
 }
 
-/// Register a provider and install batch lint state. `None` only adds settings.
+/// Install the per-view scheduler and batch lint state. `None` contributes settings only.
 /// Clone the extension to keep its registration identity. Registering the same
 /// source in separate extensions creates separate registrations.
 pub fn linter(source: Option<LintSource>, config: LintConfig) -> Extension {
-    Extension::group([extension(), CONFIG.of(Input::Linter(source, config))])
+    Extension::group([
+        extension(),
+        hosted::extension(),
+        CONFIG.of(Input::Linter(source, config)),
+    ])
 }
 
 struct Observed {
@@ -90,7 +146,8 @@ struct Observed {
     phrases: Vec<Arc<PhraseMap>>,
 }
 
-/// Schedule providers for one editor. The caller supplies accepted updates,
+/// Standalone scheduler for state-only use. In an editor use the scheduler
+/// installed by [`linter`] instead. For a standalone session, supply accepted updates,
 /// wakes the timer, polls provider futures, and applies publication plans from
 /// [`LintBatch`]. No timer or executor runs in the background.
 #[derive(Default)]
@@ -194,6 +251,7 @@ impl LintSession {
                 state: update.state(),
                 changes: update.changes().desc(),
                 selection_set: update.selection_set(),
+                view_update: Some(update),
             },
             now,
         )
@@ -213,11 +271,9 @@ impl LintSession {
         state: &EditorState,
         now: Instant,
     ) -> Result<Option<(LintBatch, Vec<LintFuture>)>, EditError> {
-        self.observe(state, now)?;
-        if self.debounce.take_due(now).is_none() {
-            return Ok(None);
-        }
-        self.start(state)
+        Ok(self
+            .pending(state, now, false)?
+            .map(|run| run.start(state, None)))
     }
 
     /// Observe the state and start only pending work, without waiting for the
@@ -227,26 +283,57 @@ impl LintSession {
         state: &EditorState,
         now: Instant,
     ) -> Result<Option<(LintBatch, Vec<LintFuture>)>, EditError> {
-        self.observe(state, now)?;
-        if self.debounce.force().is_none() {
-            return Ok(None);
-        }
-        self.start(state)
+        Ok(self
+            .pending(state, now, true)?
+            .map(|run| run.start(state, None)))
     }
 
-    fn start(
-        &self,
+    fn pending(
+        &mut self,
         state: &EditorState,
-    ) -> Result<Option<(LintBatch, Vec<LintFuture>)>, EditError> {
+        now: Instant,
+        force: bool,
+    ) -> Result<Option<Pending>, EditError> {
+        self.observe(state, now)?;
+        let pending = if force {
+            self.debounce.force()
+        } else {
+            self.debounce.take_due(now)
+        };
+        if pending.is_none() {
+            return Ok(None);
+        }
         let (Some(observed), Some(run)) = (&self.observed, LintRun::start(state)?) else {
             return Ok(None);
         };
-        let futures: Vec<_> = observed
+        let sources: Vec<_> = observed
             .inputs
             .iter()
             .filter_map(Input::linter)
-            .filter_map(|(source, _)| Some((source.as_ref()?.0)(state)))
+            .filter_map(|(source, _)| source.clone())
             .collect();
-        Ok((!futures.is_empty()).then(|| (LintBatch::new(run, futures.len()), futures)))
+        Ok((!sources.is_empty()).then_some(Pending { run, sources }))
+    }
+}
+
+struct Pending {
+    run: LintRun,
+    sources: Vec<LintSource>,
+}
+
+impl Pending {
+    fn start(self, state: &EditorState, view: Option<&EditorView>) -> (LintBatch, Vec<LintFuture>) {
+        let batch = LintBatch::new(self.run, self.sources.len());
+        let futures = self
+            .sources
+            .into_iter()
+            .map(|source| match source.0 {
+                Source::Worker(run) => run(state, view),
+                Source::Retained(_) => {
+                    Box::pin(ready(Err("lint source requires a LintViewDriver".into())))
+                }
+            })
+            .collect();
+        (batch, futures)
     }
 }

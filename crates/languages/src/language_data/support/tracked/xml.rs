@@ -110,11 +110,42 @@ impl XmlLanguage {
     /// As with [`Self::viewport_extension_utf16`], register schema completion
     /// or tag input separately when needed.
     pub fn stock_viewport_extension_utf16(&self, edit_rounds: NonZeroUsize) -> utf16::Extension {
-        install_xml_utf16(
+        self.budget_extension_utf16(crate::language::lezer::PrefixBudget::Rounds(
+            edit_rounds.get(),
+        ))
+    }
+
+    /// Install the stock 20 ms initialization and edit policy with a host clock.
+    /// Later ensure callers share the private parse until the state publishes a tree.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> utf16::Extension {
+        self.budget_extension_utf16(crate::language::lezer::PrefixBudget::Timed(
+            crate::language::lezer::PrefixClock::new(now_ms),
+        ))
+    }
+
+    pub(crate) fn stock_extension_utf16(&self) -> utf16::Extension {
+        self.budget_extension_utf16(crate::language::lezer::timed::stock_budget())
+    }
+
+    fn budget_extension_utf16(
+        &self,
+        budget: crate::language::lezer::PrefixBudget,
+    ) -> utf16::Extension {
+        // The package installs one ParseWorker plugin. Reconfiguring only the
+        // parser must not grant a new idle time pool.
+        static WORKER: LazyLock<utf16::Extension> = LazyLock::new(|| {
+            crate::language::xml::XmlUnitClockScheduler::view_worker()
+                .with_syntax(utf16::Extension::default())
+        });
+        let syntax = install_xml_utf16(
             self.clone(),
             self.1.clone(),
-            XmlUnitMode::StockViewport { edit_rounds },
-        )
+            XmlUnitMode::StockViewport(budget),
+        );
+        utf16::Extension::group([syntax, WORKER.clone()])
     }
 
     /// Start a bounded, editor-line parse using this parser's rows and strict policy.
@@ -228,6 +259,20 @@ impl XmlLanguage {
     /// upstream. Neither mode checks an XML schema.
     pub fn parse_utf16(&self, source: &[u16]) -> Result<SyntaxTree, ParseError> {
         self.0.parse_xml_units(source)
+    }
+
+    pub(crate) fn mount_config(&self) -> (crate::language::lezer::NodeTypes, bool) {
+        self.0.xml_mount_config()
+    }
+
+    pub(crate) fn parse_mount(
+        &self,
+        source: &[u16],
+        ranges: &[Range<usize>],
+        fragments: &[crate::language::BodyFragment<'_>],
+    ) -> Result<SyntaxTree, ParseError> {
+        crate::language::xml::parse_mount(source, ranges, self.0.is_strict(), fragments)
+            .map(|tree| self.0.configure_tree(tree))
     }
 
     /// Parse ordered, nonoverlapping parts of exact UTF-16 source. Multiple

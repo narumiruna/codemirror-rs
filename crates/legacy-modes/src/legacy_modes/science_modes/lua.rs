@@ -103,16 +103,13 @@ impl State {
         )
     }
 
-    pub(super) fn indent(&self, text_after: &str, unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, unit: usize) -> i128 {
         let closing = ["end", "until", ")", "}", "else"].iter().any(|prefix| {
             text_after
                 .get(..prefix.len())
                 .is_some_and(|first| first.eq_ignore_ascii_case(prefix))
         });
-        (self.depth - isize::from(closing))
-            .max(0)
-            .unsigned_abs()
-            .saturating_mul(unit)
+        (self.depth as i128 - i128::from(closing)) * unit as i128
     }
 
     fn base(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {

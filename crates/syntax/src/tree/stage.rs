@@ -1,6 +1,6 @@
 use super::{
-    Arena, DeferredChildren, Node, ParseError, Parser, Roots, SyntaxNode, SyntaxTree, TreeBuilder,
-    Work, json_recovery::Projection,
+    Arena, DeferredChildren, Node, ParseError, Parser, Roots, SyntaxTree, TreeBuilder, Work,
+    json_recovery::Projection,
 };
 
 impl TreeBuilder {
@@ -12,15 +12,18 @@ impl TreeBuilder {
         parser: &Parser,
         end: usize,
         work: &Work,
-        projections: &mut [Option<Projection<'_>>; 2],
-        stage: impl FnOnce(&mut Self) -> Result<(Roots, Option<SyntaxTree>), ParseError>,
+        projections: &mut [Option<Projection<'_>>],
+        stage: impl FnOnce(
+            &mut Self,
+            &[DeferredChildren],
+        ) -> Result<(Roots, Option<SyntaxTree>), ParseError>,
     ) -> Result<SyntaxTree, ParseError> {
         self.with_stage(|tree, live_deferred| {
-            stage(tree).and_then(|(roots, projected)| match projected {
+            stage(tree, live_deferred).and_then(|(roots, projected)| match projected {
                 Some(tree) => {
                     // The packed publisher does not project live record IDs.
                     // Do not transfer claims to it by range or shape.
-                    *projections = [None, None];
+                    projections.fill_with(|| None);
                     Ok(tree)
                 }
                 None => tree.finish_stage(parser, roots, end, work, live_deferred, projections),
@@ -39,12 +42,27 @@ impl TreeBuilder {
     fn with_stage<T>(&mut self, stage: impl FnOnce(&mut Self, &[DeferredChildren]) -> T) -> T {
         let live_deferred = std::mem::take(&mut self.deferred);
         let live_records_repeats = self.records_repeats;
+        let live_incomplete_records = self.incomplete_records;
+        let live_tail = self.last_local_marker;
+        let live_indent = self.indent.as_ref().map(|i| (i.changes.len(), i.close));
+        let live_markers = self.physical_lookahead.as_ref().map_or(0, Vec::len);
+        let live_empty = self.empty_after_lookahead.len();
         self.nodes.isolate_tail();
         self.links.isolate_tail();
         let result = stage(self, &live_deferred);
         self.nodes.restore_tail();
         self.links.restore_tail();
         self.records_repeats = live_records_repeats;
+        self.incomplete_records = live_incomplete_records;
+        self.empty_after_lookahead.truncate(live_empty);
+        if let Some(markers) = &mut self.physical_lookahead {
+            markers.truncate(live_markers);
+        }
+        if let (Some((len, close)), Some(i)) = (live_indent, &mut self.indent) {
+            i.changes.truncate(len);
+            i.close = close;
+        }
+        self.last_local_marker = live_tail;
         self.deferred = live_deferred;
         result
     }
@@ -56,7 +74,7 @@ impl TreeBuilder {
         end: usize,
         work: &Work,
         live_deferred: &[DeferredChildren],
-        projections: &mut [Option<Projection<'_>>; 2],
+        projections: &mut [Option<Projection<'_>>],
     ) -> Result<SyntaxTree, ParseError> {
         work.spend(end, roots.len)?;
         self.finish_root(parser, roots, end);
@@ -83,7 +101,7 @@ impl TreeBuilder {
                         &self.deferred
                     };
                     if node.children.is_empty()
-                        && (Some(node.term) == self.defer_repeat
+                        && (self.defer_repeats.contains(&usize::from(node.term))
                             || (node.term != 0 && usize::from(node.term) < self.defer_named_below))
                         && let Some(span) = DeferredChildren::find(deferred, id, end, work)?
                     {
@@ -117,51 +135,57 @@ impl TreeBuilder {
             nodes: output,
             incremental: None,
             cold_layout: None,
+            wast: None,
             json_recovery: None,
+            go_byte_ranges: None,
         })
     }
 }
 
 impl SyntaxTree {
-    /// Remove one speculative input unit from a fresh repair tree. The
-    /// verified leaf must span that unit exactly. Keep the leaf as a
-    /// zero-width error and map all ranges back to the original input.
+    /// Build a byte-coordinate view of a physical unit publication. The
+    /// original tree owns the fragment receipts and remains in unit coordinates.
     #[doc(hidden)]
-    pub fn project_missing_unit(
-        &mut self,
-        at: usize,
-        verify: impl for<'a> FnOnce(SyntaxNode<'a>) -> Option<SyntaxNode<'a>>,
-    ) -> bool {
-        let Some(end) = at.checked_add(1) else {
-            return false;
-        };
-        if self.has_incremental_state() {
-            return false;
+    pub fn projected_byte_view(&mut self, byte: impl Fn(usize) -> usize) -> Self {
+        assert!(self.incremental.is_none() && self.go_byte_ranges.is_none());
+        let ranges = (0..self.nodes.len())
+            .map(|id| {
+                let r = self.node_record(id).expect("node in arena").range();
+                byte(r.start)..byte(r.end)
+            })
+            .collect();
+        self.nodes.freeze();
+        Self {
+            names: self.names.clone(),
+            nodes: self.nodes.clone(),
+            incremental: None,
+            cold_layout: None,
+            wast: None,
+            json_recovery: None,
+            go_byte_ranges: Some(ranges),
         }
-        let root = self.root();
-        let Some(leaf) = verify(root).filter(|leaf| {
-            leaf.same_tree(root) && leaf.children().len() == 0 && leaf.range() == (at..end)
-        }) else {
-            return false;
-        };
-        let id = leaf.id;
-        // The speculative layout is no longer evidence of buffer membership.
-        for node in self.nodes.unshared() {
-            node.packed = false;
-        }
-        self.nodes.unshared()[id].term = 0;
-        self.project_glr_ranges(|unit| unit - usize::from(unit > at));
-        true
     }
 
-    // Staged and complete job output has no shared checkpoint blocks.
     // Return the number of mapped endpoints for the output work report.
+    // Physical fragments keep their unit coordinates when the caller requests bytes.
     #[doc(hidden)]
     pub fn project_glr_ranges(&mut self, original_byte: impl Fn(usize) -> usize) -> usize {
         assert!(self.incremental.is_none());
+        if self.has_fragment_objects() && self.go_byte_ranges.is_none() {
+            let count = self.nodes.len();
+            *self = self.projected_byte_view(original_byte);
+            return 2 * count;
+        }
         self.discard_staged_json_closure();
         self.json_recovery = None;
         self.cold_layout = None;
+        self.wast = None;
+        if let Some(ranges) = &mut self.go_byte_ranges {
+            for r in &mut **ranges {
+                *r = original_byte(r.start)..original_byte(r.end);
+            }
+            return 2 * ranges.len();
+        }
         let nodes = self.nodes.unshared();
         for node in nodes.iter_mut() {
             node.range = original_byte(node.range.start)..original_byte(node.range.end);

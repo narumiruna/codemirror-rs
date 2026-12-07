@@ -1,13 +1,9 @@
 //! Less language services from `@codemirror/lang-less` 6.0.2.
 //!
 //! The package ships its own Lezer grammar, with no mounted languages. This
-//! port uses its published tables with bounded GLR and local repair. A single
-//! missing `]` can recover before a real delimiter in a declaration, mixin,
-//! call, or query. A missing binary operand can also recover before `;`, `}`,
-//! `,`, or `]` when a single insertion gives a complete tree and keeps the
-//! delimiter. If repair cannot finish within its limits, the stylesheet has
-//! one error node. Strict LR parses can reuse prefix checkpoints. Recovery is
-//! not incremental and does not reproduce Lezer's exact recovery.
+//! port uses its published tables with bounded GLR recovery. An edit can
+//! reuse a validated LR or GLR prefix. If recovery cannot finish, the
+//! document parser tries local repairs and can mark the input as an error.
 //! For unchanged UTF-16 input and unit ranges, use [`parse_raw_utf16`] or
 //! [`less_language`] instead of the byte document.
 //! See `docs/licenses/codemirror-lang-less.txt`.
@@ -17,8 +13,7 @@ use std::ops::Range;
 use crate::{ChangeSet, EditError, Text};
 
 use super::{
-    HighlightSpan, IndentOptions, StreamSettings,
-    lezer::{ReuseStats, SyntaxTree},
+    HighlightSpan, IndentOptions, StreamSettings, css::incremental::History, lezer::ReuseStats,
     line_projection::editor_lines,
 };
 
@@ -26,7 +21,7 @@ mod completion;
 mod highlight;
 mod indent;
 mod parser;
-pub(super) use parser::PARSER as LESS_UNIT_PARSER;
+pub(super) use parser::{PARSER as LESS_UNIT_PARSER, PHYSICAL as LESS_FRAGMENT_PARSER};
 mod raw;
 mod recovery;
 mod tables;
@@ -170,7 +165,7 @@ pub struct LessDocument {
     editor_lines: Option<Text>,
     nodes: Vec<Node>,
     highlights: Vec<HighlightSpan<'static>>,
-    strict: Option<Box<SyntaxTree>>,
+    history: Option<History>,
 }
 
 impl LessDocument {
@@ -188,7 +183,7 @@ impl LessDocument {
     }
 
     /// Apply UTF-8 byte edits and parse the result. Invalid edits leave this
-    /// document unchanged. Only strict LR prefixes can be reused.
+    /// document unchanged.
     pub fn reparse(&self, changes: &ChangeSet) -> Result<Self, EditError> {
         let mut text = self.text.clone();
         changes.apply_to(&mut text)?;
@@ -196,25 +191,30 @@ impl LessDocument {
             .changes()
             .next()
             .map_or(text.len(), |(range, _)| range.start);
-        let prefix = self.strict.as_deref().map(|tree| (tree, end));
+        let prefix = self.history.as_ref().map(|tree| (tree, end));
         Ok(Self::parse_with_prefix(text, self.lone_cr_breaks, prefix))
     }
 
     /// Report LR checkpoint reuse, not reuse of the flattened editor tree.
     /// The resume offset is in logical input bytes (CRLF counts as one byte).
-    /// GLR and recovery report no reuse.
+    /// This excludes GLR recovery; see [`Self::recovery_resume`].
     pub fn reuse_stats(&self) -> ReuseStats {
-        self.strict
-            .as_deref()
-            .map_or_else(ReuseStats::default, SyntaxTree::reuse_stats)
+        self.history
+            .as_ref()
+            .map_or_else(ReuseStats::default, History::reuse_stats)
+    }
+
+    /// Logical byte position of the GLR frontier reused for this revision.
+    pub fn recovery_resume(&self) -> Option<usize> {
+        self.history.as_ref()?.recovery_resume()
     }
 
     fn parse_with_prefix(
         text: Text,
         lone_cr_breaks: bool,
-        prefix: Option<(&SyntaxTree, usize)>,
+        prefix: Option<(&History, usize)>,
     ) -> Self {
-        let (nodes, strict) = parser::parse(text.as_str(), lone_cr_breaks, prefix);
+        let (nodes, history) = parser::parse(text.as_str(), lone_cr_breaks, prefix);
         let highlights = highlight::collect(&nodes);
         let editor_lines = lone_cr_breaks
             .then(|| editor_lines(text.as_str()))
@@ -225,7 +225,7 @@ impl LessDocument {
             editor_lines,
             nodes,
             highlights,
-            strict: strict.map(Box::new),
+            history,
         }
     }
 
@@ -289,16 +289,11 @@ impl LessDocument {
         indent::indentation(self, position, settings, options)
     }
 
-    pub(in crate::language) fn indentation_in_markdown(
+    pub(in crate::language) fn mounted_indentation(
         &self,
-        map: super::markdown::MarkdownSourceMap<'_>,
-        lines: &super::IndentContext<'_>,
+        scope: super::stylesheet_indent::StylesheetIndent<'_>,
     ) -> Option<usize> {
-        indent::with_context(
-            self,
-            super::stylesheet_indent::StylesheetIndent::mounted(lines, map),
-            None,
-        )
+        indent::with_context(self, scope, None)
     }
 
     fn path(&self, position: usize, side: Side) -> impl Iterator<Item = LessNode<'_>> {

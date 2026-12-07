@@ -1,7 +1,7 @@
 //! Native extensions and style values from `@codemirror/theme-one-dark` 6.1.3.
 //!
 //! Install [`one_dark_theme`] for view roles, [`one_dark_highlighting`] for
-//! syntax styles, or [`one_dark`] for both. Use separate [compartments](crate::Compartment)
+//! syntax styles, or [`one_dark`] for both. Use separate [compartments](codemirror_state::Compartment)
 //! to reconfigure the two parts independently. Use [`dark_appearance`] to select
 //! dark appearance without installing stock paint. Read the current configuration
 //! with [`view_style`], [`dark_appearance_enabled`], and [`highlighting_for`].
@@ -18,7 +18,8 @@
 //! [`completion_selection_colors`] for selected completion rows. These paint
 //! queries honor installed, lowest-precedence base rules for folding, Find,
 //! selection matches, tooltips, and completion. If the host draws a role without
-//! its feature, the stock default is a fallback, not a ranked declaration.
+//! its feature, queries with stock defaults use them only as fallbacks.
+//! Host-supplied bracket marks have no implicit focused fill.
 //! For shared paint order, call [`mount_highlight_root`] when each editor joins
 //! and [`update_highlight_root`] after a state update. Use
 //! [`fold_placeholder_frame_in_root`], [`search_match_paint_in_root`],
@@ -49,23 +50,29 @@
 //! [`selection_match_paint`] for selection-match fragments, including
 //! the transparent fill inside Find marks. Use [`bracket_match_paint`] for
 //! effective bracket paint with the current focus.
-//! The syntax resolver uses native properties, not CSS classes or ancestor
-//! decoration. One Dark's link and strike declarations set the line and reset
+//! The syntax resolver resolves properties on one span. Use [`InlineTextPaint`]
+//! to propagate foreground and decoration through enclosing inline marks. One Dark's link and strike declarations set the line and reset
 //! competing decoration style, color, and thickness at their own precedence.
-//! WAST spans can use an exact root row or its language-data facet.
+//! Use [`highlight_runs_in_root`] to resolve a clipped text range across
+//! nested syntax roots and untagged gaps. WAST spans can use an exact root
+//! row or its language-data facet.
 //!
 //! See `docs/licenses/codemirror-theme-one-dark.txt` for the upstream MIT notice.
 
+mod decoration;
+pub mod decoration_plan;
 mod focus_outline;
 mod highlight;
 mod install;
 mod match_styles;
+mod runs;
 mod selection;
 mod snippet_position;
 mod stock_cascade;
 pub mod utf16;
 mod view_colors;
 
+pub use decoration::{InlineTextPaint, TextStroke};
 pub use focus_outline::{
     FocusOutline, editor_focus_outline, editor_focus_outline_in_root, override_editor_focus_outline,
 };
@@ -91,6 +98,7 @@ pub use install::{
     view_style,
 };
 pub use match_styles::{MatchOutline, MatchPaint, MatchPaintRole};
+pub use runs::highlight_runs_in_root;
 pub use selection::{
     FocusedContentPaint, NativeSelectionTarget, SelectionPaint, drop_cursor_color,
     drop_cursor_color_in_root, focused_content_paint, focused_content_paint_in_root,

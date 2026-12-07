@@ -18,6 +18,13 @@ fn regexp_cases_match_pinned_streamparser() {
 }
 
 #[test]
+fn scoped_references_long_patterns_and_reverse_sets_match_pinned_streamparser() {
+    assert_pinned_cases(include_str!(
+        "fixtures/stream_parser_regexp_scopes_and_sets.jsonl"
+    ));
+}
+
+#[test]
 fn legacy_backreference_folding_matches_pinned_streamparser() {
     assert_pinned_cases(include_str!(
         "fixtures/stream_parser_legacy_backreference_folding.jsonl"
@@ -38,17 +45,29 @@ fn composed_non_word_boundary_matches_pinned_streamparser() {
     ));
 }
 
+#[test]
+fn references_sets_and_stream_state_compose() {
+    assert_pinned_cases(include_str!(
+        "../../stream-parser/tests/fixtures/interactions.jsonl"
+    ));
+}
+
 fn assert_pinned_cases(fixture: &str) {
     for row in fixture.lines() {
         let case: Value = serde_json::from_str(row).unwrap();
-        let source = case["source"].as_str().unwrap();
+        let source: Vec<u16> = match case["source"].as_str() {
+            Some(s) => s.encode_utf16().collect(),
+            None => serde_json::from_value(case["source"].clone()).unwrap(),
+        };
         let flags = case["flags"].as_str().unwrap();
-        let regex = RegExp::new(source, flags);
+        let regex = RegExp::new_utf16(&source, flags);
         let Some(steps) = case["steps"].as_array() else {
             assert!(matches!(regex, Err(RegExpError::Pattern(_))), "{row}");
             continue;
         };
-        let mut regex = regex.unwrap_or_else(|error| panic!("/{source}/{flags}: {error}"));
+        let mut regex = regex.unwrap_or_else(|error| {
+            panic!("/{}/{flags}: {error}", String::from_utf16_lossy(&source))
+        });
         let line: Vec<u16> = match case["text"].as_str() {
             Some(text) => text.encode_utf16().collect(),
             None => serde_json::from_value(case["text"].clone()).unwrap(),
@@ -67,7 +86,10 @@ fn assert_pinned_cases(fixture: &str) {
                 "test" => json!(regex.test(&line)),
                 "eat" => json!(stream.eat_regex(&mut regex)),
                 "eatWhile" => json!(stream.eat_while_regex(&mut regex)),
-                "match" => match stream.match_regex(&mut regex, step[1].as_bool() != Some(false)) {
+                "match" => match stream
+                    .try_match_regex(&mut regex, step[1].as_bool() != Some(false))
+                    .unwrap()
+                {
                     Some(RegExpMatch::Single(matched)) => {
                         let captures: Vec<_> = matched.captures().collect();
                         for (number, &capture) in captures.iter().enumerate() {

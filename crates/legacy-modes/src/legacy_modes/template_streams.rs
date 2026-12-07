@@ -67,6 +67,12 @@ impl State {
         })
     }
 
+    pub(super) fn set_unit_decode(&mut self, decode: super::unit_document::UnitDecode) {
+        if let Scan::Pug(state) = &mut self.0 {
+            state.set_unit_decode(decode);
+        }
+    }
+
     pub(super) fn mode(&self) -> LegacyMode {
         match self.0 {
             Scan::CoffeeScript(_) => LegacyMode::CoffeeScript,

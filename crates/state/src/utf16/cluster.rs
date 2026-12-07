@@ -61,7 +61,7 @@ fn previous_cluster_break(text: &[u16], mut at: usize, include_extending: bool) 
     0
 }
 
-fn is_regional_indicator(code: u32) -> bool {
+pub(super) fn is_regional_indicator(code: u32) -> bool {
     (0x1f1e6..=0x1f1ff).contains(&code)
 }
 
@@ -78,7 +78,7 @@ fn odd_preceding_indicators(text: &[u16], mut at: usize) -> bool {
     odd
 }
 
-fn is_extending(code: u32) -> bool {
+pub(super) fn is_extending(code: u32) -> bool {
     code >= EXTENDING_ENDPOINTS[0]
         && !EXTENDING_ENDPOINTS
             .partition_point(|&edge| edge <= code)

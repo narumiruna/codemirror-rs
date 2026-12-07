@@ -16,6 +16,22 @@ pub struct SelectionRange {
 }
 
 impl SelectionRange {
+    pub(super) fn is_inverted(self) -> bool {
+        self.inverted
+    }
+
+    pub(super) fn from_numeric(r: super::numeric::SelectionRange, from: usize, to: usize) -> Self {
+        Self {
+            from,
+            to,
+            inverted: r.inverted(),
+            undirectional: r.undirectional(),
+            assoc: r.assoc(),
+            bidi_level: r.bidi_level(),
+            goal_column_bits: r.goal_column.map(f64::to_bits),
+        }
+    }
+
     pub fn new(anchor: usize, head: usize) -> Self {
         EditorSelection::range(anchor, head, None, None, None)
     }
@@ -281,10 +297,11 @@ impl EditorSelection {
 
     /// Map as in [`Self::map`], using only the edit's description.
     pub fn map_desc(&self, changes: &ChangeDesc, assoc: Assoc) -> Result<Self, EditError> {
-        self.check(changes.length())?;
         if changes.is_empty() {
+            // EditorSelection.map does not visit endpoints for an empty edit.
             return Ok(self.clone());
         }
+        self.check(changes.length())?;
         Self::new(
             self.ranges
                 .iter()

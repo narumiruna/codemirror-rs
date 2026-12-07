@@ -716,6 +716,10 @@ pub(super) fn indentation(
         return host().map(Some);
     };
     let offset = mount.range.start;
+    if let Some(style) = mount.configured_stylesheet() {
+        let scope = crate::language::stylesheet_indent::StylesheetIndent::contiguous(cx, offset);
+        return scope.indentation(&style.syntax).or_else(host).map(Some);
+    }
     let over = |position| {
         // The first embedded line can start after an HTML tag. Its base
         // indentation still comes from the original line.

@@ -104,33 +104,11 @@ fn missing_assignment_value_keeps_completion_and_folds_during_edits() {
                     .any(|node| node[0] == "⚠"),
                 "{name}"
             );
-            if doc.is_recovered() || name.ends_with(": restore value") {
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(doc.reuse_stats().resumed_at <= from as usize, "{name}");
             }
         }
-    }
-}
-
-#[test]
-fn recovery_keeps_the_prefix_fallback_for_other_errors() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "broken +=\nlater = 2\n",         // UpdateStatement, not an assignment.
-        "broken = 1 +\nlater = 2\n",      // The assignment already has a value.
-        "broken = ?\nlater = 2\n",        // Recovery would have to delete a token.
-        "broken =\nlater = 2\n?\n",       // A second error after the assignment.
-        "broken =\nother =\nlater = 2\n", // Two missing values, not one.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
     }
 }

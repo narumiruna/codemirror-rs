@@ -65,13 +65,13 @@ static RULES: [HighlightRule<'static>; 16] = [
         Tag::new("name"), Tag::new("deleted"), Tag::new("character"), Tag::new("propertyName"), Tag::new("macroName"),
     ], HighlightStyle::color(COLOR.coral)),
     HighlightRule::new(&[
-        Tag::new("labelName"), Tag::new("variableName").with_modifier(Function),
+        Tag::new("variableName").with_modifier(Function), Tag::new("labelName"),
     ], HighlightStyle::color(COLOR.malibu)),
     HighlightRule::new(&[
         Tag::new("color"), Tag::new("name").with_modifier(Constant), Tag::new("name").with_modifier(Standard),
     ], HighlightStyle::color(COLOR.whiskey)),
     HighlightRule::new(&[
-        Tag::new("separator"), Tag::new("name").with_modifier(Definition),
+        Tag::new("name").with_modifier(Definition), Tag::new("separator"),
     ], HighlightStyle::color(COLOR.ivory)),
     HighlightRule::new(&[
         Tag::new("typeName"), Tag::new("className"), Tag::new("number"), Tag::new("changed"),

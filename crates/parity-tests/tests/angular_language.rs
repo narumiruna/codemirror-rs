@@ -124,19 +124,23 @@ fn matches_upstream_recovery_of_one_missing_binding_name_closer() {
 }
 
 #[test]
-fn binding_name_recovery_does_not_keep_other_malformed_values() {
-    for source in [
-        "<comp [title=name></comp>",
-        "<comp [=\"name\"></comp>",
-        "<comp [(model=\"state\"></comp>",
-        "<comp [(model.]=\"state\"></comp>",
+fn malformed_binding_names_keep_the_pinned_script_range() {
+    // Captured in languages/tests/fixtures/template_directive_edits.mjs.
+    for (source, range) in [
+        ("<comp [title=name></comp>", None),
+        ("<comp [=\"name\"></comp>", Some(9..13)),
+        ("<comp [(model=\"state\"></comp>", Some(15..20)),
+        ("<comp [(model.]=\"state\"></comp>", Some(17..22)),
     ] {
         let doc = AngularDocument::parse(Text::new(source));
         let [binding] = doc.regions() else {
             panic!("{source:?}: expected one region");
         };
         assert!(binding.is_recovered(), "{source:?}");
-        assert!(binding.scripts().is_empty(), "{source:?}");
+        assert!(
+            binding.scripts().iter().map(|s| s.range()).eq(range),
+            "{source:?}"
+        );
     }
 }
 
@@ -179,14 +183,20 @@ fn matches_upstream_recovery_of_a_missing_directive_name() {
 }
 
 #[test]
-fn missing_directive_name_recovery_requires_a_quoted_value() {
-    for source in ["<comp *=run></comp>", "<comp *=\"run()"] {
+fn missing_directive_name_can_mount_an_unfinished_quoted_value() {
+    for (source, range) in [
+        ("<comp *=run></comp>", None),
+        ("<comp *=\"run()", Some(9..14)),
+    ] {
         let doc = AngularDocument::parse(Text::new(source));
         let [directive] = doc.regions() else {
             panic!("{source:?}: expected one region");
         };
         assert!(directive.is_recovered(), "{source:?}");
-        assert!(directive.scripts().is_empty(), "{source:?}");
+        assert!(
+            directive.scripts().iter().map(|s| s.range()).eq(range),
+            "{source:?}"
+        );
     }
 }
 

@@ -1,15 +1,14 @@
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::LazyLock};
 
-use codemirror_syntax::TreeFragment;
+use codemirror_syntax::session::PhysicalFragments;
 
 use crate::{Text, language_data::NativeLanguage, utf16};
 
 use super::{
     super::lezer::{
-        LrParseJob, NodeTypes, ParseError, SyntaxTree, advance_unit_prefix,
+        LrParseJob, NodeTypes, ParseError, PrefixBudget, SyntaxTree,
         session::{Advance, RecoveringSession},
     },
-    JsonUnitSyntax,
     lr::{PARSER, stock_node_types},
 };
 
@@ -77,80 +76,41 @@ pub struct JsonUnitParseJob {
     origin: usize,
     length: usize,
     cutoff: usize,
-    fragment: Option<StagedFragment>,
 }
 
-#[derive(Clone)]
-pub(crate) struct StagedFragment {
-    old: Arc<JsonUnitSyntax>,
-    old_range: Range<usize>,
-    new_range: Range<usize>,
-}
+// Keep unit-job fragment policy separate from the byte parser and the
+// native synchronous incremental API.
+static UNIT_PARSER: LazyLock<codemirror_syntax::Parser> =
+    LazyLock::new(codemirror_syntax::Parser::stock_json_fragment_parser);
 
-impl StagedFragment {
-    pub(super) fn from_edit(
-        old: &Arc<JsonUnitSyntax>,
-        edited: &JsonUnitSyntax,
-        changes: &utf16::ChangeDesc,
-    ) -> Option<Self> {
-        if old.complete()
-            || edited.complete()
-            || old.text().len() != changes.length()
-            || edited.text().len() != changes.new_length()
-            || !old.tree().raw().has_staged_json_fragment()
-        {
-            return None;
-        }
-        // Keep one open gap after the first edit. It extends to the end
-        // of the incomplete tree, before another edit or EOF. Do not chain
-        // ranges from earlier revisions.
-        let mut changed = changes.changed_ranges();
-        let (left, new_left) = changed.next()?;
-        let gap_end = changed
-            .next()
-            .map_or(changes.length(), |(right, _)| right.start);
-        let end = old.tree().root().range().end;
-        if changed.next().is_some()
-            || left.end == 0
-            || new_left.end == 0
-            || left.end >= end
-            || end >= gap_end
-            // The synchronous edit prefix did not enter the mapped gap.
-            || edited.tree().root().range().end > new_left.end
-        {
-            return None;
-        }
-        let new_end = new_left.end.checked_add(end - left.end)?;
-        Some(Self {
-            old: old.clone(),
-            old_range: left.end..end,
-            new_range: new_left.end..new_end,
-        })
+impl crate::language::lezer::timed::TimedJob for JsonUnitParseJob {
+    fn track(&mut self, fragments: &PhysicalFragments) {
+        self.use_fragments(fragments);
     }
 
-    fn fragment(&self) -> TreeFragment<'_> {
-        TreeFragment {
-            tree: self.old.tree().raw(),
-            old_range: self.old_range.clone(),
-            new_range: self.new_range.clone(),
-        }
+    fn position(&self) -> Option<usize> {
+        self.position()
+    }
+
+    fn advance(&mut self, target: usize, rounds: usize) -> Result<JsonParseStep, ParseError> {
+        self.advance_viewport(target, rounds)
     }
 }
 
 impl JsonUnitParseJob {
     /// Use the stock permissive parser. Each stored break becomes one LF.
     pub fn new(text: &utf16::Text) -> Self {
-        Self::with_config(text, stock_node_types().clone(), false)
+        Self::with_config(text.to_units(), stock_node_types().clone(), false)
     }
 
-    pub(crate) fn with_config(text: &utf16::Text, rows: NodeTypes, strict: bool) -> Self {
+    pub(crate) fn with_config(units: Vec<u16>, rows: NodeTypes, strict: bool) -> Self {
+        let length = units.len();
         Self {
-            session: RecoveringSession::new_json_units(PARSER.raw(), text.to_units(), strict),
+            session: RecoveringSession::new_json_units(&UNIT_PARSER, units, strict),
             rows,
             origin: 0,
-            length: text.len(),
+            length,
             cutoff: 0,
-            fragment: None,
         }
     }
 
@@ -161,7 +121,7 @@ impl JsonUnitParseJob {
         strict: bool,
     ) -> Result<Self, ParseError> {
         let session =
-            RecoveringSession::new_json_unit_ranges(PARSER.raw(), source, ranges, strict)?;
+            RecoveringSession::new_json_unit_ranges(&UNIT_PARSER, source, ranges, strict)?;
         let origin = ranges.first().map_or(0, |range| range.start);
         let end = ranges.last().map_or(0, |range| range.end);
         Ok(Self {
@@ -170,7 +130,6 @@ impl JsonUnitParseJob {
             origin,
             length: end - origin,
             cutoff: 0,
-            fragment: None,
         })
     }
 
@@ -195,9 +154,26 @@ impl JsonUnitParseJob {
         self.advance_viewport(cutoff, rounds)
     }
 
-    pub(super) fn with_staged_fragment(mut self, fragment: Option<&StagedFragment>) -> Self {
-        self.fragment = fragment.cloned();
-        self
+    /// On a fresh job, retain physical Trees and TreeBuffers for later
+    /// revisions. Use only verified donor ranges; coordinates are relative
+    /// to the first included range. Return whether a fragment cursor was installed.
+    pub fn use_fragments(&mut self, fragments: &PhysicalFragments) -> bool {
+        self.session.use_json_fragment_objects(
+            fragments,
+            self.rows.iter().map(|row| row.id().key()),
+            self.rows.clone(),
+        )
+    }
+
+    pub(crate) fn use_mounted_fragments<'a>(
+        &mut self,
+        gaps: impl Iterator<Item = (codemirror_syntax::TreeFragment<'a>, [bool; 2])>,
+    ) {
+        self.session.use_json_mounted_objects(
+            gaps,
+            self.rows.iter().map(|row| row.id().key()),
+            self.rows.clone(),
+        );
     }
 
     pub(super) fn advance_viewport(
@@ -205,10 +181,9 @@ impl JsonUnitParseJob {
         cutoff: usize,
         rounds: usize,
     ) -> Result<JsonParseStep, ParseError> {
-        let fragment = self.fragment.as_ref().map(StagedFragment::fragment);
         let step = self
             .session
-            .advance_with_staged_json(cutoff, rounds, fragment.as_ref())
+            .advance(cutoff, rounds)
             .map_err(|error| error.map_offset(|position| position + self.origin))?;
         Ok(self.unit_step(cutoff, step))
     }
@@ -250,7 +225,10 @@ impl JsonUnitParseJob {
             rounds: step.rounds,
             output_work: step.output_work,
             output: step.output.map(|(tree, complete)| JsonParseOutput {
-                tree: SyntaxTree::from_raw(tree).with_node_types(language, self.rows.clone()),
+                fragment_tree_utf16: None,
+                tree: SyntaxTree::from_raw(tree)
+                    .with_node_types(language, self.rows.clone())
+                    .with_physical_rows(),
                 parsed_to: if complete { self.length } else { cutoff },
                 complete,
                 language,
@@ -261,9 +239,9 @@ impl JsonUnitParseJob {
     pub(super) fn advance_prefix(
         &mut self,
         cutoff: usize,
-        rounds: usize,
+        budget: &PrefixBudget,
     ) -> Result<Option<JsonParseOutput>, ParseError> {
-        match advance_unit_prefix(&mut self.session, cutoff, rounds) {
+        match budget.run(&mut self.session, cutoff) {
             Ok((cutoff, step)) => Ok(self.unit_step(cutoff, step).output),
             Err(error @ ParseError::UnexpectedToken { .. })
                 if self.session.position().is_none() =>
@@ -274,6 +252,10 @@ impl JsonUnitParseJob {
             // does not prove that the accepted input is invalid at EOF.
             Err(_) => Ok(None),
         }
+    }
+
+    pub(super) fn position(&self) -> Option<usize> {
+        self.session.position()
     }
 
     /// The saved cutoff of a completed job, if it can seed a tail edit.
@@ -300,7 +282,6 @@ impl JsonUnitParseJob {
         {
             return false;
         }
-        self.fragment = None;
         self.length = text.len();
         self.cutoff = saved.unwrap_or(self.cutoff.min(self.length));
         true

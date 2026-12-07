@@ -1,0 +1,4 @@
+action docChanged=1 select=0 reveal=0
+action docChanged=0 select=1 reveal=1
+after doc=abc! count=1 editorFocus=1
+selection=0:4

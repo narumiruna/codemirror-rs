@@ -1,176 +1,142 @@
-use std::{cell::OnceCell, ops::Range};
+use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
-use regress::{Flags, Match, Regex};
+use codemirror_stream_parser::utf16::{RegExp, RegExpCaptures, RegExpError};
 
 pub(super) struct Pattern {
-    regex: Regex,
-    unicode: bool,
+    regex: RegExp,
 }
 
 impl Pattern {
-    pub(super) fn new(
-        source: &str,
-        ignore_case: bool,
-        unicode: bool,
-    ) -> Result<Self, regress::Error> {
-        let pattern = format!("^(?:{source})");
-        let flags = Flags {
-            icase: ignore_case,
-            unicode,
-            ..Flags::default()
-        };
-        let regex = if unicode {
-            Regex::with_flags(&pattern, flags)
-        } else {
-            Regex::from_unicode(pattern.encode_utf16().map(u32::from), flags)
-        }?;
-        Ok(Self { regex, unicode })
+    pub(super) fn new(source: &str, ignore_case: bool, unicode: bool) -> Result<Self, RegExpError> {
+        let mut flags = String::from("d");
+        if ignore_case {
+            flags.push('i');
+        }
+        if unicode {
+            flags.push('u');
+        }
+        let regex = RegExp::new(&format!("^(?:{source})"), &flags)?;
+        Ok(Self { regex })
     }
 
-    pub(super) fn find<'a>(&self, input: &'a Input<'_>) -> Option<Found<'a>> {
-        let utf16 = if self.unicode { None } else { input.utf16() };
-        let matched = if let Some(utf16) = utf16 {
-            self.regex.find_from_ucs2(&utf16.units, 0).next()?
-        } else {
-            self.regex.find(input.text)?
-        };
-        Some(Found {
-            text: input.text,
-            matched,
-            utf16,
-        })
-    }
-
-    // An indentation query has no token range to round to a UTF-8 boundary.
-    pub(super) fn indent_match_len(&self, units: &[u16]) -> Option<usize> {
-        let matched = if self.unicode {
-            self.regex.find_from_utf16(units, 0).next()?
-        } else {
-            self.regex.find_from_ucs2(units, 0).next()?
-        };
-        let len = matched.end();
-        (len != 0).then_some(len)
+    pub(super) fn find<'a>(
+        &self,
+        units: &'a [u16],
+    ) -> Result<Option<RegExpCaptures<'a>>, RegExpError> {
+        Ok(self
+            .regex
+            .clone()
+            .try_exec(units)?
+            .filter(|m| m.index() == 0))
     }
 }
 
-pub(super) struct Input<'a> {
-    text: &'a str,
-    utf16: OnceCell<Option<Utf16Input>>,
-}
+use super::Input;
 
-impl<'a> Input<'a> {
-    pub(super) fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            utf16: OnceCell::new(),
+impl Input<'_> {
+    pub(super) fn units(&self, range: Range<usize>) -> Cow<'_, [u16]> {
+        match self {
+            Self::Ascii(s) => Cow::Owned(s[range].encode_utf16().collect()),
+            Self::Units(s) => Cow::Borrowed(&s[range]),
         }
     }
 
-    fn utf16(&self) -> Option<&Utf16Input> {
-        self.utf16
-            .get_or_init(|| {
-                // On BMP-only input, both matchers read the same characters.
-                (!self.text.is_ascii() && self.text.bytes().any(|byte| byte >= 0xf0))
-                    .then(|| Utf16Input::new(self.text))
-            })
-            .as_ref()
-    }
-}
-
-struct Utf16Input {
-    units: Vec<u16>,
-    // For offsets inside a surrogate pair, store the end of the whole scalar.
-    byte_ends: Vec<usize>,
-}
-
-impl Utf16Input {
-    fn new(text: &str) -> Self {
-        let mut units = Vec::new();
-        let mut byte_ends = vec![0];
-        for (start, ch) in text.char_indices() {
-            units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
-            byte_ends.extend(std::iter::repeat_n(start + ch.len_utf8(), ch.len_utf16()));
+    fn string(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Ascii(s) => Some(Cow::Borrowed(&s[range])),
+            Self::Units(s) => String::from_utf16(&s[range]).ok().map(Cow::Owned),
         }
-        Self { units, byte_ends }
-    }
-
-    fn boundary(&self, unit: usize) -> Option<usize> {
-        let end = self.byte_ends[unit];
-        (self.byte_ends.get(unit + 1) != Some(&end)).then_some(end)
     }
 }
 
+// The callback borrows the scalar views for the duration of one invocation.
+// A valid capture still has a scalar view if the rest of the suffix does not.
 pub(super) struct Found<'a> {
-    text: &'a str,
-    matched: Match,
-    utf16: Option<&'a Utf16Input>,
+    input: Input<'a>,
+    matched: &'a RegExpCaptures<'a>,
+    suffix: OnceCell<Option<String>>,
+    strings: Vec<Option<Cow<'a, str>>>,
 }
 
-impl Found<'_> {
-    pub(super) fn end(&self) -> usize {
-        self.byte_end(self.matched.end())
+impl<'a> Found<'a> {
+    pub(super) fn new(input: &'a Input<'a>, matched: &'a RegExpCaptures<'a>) -> Self {
+        Self {
+            input: *input,
+            matched,
+            suffix: OnceCell::new(),
+            strings: matched
+                .indices()
+                .unwrap()
+                .map(|range| range.and_then(|r| input.string(r)))
+                .collect(),
+        }
     }
-
-    pub(super) fn split_groups(&self) -> bool {
-        self.matched.captures.len() > 1
-    }
-
-    pub(super) fn group_ends(&self) -> impl Iterator<Item = usize> + '_ {
-        // Upstream consumes capture lengths in order, not capture positions.
-        self.matched.captures.iter().scan(0_usize, |end, capture| {
-            *end = end.saturating_add(capture.as_ref().map_or(0, Range::len));
-            Some(self.byte_end(*end))
-        })
-    }
-
     pub(super) fn as_match(&self) -> SimpleMatch<'_> {
         SimpleMatch(self)
     }
-
-    fn byte_end(&self, end: usize) -> usize {
-        self.utf16
-            .map_or(end, |input| input.byte_ends[end.min(input.units.len())])
-    }
-
-    fn capture(&self, range: Range<usize>) -> Option<&str> {
-        let range = if let Some(input) = self.utf16 {
-            input.boundary(range.start)?..input.boundary(range.end)?
-        } else {
-            range
-        };
-        self.text.get(range)
-    }
 }
 
-/// Captures passed to a token callback. Group zero is the full match.
-/// A capture with a boundary inside a surrogate pair has no `&str` value.
+/// Captures passed to a stock simpleMode token callback. Group zero is the match.
 #[derive(Clone, Copy)]
 pub struct SimpleMatch<'a>(&'a Found<'a>);
 
 impl<'a> SimpleMatch<'a> {
-    /// The input suffix at the cursor before the rule matched.
+    /// Scalar suffix. Use `input_utf16` or `try_input` for rules that can start
+    /// between surrogates. Panics if the suffix is not a Unicode string.
     pub fn input(&self) -> &'a str {
-        self.0.text
+        self.try_input()
+            .expect("non-scalar match input; use input_utf16")
+    }
+
+    pub fn try_input(&self) -> Option<&'a str> {
+        match self.0.input {
+            Input::Ascii(s) => Some(s),
+            Input::Units(s) => self
+                .0
+                .suffix
+                .get_or_init(|| String::from_utf16(s).ok())
+                .as_deref(),
+        }
+    }
+
+    pub fn input_utf16(&self) -> Cow<'a, [u16]> {
+        self.0.input.units(0..self.0.input.len())
     }
 
     pub fn get(&self, index: usize) -> Option<&'a str> {
+        self.0.strings.get(index)?.as_deref()
+    }
+
+    pub fn get_utf16(&self, index: usize) -> Option<Cow<'a, [u16]>> {
+        self.0.matched.get(index).map(Cow::Borrowed)
+    }
+
+    pub fn named_utf16(&self, name: &str) -> Option<Cow<'a, [u16]>> {
         self.0
             .matched
-            .group(index)
-            .and_then(|range| self.0.capture(range))
+            .named_captures()
+            .find(|(n, _)| *n == name)?
+            .1
+            .map(Cow::Borrowed)
     }
 
     pub fn named(&self, name: &str) -> Option<&'a str> {
-        self.0
+        let range = self
+            .0
             .matched
-            .named_group(name)
-            .and_then(|range| self.0.capture(range))
+            .named_indices()?
+            .find(|(n, _)| *n == name)?
+            .1?;
+        self.get(
+            self.0
+                .matched
+                .indices()
+                .unwrap()
+                .position(|r| r.as_ref() == Some(&range))?,
+        )
     }
 
     pub fn captures(&self) -> impl ExactSizeIterator<Item = Option<&'a str>> + '_ {
-        self.0
-            .matched
-            .groups()
-            .map(|range| range.and_then(|range| self.0.capture(range)))
+        self.0.strings.iter().map(Option::as_deref)
     }
 }

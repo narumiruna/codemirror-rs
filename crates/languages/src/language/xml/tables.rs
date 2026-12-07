@@ -38,4 +38,5 @@ pub(super) fn parser() -> Parser {
     }, &[])
     .expect("verified @lezer/xml tables")
     .with_deterministic_context_tracker(tokens::tracker())
+    .with_xml_recovery()
 }

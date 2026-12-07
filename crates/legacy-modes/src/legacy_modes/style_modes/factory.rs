@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{LegacyCssState, Rules, data_with_line_comment, scanner::Hooks};
+use super::{LegacyCssParserState, LegacyCssState, Rules, data_with_line_comment, scanner::Hooks};
 use crate::{
     language::StreamLanguage,
     stream_parser::{StreamParser, StringStream},
@@ -65,14 +65,21 @@ pub struct LegacyCssKeywordOverrides {
 }
 
 /// A native token hook. It receives the stream just after the trigger character.
-/// Return `None` to run the base scanner from that point, discarding any cursor
-/// movement by the hook. Do not reset the token start.
+/// Return `None` to resume the base scanner at the hook's cursor. Do not
+/// move before the leading character or reset the token start.
 pub type LegacyCssTokenHook = fn(&mut StringStream<'_>) -> Option<LegacyCssHookToken>;
+
+pub type LegacyCssStateHook =
+    fn(&mut StringStream<'_>, &mut LegacyCssParserState) -> Option<LegacyCssHookToken>;
+pub(super) type StateContinuation =
+    fn(&mut StringStream<'_>, &mut LegacyCssParserState) -> LegacyCssHookToken;
 
 /// How the CSS parser interprets the token from a hook. The CSS context may
 /// replace the token's style based on this kind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LegacyCssTokenKind {
+    /// A hook that returns only a style inherits the prior token type.
+    Previous,
     Other,
     Comment,
     /// Classify the token text as an at-rule if it starts with `@`.
@@ -94,6 +101,7 @@ pub struct LegacyCssHookToken {
     pub kind: LegacyCssTokenKind,
     pub style: Option<&'static str>,
     continuation: Option<fn(&mut StringStream<'_>) -> Self>,
+    pub(super) state_continuation: Option<StateContinuation>,
 }
 
 impl LegacyCssHookToken {
@@ -102,6 +110,7 @@ impl LegacyCssHookToken {
             kind,
             style,
             continuation: None,
+            state_continuation: None,
         }
     }
 
@@ -111,6 +120,13 @@ impl LegacyCssHookToken {
     /// Return another continuation to keep scanning across tokens or lines.
     pub fn with_continuation(mut self, next: fn(&mut StringStream<'_>) -> Self) -> Self {
         self.continuation = Some(next);
+        self.state_continuation = None;
+        self
+    }
+
+    pub fn with_state_continuation(mut self, next: StateContinuation) -> Self {
+        self.state_continuation = Some(next);
+        self.continuation = None;
         self
     }
 
@@ -122,21 +138,30 @@ impl LegacyCssHookToken {
 /// Build a configurable legacy CSS stream parser from `@codemirror/legacy-modes/mode/css`.
 /// This is separate from the modern CSS parser and concrete legacy mode lookup.
 ///
-/// Hooks are Rust functions with static styles. They cannot capture data,
-/// mutate private parser state, or inherit the previous token kind by omitting
-/// a kind. They can select a continuation function to scan across lines.
+/// Hooks are Rust functions with static styles. `with_state_hooks` supplies the
+/// parser phase, delimiter stack, and checkpoint-local user data. A hook can
+/// select a continuation function to scan across lines.
 /// The factory does not emulate JavaScript object prototypes or coercions.
 /// State and token history are local to each stream. Ranges use UTF-8 bytes,
 /// and columns count Unicode scalars, not UTF-16 code units.
 pub fn mk_css(config: LegacyCssConfig) -> LegacyCss {
-    LegacyCss(Arc::new(config))
+    LegacyCss(Arc::new(config), None)
 }
 
 /// The native configurable legacy CSS parser.
 #[derive(Clone, Debug)]
-pub struct LegacyCss(Arc<LegacyCssConfig>);
+pub struct LegacyCss(
+    Arc<LegacyCssConfig>,
+    Option<Arc<BTreeMap<char, LegacyCssStateHook>>>,
+);
 
 impl LegacyCss {
+    /// Replace the token hook table with state-aware hooks.
+    pub fn with_state_hooks(mut self, hooks: BTreeMap<char, LegacyCssStateHook>) -> Self {
+        self.1 = Some(Arc::new(hooks));
+        self
+    }
+
     /// Get a stream language with the factory's comment metadata, indentation
     /// trigger, and unchanged [`super::CSS_KEYWORDS`] autocomplete list.
     pub fn language(&self) -> StreamLanguage<Self> {
@@ -163,10 +188,15 @@ impl StreamParser for LegacyCss {
     ) -> Option<Cow<'_, str>> {
         let config = &self.0;
         let rules = Rules {
-            hooks: config
-                .token_hooks
-                .as_ref()
-                .map_or(Hooks::Css, Hooks::Custom),
+            hooks: self.1.as_deref().map_or_else(
+                || {
+                    config
+                        .token_hooks
+                        .as_ref()
+                        .map_or(Hooks::Css, Hooks::Custom)
+                },
+                Hooks::Stateful,
+            ),
             keywords: &config.keywords,
             allow_nested: config.allow_nested,
             supports_at_component: config.supports_at_component,

@@ -8,7 +8,7 @@ use super::{
     tables, tokens,
 };
 
-static PARSER: LazyLock<Parser> = LazyLock::new(|| {
+pub(in crate::language) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
@@ -51,8 +51,8 @@ impl Node {
 
 /// Parse the outer Jinja grammar without mounts or editor services.
 /// Preserve original UTF-16 units and line endings. Node ranges and strict
-/// errors use unit offsets. Permissive mode uses the bounded LR recovery,
-/// not the byte editor's fallback. Native parser limits apply in both modes.
+/// errors use unit offsets. Permissive mode uses bounded LR recovery.
+/// Native parser limits apply in both modes.
 pub fn parse_raw_utf16(source: &[u16], strict: bool) -> Result<SyntaxTree, ParseError> {
     PARSER
         .raw()
@@ -70,75 +70,18 @@ pub(super) fn parse(
     let byte = |at| input.byte(at);
     let input = input.text.as_ref();
     let failure = match PARSER.parse_incremental(input, fragment) {
-        Ok(tree) => return (collect(&tree, 0..0, source.len(), byte), false, Some(tree)),
+        Ok(tree) => return (collect(&tree, source.len(), byte), false, Some(tree)),
         Err(ParseError::Ambiguous { .. }) => match PARSER.parse_glr(input) {
-            Ok(tree) => return (collect(&tree, 0..0, source.len(), byte), false, None),
+            Ok(tree) => return (collect(&tree, source.len(), byte), false, None),
             Err(error) => error,
         },
         Err(error) => error,
     };
-    if let ParseError::UnexpectedToken { offset, .. } = failure
+    if matches!(failure, ParseError::UnexpectedToken { .. })
         && input.len() <= 64 * 1024
+        && let Ok(tree) = PARSER.parse_recovering(input)
     {
-        // Only try a fixed number of strict parses. Do not retry a parse
-        // that stopped at the runtime's work limit.
-        let rest = &input[offset..];
-        let try_insert = |at, insert: &str| {
-            let mut repaired = input.to_string();
-            repaired.insert_str(at, insert);
-            let tree = parse_tree(&repaired).ok()?;
-            Some(collect(&tree, at..at + insert.len(), source.len(), byte))
-        };
-        let repaired = if rest.starts_with("}}") || rest.starts_with("%}") {
-            try_insert(offset, "x ")
-        } else if rest.trim().is_empty() {
-            let blocks = missing_blocks(input);
-            let closer = missing_delimiter(input);
-            let at = input.len();
-            let attempt = |pending: &str| {
-                (!pending.is_empty() || !blocks.is_empty())
-                    .then(|| try_insert(at, &format!("{pending}{blocks}")))
-                    .flatten()
-            };
-            attempt(closer)
-                .or_else(|| {
-                    if closer.is_empty() {
-                        None
-                    } else {
-                        attempt(&format!(" x {closer}"))
-                    }
-                })
-                // An apparent delimiter inside raw text can be ignored by the grammar.
-                .or_else(|| if closer.is_empty() { None } else { attempt("") })
-        } else {
-            None
-        };
-        if let Some(nodes) = repaired {
-            return (nodes, true, None);
-        }
-        let through = &input[..offset];
-        let marker = |s: &str| matches!(s.as_bytes().get(1), Some(b'{' | b'%' | b'#'));
-        let cuts = through
-            .rmatch_indices('{')
-            .filter(|&(at, _)| marker(&input[at..]))
-            .take(3);
-        // An incomplete dict at the start of an interpolation can still leave
-        // a trailing Text branch for the HTML overlay. Do not reuse this tree.
-        if cuts.clone().next().is_some_and(|(at, _)| {
-            input[at..].starts_with("{{{")
-                || input.as_bytes()[at.saturating_sub(1)..].starts_with(b"{{{")
-        }) && let Ok(tree) = PARSER.parse_recovering(input)
-            && tree.root().children().next_back().is_some_and(|node| {
-                NAMES[usize::from(node.term())] == "Text" && node.range().end == input.len()
-            })
-        {
-            return (collect(&tree, 0..0, source.len(), byte), true, None);
-        }
-        for (end, _) in cuts {
-            if let Ok(tree) = parse_tree(&input[..end]) {
-                return (collect(&tree, 0..0, source.len(), byte), true, None);
-            }
-        }
+        return (collect(&tree, source.len(), byte), true, None);
     }
     let mut nodes = Vec::new();
     push(&mut nodes, 5, 0..source.len(), None);
@@ -146,120 +89,20 @@ pub(super) fn parse(
     (nodes, true, None)
 }
 
-fn parse_tree(input: &str) -> Result<SyntaxTree, ParseError> {
-    PARSER.parse(input).or_else(|error| match error {
-        ParseError::Ambiguous { .. } => PARSER.parse_glr(input),
-        _ => Err(error),
-    })
-}
-
-fn missing_delimiter(input: &str) -> &'static str {
-    let Some((at, _)) = input
-        .rmatch_indices('{')
-        .find(|&(at, _)| matches!(input.as_bytes().get(at + 1), Some(b'{' | b'%' | b'#')))
-    else {
-        return "";
-    };
-    let tail = &input[at + 2..];
-    match input.as_bytes()[at + 1] {
-        b'{' if !tail.contains("}}") && tail.trim_end().ends_with('(') => ")}}",
-        b'{' if !tail.contains("}}") => "}}",
-        b'#' if !tail.contains("#}") => "#}",
-        b'%' if !tail.contains("%}") => "%}",
-        _ => "",
-    }
-}
-
-fn missing_blocks(input: &str) -> String {
-    const BLOCKS: &[&str] = &[
-        "if",
-        "for",
-        "raw",
-        "block",
-        "macro",
-        "call",
-        "filter",
-        "set",
-        "trans",
-        "with",
-        "autoescape",
-    ];
-    let mut closed = [0; BLOCKS.len()];
-    let mut suffix = String::new();
-    let mut n = 0;
-    // This reverse scan only proposes closing tags. A strict parse must
-    // accept the result before any part of it can enter the source tree.
-    for (at, _) in input.rmatch_indices("{%").take(16) {
-        let tag = input[at + 2..].trim_start_matches('-').trim_start();
-        let word = &tag[..tag
-            .find(|ch: char| !ch.is_ascii_alphabetic())
-            .unwrap_or(tag.len())];
-        let (close, name) = word
-            .strip_prefix("end")
-            .map_or((false, word), |name| (true, name));
-        let Some(index) = BLOCKS.iter().position(|&kind| kind == name) else {
-            continue;
-        };
-        if close {
-            closed[index] += 1;
-        } else if name != "set"
-            || !tag
-                .split_once("%}")
-                .map_or(tag, |(tag, _)| tag)
-                .contains('=')
-        {
-            if closed[index] > 0 {
-                closed[index] -= 1;
-            } else {
-                suffix.push_str("{% end");
-                suffix.push_str(name);
-                suffix.push_str(" %}");
-                n += 1;
-                if n == 3 {
-                    break;
-                }
-            }
-        }
-    }
-    suffix
-}
-
-fn collect(
-    tree: &SyntaxTree,
-    inserted: Range<usize>,
-    source_end: usize,
-    byte: impl Fn(usize) -> usize,
-) -> Vec<Node> {
-    let offset = |pos: usize| byte(pos - inserted.len().min(pos.saturating_sub(inserted.start)));
-    let parsed_end = offset(tree.root().range().end);
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut stack = vec![(tree.root(), None::<usize>)];
+fn collect(tree: &SyntaxTree, source_end: usize, byte: impl Fn(usize) -> usize) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![(tree.root(), None)];
     while let Some((node, parent)) = stack.pop() {
-        let at = node.range();
-        let missing = !at.is_empty() && at.start >= inserted.start && at.end <= inserted.end;
-        let range = offset(at.start)..offset(at.end);
-        if missing
-            && parent
-                .and_then(|id| nodes.get(id))
-                .and_then(|node| node.children.last())
-                .is_some_and(|&id| nodes[id].term == 0 && nodes[id].range == range)
-        {
-            continue;
-        }
+        let range = node.range();
         let id = push(
             &mut nodes,
-            if missing { 0 } else { node.term() },
-            range,
+            node.term(),
+            byte(range.start)..byte(range.end),
             parent,
         );
-        if !missing {
-            stack.extend(node.children().rev().map(|child| (child, Some(id))));
-        }
+        stack.extend(node.children().rev().map(|child| (child, Some(id))));
     }
     nodes[0].range = 0..source_end;
-    if parsed_end < source_end {
-        push(&mut nodes, 0, parsed_end..source_end, Some(0));
-    }
     nodes
 }
 

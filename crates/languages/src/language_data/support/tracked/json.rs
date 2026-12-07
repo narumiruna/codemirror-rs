@@ -107,20 +107,48 @@ impl JsonLanguage {
     ///
     /// These are round quotas, not the stock JavaScript 20 ms slices. A
     /// round can scan a whole token; input setup and tree staging are not
-    /// part of the quota. Only the idle worker uses host viewport geometry.
-    /// Use [`crate::language::json::JsonUnitScheduler`] for further coverage.
-    /// It runs a separate parser job and does not inherit the synchronous
-    /// frontier. At a cutoff that starts a verified standalone Object, it can
-    /// share records from the previous published prefix. Coverage stays at the
-    /// cutoff; a shared Object can extend past it.
+    /// part of the quota. Edits map the reported viewport and published
+    /// coverage. The installed worker handles later host wakes. A new job
+    /// can reuse verified Tree objects, including their packed children,
+    /// from several published prefixes. Coverage stays at the requested
+    /// cutoff even when a reused subtree extends past it.
     pub fn stock_viewport_extension_utf16(
         &self,
         edit_rounds: NonZeroUsize,
     ) -> crate::utf16::Extension {
-        install_json_utf16(
-            self.clone(),
-            self.1.clone(),
-            JsonUnitMode::StockViewport { edit_rounds },
+        self.budget_extension_utf16(crate::language::lezer::PrefixBudget::Rounds(
+            edit_rounds.get(),
+        ))
+    }
+
+    pub(crate) fn unit_job(&self, units: Vec<u16>) -> JsonUnitParseJob {
+        self.0.json_unit_parse_job(units)
+    }
+
+    /// Apply the pinned 20 ms initialization and edit slices with a host
+    /// clock. Supply nondecreasing milliseconds. Ensure callers share the live
+    /// parse, but state services see only the published tree. The installed worker uses
+    /// its idle clock and input-pending signals for later work.
+    pub fn timed_viewport_extension_utf16(
+        &self,
+        now_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> crate::utf16::Extension {
+        self.budget_extension_utf16(crate::language::lezer::PrefixBudget::Timed(
+            crate::language::lezer::PrefixClock::new(now_ms),
+        ))
+    }
+
+    pub(crate) fn budget_extension_utf16(
+        &self,
+        budget: crate::language::lezer::PrefixBudget,
+    ) -> utf16::Extension {
+        // The binding belongs to the stock worker, not to the configured parser.
+        crate::language::json::JsonUnitClockScheduler::view_worker().with_syntax(
+            install_json_utf16(
+                self.clone(),
+                self.1.clone(),
+                JsonUnitMode::StockViewport(budget),
+            ),
         )
     }
 
@@ -239,7 +267,7 @@ impl JsonLanguage {
     /// Start a bounded job with this handle's node rows and strictness.
     /// Cutoffs, tree ranges, and error offsets use exact UTF-16 coordinates.
     pub fn parse_job_utf16(&self, text: &crate::utf16::Text) -> JsonUnitParseJob {
-        self.0.json_unit_parse_job(text)
+        self.unit_job(text.to_units())
     }
 
     /// Start a bounded job for disjoint ranges of the original UTF-16 input.

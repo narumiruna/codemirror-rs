@@ -3,9 +3,14 @@ use std::sync::LazyLock;
 use codemirror_syntax::{Parser, SyntaxNode, javascript};
 
 use super::{js_state, prefix, remaining, web_modes};
-use crate::{legacy_modes::js_space, stream_parser::StringStream};
+use crate::{
+    legacy_modes::{js_space, unit_document::UnitDecode},
+    stream_parser::StringStream,
+};
 
+mod declarations;
 mod escaped_labels;
+mod parameters;
 
 #[derive(Debug)]
 pub(super) struct State {
@@ -16,6 +21,7 @@ pub(super) struct State {
 #[derive(Clone, Debug)]
 struct Scan {
     script: web_modes::State,
+    decode: UnitDecode,
     line_script: Option<bool>,
     arguments_depth: Option<usize>,
     interpolation_depth: Option<usize>,
@@ -46,6 +52,7 @@ impl State {
         Self {
             scan: Scan {
                 script: js_state(indent_unit),
+                decode: UnitDecode::default(),
                 line_script: None,
                 arguments_depth: None,
                 interpolation_depth: None,
@@ -55,6 +62,10 @@ impl State {
             },
             mixin_call_after: false,
         }
+    }
+
+    pub(super) fn set_unit_decode(&mut self, decode: UnitDecode) {
+        self.scan.decode = decode;
     }
 
     pub(super) fn token(&mut self, stream: &mut StringStream<'_>) -> Option<&'static str> {
@@ -94,7 +105,7 @@ impl State {
             }
         }
         if let Some(attrs) = &mut scan.attributes {
-            return match attrs.token(stream, &mut scan.script) {
+            return match attrs.token(stream, &mut scan.script, &scan.decode) {
                 AttributeToken::Style(style) => style,
                 AttributeToken::Close => {
                     scan.attributes = None;
@@ -256,6 +267,7 @@ impl Attributes {
         &mut self,
         stream: &mut StringStream<'_>,
         script: &mut web_modes::State,
+        decode: &UnitDecode,
     ) -> AttributeToken {
         // Reclassify a prospective JavaScript token as the next attribute name.
         // The JavaScript state is not rewound, just as in the upstream scanner.
@@ -290,7 +302,7 @@ impl Attributes {
             if !self.in_name
                 && self.closers.is_empty()
                 && matches!(style, Some("string" | "variable" | "keyword"))
-                && valid_binding(&self.value)
+                && valid_binding(&decode.binding(&self.value))
             {
                 self.in_name = true;
                 self.value.clear();
@@ -325,6 +337,9 @@ fn valid_binding(value: &str) -> bool {
     let check_regexp = value.contains('/');
     let check_numeric_separators = value.contains('_');
     let check_optional_chain = value.contains("?.");
+    let check_rest = value.contains("...");
+    let check_params = value.contains('(') || value.contains("class");
+    let check_identifiers = !source.is_ascii();
     let check_declaration =
         value.contains("const") || value.contains("let") || value.contains("var");
     if check_import
@@ -335,13 +350,54 @@ fn valid_binding(value: &str) -> bool {
         || check_regexp
         || check_numeric_separators
         || check_optional_chain
+        || check_rest
+        || check_params
+        || check_identifiers
         || check_declaration
         || !remaining_escapes.is_empty()
     {
-        let mut nodes = vec![(tree.root(), 0)];
+        let mut nodes = vec![(tree.root(), 0, false)];
         let mut ancestors = Vec::new();
-        while let Some((node, depth)) = nodes.pop() {
+        let mut scopes = declarations::Declarations::default();
+        while let Some((node, depth, mut strict)) = nodes.pop() {
             ancestors.truncate(depth);
+            if check_params {
+                strict |= matches!(node.name(), "ClassExpression" | "ClassDeclaration");
+                if let Some(local_strict) = parameters::check(node, &source, strict) {
+                    strict |= local_strict;
+                } else {
+                    return false;
+                }
+            }
+            if check_identifiers
+                && matches!(node.name(), "VariableName" | "VariableDefinition" | "Label")
+                && !escaped_labels::identifier(&source[node.range()])
+            {
+                return false;
+            }
+            if !scopes.enter(node, &ancestors, &source, strict) {
+                return false;
+            }
+            if strict
+                && (node.name() == "WithStatement"
+                    || node.name() == "VariableDefinition"
+                        && matches!(&source[node.range()], "arguments" | "eval")
+                    || matches!(node.name(), "Label" | "VariableName" | "VariableDefinition")
+                        && matches!(
+                            &source[node.range()],
+                            "implements"
+                                | "interface"
+                                | "let"
+                                | "package"
+                                | "private"
+                                | "protected"
+                                | "public"
+                                | "static"
+                                | "yield"
+                        ))
+            {
+                return false;
+            }
             if escaped_labels::take_label_escapes(node, &source, &mut remaining_escapes).is_none() {
                 return false;
             }
@@ -365,15 +421,27 @@ fn valid_binding(value: &str) -> bool {
             if check_optional_chain && has_invalid_optional_chain(node, &source) {
                 return false;
             }
+            if check_rest && invalid_rest_binding(node) {
+                return false;
+            }
+            // A nested switch has its own default label.
+            if node.name() == "SwitchBody"
+                && node
+                    .children()
+                    .filter(|child| child.name() == "DefaultLabel")
+                    .nth(1)
+                    .is_some()
+            {
+                return false;
+            }
             if check_declaration
                 && node.name() == "VariableDeclaration"
                 && declaration_needs_initializer(node)
             {
                 return false;
             }
-            // The grammar tokenizes regexps without checking flag combinations.
-            if check_regexp && node.name() == "RegExp" && !valid_regexp_flags(&source[node.range()])
-            {
+            // The grammar recognizes a regexp token without compiling its pattern.
+            if check_regexp && node.name() == "RegExp" && !valid_regexp(&source[node.range()]) {
                 return false;
             }
             if check_numeric_separators
@@ -397,7 +465,11 @@ fn valid_binding(value: &str) -> bool {
                 return false;
             }
             ancestors.push(node);
-            nodes.extend(node.children().rev().map(|child| (child, depth + 1)));
+            nodes.extend(
+                node.children()
+                    .rev()
+                    .map(|child| (child, depth + 1, strict)),
+            );
         }
     }
     remaining_escapes.is_empty()
@@ -425,17 +497,44 @@ fn declaration_needs_initializer(node: SyntaxNode<'_>) -> bool {
     false
 }
 
-fn valid_regexp_flags(literal: &str) -> bool {
-    let Some((_, flags)) = literal
+// A rest binding must be last, with no default or trailing comma. Spread in a
+// call, object literal, or array literal has different rules.
+fn invalid_rest_binding(node: SyntaxNode<'_>) -> bool {
+    let mut children = expression_children(node);
+    match node.name() {
+        "ParamList" | "ArrayPattern" => {
+            let close = if node.name() == "ParamList" { ")" } else { "]" };
+            children.any(|child| child.name() == "Spread")
+                && children.nth(1).is_none_or(|child| child.name() != close)
+        }
+        "ObjectPattern" => {
+            while let Some(property) = children.next() {
+                if property.name() != "PatternProperty" {
+                    continue;
+                }
+                let mut parts = expression_children(property);
+                if parts.next().is_some_and(|part| part.name() == "Spread") {
+                    // Object rest cannot contain another destructuring pattern.
+                    return parts.next().is_none_or(|target| {
+                        matches!(target.name(), "ArrayPattern" | "ObjectPattern")
+                    }) || parts.next().is_some()
+                        || children.next().is_none_or(|child| child.name() != "}");
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn valid_regexp(literal: &str) -> bool {
+    let Some((pattern, flags)) = literal
         .strip_prefix('/')
         .and_then(|body| body.rsplit_once('/'))
     else {
         return false;
     };
-    !(flags.contains('u') && flags.contains('v'))
-        && flags
-            .char_indices()
-            .all(|(index, flag)| "dgimsuvy".contains(flag) && !flags[..index].contains(flag))
+    codemirror_stream_parser::utf16::RegExp::new(pattern, flags).is_ok()
 }
 
 // The grammar allows underscores in digit runs without enforcing their placement.

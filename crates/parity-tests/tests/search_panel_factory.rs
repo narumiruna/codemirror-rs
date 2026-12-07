@@ -55,6 +55,14 @@ struct RecordedPanel {
 }
 
 impl SearchPanel for RecordedPanel {
+    fn placement(&self) -> Option<PanelPlacement> {
+        Some(if self.id.starts_with('b') {
+            PanelPlacement::Top
+        } else {
+            PanelPlacement::Bottom
+        })
+    }
+
     fn mount(&mut self) {
         self.trace.record(json!(["mount", self.id]));
     }
@@ -125,11 +133,12 @@ fn factory_lifecycle_matches_pinned_search() {
                 _ => panic!("Unrecognized step {step}"),
             };
             apply(view, transaction);
-            let placement =
-                get_panel(view.state(), search_panel_id()).map(|panel| match panel.placement() {
+            let placement = codemirror_rs::search::mounted_search_panel_placement(view).map(
+                |side| match side {
                     PanelPlacement::Top => "top",
                     PanelPlacement::Bottom => "bottom",
-                });
+                },
+            );
             assert_eq!(json!(placement), row["placement"], "{step}");
             assert!(!view.can_undo());
         }

@@ -4,10 +4,10 @@ use std::{collections::VecDeque, sync::Arc};
 
 use codemirror_state::{
     Assoc, EditError,
-    utf16::{ChangeDesc, ChangeSet, EditorSelection, EffectMapping, StateEffect},
+    utf16::{ChangeDesc, ChangeSet, EffectMapping, StateEffect},
 };
 
-use super::{UpdateMetadata, grouping::Grouping};
+use super::{UpdateMetadata, grouping::Grouping, selection::StoredSelection as EditorSelection};
 
 #[cfg(test)]
 mod tests;
@@ -99,15 +99,16 @@ impl Journal {
                 )?
             {
                 let previous = &previous.edit;
-                edit.changes = edit.changes.compose(&previous.changes)?;
-                edit.effects = EffectMapping::Full(&previous.changes).map_effects(&edit.effects);
+                let changes = previous.changes.as_ref().expect("joinable change");
+                edit.changes = Some(accepted.inverse.compose(changes)?);
+                edit.effects = EffectMapping::Full(changes).map_effects(&edit.effects);
                 edit.effects.extend(previous.effects.iter().cloned());
                 edit.selection.clone_from(&previous.selection);
                 edit.older_mapping.clone_from(&previous.older_mapping);
                 replace = true;
             }
             Arc::make_mut(&mut self.undo).store(edit, replace, min_depth);
-            if !self.redo.entries.is_empty() || self.redo.base_selections.is_some() {
+            if !self.redo.entries.is_empty() {
                 self.redo = Arc::default();
             }
             grouping.record(metadata);
@@ -154,32 +155,39 @@ impl Journal {
         &mut self,
         redo: bool,
         only_selection: bool,
+        current: &EditorSelection,
     ) -> Result<Option<Replay<'_>>, EditError> {
-        Ok(self.plan_replay(redo, only_selection)?.map(|plan| Replay {
-            journal: self,
-            plan,
-        }))
+        Ok(self
+            .plan_replay(redo, only_selection, current)?
+            .map(|plan| Replay {
+                journal: self,
+                plan,
+            }))
     }
 
     pub fn plan_replay(
         &self,
         redo: bool,
         only_selection: bool,
+        current: &EditorSelection,
     ) -> Result<Option<ReplayPlan>, EditError> {
         let source = self.branch(redo);
-        let (pop, reverse_selection) = if only_selection && !source.selections_after().is_empty() {
-            (ReplayPop::Selection, source.selections_after()[0].clone())
-        } else {
-            let Some(entry) = source.entries.back() else {
-                return Ok(None);
-            };
+        let Some(entry) = source.entries.back() else {
+            return Ok(None);
+        };
+        let reverse_selection = entry.reverse_selection(current)?;
+        let pop = if only_selection && !entry.selections_after().is_empty() {
+            ReplayPop::Selection
+        } else if entry.edit.changes.is_some() {
             let rest = entry
                 .edit
                 .older_mapping
                 .as_ref()
                 .map(|map| BranchMapping::prepare(source, 1, map.clone()))
                 .transpose()?;
-            (ReplayPop::Edit(rest), entry.reverse_selection()?)
+            ReplayPop::Edit(rest)
+        } else {
+            return Ok(None);
         };
         Ok(Some(ReplayPlan {
             redo,
@@ -328,37 +336,41 @@ fn store_reverse(
 #[derive(Clone, Debug, Default)]
 pub(super) struct Branch {
     pub entries: VecDeque<Entry>,
-    pub base_selections: Selections,
 }
 
 impl Branch {
+    pub fn depth(&self) -> usize {
+        self.entries.len()
+            - usize::from(
+                self.entries
+                    .front()
+                    .is_some_and(|e| e.edit.changes.is_none()),
+            )
+    }
+
     fn store(&mut self, edit: Edit, replace: bool, min_depth: usize) {
         if replace {
             self.entries.pop_back();
         }
         // The pinned threshold counts a selection-only base, even if empty.
-        let len = self.entries.len() + usize::from(self.base_selections.is_some());
-        let excess = len.saturating_sub(min_depth);
+        let excess = self.entries.len().saturating_sub(min_depth);
         if excess >= PRUNE_MARGIN {
-            let base = usize::from(self.base_selections.take().is_some());
-            self.entries.drain(..excess - 1 - base);
+            self.entries.drain(..excess - 1);
         }
         self.entries.push_back(Entry::new(edit, Vec::new()));
     }
 
     pub fn selections_after(&self) -> &[EditorSelection] {
-        match self.entries.back() {
-            Some(entry) => entry.selections_after(),
-            None => selection_slice(&self.base_selections),
-        }
+        self.entries.back().map_or(&[], Entry::selections_after)
     }
 
     fn selections_after_mut(&mut self) -> &mut Vec<EditorSelection> {
-        let selections = match self.entries.back_mut() {
-            Some(entry) => &mut entry.selections_after,
-            None => &mut self.base_selections,
-        };
-        Arc::make_mut(selections.get_or_insert_with(Arc::default))
+        if self.entries.is_empty() {
+            self.entries
+                .push_back(Entry::new(Edit::default(), Vec::new()));
+        }
+        let last = self.entries.back_mut().expect("selection entry");
+        Arc::make_mut(last.selections_after.get_or_insert_with(Arc::default))
     }
 
     fn accepts_selection(&self, selection: &EditorSelection) -> bool {
@@ -383,12 +395,14 @@ pub(super) struct Entry {
     selections_after: Selections,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Edit {
-    pub changes: ChangeSet,
+    // Foreign histories can contain selection-only entries above other entries.
+    // None and Some(empty set) are different in the upstream depth/pop rules.
+    pub changes: Option<ChangeSet>,
     pub effects: Vec<StateEffect>,
     /// Selection in the document after replay.
-    pub selection: EditorSelection,
+    pub selection: Option<EditorSelection>,
     /// Remap older entries after replaying this one. Unit offsets need no
     /// geometry from the intermediate document and retain no extra text.
     pub older_mapping: Option<ChangeDesc>,
@@ -397,9 +411,9 @@ pub(super) struct Edit {
 impl Edit {
     fn new(changes: ChangeSet, selection: EditorSelection, effects: Vec<StateEffect>) -> Self {
         Self {
-            changes,
+            changes: Some(changes),
             effects,
-            selection,
+            selection: Some(selection),
             older_mapping: None,
         }
     }
@@ -417,13 +431,19 @@ impl Entry {
         selection_slice(&self.selections_after)
     }
 
-    fn reverse_selection(&self) -> Result<EditorSelection, EditError> {
+    fn reverse_selection(&self, current: &EditorSelection) -> Result<EditorSelection, EditError> {
         if let Some(selection) = self.selections_after().first() {
             return Ok(selection.clone());
         }
-        self.edit
-            .selection
-            .map_desc(&self.edit.changes.desc().inverted(), Assoc::After)
+        let Some(sel) = self.edit.selection.as_ref() else {
+            return Ok(current.clone());
+        };
+        let changes = self
+            .edit
+            .changes
+            .as_ref()
+            .ok_or(EditError::InvalidSelection)?;
+        sel.map_desc(&changes.desc().inverted(), Assoc::After)
     }
 
     fn map(
@@ -432,9 +452,16 @@ impl Entry {
         carried: Vec<EditorSelection>,
     ) -> Result<(Edit, Vec<EditorSelection>), EditError> {
         let edit = &self.edit;
-        let changes = edit.changes.map_desc(over, false)?;
-        let after_replay = over.map(edit.changes.desc(), true)?;
-        let selection = edit.selection.map_desc(&after_replay, Assoc::Before)?;
+        let stored = edit.changes.as_ref().ok_or(EditError::MismatchedLength)?;
+        let changes = stored.map_desc(over, false)?;
+        let after_replay = over.map(stored.desc(), true)?;
+        // mapEvent calls startSelection.map. A foreign entry without it can
+        // replay directly, but the pin cannot map that edit.
+        let selection = edit
+            .selection
+            .as_ref()
+            .ok_or(EditError::InvalidSelection)?
+            .map_desc(&after_replay, Assoc::Before)?;
         let selections_after = map_selections(self.selections_after(), over, carried)?;
         let older_mapping = match &edit.older_mapping {
             Some(previous) => previous.compose(&after_replay)?,
@@ -442,9 +469,9 @@ impl Entry {
         };
         Ok((
             Edit {
-                changes,
+                changes: Some(changes),
                 effects: StateEffect::map_all(&edit.effects, over),
-                selection,
+                selection: Some(selection),
                 older_mapping: Some(older_mapping),
             },
             selections_after,
@@ -480,21 +507,34 @@ enum BranchMapping {
 }
 
 impl BranchMapping {
-    fn prepare(branch: &Branch, skip: usize, mut map: ChangeDesc) -> Result<Self, EditError> {
+    fn prepare(branch: &Branch, skip: usize, map: ChangeDesc) -> Result<Self, EditError> {
+        let mut map = Some(map);
         let mut carried = Vec::new();
         for (index, entry) in branch.entries.iter().enumerate().rev().skip(skip) {
-            let (edit, selections_after) = entry.map(&map, carried)?;
-            if !edit.changes.is_empty() || !edit.effects.is_empty() {
+            if entry.edit.changes.is_none() {
+                if !entry.selections_after().is_empty() {
+                    carried = map_selections(
+                        entry.selections_after(),
+                        map.as_ref().ok_or(EditError::MismatchedLength)?,
+                        carried,
+                    )?;
+                }
+                // A mapped selection-only entry has no mapping for older edits.
+                map = None;
+                continue;
+            }
+            let (edit, selections_after) =
+                entry.map(map.as_ref().ok_or(EditError::MismatchedLength)?, carried)?;
+            if edit.changes.as_ref().is_some_and(|c| !c.is_empty()) || !edit.effects.is_empty() {
                 return Ok(Self::Top {
                     index,
                     entry: Entry::new(edit, selections_after),
                 });
             }
-            map = edit.older_mapping.expect("mapped entry has an older map");
+            map = edit.older_mapping;
             carried = selections_after;
         }
-        let base = selection_slice(&branch.base_selections);
-        Ok(Self::Base(map_selections(base, &map, carried)?))
+        Ok(Self::Base(carried))
     }
 
     fn apply(self, branch: &mut Arc<Branch>) {
@@ -506,13 +546,14 @@ impl BranchMapping {
             }
             Self::Base(selections) => {
                 // There is no change to an already empty branch.
-                if !branch.entries.is_empty()
-                    || branch.base_selections.is_some()
-                    || !selections.is_empty()
-                {
+                if !branch.entries.is_empty() || !selections.is_empty() {
                     let branch = Arc::make_mut(branch);
                     branch.entries.clear();
-                    branch.base_selections = (!selections.is_empty()).then(|| Arc::new(selections));
+                    if !selections.is_empty() {
+                        branch
+                            .entries
+                            .push_back(Entry::new(Edit::default(), selections));
+                    }
                 }
             }
         }

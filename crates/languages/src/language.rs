@@ -12,9 +12,11 @@ pub mod css;
 pub(crate) mod editor_line_policy;
 pub mod fold;
 pub mod go;
+mod hosted_parse;
 pub mod html;
 mod indent_service;
 pub use codemirror_language::utf16;
+mod body_fragments;
 pub mod java;
 pub mod javascript;
 pub mod jinja;
@@ -35,7 +37,20 @@ pub(crate) mod stock_brackets;
 pub mod stock_folds;
 mod stylesheet_indent;
 mod template_completion_utf16;
+pub use body_fragments::BodyFragment;
 mod template_html_overlay;
+mod template_job;
+mod template_mixed;
+pub use template_html_overlay::{TemplateBaseOverlay, UnitMountParser};
+pub use template_job::TemplateUnitParseJob;
+pub use template_mixed::{
+    TemplateIdleClock, TemplateLayer, TemplateMixedError, TemplateMixedParser,
+    TemplateMixedUnitJob, TemplateMixedUnitWorker, TemplateViewDelivery, TemplateViewTicket,
+    TemplateViewWorker, template_view_worker_utf16, template_viewport_extension_utf16,
+};
+#[cfg(test)]
+#[path = "../tests/support/physical_chain.rs"]
+mod physical_chain;
 mod template_units;
 pub(crate) mod unit_language;
 pub mod vue;
@@ -50,10 +65,10 @@ pub use codemirror_language::{
     HighlightSelector, HighlightSpan, HighlightStyle, HighlightTag, HighlightTheme, IndentContext,
     IndentOptions, LanguageData, LanguageId, LanguageRootId, ParseJob, ParseRequest, ParseService,
     ParseSkip, ParseSnapshot, ParseStep, StreamDocument, StreamLanguage, StreamSettings,
-    StreamUpdateError, TagModifier, TextDecoration, TokenTable, bidi_isolates,
-    configured_bidi_isolates, highlighting_for, highlighting_for_context,
-    highlighting_for_language, language_data_provider, parse_service, static_highlight_style,
-    whole_document,
+    StreamUpdateError, StreamViewport, StreamViewportOutput, TagModifier, TextDecoration,
+    TokenTable, bidi_isolates, configured_bidi_isolates, highlighting_for,
+    highlighting_for_context, highlighting_for_language, incremental_lr, language_data_provider,
+    parse_service, static_highlight_style, viewport_lr, whole_document,
 };
 #[doc(hidden)]
 pub use codemirror_state::line_projection;

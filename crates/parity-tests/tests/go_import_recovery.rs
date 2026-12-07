@@ -1,6 +1,11 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
 use codemirror_rs::{
     language::{
-        go::{go_syntax_utf16, utf16::go_extension},
+        go::{GoUnitViewport, go_syntax_utf16, utf16::go_extension},
         lezer::{ParseError, SyntaxTree},
     },
     language_data::go_language,
@@ -61,27 +66,61 @@ fn raw_go_import_recovery_matches_pinned_trees() {
     }
 }
 
+fn attach(units: &[u16], language: Extension) -> EditorState {
+    let doc = Text::from_lines(&units.split(|&unit| unit == 10).collect::<Vec<_>>()).unwrap();
+    EditorState::new_with_extensions(
+        TextInput::Text(&doc),
+        EditorSelection::single(0, 0),
+        Extension::group([
+            language,
+            StateConfig::default().with_line_separator(&[58, 58]).into(),
+        ]),
+    )
+    .unwrap()
+}
+
+fn check_ensured(state: &EditorState, case: &Value, units: &[u16]) {
+    // The fixture compares ensureSyntaxTree at EOF, not the timed initial tree.
+    let (_, syntax) = GoUnitViewport::default()
+        .ensure(state, units.len(), usize::MAX)
+        .unwrap();
+    let syntax = syntax.expect("complete Go syntax");
+    assert!(syntax.complete());
+    assert_eq!(syntax.text().to_units(), units, "{}", case["name"]);
+    assert_eq!(
+        rows(syntax.tree(), |at| at),
+        case["rows"],
+        "{}",
+        case["name"]
+    );
+}
+
 #[test]
 fn attached_go_import_recovery_matches_pinned_trees() {
     for (case, units) in cases() {
-        let doc = Text::from_lines(&units.split(|&unit| unit == 10).collect::<Vec<_>>()).unwrap();
-        let state = EditorState::new_with_extensions(
-            TextInput::Text(&doc),
-            EditorSelection::single(0, 0),
-            Extension::group([
-                go_extension(),
-                StateConfig::default().with_line_separator(&[58, 58]).into(),
-            ]),
-        )
-        .unwrap();
-        let syntax = go_syntax_utf16(&state).unwrap().unwrap();
-        assert_eq!(
-            rows(syntax.tree(), |at| at),
-            case["rows"],
-            "{}",
-            case["name"]
-        );
+        check_ensured(&attach(&units, go_extension()), &case, &units);
     }
+}
+
+#[test]
+fn import_recovery_finishes_after_the_initial_slice_expires() {
+    let (case, units) = cases()
+        .find(|(case, _)| case["name"] == "coverage witness")
+        .unwrap();
+    let now = AtomicU64::new(0);
+    let language =
+        go_language().timed_viewport_extension_utf16(move || now.fetch_add(21, Ordering::Relaxed));
+    let state = attach(&units, language);
+    let initial = go_syntax_utf16(&state).unwrap().unwrap();
+    assert_eq!(
+        (initial.parsed_to(), initial.tree().root().range().end),
+        (7, 8)
+    );
+    check_ensured(&state, &case, &units);
+    assert!(Arc::ptr_eq(
+        &go_syntax_utf16(&state).unwrap().unwrap(),
+        &initial
+    ));
 }
 
 #[test]

@@ -36,7 +36,7 @@ pub enum PhpBase {
 /// Configuration for the attached PHP parser and its HTML overlay.
 #[derive(Clone, Default)]
 pub struct PhpSupportConfig {
-    /// Parse the `Program` root, without PHP delimiters or template mounts.
+    /// Parse `Program`, starting in PHP. A closing `?>` can still expose base text.
     pub plain: bool,
     pub base: PhpBase,
 }

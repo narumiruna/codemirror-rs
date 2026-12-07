@@ -1,17 +1,19 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use codemirror_commands::utf16::CommentTokens;
+use codemirror_syntax::session::PhysicalFragments;
 
 use crate::{
     ConfigurationError, LanguageData,
     autocomplete::brackets::utf16::CloseBracketData,
     language::{
         lezer::{
-            SyntaxTree, fold_unit_tree, unit_bracket_provider, unit_indent, unit_quote_provider,
+            LrParseOutput, PrefixBudget, SyntaxTree, fold_unit_tree,
+            timed::{Timed, TimedLanguage},
+            unit_bracket_provider, unit_indent, unit_quote_provider,
         },
         unit_language::{
             self,
@@ -36,11 +38,11 @@ pub use viewport::{
     RustUnitViewport, RustUnitViewportError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum RustUnitMode {
     Direct,
     ManualViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(PrefixBudget),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -56,14 +58,39 @@ static ACTIVE: LazyLock<Facet<ActiveRust, Option<ActiveRust>>> = LazyLock::new(|
 static PUBLISH: LazyLock<StateEffectType<Publication<RustUnitSyntax>>> =
     LazyLock::new(Publication::effect_type);
 
+impl TimedLanguage for RustLanguage {
+    type Syntax = RustUnitSyntax;
+    type Job = super::RustUnitParseJob;
+
+    fn job(&self, units: Vec<u16>) -> Self::Job {
+        self.parse_job_utf16(units)
+    }
+
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        RustUnitSyntax::from_tree(self.clone(), text, out.tree, out.parsed_to, out.complete)
+    }
+}
+
 struct Attachment {
+    timed: Option<Arc<Timed<RustLanguage>>>,
     active: ActiveRust,
     syntax: Option<Arc<RustUnitSyntax>>,
     revision: Option<Arc<Revision>>,
+    fragments: PhysicalFragments,
 }
 
 impl Attachment {
     fn new(active: ActiveRust, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+        if let RustUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                syntax: timed.ready(),
+                timed: Some(timed),
+                revision: Some(Arc::new(Revision::new(true))),
+                fragments: PhysicalFragments::default(),
+                active,
+            }));
+        }
         let (syntax, revision) = if active.mode == RustUnitMode::Direct {
             let tree = active
                 .language
@@ -78,8 +105,16 @@ impl Attachment {
                 Some(Arc::new(Revision::default())),
             )
         };
+        let fragments = syntax
+            .as_ref()
+            .filter(|_| revision.is_some())
+            .map_or_else(PhysicalFragments::default, |s| {
+                PhysicalFragments::default().add_tree(s.tree.raw())
+            });
         Ok(Arc::new(Self {
+            timed: None,
             active,
+            fragments,
             syntax,
             revision,
         }))
@@ -101,13 +136,58 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             let Some(previous) = previous.as_ref().filter(|old| old.active == active) else {
                 return Attachment::new(active, state.text()).map(Some);
             };
+            if let (Some(timed), Some(revision), RustUnitMode::StockViewport(budget)) =
+                (&previous.timed, &previous.revision, &active.mode)
+            {
+                let Some(next) = timed.update(
+                    revision,
+                    previous.syntax.as_ref(),
+                    update,
+                    &PUBLISH,
+                    budget,
+                    RustUnitSyntax::coverage,
+                )?
+                else {
+                    return Ok(Some(previous.clone()));
+                };
+                return Ok(Some(Arc::new(Attachment {
+                    active,
+                    timed: Some(next.context),
+                    revision: Some(next.revision),
+                    syntax: next.syntax,
+                    fragments: PhysicalFragments::default(),
+                })));
+            }
             if !update.changes().is_empty() {
                 return match &previous.revision {
-                    Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
-                        active,
-                        revision: Some(revision.changed(update.changes())),
-                    }))),
+                    Some(revision) => {
+                        let changes = update.changes();
+                        let mapped = previous.fragments.apply_changes(
+                            changes.gaps(),
+                            changes.length(),
+                            changes.new_length(),
+                        );
+                        let syntax = viewport::edit_prefix(
+                            &active,
+                            state.text(),
+                            revision.edit_target(
+                                changes,
+                                previous.syntax.as_ref().map_or(0, |s| s.parsed_to()),
+                            ),
+                            &mapped,
+                        )?;
+                        let fragments = syntax
+                            .as_ref()
+                            .map(|s| mapped.add_tree(s.tree.raw()))
+                            .unwrap_or(mapped);
+                        Ok(Some(Arc::new(Attachment {
+                            timed: None,
+                            fragments,
+                            syntax,
+                            active,
+                            revision: Some(revision.changed(changes)),
+                        })))
+                    }
                     None => Attachment::new(active, state.text()).map(Some),
                 };
             }
@@ -121,8 +201,10 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 )
             {
                 return Ok(Some(Arc::new(Attachment {
+                    timed: None,
                     active,
                     syntax: Some(syntax.clone()),
+                    fragments: previous.fragments.add_tree(syntax.tree.raw()),
                     revision: Some(revision.clone()),
                 })));
             }
@@ -168,11 +250,20 @@ pub(crate) fn install_rust_utf16(
                 .map(|syntax| syntax as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveRust {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(RustUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveRust { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(RustUnitSyntax::tree),
+            input(mode),
+            input(RustUnitMode::Direct),
+        ),
         metadata,
         FOLDS.clone(),
         INDENTATION.clone(),

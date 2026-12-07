@@ -36,6 +36,14 @@ export default function drive(chrome, args, url) {
         }
         await open();
         await evaluate('completionOracle.sample("completion-first",0); completionOracle.sample("completion-other",1)');
+        for (const [name, code, label, index] of [
+            ['PageDown',34,'page-first',3], ['PageDown',34,'page-last',5],
+            ['PageUp',33,'page-back',2], ['PageUp',33,'page-top',0],
+        ]) {
+            await key(name,name,code);
+            await report(name.toLowerCase());
+            await evaluate(`completionOracle.sample("${label}",${index})`);
+        }
         await down();
         await evaluate('completionOracle.sample("completion-next",1)');
         await key('l','KeyL',76,0,'l');

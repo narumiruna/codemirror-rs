@@ -85,6 +85,24 @@ pub fn parse_raw_utf16_ranges(
     raw_parser(typescript, jsx, expression).parse_lr_utf16_ranges(source, ranges, strict)
 }
 
+/// Parse JSX ranges for a typed handle that can serve rebased comment lookup.
+#[doc(hidden)]
+pub fn parse_jsx_utf16_ranges_with_layout(
+    typescript: bool,
+    expression: bool,
+    source: &[u16],
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<SyntaxTree, ParseError> {
+    if source.len() > MAX_RAW_UNITS {
+        return Err(ParseError::LimitExceeded {
+            offset: ranges.first().map_or(0, |r| r.start),
+        });
+    }
+    raw_parser(typescript, true, expression)
+        .parse_lr_utf16_ranges_retaining_cold_layout(source, ranges, strict)
+}
+
 /// Start one native `Script` frontier over an owned, whole UTF-16 document.
 /// Use the same tokenizers, context tracker, and limits as the direct parser.
 /// This does not take mounted ranges or retain completed-prefix checkpoints.
@@ -103,6 +121,38 @@ pub fn script_unit_session(
         source,
         strict,
     ))
+}
+
+/// Start a `Script` frontier for disjoint mounted input. Cutoffs, parse
+/// errors after startup, and output ranges count from the first range.
+/// Apply the same source limit and range checks as the direct ranged parse.
+#[doc(hidden)]
+pub fn script_unit_range_session(
+    typescript: bool,
+    jsx: bool,
+    source: Vec<u16>,
+    ranges: &[Range<usize>],
+    strict: bool,
+) -> Result<RecoveringSession, ParseError> {
+    let parser = checked_unit_parser(typescript, jsx, false, source.len())
+        .map_err(|e| e.map_offset(|_| ranges.first().map_or(0, |r| r.start)))?;
+    RecoveringSession::new_lr_unit_ranges(parser, source, ranges, strict)
+}
+
+/// Select the exact-unit grammar for a mixed job. Check the whole source
+/// limit before the worker copies a mounted span into the LR session.
+#[doc(hidden)]
+pub fn checked_unit_parser(
+    typescript: bool,
+    jsx: bool,
+    expression: bool,
+    source_len: usize,
+) -> Result<&'static Parser, ParseError> {
+    if source_len > MAX_RAW_UNITS {
+        Err(ParseError::LimitExceeded { offset: 0 })
+    } else {
+        Ok(raw_parser(typescript, jsx, expression))
+    }
 }
 
 const MAX_RAW_UNITS: usize = 1 << 20;
@@ -183,6 +233,7 @@ fn build(typescript: bool, jsx: bool, expression: bool, exact_units: bool) -> Pa
         parser
             .with_deterministic_context_tracker(tracker.with_non_strict_token_cache())
             .with_pruned_recovery()
+            .with_packed_unit_output()
     } else {
         parser.with_deterministic_context_tracker(tracker)
     }

@@ -24,7 +24,7 @@ pub enum Utf16NavigationKind {
 }
 
 impl Utf16NavigationKind {
-    fn protocol(self) -> (&'static str, &'static str) {
+    pub(in crate::lsp) fn protocol(self) -> (&'static str, &'static str) {
         match self {
             Self::Definition => NavigationKind::Definition,
             Self::Declaration => NavigationKind::Declaration,
@@ -134,6 +134,7 @@ impl Utf16NavigationRequest {
         if uri != self.id.uri() {
             return Ok(None);
         }
+        self.check_source(workspace)?;
         let source = self.source();
         let file = current_target(workspace, source)?;
         let source_range = unit_range(&source.synced, range)?;
@@ -221,7 +222,10 @@ impl Utf16NavigationRequest {
     }
 
     fn check_source(&self, workspace: &Utf16DocumentWorkspace) -> Result<(), FeatureError> {
-        current_target(workspace, self.source()).map(|_| ())
+        workspace
+            .file(&self.id)
+            .map(|_| ())
+            .ok_or_else(|| stale_target(self.source(), None))
     }
 }
 

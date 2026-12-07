@@ -8,4 +8,4 @@ mod tree;
 pub use language_facet::{LANGUAGE_DATA, LanguageFacet};
 pub use node_props::*;
 pub use style_tags::*;
-pub use tree::{SyntaxNode, SyntaxTree};
+pub use tree::{SyntaxNode, SyntaxTree, UnknownPackedType};

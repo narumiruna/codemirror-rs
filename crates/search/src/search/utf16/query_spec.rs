@@ -6,7 +6,7 @@ use codemirror_state::utf16::{EditorState, TransactionPlan};
 
 use super::{
     LiteralQueryOptions, MatchTest, RegExpCommandError, RegExpQueryOptions, SearchCommandPlan,
-    SearchOptions, SearchPanelInput, StateRegExpCursor, StateSearchCursor,
+    SearchOptions, SearchPanelInput, SearchTarget, StateRegExpCursor, StateSearchCursor,
     find_next_regexp_with_options, find_next_with_options, find_previous_regexp_with_options,
     find_previous_with_options, open_search_panel, query::unquote, query_state::stored_query,
     regexp, replace_all_command_with_options, replace_all_regexp_command_with_options,
@@ -137,20 +137,21 @@ impl SearchQuery {
     /// Invalid and empty queries return no plan.
     pub fn plan(
         &self,
-        state: &EditorState,
+        target: &dyn SearchTarget,
         command: QueryCommand,
     ) -> Result<Option<SearchCommandPlan>, RegExpCommandError> {
         if !self.valid {
             return Ok(None);
         }
         use QueryCommand::*;
+        let state = target.state();
         if self.options.regexp {
             let options = self.regexp_options();
             return match command {
-                FindNext => find_next_regexp_with_options(state, &self.search, options),
-                FindPrevious => find_previous_regexp_with_options(state, &self.search, options),
+                FindNext => find_next_regexp_with_options(target, &self.search, options),
+                FindPrevious => find_previous_regexp_with_options(target, &self.search, options),
                 ReplaceNext => replace_next_regexp_with_options(
-                    state,
+                    target,
                     &self.search,
                     &self.replace,
                     self.options.literal,
@@ -169,10 +170,10 @@ impl SearchQuery {
         let options = self.literal_options();
         let query = &self.unquoted;
         Ok(match command {
-            FindNext => find_next_with_options(state, query, options),
-            FindPrevious => find_previous_with_options(state, query, options),
+            FindNext => find_next_with_options(target, query, options),
+            FindPrevious => find_previous_with_options(target, query, options),
             ReplaceNext => replace_next_with_options(
-                state,
+                target,
                 query,
                 &unquote(&self.replace, self.options.literal),
                 options,
@@ -230,28 +231,29 @@ pub enum QueryCursor<'a> {
     RegExp(StateRegExpCursor<'a>),
 }
 
+impl QueryCursor<'_> {
+    /// Return a match, or the VM error that terminated a regex scan.
+    pub fn try_next(&mut self) -> Result<Option<QueryMatch>, super::RegExpError> {
+        Ok(match self {
+            Self::Literal(cursor) => cursor.next().map(|hit| QueryMatch {
+                range: hit.range,
+                precise: hit.precise,
+                captures: Vec::new(),
+            }),
+            Self::RegExp(cursor) => cursor.try_next()?.map(|hit| QueryMatch {
+                range: hit.range,
+                precise: true,
+                captures: hit.captures,
+            }),
+        })
+    }
+}
+
 impl Iterator for QueryCursor<'_> {
     type Item = QueryMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        Some(match self {
-            Self::Literal(cursor) => {
-                let hit = cursor.next()?;
-                QueryMatch {
-                    range: hit.range,
-                    precise: hit.precise,
-                    captures: Vec::new(),
-                }
-            }
-            Self::RegExp(cursor) => {
-                let hit = cursor.next()?;
-                QueryMatch {
-                    range: hit.range,
-                    precise: true,
-                    captures: hit.captures,
-                }
-            }
-        })
+        self.try_next().ok().flatten()
     }
 }
 
@@ -279,16 +281,17 @@ impl QueryCommand {
     /// when the query is absent or invalid. The host performs focus and input.
     pub fn run(
         self,
-        state: &EditorState,
+        target: &dyn SearchTarget,
         input: SearchPanelInput,
     ) -> Result<QueryCommandResult, RegExpCommandError> {
+        let state = target.state();
         let Some(query) = stored_query(state).filter(|query| query.is_valid()) else {
             return Ok(QueryCommandResult::OpenPanel(open_search_panel(
                 state, input,
             )?));
         };
         Ok(query
-            .plan(state, self)?
+            .plan(target, self)?
             .map_or(QueryCommandResult::Unhandled, QueryCommandResult::Update))
     }
 }

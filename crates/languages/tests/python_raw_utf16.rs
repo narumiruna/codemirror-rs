@@ -18,17 +18,6 @@ fn raw_python_matches_the_pinned_unit_trees_and_strict_offsets() {
 }
 
 #[test]
-fn raw_input_size_limit_counts_units() {
-    let oversized = vec![u16::from(b' '); (1 << 20) + 1];
-    for strict in [true, false] {
-        assert!(matches!(
-            parse_raw_utf16(&oversized, strict),
-            Err(ParseError::LimitExceeded { offset: 0 })
-        ));
-    }
-}
-
-#[test]
 fn deep_context_retains_the_shared_stack_limit() {
     let nested = |depth| {
         format!("a = {}\"😀\"{}\n", "[".repeat(depth), "]".repeat(depth))
@@ -55,7 +44,7 @@ fn deep_context_retains_the_shared_stack_limit() {
 }
 
 #[test]
-fn byte_document_keeps_escape_scalar_boundaries_and_limits() {
+fn byte_document_keeps_escape_scalar_boundaries() {
     let doc = PythonDocument::parse(Text::new("s = '\\😀'\r\n"));
     assert!(!doc.is_recovered());
     assert_eq!(
@@ -70,26 +59,6 @@ fn byte_document_keeps_escape_scalar_boundaries_and_limits() {
         doc.text().as_str().is_char_boundary(range.start)
             && doc.text().as_str().is_char_boundary(range.end)
     }));
-
-    // Keep the byte repair gate below the full parse cap.
-    let malformed = |padding| format!("#{}\nx =\ny = 1\n", "a".repeat(padding));
-    let repaired = PythonDocument::parse(Text::new(malformed(0)));
-    let above_repair_cap = PythonDocument::parse(Text::new(malformed(1 << 16)));
-    assert!(repaired.is_recovered() && above_repair_cap.is_recovered());
-    assert_eq!(
-        repaired
-            .nodes()
-            .filter(|node| node.name() == "AssignStatement")
-            .count(),
-        2
-    );
-    assert_eq!(above_repair_cap.nodes().count(), 2); // Script and fallback error.
-
-    let oversized = format!("#{}\n", "😀".repeat(1 << 18));
-    let doc = PythonDocument::parse(Text::new(&oversized));
-    assert!(doc.is_recovered());
-    assert_eq!(doc.root().range(), 0..oversized.len());
-    assert_eq!(doc.nodes().count(), 2);
 }
 
 fn snapshot(parsed: Result<SyntaxTree, ParseError>) -> Value {

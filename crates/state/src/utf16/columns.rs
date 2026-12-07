@@ -34,16 +34,23 @@ fn columns(
     tab_size: NonZeroUsize,
     tabs_are_clusters: bool,
 ) -> impl Iterator<Item = (usize, usize)> {
-    let tab_size = tab_size.get();
-    let (mut offset, mut column) = (0, 0usize);
-    std::iter::once((offset, column)).chain(std::iter::from_fn(move || {
+    let size = tab_size.get();
+    let mut column = 0usize;
+    std::iter::once((0, 0)).chain(steps(text, tabs_are_clusters).map(move |(offset, tab)| {
+        column = column.saturating_add(if tab { size - column % size } else { 1 });
+        (offset, column)
+    }))
+}
+
+pub(super) fn steps(text: &[u16], tabs_are_clusters: bool) -> impl Iterator<Item = (usize, bool)> {
+    let mut offset = 0;
+    std::iter::from_fn(move || {
         let tab = *text.get(offset)? == u16::from(b'\t');
-        column = column.saturating_add(if tab { tab_size - column % tab_size } else { 1 });
         offset = if tab && !tabs_are_clusters {
             offset + 1
         } else {
             find_cluster_break(text, offset, Assoc::After, true).expect("valid unit offset")
         };
-        Some((offset, column))
-    }))
+        Some((offset, tab))
+    })
 }

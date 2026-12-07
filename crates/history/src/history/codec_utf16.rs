@@ -1,9 +1,11 @@
+mod breaks;
+
 use std::ops::Range;
 
 use serde_json::{Value, json};
 
 use crate::{
-    ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, LogicalUtf16, SelectionRange,
+    ChangeDesc, ChangeSet, EditError, EditorSelection, EditorState, LogicalUtf16,
     SerializationError, Text,
 };
 
@@ -21,10 +23,13 @@ impl<M: Clone> History<M> {
     /// explicit line arrays. This is separate from the byte format of [`Self::to_json`].
     ///
     /// Count each recorded CRLF ending as one unit. Keep CR and LF that are
-    /// line content. Export deferred mappings, but reject byte-only mappings
-    /// restored by [`Self::from_json`]. Reject any section or stored
-    /// selection endpoint that splits a raw ending, including edits that
-    /// create a raw CRLF across a section boundary. Like CodeMirror,
+    /// line content. For byte mappings restored by [`Self::from_json`],
+    /// export insertions but reject maps with unknown removed text. When a known replay edit splits or
+    /// forms a raw CRLF, project the entire affected break as a replacement.
+    /// Restored history uses LF for breaks in these replacement sections.
+    /// Widen deferred map sections only when older edits, maps and saved
+    /// selection endpoints stay clear of the widened interval. Saved endpoints
+    /// inside raw endings have no logical position and are rejected. Like CodeMirror,
     /// this omits runtime effects, host metadata, group timing, and the
     /// native `oppositeSelection` property.
     pub fn to_utf16_json(&self) -> Result<Value, SerializationError> {
@@ -69,7 +74,15 @@ impl<M: Clone> History<M> {
 fn encode<M>(branch: &Branch<M>, text: &Text) -> Result<Vec<Value>, SerializationError> {
     let mut values = Vec::new();
     let mut source = Geometry::Known(text.clone());
+    let mut protected = breaks::Protected::default();
     for entry in branch.entries.iter().rev() {
+        if protected.active() {
+            for selection in &entry.selections_after {
+                protected.check(selection)?;
+            }
+            protected.map(&entry.changes.desc(source.len())?)?;
+            protected.check(&entry.selection)?;
+        }
         let (changes, target) = encode_changes(&entry.changes, &source)?;
         let mut value = json!({
             "changes": changes,
@@ -78,7 +91,10 @@ fn encode<M>(branch: &Branch<M>, text: &Text) -> Result<Vec<Value>, Serializatio
         });
         source = if let Some(mapping) = &entry.mapped {
             let older = mapping.source(&target)?;
-            value["mapped"] = encode_mapping(&mapping.desc, &older, &target)?;
+            if protected.active() {
+                protected.map(&mapping.desc.inverted())?;
+            }
+            value["mapped"] = encode_mapping(&mapping.desc, &older, &target, &mut protected)?;
             older
         } else {
             target
@@ -86,6 +102,9 @@ fn encode<M>(branch: &Branch<M>, text: &Text) -> Result<Vec<Value>, Serializatio
         values.push(value);
     }
     if let Some(selections) = &branch.base_selections {
+        for selection in selections {
+            protected.check(selection)?;
+        }
         values.push(json!({"selectionsAfter": encode_selections(selections, &source)?}));
     }
     values.reverse();
@@ -112,9 +131,10 @@ fn encode_mapping(
     mapping: &ChangeDesc,
     before: &Geometry,
     after: &Geometry,
+    protected: &mut breaks::Protected,
 ) -> Result<Value, SerializationError> {
     let mut parts = Vec::new();
-    for (old, new, changed) in sections(mapping) {
+    let mut push = |old, new, changed: bool| -> Result<(), SerializationError> {
         let left = before.width(old)?;
         let right = after.width(new)?;
         if !changed && left != right {
@@ -128,6 +148,21 @@ fn encode_mapping(
                 Value::from(-1)
             },
         ]);
+        Ok(())
+    };
+    if sections(mapping)
+        .all(|(old, new, _)| before.is_boundary(old.end, true) && after.is_boundary(new.end, true))
+    {
+        for (old, new, changed) in sections(mapping) {
+            push(old, new, changed)?;
+        }
+    } else {
+        breaks::project(mapping, before, after, |old, new, changed, widened| {
+            if widened {
+                protected.include(old.clone());
+            }
+            push(old, new, changed)
+        })?;
     }
     Ok(Value::Array(parts))
 }
@@ -273,12 +308,11 @@ fn encode_changes(
     changes: &ChangeSet,
     source: &Geometry,
 ) -> Result<(Value, Geometry), SerializationError> {
-    if let Some(text) = source.known() {
-        let (value, target) = LogicalUtf16(text).encode_changes(changes)?;
-        return Ok((value, Geometry::Known(target)));
-    }
     let target = source.apply(changes)?;
-    check_sections(changes, source, &target)?;
+    if check_sections(changes, source, &target).is_err() {
+        let value = encode_whole_breaks(changes, source, &target)?;
+        return Ok((value, target));
+    }
     let desc = changes.desc(source.len())?;
     let mut inserts = changes.text_changes();
     let parts = sections(&desc)
@@ -298,25 +332,38 @@ fn encode_changes(
     Ok((Value::Array(parts), target))
 }
 
-fn convert_selection(
-    selection: &EditorSelection,
-    mut convert: impl FnMut(usize) -> Result<usize, SerializationError>,
-) -> Result<EditorSelection, SerializationError> {
-    let ranges = selection
-        .ranges()
-        .iter()
-        .map(|range| {
-            let span = range.range();
-            let from = convert(span.start)?;
-            let to = convert(span.end)?;
-            Ok(if range.anchor() <= range.head() {
-                SelectionRange::new(from, to)
+// No wire offset can identify half of a logical break. Partition the native
+// edit at boundaries that exist in *both* documents. At either edge of a
+// gap, retain at most one byte with the adjacent replacement. Do not merge
+// independent edits or materialize text outside a replacement.
+fn encode_whole_breaks(
+    changes: &ChangeSet,
+    source: &Geometry,
+    target: &Geometry,
+) -> Result<Value, SerializationError> {
+    let desc = changes.desc(source.len())?;
+    let mut parts = Vec::new();
+    breaks::project(
+        &desc,
+        source,
+        target,
+        |old, new, changed, _| -> Result<(), SerializationError> {
+            let width = Value::from(source.width(old)?);
+            parts.push(if changed {
+                let mut section = vec![width];
+                if !new.is_empty() {
+                    let inserted = target.slice(new)?;
+                    let text = inserted.known().ok_or(EditError::InvalidRange)?;
+                    section.extend(text.iter_lines().map(Value::from));
+                }
+                Value::Array(section)
             } else {
-                SelectionRange::new(to, from)
-            })
-        })
-        .collect::<Result<Vec<_>, SerializationError>>()?;
-    Ok(EditorSelection::new(ranges, selection.main_index())?)
+                width
+            });
+            Ok(())
+        },
+    )?;
+    Ok(Value::Array(parts))
 }
 
 fn decode_selection(
@@ -327,7 +374,7 @@ fn decode_selection(
         return LogicalUtf16(text).decode_selection(value);
     }
     let (mut offset, mut units) = (0, 0);
-    convert_selection(&EditorSelection::from_json(value)?, |pos| {
+    EditorSelection::from_json(value)?.map_wire_positions(|pos| {
         offset = source.end_at(offset, pos - units)?;
         units = pos;
         Ok(offset)
@@ -342,12 +389,13 @@ fn encode_selection(
         return LogicalUtf16(text).encode_selection(selection);
     }
     let (mut offset, mut units) = (0, 0);
-    Ok(convert_selection(selection, |pos| {
-        units += source.width(offset..pos)?;
-        offset = pos;
-        Ok(units)
-    })?
-    .to_json())
+    Ok(selection
+        .map_wire_positions(|pos| {
+            units += source.width(offset..pos)?;
+            offset = pos;
+            Ok(units)
+        })?
+        .to_json())
 }
 
 fn encode_selections(

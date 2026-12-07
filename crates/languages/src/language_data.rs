@@ -73,12 +73,14 @@ pub use support::{
     angular_with_html_options, attached_language_snapshot, cpp_language, go_extension, go_language,
     go_language_extension, html_with_base, java_language, jinja_configured,
     jinja_language_extension, jinja_with_html_base, json_language, lezer_language,
-    liquid_configured, liquid_language_extension, liquid_with_html_base, php_configured,
-    php_language_extension, rust_language, vue_extension, vue_language_extension,
+    liquid_configured, liquid_language_extension, liquid_with_html_base, parse_attached_language,
+    php_configured, php_language_extension, rust_language, vue_extension, vue_language_extension,
     vue_with_html_base, wast_language, xml_auto_close_tags_extension, xml_extension, xml_language,
     xml_language_extension, xml_schema_source, yaml_language,
 };
-pub(crate) use support::{LrConfig, WastConfig, active_lr_viewport, active_wast_viewport};
+pub(crate) use support::{
+    LrConfig, WastConfig, active_lr_viewport, active_wast_viewport, independent_parser,
+};
 pub use support::{
     plan_catalog_markdown_markup, reindent_json_viewport_input, reindent_lr_viewport_input,
 };
@@ -101,6 +103,18 @@ pub fn json_extension() -> Extension {
 /// handlers. See [`attached_language_snapshot`] for the current snapshot.
 pub fn lezer_extension() -> Extension {
     lezer_language().extension()
+}
+
+/// Install the stock Lezer language in a UTF-16 editor. Initial and edit
+/// parses use a 20 ms slice. The host delivers later idle work to the view.
+pub fn lezer_extension_utf16() -> crate::utf16::Extension {
+    static STOCK: std::sync::LazyLock<crate::utf16::Extension> = std::sync::LazyLock::new(|| {
+        let start = std::time::Instant::now();
+        lezer_language().timed_viewport_extension_utf16(move || {
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+        })
+    });
+    STOCK.clone()
 }
 
 /// Install WAST metadata and synchronous syntax for state-only indentation,

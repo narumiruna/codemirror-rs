@@ -9,8 +9,8 @@ use std::{
 use codemirror_autocomplete::{
     Snippet,
     autocomplete::utf16::{
-        Completion, CompletionValidity, PickedCompletion, apply_picked_completion,
-        insert_completion_text,
+        Completion, CompletionSourceResult, CompletionValidity, PickedCompletion,
+        apply_picked_completion, insert_completion_text,
     },
     snippet::utf16::apply_snippet_completion,
 };
@@ -30,6 +30,7 @@ use crate::lsp::{
     utf16_workspace::Utf16RequestSnapshot,
 };
 
+mod source;
 mod wire;
 
 /// Stock request context. A trigger character is the single UTF-16 unit read
@@ -41,6 +42,30 @@ pub enum Utf16CompletionTrigger {
 }
 
 impl Utf16CompletionTrigger {
+    /// Select the source context from the preceding UTF-16 unit. Configured
+    /// characters take precedence over the ASCII identifier fallback.
+    pub fn for_query(
+        state: &EditorState,
+        pos: usize,
+        explicit: bool,
+        characters: &[Vec<u16>],
+    ) -> Option<Self> {
+        if explicit {
+            return Some(Self::Invoked);
+        }
+        let preceding = state.slice_doc(pos.checked_sub(1)?..pos).ok()?;
+        let [ch] = preceding.as_slice() else {
+            return None;
+        };
+        if characters.iter().any(|s| s.as_slice() == [*ch]) {
+            return Some(Self::Character(*ch));
+        }
+        u8::try_from(*ch)
+            .ok()
+            .filter(|b| b.is_ascii_alphabetic() || *b == b'_')
+            .map(|_| Self::Invoked)
+    }
+
     /// The LSP `CompletionTriggerKind` value.
     pub fn kind(self) -> u8 {
         match self {
@@ -232,7 +257,7 @@ pub fn completion_request_utf16(
         return Ok(None);
     };
     Ok(Some(Utf16CompletionRequest {
-        snapshot: file.request_snapshot(),
+        snapshot: file.request_snapshot(id),
         source_offset,
         position,
         trigger,
@@ -515,39 +540,14 @@ impl Utf16CompletionList {
             );
         }
         if let Some(edits) = &item.additional_text_edits {
-            let base = insert_completion_text(current, range, &item.insert_text)
-                .map_err(|_| LspError::InvalidChangeSet)?;
-            let mut changes = Vec::with_capacity(edits.len());
-            for edit in edits {
-                let range = match unit_range(&self.snapshot.synced, edit.range) {
-                    Ok(range) => range,
-                    Err(LspError::InvalidPosition(_)) => continue,
-                    Err(error) => return Err(error.into()),
-                };
-                if mapping.touches_range(range.clone()) != RangeTouch::None {
-                    continue;
-                }
-                let from = mapping
-                    .map_pos(range.start, Assoc::After, MapMode::Simple)
-                    .ok_or(LspError::InvalidChangeSet)?;
-                changes.push(ChangeSpec {
-                    range: from..from + range.len(),
-                    insert: TextInput::Units(&edit.new_text),
-                });
-            }
-            // The pin dispatches two non-sequential specs. Both start at the
-            // draft, and the state merge maps the base selection over side edits.
-            return Ok(Some(
-                current
-                    .prepare_transaction(&[
-                        base.as_spec(),
-                        TransactionSpec {
-                            changes: Some(TransactionChanges::Specs(&changes)),
-                            ..TransactionSpec::default()
-                        },
-                    ])
-                    .map_err(|_| LspError::InvalidChangeSet)?,
-            ));
+            return Ok(Some(source::prepare_extra(
+                current,
+                range,
+                &item.insert_text,
+                &self.snapshot.synced,
+                edits,
+                Some(&mapping),
+            )?));
         }
         if item.insert_text != item.filter_label {
             option.insert = Some(&item.insert_text);

@@ -34,10 +34,12 @@ impl State {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Scanner {
+    encoded: bool,
     scan: Scan,
     parse: Parse,
     indented: usize,
     tag_name: Option<String>,
+    tag_units: usize,
     tag_start: Option<usize>,
     context: Vec<Context>,
 }
@@ -119,6 +121,7 @@ impl Scanner {
         config: &LegacyXmlConfig,
         stream: &mut StringStream<'_>,
     ) -> Option<&'static str> {
+        self.encoded = stream.has_unit_scalars();
         if self.tag_name.is_none() && stream.sol() {
             self.indented = stream.indentation();
         }
@@ -295,6 +298,11 @@ impl Scanner {
                 },
                 Parse::OpenName if token == Token::Word => {
                     self.tag_name = Some(stream.current().to_owned());
+                    self.tag_units = stream
+                        .current()
+                        .chars()
+                        .map(|ch| stream.unit_width(ch))
+                        .sum();
                     style = Some("tag");
                     Parse::Attributes
                 }
@@ -313,11 +321,9 @@ impl Scanner {
                 Parse::CloseName => {
                     let valid = if token == Token::Word {
                         let tag = stream.current();
-                        if self
-                            .context
-                            .last()
-                            .is_some_and(|cx| cx.tag != tag && config.implicit(&cx.tag))
-                        {
+                        if self.context.last().is_some_and(|cx| {
+                            cx.tag != tag && config.implicit(&cx.tag, self.encoded)
+                        }) {
                             self.context.pop();
                         }
                         !config.match_closing || self.context.last().is_some_and(|cx| cx.tag == tag)
@@ -352,13 +358,13 @@ impl Scanner {
                         while self
                             .context
                             .last()
-                            .is_some_and(|cx| config.grabs(&cx.tag, key))
+                            .is_some_and(|cx| config.grabs(&cx.tag, key, self.encoded))
                         {
                             self.context.pop();
                         }
-                        if token != Token::SelfCloseTag && !config.auto_closes(key) {
+                        if token != Token::SelfCloseTag && !config.auto_closes(key, self.encoded) {
                             self.context.push(Context {
-                                no_indent: config.no_indent(key)
+                                no_indent: config.no_indent(key, self.encoded)
                                     || self.context.last().is_some_and(|cx| cx.no_indent),
                                 tag: tag.unwrap_or_default(),
                                 indent: self.indented,
@@ -412,9 +418,11 @@ impl Scanner {
         {
             return None;
         }
-        if let (Some(start), Some(tag)) = (self.tag_start, &self.tag_name) {
+        if let Some(start) = self.tag_start
+            && self.tag_name.is_some()
+        {
             let offset = if config.multiline_tag_indent_past_tag {
-                tag.encode_utf16().count() + 2
+                self.tag_units + 2
             } else {
                 unit.saturating_mul(config.multiline_tag_indent_factor.max(1))
             };
@@ -436,9 +444,9 @@ impl Scanner {
                     break;
                 }
                 if if closing {
-                    config.implicit(&context.tag)
+                    config.implicit(&context.tag, self.encoded)
                 } else {
-                    config.grabs(&context.tag, tag)
+                    config.grabs(&context.tag, tag, self.encoded)
                 } {
                     stack = prev;
                 } else {

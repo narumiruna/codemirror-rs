@@ -64,7 +64,7 @@ fn apply_selection(editor: &mut EditorState, transaction: Transaction, event: Op
 }
 
 fn scroll_target(transaction: &Transaction) -> Option<usize> {
-    let legacy = transaction
+    let occurrence = transaction
         .effects()
         .iter()
         .find_map(|effect| effect.get(&SCROLL_TO_OCCURRENCE).copied());
@@ -72,8 +72,13 @@ fn scroll_target(transaction: &Transaction) -> Option<usize> {
         .effects()
         .iter()
         .find_map(|effect| effect.get(&SCROLL_INTO_VIEW).copied());
-    assert_eq!(target, legacy.map(ScrollTarget::at));
-    legacy
+    assert_eq!(target, occurrence);
+    assert_eq!(transaction.effects().len(), usize::from(target.is_some()));
+    target.map(|target| {
+        let pos = target.range.head();
+        assert_eq!(target, ScrollTarget::at(pos));
+        pos
+    })
 }
 
 #[test]

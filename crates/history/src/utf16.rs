@@ -25,6 +25,7 @@ mod grouping;
 mod installed;
 mod journal;
 mod replay;
+mod selection;
 mod wire;
 
 pub use config::{
@@ -34,8 +35,9 @@ pub use config::{
 pub use grouping::UpdateMetadata;
 use installed::require_driver_state;
 pub use installed::{
-    HISTORY_FIELD, INVERTED_EFFECTS, InstalledEffectInverter, InstalledHistory, history_field_json,
-    installed_history, redo, redo_selection, undo, undo_selection,
+    HISTORY_FIELD, INVERTED_EFFECTS, InstalledEffectInverter, InstalledHistory, can_redo_selection,
+    can_undo_selection, history_field_json, installed_history, redo, redo_depth, redo_selection,
+    replay_number, undo, undo_depth, undo_selection,
 };
 use journal::{AcceptedEdit, Journal, RecordOptions};
 pub use replay::HistoryUpdate;
@@ -71,11 +73,11 @@ impl History {
     }
 
     pub fn undo_depth(&self) -> usize {
-        self.journal.branch(false).entries.len()
+        self.journal.branch(false).depth()
     }
 
     pub fn redo_depth(&self) -> usize {
-        self.journal.branch(true).entries.len()
+        self.journal.branch(true).depth()
     }
 
     /// Apply changes and an optional selection measured in the result.
@@ -179,7 +181,7 @@ impl History {
                 AcceptedEdit {
                     changes: &plan.changes,
                     inverse: &tr.inverse,
-                    start_selection: self.state.selection(),
+                    start_selection: &self.state.selection().into(),
                     inverse_effects,
                 },
                 RecordOptions {

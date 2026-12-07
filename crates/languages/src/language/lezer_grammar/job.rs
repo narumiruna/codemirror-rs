@@ -38,6 +38,22 @@ impl LezerParseJob {
         ))
     }
 
+    pub(crate) fn viewport(
+        text: Text,
+        rows: NodeTypes,
+        strict: bool,
+        policy: EditorLinePolicy,
+    ) -> LrParseJob {
+        LrParseJob::new_physical(
+            text,
+            NativeLanguage::LezerGrammar,
+            &PARSER,
+            rows,
+            strict,
+            policy,
+        )
+    }
+
     pub(crate) fn with_config(
         text: Text,
         node_types: NodeTypes,
@@ -71,9 +87,53 @@ impl LezerParseJob {
 
 /// An owned Lezer grammar parse over raw UTF-16 code units.
 /// This job does not publish syntax. Standalone jobs retain no completed prefix.
-pub struct LezerUnitParseJob(LrUnitParseJob);
+pub struct LezerUnitParseJob(pub(super) LrUnitParseJob);
 
 impl LezerUnitParseJob {
+    pub(crate) fn ranged(
+        source: &[u16],
+        ranges: &[std::ops::Range<usize>],
+        rows: NodeTypes,
+        strict: bool,
+    ) -> Result<Self, ParseError> {
+        let origin = ranges[0].start;
+        let end = ranges.last().unwrap().end;
+        let local: Vec<_> = ranges
+            .iter()
+            .map(|r| r.start - origin..r.end - origin)
+            .collect();
+        let session = RecoveringSession::new_lr_unit_ranges(
+            PARSER.raw(),
+            source[origin..end].to_vec(),
+            &local,
+            strict,
+        )?;
+        Ok(Self(LrUnitParseJob::with_session(
+            session,
+            end - origin,
+            rows,
+            NativeLanguage::LezerGrammar,
+        )))
+    }
+
+    pub(crate) fn use_mounted_fragments<'a>(
+        &mut self,
+        gaps: impl Iterator<Item = (codemirror_syntax::TreeFragment<'a>, [bool; 2])>,
+    ) {
+        let session = self.0.session();
+        session.track_fragment_objects();
+        session.use_mounted_fragments(gaps);
+    }
+
+    pub(super) fn track_fragments(
+        &mut self,
+        fragments: &codemirror_syntax::session::PhysicalFragments,
+    ) -> bool {
+        let session = self.0.session();
+        session.track_fragment_objects();
+        session.use_physical_fragments(fragments)
+    }
+
     pub(crate) fn with_completed_prefix(self) -> Self {
         Self(self.0.with_completed_prefix())
     }
@@ -107,20 +167,30 @@ impl LezerUnitParseJob {
         self.0.advance_viewport(upto, rounds)
     }
 
-    pub(super) fn stage_exhausted(
+    /// Close at parsedPos, including the token at that position. Closure
+    /// happens after the clock budget is charged, outside the live quota.
+    pub(super) fn close_clock_slice(
         &mut self,
         step: &mut LezerParseStep,
         covered: usize,
     ) -> Result<(), ParseError> {
-        self.0.stage_exhausted(step, covered)
+        if step.output.is_none()
+            && step.rounds != 0
+            && let Some(pos) = self.0.session().position().filter(|pos| *pos >= covered)
+        {
+            let closed = self.0.advance_viewport(pos, usize::MAX)?;
+            step.output = closed.output;
+            step.output_work = closed.output_work;
+        }
+        Ok(())
     }
 
     pub(super) fn advance_prefix(
         &mut self,
         upto: usize,
-        rounds: usize,
+        budget: &crate::language::lezer::PrefixBudget,
     ) -> Result<Option<LezerParseOutput>, ParseError> {
-        self.0.advance_prefix(upto, rounds)
+        self.0.advance_budget(upto, budget)
     }
 
     /// Keep the live frontier when the supplied prefix equals the old input

@@ -19,6 +19,11 @@ try {
     }
 
     for (const example of [
+        ...[0,9,11,13].map(tail => ({
+            id: `a mandatory capture is read twice, trailing length ${tail}`,
+            pattern: String.raw`OK|^${'(a+)'.repeat(8)}(b|c)\9\1\2\3\4\5\6\7\8\1$`,
+            raw: 'OK\n' + 'a'.repeat(10) + 'bb' + 'a'.repeat(tail), replace: '[$1:$2:$9]',
+        })),
         {id: 'the last alternative clears the other capture', raw: '🦀ac ab cc bc\r\nca',
             pattern: '(?:([ab])|(c)){2}', replace: '[$1/$2]'},
         {id: 'a missing optional subgroup clears its earlier value', raw: '🦀abcb BCAb',

@@ -18,8 +18,11 @@ use super::{
     parser, tables, tokens, unit_syntax,
 };
 
-pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
-    Parser::deserialize_with_hooks(
+pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| parser(false));
+pub(super) static PHYSICAL: LazyLock<Parser> = LazyLock::new(|| parser(true));
+
+fn parser(physical: bool) -> Parser {
+    let parser = Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {
                 version: 14,
@@ -38,8 +41,17 @@ pub(super) static PARSER: LazyLock<Parser> = LazyLock::new(|| {
         &[],
     )
     .expect("valid tables for the pinned YAML grammar")
-    .with_deterministic_context_tracker(tokens::tracker())
-});
+    .with_compact_transitions()
+    .with_pruned_recovery();
+    let tracker = tokens::tracker();
+    if physical {
+        parser
+            .with_deterministic_context_tracker(tracker.with_cold_hash(|cx| cx.hash))
+            .with_indent_unit_fragments()
+    } else {
+        parser.with_deterministic_context_tracker(tracker)
+    }
+}
 
 pub(crate) fn stock_data_facet() -> &'static LanguageFacet {
     static FACET: LazyLock<LanguageFacet> = LazyLock::new(|| {
@@ -65,7 +77,17 @@ pub(crate) fn stock_node_types() -> &'static NodeTypes {
         // text can start with a closer inside a scalar or an unfinished flow.
         let [(map_indent, unit_map_indent), (seq_indent, unit_seq_indent)] =
             ['}', ']'].map(|closer| {
-                let byte: LrIndentStrategy = Arc::new(move |cx| cx.indent_closing(closer));
+                let byte: LrIndentStrategy = Arc::new(move |cx| {
+                    let node = cx.node();
+                    super::flow_indent(
+                        cx.line_context(),
+                        closer,
+                        node.range().start,
+                        node.children()
+                            .map(|child| (child.range(), child.name() == "⚠")),
+                        || cx.base_indent(),
+                    )
+                });
                 let unit: LrUnitIndent =
                     Arc::new(move |cx| unit_syntax::indent_flow(cx, closer as u16));
                 (byte, unit)
@@ -204,7 +226,11 @@ fn raw_unit_tree(raw: codemirror_syntax::SyntaxTree) -> SyntaxTree {
 }
 
 pub(in crate::language) fn move_leading_comments(tree: &mut SyntaxTree) {
-    tree.move_preceding_children(raw_comment_mapping);
+    // Physical output has already placed the skipped tokens. Rewriting its
+    // children would also discard the fragment proof for the next edit.
+    if !tree.raw().has_fragment_objects() {
+        tree.move_preceding_children(raw_comment_mapping);
+    }
 }
 
 fn raw_comment_mapping<'a>(
@@ -269,13 +295,16 @@ fn parse_pinned(
             new_range: 0..end,
         }
     });
-    let lr = if strict {
-        PARSER.parse(source)
+    let (tree, recovered) = if strict {
+        finish_tree(source, PARSER.parse(source), true)
     } else {
-        PARSER.parse_incremental(source, fragment)
-    };
-    let (tree, recovered) = finish_tree(source, lr, strict)
-        .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
+        // Recover separately, but retain any proven strict checkpoints before
+        // the error. A later edit can resume there without reusing error nodes.
+        PARSER
+            .parse_incremental_with_glr(source, fragment.as_slice())
+            .map(|(tree, error)| (tree, error.is_some()))
+    }
+    .map_err(|error| error.map_offset(|at| input.original_byte(at)))?;
     let root = convert(
         tree.root(),
         &|at| input.original_byte(at),

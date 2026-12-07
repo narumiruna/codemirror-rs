@@ -333,7 +333,7 @@ fn repairs_missing_delimiters_and_recovers_later_rules() {
     let doc = LessDocument::parse(Text::new(source));
     assert!(
         doc.nodes()
-            .any(|node| node.kind() == Error && &source[node.range()] == "😀")
+            .any(|node| node.kind() == Error && &source[node.range()] == "???😀")
     );
     assert!(
         doc.nodes()

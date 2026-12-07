@@ -82,7 +82,7 @@ impl FoldSyntax for YamlUnitFrontmatter {
             UnitNode::unmounted(root),
             state,
             line,
-            true,
+            self.wrapper.root().range().end == state.text().len(),
             state.text().len(),
         )
     }

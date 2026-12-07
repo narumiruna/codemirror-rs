@@ -19,6 +19,7 @@ try {
     const {ActiveResult, setActiveEffect, commitCharacters, autocompletion, CompletionContext,
         pickedCompletion, selectedCompletion, startCompletion} = await load('@codemirror/autocomplete');
     const {EditorState, Text, Transaction} = await load('@codemirror/state');
+    const {forceParsing} = await load('@codemirror/language');
     const {xml, completeFromSchema} = await load('@codemirror/lang-xml');
     const elements = [{name: 'ns:root', attributes: ['xmlns:ns'],
         completion: {label: 'ignored', apply: 'ns:root', commitCharacters: ['>', '😀', '\ud800']}}];
@@ -41,17 +42,12 @@ try {
     ]) {
         const lines = ['<!-- 😀\udc00\r -->', marked.replace('¦', '')];
         const pos = lines[0].length + 1 + marked.indexOf('¦');
-        const state = EditorState.create({doc: Text.of(lines), selection: {anchor: pos}, extensions: [
+        const initial = EditorState.create({doc: Text.of(lines), selection: {anchor: pos}, extensions: [
             xml({elements, attributes, autoCloseTags: false}), autocompletion(),
             EditorState.lineSeparator.of('||'),
         ]});
-        const [source] = state.languageDataAt('autocomplete', pos);
-        const context = new CompletionContext(state, pos, explicit);
-        const result = source(context), direct = independent(context);
-        assert.deepEqual(result, direct);
-        const {from, to = pos} = result;
         const trace = [];
-        const view = {state, dispatch(spec) {
+        const view = {state: initial, dispatch(spec) {
             const tr = this.state.update(spec);
             this.state = tr.state;
             const item = tr.annotation(pickedCompletion);
@@ -59,6 +55,13 @@ try {
                 event: tr.annotation(Transaction.userEvent), scroll: tr.scrollIntoView,
                 lines: tr.newDoc.toJSON().map(units), caret: tr.newSelection.main.head});
         }};
+        assert(forceParsing(view, initial.doc.length, Infinity), name);
+        const {state} = view;
+        const [source] = state.languageDataAt('autocomplete', pos);
+        const context = new CompletionContext(state, pos, explicit);
+        const result = source(context), direct = independent(context);
+        assert.deepEqual(result, direct);
+        const {from, to = pos} = result;
         assert(startCompletion(view));
         view.dispatch({effects: setActiveEffect.of([new ActiveResult(source, explicit, pos, result, from, to)])});
         const option = selectedCompletion(view.state);

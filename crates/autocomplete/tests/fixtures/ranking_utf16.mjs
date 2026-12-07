@@ -133,6 +133,13 @@ rank('default comparator uses sortText then label and stable collation ties', ''
         { label: 'first', sortText: hi }, { label: 'L', sortText: '' }] },
     labels('ÉCLAIR', 'eCLAIR'),
 ], { order: 'locale' });
+rank('default collation preserves implicit weights and secondary ties', '', [
+    labels(...['\ud7ff', '\ud800', '\ud801', '\udbff', '\udc00', '\udfff', '\ue000', '\ue001', '\ufffd',
+        '\uffff', '\u0378', '\u{f0000}', '猫', 'ﬃ', 'ffi', 'ß', 'ss', 'ﬁ', 'fi', 'ﬁ\u0301', 'ñ', 'n\u0303',
+        '\u{10000}', '\ud83d\ude00', '\ud800\u0301', '\ud800A', '\ud800a', '\ud800\u0000', '\ud800\ud800',
+        '\ue000\ue000', '\ud800\ue000', '\ue000\ud800', '\udfff\ud800', '\udfff\ue000',
+        'a\ud800', 'á\ud800', 'A\ud800', 'a\ud801', 'a\u0301\ud800', 'a\ud800\u0301']),
+], {order: 'locale'});
 rank('custom comparator sees metadata only for tied scores', 'v', [
     { options: [{ label: 'v0', detail: 'a', boost: 1 }, { label: 'v1', detail: lo }, { label: 'v2', detail: hi },
         { label: 'v3', detail: lo }, { label: 'v4' }] },

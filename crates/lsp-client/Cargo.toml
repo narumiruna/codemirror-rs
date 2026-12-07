@@ -5,12 +5,16 @@ edition.workspace = true
 publish = false
 description = "Language Server Protocol integration for CodeMirror editors"
 repository.workspace = true
-license.workspace = true
+license = "MIT AND Unicode-3.0 AND BSD-3-Clause AND CC-BY-SA-4.0"
 
 [dependencies]
 codemirror-autocomplete.workspace = true
+codemirror-language.workspace = true
 codemirror-lint.workspace = true
 codemirror-state.workspace = true
+codemirror-stream-parser.workspace = true
 codemirror-view.workspace = true
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
 serde_json = { version = "1", features = ["raw_value"] }
 unicode-segmentation = "1"

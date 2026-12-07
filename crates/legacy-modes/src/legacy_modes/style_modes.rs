@@ -14,8 +14,8 @@ use scanner::{AtRule, Hooks, Kind, Restriction, Scanner, Style, Token, after_spa
 use words::TABLES;
 
 pub use factory::{
-    LegacyCss, LegacyCssConfig, LegacyCssHookToken, LegacyCssKeywordOverrides, LegacyCssTokenHook,
-    LegacyCssTokenKind, mk_css,
+    LegacyCss, LegacyCssConfig, LegacyCssHookToken, LegacyCssKeywordOverrides, LegacyCssStateHook,
+    LegacyCssTokenHook, LegacyCssTokenKind, mk_css,
 };
 pub use words::{CSS_KEYWORDS, CssKeywords};
 
@@ -55,7 +55,7 @@ fn nested(mode: LegacyMode) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase {
+pub enum LegacyCssPhase {
     Top,
     Block,
     MaybeProperty,
@@ -74,11 +74,14 @@ enum Phase {
     Interpolation,
 }
 
+use LegacyCssPhase as Phase;
+
 #[derive(Clone, Copy, Debug)]
-struct Frame {
-    phase: Phase,
-    indent: usize,
+pub struct LegacyCssFrame {
+    pub phase: LegacyCssPhase,
+    pub indent: usize,
 }
+use LegacyCssFrame as Frame;
 
 struct Rules<'a> {
     hooks: Hooks<'a>,
@@ -134,9 +137,16 @@ impl State {
 #[derive(Clone, Debug)]
 pub struct LegacyCssState {
     scanner: Scanner,
-    phase: Phase,
+    parser: LegacyCssParserState,
+}
+
+/// Parser fields available to character and continuation hooks.
+#[derive(Clone, Debug)]
+pub struct LegacyCssParserState {
+    pub phase: LegacyCssPhase,
     frames: Vec<Frame>,
     restriction: Restriction,
+    pub user_data: serde_json::Value,
 }
 
 impl LegacyCssState {
@@ -144,18 +154,35 @@ impl LegacyCssState {
         let phase = if inline { Phase::Block } else { Phase::Top };
         Self {
             scanner: Scanner::default(),
-            phase,
-            frames: vec![Frame { phase, indent: 0 }],
-            restriction: Restriction::None,
+            parser: LegacyCssParserState {
+                phase,
+                frames: vec![Frame { phase, indent: 0 }],
+                restriction: Restriction::None,
+                user_data: serde_json::Value::Null,
+            },
         }
     }
 
     fn token(&mut self, stream: &mut StringStream<'_>, rules: Rules<'_>) -> Style {
-        let Token(kind, mut style) = self.scanner.scan(rules.hooks, stream)?;
+        let Token(kind, mut style) = self.scanner.scan(rules.hooks, stream, &mut self.parser)?;
         if kind != Kind::Comment {
-            self.phase = self.parse(kind, stream, &mut style, &rules);
+            self.parser.phase = self.parser.parse(kind, stream, &mut style, &rules);
         }
         style
+    }
+
+    fn indent(&self, text_after: &str, indent_unit: usize) -> Option<usize> {
+        self.parser.indent(text_after, indent_unit)
+    }
+}
+
+impl LegacyCssParserState {
+    /// Delimiter contexts in root-first order. The last one is `state.context`.
+    pub fn contexts(&self) -> &[LegacyCssFrame] {
+        &self.frames
+    }
+    pub fn current_context_mut(&mut self) -> &mut LegacyCssFrame {
+        self.frames.last_mut().unwrap()
     }
 
     fn indent(&self, text_after: &str, indent_unit: usize) -> Option<usize> {

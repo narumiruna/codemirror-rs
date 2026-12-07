@@ -19,6 +19,14 @@ pub struct DiagnosticMarker<D = Diagnostic> {
 }
 
 impl<D> DiagnosticMarker<D> {
+    pub(super) fn point_at_source(diagnostics: Vec<Arc<D>>) -> Self {
+        Self {
+            diagnostics: diagnostics.into(),
+            point: true,
+            inclusive_end: false,
+        }
+    }
+
     pub fn diagnostics(&self) -> &[Arc<D>] {
         &self.diagnostics
     }

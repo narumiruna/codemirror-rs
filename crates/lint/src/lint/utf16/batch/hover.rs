@@ -21,7 +21,7 @@ use crate::lint::providers::combine_callbacks;
 
 use super::{
     BATCH, Diagnostic,
-    action::TooltipActions,
+    action::ButtonEvents,
     config::{CONFIG, Input},
 };
 
@@ -225,14 +225,14 @@ pub fn plan_navigation_hover(
 #[derive(Debug)]
 pub struct LintTooltipPlan {
     tooltip: LintTooltip,
-    actions: TooltipActions,
+    actions: ButtonEvents,
 }
 
 impl LintTooltipPlan {
     fn new(tooltip: LintTooltip) -> Self {
         Self {
             tooltip,
-            actions: TooltipActions::default(),
+            actions: ButtonEvents::default(),
         }
     }
 
@@ -282,7 +282,19 @@ impl LintTooltipPlan {
         tooltip
     }
 
-    /// Plan the selected button's action against the current state. The host
+    /// Execute a button in its owning editor. Retain this binding for paired events.
+    pub fn run_action(
+        &mut self,
+        host: &mut dyn super::ActionHost,
+        row: usize,
+        button: usize,
+        now: Instant,
+    ) -> Result<bool, EditError> {
+        self.actions
+            .run(host, &self.tooltip.diagnostics, row, button, now)
+    }
+
+    /// Plan the selected button's state-only action against the current state. The host
     /// prevents the default event and applies the plan if permitted. Use one
     /// plan for the lifetime of the rendered buttons and monotonic event times.
     /// Events on one button less than 100 ms apart do not repeat the action.

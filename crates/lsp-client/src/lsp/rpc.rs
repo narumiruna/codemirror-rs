@@ -106,7 +106,6 @@ pub enum RpcMessage {
     },
 }
 
-#[cfg(unix)]
 pub(in crate::lsp) enum RawPayload<'a> {
     Result(&'a str),
     Notification(&'a str),
@@ -130,9 +129,22 @@ impl RpcMessage {
         body: &[u8],
         include_notifications: bool,
     ) -> Result<Option<(Self, RawPayload<'_>)>, RpcError> {
-        use std::collections::BTreeMap;
+        Self::raw_payload(body, include_notifications, false)
+    }
 
+    pub(in crate::lsp) fn session_payload(
+        body: &[u8],
+    ) -> Result<Option<(Self, RawPayload<'_>)>, RpcError> {
+        Self::raw_payload(body, true, true)
+    }
+
+    fn raw_payload(
+        body: &[u8],
+        include_notifications: bool,
+        all_params: bool,
+    ) -> Result<Option<(Self, RawPayload<'_>)>, RpcError> {
         use serde_json::value::RawValue;
+        use std::collections::BTreeMap;
 
         let text = std::str::from_utf8(body).map_err(|_| RpcError::InvalidJson)?;
         let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(text) else {
@@ -156,11 +168,17 @@ impl RpcMessage {
                     | super::window::LOG_METHOD
             );
             let params = fields.get("params").map(|raw| raw.get());
-            if !stock && params.is_none_or(|raw| serde_json::from_str::<Value>(raw).is_ok()) {
+            if params.is_none() && all_params
+                || !all_params
+                    && !stock
+                    && params.is_none_or(|raw| serde_json::from_str::<Value>(raw).is_ok())
+            {
                 return Ok(None);
             }
             let params = params
-                .filter(|raw| raw.starts_with('{') || !stock && raw.starts_with('['))
+                .filter(|raw| {
+                    raw.starts_with('{') || (all_params || !stock) && raw.starts_with('[')
+                })
                 .ok_or(RpcError::InvalidMessage("params"))?;
             // Replace only this borrowed slice of the input. The scalar parser
             // still sees every other field, including repeated field names.

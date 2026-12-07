@@ -36,7 +36,7 @@ fn configured_hits_match_the_pinned_plugins() {
             "python" => Document::Python(PythonDocument::parse(Text::new(source))),
             mode => panic!("unknown mode {mode}"),
         };
-        assert_eq!(doc.is_recovered(), name.starts_with("missing "), "{name}");
+        assert_eq!(doc.is_recovered(), row["recovered"] == true, "{name}");
         for check in row["checks"].as_array().unwrap() {
             let head = check[0].as_u64().unwrap() as usize;
             let actual = doc.find(head, config).map_or(Value::Null, |hit| {
@@ -63,35 +63,6 @@ fn configured_hits_match_the_pinned_plugins() {
                 );
             }
         }
-    }
-}
-
-#[test]
-fn python_config_does_not_match_in_the_unparsed_suffix() {
-    // An unexpected `]` still leaves this suffix unparsed.
-    let source = "first = (1)\r\nbroken = ]\r\nlater = [2] # «😀»\r\n";
-    let doc = PythonDocument::parse(Text::new(source));
-    assert!(doc.is_recovered());
-    let config = BracketConfig {
-        brackets: "«»",
-        ..BracketConfig::default()
-    };
-    let open = source.find('(').unwrap();
-    let close = source.find(')').unwrap();
-    assert_eq!(
-        doc.bracket_near_with_config(open, config),
-        Some(BracketMatch {
-            start: open..open + 1,
-            end: Some(close..close + 1),
-            matched: true,
-        })
-    );
-    for head in source.find("broken").unwrap()..=source.len() {
-        assert_eq!(
-            doc.bracket_near_with_config(head, config),
-            None,
-            "byte {head}"
-        );
     }
 }
 

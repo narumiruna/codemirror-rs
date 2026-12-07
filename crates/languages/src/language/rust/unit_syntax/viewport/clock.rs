@@ -28,7 +28,12 @@ impl ScheduledViewport for RustUnitViewport {
         Ok(attachment(state)?.and_then(|value| {
             let revision = value.revision.clone()?;
             Some(Status {
-                ready: self.ready(&revision).map(|s| s.coverage()),
+                ready: value
+                    .timed
+                    .as_ref()
+                    .and_then(|cx| cx.ready())
+                    .map(|s| s.coverage())
+                    .or_else(|| self.ready(&revision).map(|s| s.coverage())),
                 published: value.syntax.as_ref().map(|s| s.coverage()),
                 revision,
             })
@@ -41,11 +46,24 @@ impl ScheduledViewport for RustUnitViewport {
         target: usize,
         rounds: usize,
     ) -> Result<(usize, bool), Self::Error> {
+        if let Some(cx) = attachment(state)
+            .map_err(EditError::from)?
+            .and_then(|v| v.timed.clone())
+        {
+            return cx
+                .ensure_target(target, rounds)
+                .map_err(RustUnitViewportError::Parse);
+        }
         self.ensure(state, target, rounds)
             .map(|(used, syntax)| (used, syntax.is_some()))
     }
 
     fn publication_plan(&self, state: &EditorState) -> Result<Option<TransactionPlan>, EditError> {
+        if let Some(v) = attachment(state)?
+            && let (Some(cx), Some(rev)) = (&v.timed, &v.revision)
+        {
+            return cx.worker_plan(&super::PUBLISH, rev, super::RustUnitSyntax::coverage);
+        }
         self.publication_plan(state)
     }
 }
@@ -54,7 +72,7 @@ impl ScheduledViewport for RustUnitViewport {
 /// Use one scheduler per view. Forward each accepted external update,
 /// including focus and geometry. Rebuild it if the host replaces the view
 /// state. The host delivers idle wakes and sets their live-round quotas.
-pub struct RustUnitClockScheduler(ClockScheduler<RustUnitViewport>);
+pub struct RustUnitClockScheduler(pub(in crate::language) ClockScheduler<RustUnitViewport>);
 
 impl RustUnitClockScheduler {
     /// Bind to the view and report initial work without parsing.
@@ -87,6 +105,14 @@ impl RustUnitClockScheduler {
     ) -> Result<Option<RustUnitIdleStep>, RustUnitViewportError> {
         self.0
             .run_idle(view, work, clock, |slice, viewport, state, target| {
+                if let Some(cx) = attachment(state)
+                    .map_err(EditError::from)?
+                    .and_then(|v| v.timed.clone())
+                {
+                    return cx
+                        .idle(target, rounds, slice)
+                        .map_err(RustUnitViewportError::Parse);
+                }
                 viewport
                     .ensure_with(state, target, |job, covered| {
                         let (mut step, used, exhausted) = slice.run(

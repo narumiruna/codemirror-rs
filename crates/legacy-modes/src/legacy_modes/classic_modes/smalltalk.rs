@@ -68,13 +68,13 @@ impl State {
         self.user_indentation_delta = 0.0;
     }
 
-    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> usize {
+    pub(super) fn indent(&self, text_after: &str, indent_unit: usize) -> i128 {
         let delta = if self.scan == Scan::Base && text_after.starts_with(']') {
             -1.0
         } else {
             self.user_indentation_delta
         };
-        ((self.indentation as f64 + delta) * indent_unit as f64) as usize
+        ((self.indentation as f64 + delta) * indent_unit as f64) as i128
     }
 
     fn base(

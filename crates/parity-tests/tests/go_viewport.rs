@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use codemirror_rs::{
-    Change, ChangeSet, EditorState, Text, Transaction,
+    Assoc, Change, ChangeSet, EditorState, Extension, Text, Transaction,
     language::{
         go::GoParseJob,
         lezer::{LrParseOutput, LrStateExt, ParseError, SyntaxTree},
     },
-    language_data::{NativeLanguage, attached_language_snapshot, go_language},
+    language_data::{
+        GoCompletionSource, NativeLanguage, attached_language_snapshot, go_extension, go_language,
+    },
     view::{EditorView, LrViewportExt, Viewport},
 };
 use serde_json::{Value, json};
@@ -93,6 +95,62 @@ fn go_viewport_replays_implicit_semicolons_and_edit_coverage() {
             .unwrap()
     );
     assert!(inspect(&view, "full").complete);
+}
+
+#[test]
+fn byte_completion_reads_prefix_names_without_adopting_private_syntax() {
+    let doc = format!(
+        "package p\r\nvar first = 1\r\n{}var tail = 2\r\n",
+        "// 🦀\r\n".repeat(1000)
+    );
+    let state = EditorState::with_extensions(
+        &doc,
+        Extension::group([go_language().viewport_extension(), go_extension()]),
+    )
+    .unwrap();
+    assert!(attached_language_snapshot(&state).is_none());
+    let unpublished = state.clone();
+    let mut view = EditorView::<()>::new(state);
+    let at = doc.find("tail").unwrap() + 2;
+    let sources =
+        view.state()
+            .language_data_at::<GoCompletionSource>("autocomplete", at, Assoc::Before);
+    let [fixed, local, ..] = sources[..] else {
+        panic!("missing Go completion support")
+    };
+    // The byte adapter needs an accepted publication, not a parser job.
+    assert!(unpublished.lr_syntax_tree(GO, 0).is_none());
+    assert!(fixed(&unpublished, at, true).is_none());
+    assert!(local(&unpublished, at, true).is_none());
+    let show = |state: &EditorState| {
+        let hit = local(state, at, true).unwrap();
+        assert_eq!(hit.from, at);
+        assert_eq!(
+            hit.options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            ["first"]
+        );
+        assert!(local(state, at, false).is_none());
+        assert_eq!(fixed(state, at, false).unwrap().from, at - 2);
+        for invalid in [doc.find('🦀').unwrap() + 1, doc.len() + 1] {
+            assert!(fixed(state, invalid, true).is_none());
+            assert!(local(state, invalid, true).is_none());
+        }
+    };
+    let before = view.state().clone();
+    let tree = before.lr_syntax_tree(GO, 0).unwrap();
+    assert!(tree.tree.root().range().end < at);
+    show(&before);
+    view.ensure_lr_syntax_tree(GO, doc.len(), 30_000)
+        .unwrap()
+        .unwrap();
+    show(view.state());
+    assert!(view.force_lr_parsing(GO, doc.len(), 0).unwrap());
+    assert!(local(view.state(), at, true).is_none()); // Inside DefName.
+    assert!(fixed(view.state(), at, true).is_none());
+    show(&before);
 }
 
 #[test]

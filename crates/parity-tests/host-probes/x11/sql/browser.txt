@@ -1,0 +1,6 @@
+["sql-typed",true,"where zz;",8,8,["1"],["zza*","zzb"],[],["input.type:-:where zz;"],[]]
+pixels f1faff e2f2ff 1177cc f5f5f5
+["sql-down",true,"where zz;",8,8,["1"],["zza","zzb*"],[],[],["ArrowDown:true"]]
+pixels f1faff e2f2ff f5f5f5 1177cc
+["sql-pick",true,"where zzb;",9,9,["1"],[],[],["input.complete:zzb:where zzb;"],[]]
+pixels f1faff e2f2ff ffffff ffffff

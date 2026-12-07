@@ -15,7 +15,7 @@ use crate::{
         BidiIsolateOptions, HighlightSpan, IndentOptions, StreamSettings,
         bidi::IsolateRanges,
         lezer::{ParseError, ReuseStats, SyntaxTree},
-        line_projection::{EditorOffsets, splits_crlf},
+        line_projection::EditorOffsets,
         wast::WastLinePolicy,
     },
     language_data::{
@@ -33,6 +33,8 @@ mod selection;
 mod state;
 mod tree;
 pub mod utf16;
+mod viewport;
+pub use viewport::FrontmatterViewport;
 
 pub use selection::select_yaml_frontmatter_parent_syntax;
 
@@ -251,16 +253,40 @@ impl YamlFrontmatterLanguage {
         text: Text,
         line_policy: WastLinePolicy,
     ) -> Result<YamlFrontmatterDocument, SyntaxUpdateError> {
-        let frontmatter =
-            YamlFrontmatter::parse_with_prefix(&text, None, line_policy.lone_cr_breaks())
-                .map(Arc::new);
-        let body_start = frontmatter.as_ref().map_or(0, |front| front.body.start);
-        let body = self.content.parse(&text, body_start, line_policy)?;
+        self.parse_to(text, line_policy, None)
+    }
+
+    fn parse_to(
+        &self,
+        text: Text,
+        line_policy: WastLinePolicy,
+        cutoff: Option<usize>,
+    ) -> Result<YamlFrontmatterDocument, SyntaxUpdateError> {
+        let pending =
+            cutoff.and_then(|at| viewport::initial(&self.content, &text, line_policy, at));
+        let (frontmatter, body_start, body) = if let Some(pending) = &pending {
+            (
+                pending.stage.header.clone(),
+                pending.stage.body_start(),
+                pending.stage.body.clone(),
+            )
+        } else {
+            let front =
+                YamlFrontmatter::parse_with_prefix(&text, None, line_policy.lone_cr_breaks())
+                    .map(Arc::new);
+            let start = front.as_ref().map_or(0, |f| f.body.start);
+            (
+                front,
+                start,
+                Arc::new(self.content.parse(&text, start, line_policy)?),
+            )
+        };
         Ok(YamlFrontmatterDocument {
             text,
             frontmatter,
             body_start,
-            body: Arc::new(body),
+            body,
+            pending,
             content: self.content.clone(),
             line_policy,
             editor_offsets: OnceLock::new(),
@@ -278,6 +304,7 @@ pub struct YamlFrontmatterDocument {
     frontmatter: Option<Arc<YamlFrontmatter>>,
     body_start: usize,
     body: Arc<SupportedDocument>,
+    pending: Option<viewport::Pending>,
     content: ContentParser,
     line_policy: WastLinePolicy,
     editor_offsets: OnceLock<EditorOffsets>,
@@ -290,6 +317,7 @@ struct MountUpdate {
     frontmatter: Option<Arc<YamlFrontmatter>>,
     body_start: usize,
     local_changes: Option<ChangeSet>,
+    remount_body: bool,
 }
 
 fn body_error(error: SyntaxUpdateError, start: usize) -> SyntaxUpdateError {
@@ -310,7 +338,15 @@ impl YamlFrontmatterDocument {
             return Ok(());
         }
         let update = self.prepare_update(changes)?;
-        if let (Some(local), Some(body)) = (&update.local_changes, Arc::get_mut(&mut self.body)) {
+        if self.pending.is_some() {
+            self.body = Arc::new(self.content.parse(
+                &update.text,
+                update.body_start,
+                self.line_policy,
+            )?);
+        } else if !update.remount_body
+            && let (Some(local), Some(body)) = (&update.local_changes, Arc::get_mut(&mut self.body))
+        {
             body.apply_changes(local)
                 .map_err(|error| body_error(error, update.body_start))?;
         } else {
@@ -320,6 +356,7 @@ impl YamlFrontmatterDocument {
             Some(self.body.text().as_str()),
             update.text.slice(update.body_start..update.text.len())
         );
+        self.pending = None;
         self.editor_offsets.take();
         self.isolate_ranges.take();
         self.wrapper.take();
@@ -341,6 +378,7 @@ impl YamlFrontmatterDocument {
             frontmatter: update.frontmatter,
             body_start: update.body_start,
             body,
+            pending: None,
             content: self.content.clone(),
             line_policy: self.line_policy,
             editor_offsets: OnceLock::new(),
@@ -366,23 +404,36 @@ impl YamlFrontmatterDocument {
                 .any(|(range, _)| range.start < self.body_start && self.body_start < range.end)
         {
             let local = changes
-                .changes()
+                .text_changes()
                 .filter(|(range, _)| range.start >= self.body_start)
                 .map(|(range, insert)| {
-                    Change::new(
+                    Change::from_text(
                         range.start - self.body_start..range.end - self.body_start,
-                        insert,
+                        insert.clone(),
                     )
                 });
             Some(ChangeSet::new(local.collect())?)
         } else {
             None
         };
+        // Even unchanged content starts a new inner parse if the open
+        // fragment cut excludes the outer Body node. Its interior fragments
+        // can still move into that parse at body-relative positions.
+        let remount_body = local_changes.as_ref().is_some_and(ChangeSet::is_empty)
+            && matches!(self.body.syntax(), NativeSyntax::LezerGrammar(_))
+            && changes.changes().last().is_some_and(|(last, _)| {
+                let input = self.line_policy.input(&self.text);
+                let distance =
+                    input.normalized_byte(last.end)..input.normalized_byte(self.body_start);
+                input.text[distance].encode_utf16().take(25).count() < 25
+                    || input.text.encode_utf16().take(4097).count() <= 4096
+            });
         Ok(MountUpdate {
             text,
             frontmatter,
             body_start,
             local_changes,
+            remount_body,
         })
     }
 
@@ -391,6 +442,11 @@ impl YamlFrontmatterDocument {
         update: &MountUpdate,
     ) -> Result<Arc<SupportedDocument>, SyntaxUpdateError> {
         match &update.local_changes {
+            Some(local) if update.remount_body => self
+                .body
+                .remount_lezer(local)
+                .map(Arc::new)
+                .map_err(|error| body_error(error, update.body_start)),
             Some(local) if local.is_empty() => Ok(Arc::clone(&self.body)),
             Some(local) => self
                 .body
@@ -458,8 +514,17 @@ impl YamlFrontmatterDocument {
     /// A tracked state snapshot builds this tree before publication. For a
     /// standalone document, this query builds and caches the tree on demand.
     pub fn wrapper_tree(&self) -> Result<&SyntaxTree, ParseError> {
+        if let Some(outer) = self.pending.as_ref().and_then(|p| p.stage.outer.as_deref()) {
+            return Ok(outer);
+        }
         self.wrapper
-            .get_or_init(|| tree::parse(&self.text, self.line_policy == WastLinePolicy::ExplicitLf))
+            .get_or_init(|| {
+                tree::parse(
+                    &self.text,
+                    self.line_policy == WastLinePolicy::ExplicitLf,
+                    None,
+                )
+            })
             .as_ref()
             .map_err(|&error| error)
     }
@@ -472,7 +537,20 @@ impl YamlFrontmatterDocument {
     /// The absolute source range of the native content mount. With explicit
     /// LF on raw text, it can start one byte after the outer `Body` node.
     pub fn body_range(&self) -> Range<usize> {
-        self.body_start..self.text.len()
+        let end = match (self.pending.as_ref(), self.body()) {
+            (Some(_), NativeSyntax::LezerGrammar(body)) => {
+                self.body_start + body.root().range().end
+            }
+            _ => self.text.len(),
+        };
+        self.body_start..end
+    }
+
+    /// Prefix coverage in document bytes. The last token can end past this boundary.
+    pub fn parsed_to(&self) -> usize {
+        self.pending
+            .as_ref()
+            .map_or(self.text.len(), |p| p.stage.through)
     }
 
     /// The body syntax. Add `body_range().start` to map its positions to the source.
@@ -494,8 +572,10 @@ impl YamlFrontmatterDocument {
             None => None,
         };
         let offset = self.body_start;
-        let body = if range.end > offset && !range.is_empty() {
-            let local = range.start.max(offset) - offset..range.end - offset;
+        let from = range.start.max(offset);
+        let to = range.end.min(self.body_range().end);
+        let body = if from < to {
+            let local = from - offset..to - offset;
             Some(self.body.highlights(local)?)
         } else {
             None
@@ -520,7 +600,7 @@ impl YamlFrontmatterDocument {
         settings: StreamSettings,
         options: IndentOptions<'_>,
     ) -> Option<usize> {
-        if !self.text.is_char_boundary(position) || splits_crlf(self.text.as_str(), position) {
+        if !self.text.is_char_boundary(position) || self.text.splits_raw_crlf(position) {
             return None;
         }
         if let Some(frontmatter) = &self.frontmatter {
@@ -534,6 +614,10 @@ impl YamlFrontmatterDocument {
             if position <= self.body_start {
                 return Some(0);
             }
+        }
+        if position < self.body_start || self.pending.is_some() && position > self.body_range().end
+        {
+            return Some(0);
         }
         if let NativeSyntax::Yaml(body) = self.body()
             && (position == self.body_start
@@ -566,9 +650,13 @@ impl YamlFrontmatterDocument {
         }
         let offset = self.body_start;
         if line_start >= offset {
+            let end = self.body_range().end;
+            if line_start >= end {
+                return None;
+            }
             let range = self
                 .body()
-                .foldable(line_start - offset, line_end - offset)?;
+                .foldable(line_start - offset, line_end.min(end) - offset)?;
             return Some(range.start + offset..range.end + offset);
         }
         let yaml = self.frontmatter.as_ref()?.yaml();

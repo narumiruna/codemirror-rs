@@ -2,15 +2,18 @@ use codemirror_languages::{
     language::{
         lezer::SyntaxTree,
         markdown::{
-            MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser, markdown_syntax_utf16,
-            markdown_utf16_with_code_languages,
+            MarkdownConfig, MarkdownUnitCodeConfig, MarkdownUnitCodeParser,
+            markdown_code_worker_utf16, markdown_syntax_utf16, markdown_utf16_with_code_languages,
+            markdown_utf16_with_deferred_code_languages,
         },
         wast::{parse_raw, parse_raw_utf16},
     },
     language_data::wast_language,
 };
 use codemirror_state::utf16::{EditorSelection, EditorState, Text, TextInput};
+use codemirror_view::view::utf16::EditorView;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 struct Case {
     name: String,
@@ -129,15 +132,16 @@ fn owned_wast_units_match_the_pinned_named_view_at_eof() {
 
 #[test]
 fn configured_markdown_wast_ranges_match_the_pinned_named_view() {
-    let language = wast_language().configure(Some(true), None);
+    let parser = MarkdownUnitCodeParser::Wast(wast_language().configure(Some(true), None));
+    let direct = markdown_utf16_with_deferred_code_languages(
+        MarkdownConfig::default(),
+        Arc::new(|_| None),
+        Some(parser.clone()),
+    );
     let extension = markdown_utf16_with_code_languages(
         MarkdownConfig::default(),
         MarkdownUnitCodeConfig {
-            code_languages: [(
-                "wast".encode_utf16().collect(),
-                MarkdownUnitCodeParser::Wast(language),
-            )]
-            .into(),
+            code_languages: [("wast".encode_utf16().collect(), parser)].into(),
             default_code_language: None,
         },
     );
@@ -179,49 +183,69 @@ fn configured_markdown_wast_ranges_match_the_pinned_named_view() {
             }))
             .collect::<Vec<_>>();
         let doc = Text::from_lines(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
-        let state = EditorState::new_with_extensions(
-            TextInput::Text(&doc),
-            EditorSelection::single(0, 0),
-            extension.clone(),
-        )
-        .unwrap();
-        let syntax = markdown_syntax_utf16(&state).unwrap().unwrap();
-        let [mount] = syntax.code_overlays() else {
-            panic!("{name}: expected one completed WAST mount")
+        let state = |extension| {
+            EditorState::new_with_extensions(
+                TextInput::Text(&doc),
+                EditorSelection::single(0, 0),
+                extension,
+            )
+            .unwrap()
         };
-        let ranges = mount
-            .included_ranges()
-            .iter()
-            .map(|r| [r.start, r.end])
-            .collect::<Vec<_>>();
-        assert_eq!(json!(ranges), row["ranges"], "{name}");
-        assert_eq!(mount.tree().root().range(), 0..number("len"), "{name}");
-        assert_signature(
-            mount.tree(),
-            (number("max_depth"), number("nodes")),
-            row["hash"].as_str().unwrap(),
-            name,
+        let check = |s: &EditorState, expected: &Value| {
+            let syntax = markdown_syntax_utf16(s).unwrap().unwrap();
+            let [mount] = syntax.code_overlays() else {
+                panic!("{name}: expected one WAST mount")
+            };
+            let ranges: Vec<_> = mount
+                .included_ranges()
+                .iter()
+                .map(|r| [r.start, r.end])
+                .collect();
+            assert_eq!(json!(ranges), expected["ranges"], "{name}");
+            assert_eq!(
+                json!(mount.tree().root().range().end),
+                expected["len"],
+                "{name}"
+            );
+            assert_signature(
+                mount.tree(),
+                serde_json::from_value(json!([expected["max_depth"], expected["nodes"]])).unwrap(),
+                expected["hash"].as_str().unwrap(),
+                name,
+            );
+        };
+        check(&state(direct.clone()), &row);
+        let seed = state(extension.clone());
+        check(&seed, &row["initial"]);
+        let mut view = EditorView::new(seed.clone());
+        let worker = markdown_code_worker_utf16();
+        let ticket = worker.pending(&view).unwrap().unwrap();
+        assert!(
+            worker
+                .run(&mut view, &ticket, usize::MAX, ())
+                .unwrap()
+                .unwrap()
+                .published
         );
+        check(view.state(), &row["idle"]);
+        assert!(worker.pending(&view).unwrap().is_none());
+        check(&seed, &row["initial"]);
     }
 }
 
 #[test]
-fn strict_cutoff_keeps_native_output_and_leaves_the_tape_live() {
+fn strict_cutoff_packs_the_tree_and_leaves_the_tape_live() {
     let (case, units) = cases().next().unwrap();
     let len = units.len();
     let language = wast_language().configure(Some(true), None);
     let mut job = language.parse_job_utf16(units);
     // Consuming the final ')' reaches this cutoff before the real EOF round
-    // reduces the remaining stack. Keep the existing native staged output.
+    // reduces the remaining stack. The pin packs both to the same named view.
     let prefix = job.advance(len - 1, len + 1).unwrap().output.unwrap();
     assert!(!prefix.complete);
     assert_eq!(prefix.parsed_to, len - 1);
     assert_eq!(prefix.tree.root().range(), 0..len);
-    let rows = rows(&prefix.tree);
-    assert_eq!(
-        (rows.iter().map(|row| row.0).max().unwrap(), rows.len()),
-        (2504, 7511)
-    );
+    assert_pinned(&case, &prefix.tree, len);
 
     let output = job.advance(len, 1).unwrap().output.unwrap();
     assert!(output.complete);

@@ -93,8 +93,6 @@ fn bundles_supply_pinned_keys_and_native_initialize_capabilities() {
     let mut expected_caps = composition["capabilities"].as_object().unwrap().clone();
     expected_caps.remove("general");
     expected_caps.remove("window");
-    expected_caps.get_mut("textDocument").unwrap()["completion"]["completionItem"]["snippetSupport"] =
-        json!(false);
     let mut session = LspSession::new(NonZeroUsize::MIN);
     let (_, wire) = session
         .initialize(Map::from_iter([(

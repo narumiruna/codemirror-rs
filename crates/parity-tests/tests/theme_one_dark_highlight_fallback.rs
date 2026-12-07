@@ -29,7 +29,7 @@ fn fresh_one_dark_style() -> HighlightStyle<'static> {
     let mut rules = Vec::new();
     for rule in stock["highlightRules"].as_array().unwrap() {
         let tags = rule["tags"].as_array().unwrap();
-        let mut selectors: Vec<_> = tags
+        let selectors: Vec<_> = tags
             .iter()
             .map(|tag| {
                 let tag = tag.as_str().unwrap();
@@ -47,13 +47,6 @@ fn fresh_one_dark_style() -> HighlightStyle<'static> {
                 })
             })
             .collect();
-        // Match the native selector order so this tests identity, not value inequality.
-        if matches!(
-            tags[0].as_str(),
-            Some("function(variableName)" | "definition(name)")
-        ) {
-            selectors.swap(0, 1);
-        }
         let style = &rule["style"];
         let mut properties = HighlightProperties {
             foreground: style["color"]

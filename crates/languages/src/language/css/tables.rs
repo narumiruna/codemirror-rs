@@ -12,15 +12,11 @@ use super::{
 pub(super) const NODE_NAMES: &str = "⚠ Unit VariableName VariableName QueryCallee Comment StyleSheet RuleSet UniversalSelector TagSelector TagName NamespacedTagSelector NamespaceName TagName NestingSelector ClassSelector . ClassName PseudoClassSelector : :: PseudoClassName PseudoClassName ) ( ArgList ValueName ParenthesizedValue AtKeyword ; ] [ BracketedValue } { BracedValue ColorLiteral NumberLiteral StringLiteral BinaryExpression BinOp CallExpression Callee IfExpression if ArgList IfBranch KeywordQuery FeatureQuery FeatureName BinaryQuery LogicOp ComparisonQuery ColorLiteral CompareOp UnaryQuery UnaryQueryOp ParenthesizedQuery SelectorQuery selector ParenthesizedSelector StyleQuery style ParenthesedQuery CallQuery ArgList PropertyName , PropertyName UnaryQuery ParenthesedQuery BinaryQuery ParenthesedQuery ParenthesedQuery StyleFeature PropertyName StyleRange PseudoQuery CallLiteral CallTag ParenthesizedContent PseudoClassName ArgList IdSelector IdName AttributeSelector AttributeName NamespacedAttribute NamespaceName AttributeName MatchOp MatchFlag ChildSelector ChildOp DescendantSelector SiblingSelector SiblingOp Block Declaration PropertyName Important ImportStatement import Layer layer LayerName layer MediaStatement media CharsetStatement charset NamespaceStatement namespace NamespaceName KeyframesStatement keyframes KeyframeName KeyframeList KeyframeSelector KeyframeRangeName SupportsStatement supports ScopeStatement scope to FontFeatureStatement font-feature-values FontName AtRule Styles";
 pub(super) const REPEAT_NODE_COUNT: u16 = 17;
 
-pub(super) fn parser(top_rule: [u16; 2], hash_color: Specializer, exact_units: bool) -> Parser {
-    let comment = if exact_units {
-        Tokenizer::Local(
-            LocalTokenGroup::new("m~RRYZ[z{a~~g~aO$c~~dP!P!Qg~lO$d~~", 28, Some(156))
-                .expect("verified @lezer/css local token data"),
-        )
-    } else {
-        tokens::external(tokens::comment, false)
-    };
+pub(super) fn parser(top_rule: [u16; 2], hash_color: Specializer) -> Parser {
+    let comment = Tokenizer::Local(
+        LocalTokenGroup::new("m~RRYZ[z{a~~g~aO$c~~dP!P!Qg~lO$d~~", 28, Some(156))
+            .expect("verified @lezer/css local token data"),
+    );
     Parser::deserialize_with_hooks(
         GrammarSpec {
             tables: SerializedTables {

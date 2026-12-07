@@ -1,0 +1,16 @@
+{"phase":"empty","scroll":0,"band":[],"selection":[0,0],"owner":"list","list":"Erreurs","close":"Fermer","count":1,"first":"Aucun diagnostic","selected":null}
+{"phase":"publish","scroll":0,"band":[0,20],"selection":[0,0],"owner":"list","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D0/32"}
+{"phase":"end","scroll":260,"band":[40,60],"selection":[22,23],"owner":"list","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D11/32"}
+{"phase":"tall-top","scroll":200,"band":[0,60],"selection":[20,21],"owner":"list","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D10/32"}
+{"phase":"above","scroll":180,"band":[0,20],"selection":[18,19],"owner":"list","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D9/32"}
+{"phase":"tall-bottom","scroll":240,"band":[0,60],"selection":[20,21],"owner":"list","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D10/32"}
+{"phase":"mapped","scroll":240,"band":[0,60],"selection":[22,23],"owner":"list","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D10/32"}
+{"phase":"editor","scroll":240,"band":[0,60],"selection":[22,23],"owner":"editor","list":"Erreurs","close":"Fermer","count":12,"first":"D0/32","selected":"D10/32"}
+{"phase":"removed","scroll":160,"band":[40,60],"selection":[22,22],"owner":"editor","list":"Erreurs","close":"Fermer","count":11,"first":"D0/32","selected":"D11/32"}
+{"phase":"refocus","scroll":160,"band":[40,60],"selection":[22,22],"owner":"list","list":"Erreurs","close":"Fermer","count":11,"first":"D0/32","selected":"D11/32"}
+{"phase":"home","scroll":0,"band":[0,20],"selection":[2,3],"owner":"list","list":"Erreurs","close":"Fermer","count":11,"first":"D0/32","selected":"D0/32"}
+{"phase":"language","scroll":0,"band":[0,20],"selection":[2,3],"owner":"other","list":"Diagnóstico","close":"Cerrar","count":11,"first":"D0/33","selected":"D0/33"}
+{"phase":"last","scroll":160,"band":[40,60],"selection":[23,24],"owner":"list","list":"Diagnóstico","close":"Cerrar","count":11,"first":"D0/33","selected":"D11/33"}
+{"phase":"no-successor","scroll":140,"band":[],"selection":[23,23],"owner":"editor","list":"Diagnóstico","close":"Cerrar","count":10,"first":"D0/33","selected":null}
+{"phase":"no-active","scroll":140,"band":[],"selection":[23,23],"owner":"list","list":"Diagnóstico","close":"Cerrar","count":10,"first":"D0/33","selected":null}
+{"phase":"clear","scroll":0,"band":[],"selection":[23,23],"owner":"list","list":"Diagnóstico","close":"Cerrar","count":1,"first":"Sin diagnósticos","selected":null}

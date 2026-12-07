@@ -56,9 +56,10 @@ fn source_diagnostics(fixture: &Value) -> Vec<(usize, Arc<Diagnostic>)> {
             (
                 number(2),
                 Arc::new(Diagnostic {
-                    range: number(0)..number(1),
+                    range: number(0) as i128..number(1) as i128,
                     severity,
                     message: serde_json::from_value(row[4].clone()).unwrap(),
+                    render_message: None,
                     source: serde_json::from_value(row[5].clone()).unwrap(),
                     mark_class: serde_json::from_value(row[6].clone()).unwrap(),
                     actions: Vec::new(),

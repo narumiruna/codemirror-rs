@@ -130,12 +130,12 @@ fn one_stray_opener_in_a_qualified_name_keeps_alias_completion_through_edits() {
 }
 
 #[test]
-fn opener_retry_requires_one_error_a_name_component_and_the_byte_cap() {
+fn opener_recovery_distinguishes_a_stray_opener_from_a_group() {
     let source = "SELECT u.i\nFROM app. ( users u;";
     let padded = format!("{source}{}", " ".repeat(16 * 1024 - source.len()));
     for (source, kept_path) in [
         (padded.clone(), true),
-        (padded + " ", false),
+        (padded + " ", true),
         ("SELECT u.i\nFROM app. ( ( users u;".into(), false),
         ("SELECT u.i\nFROM app. ( ;".into(), false),
     ] {

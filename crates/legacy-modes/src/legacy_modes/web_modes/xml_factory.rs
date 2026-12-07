@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{LegacyMode, data, xml};
+use crate::legacy_modes::unit_input::scalar_word;
 use crate::{
     language::StreamLanguage,
     stream_parser::{StreamParser, StringStream},
@@ -81,21 +82,31 @@ impl LegacyXmlConfig {
         self.allow_missing.unwrap_or(self.html_mode)
     }
 
-    pub(super) fn auto_closes(&self, tag: &str) -> bool {
+    pub(super) fn auto_closes(&self, tag: &str, encoded: bool) -> bool {
+        let Some(tag) = scalar_word(tag, encoded) else {
+            return false;
+        };
         match &self.auto_self_closers {
             Some(tags) => tags.contains(&tag.to_lowercase()),
             None => self.html_mode && xml::html_auto_closes(&tag.to_lowercase()),
         }
     }
 
-    pub(super) fn implicit(&self, tag: &str) -> bool {
+    pub(super) fn implicit(&self, tag: &str, encoded: bool) -> bool {
+        let Some(tag) = scalar_word(tag, encoded) else {
+            return false;
+        };
         match &self.implicitly_closed {
             Some(tags) => tags.contains(&tag.to_lowercase()),
             None => self.html_mode && xml::html_implicit(&tag.to_lowercase()),
         }
     }
 
-    pub(super) fn grabs(&self, parent: &str, next: &str) -> bool {
+    pub(super) fn grabs(&self, parent: &str, next: &str, encoded: bool) -> bool {
+        let (Some(parent), Some(next)) = (scalar_word(parent, encoded), scalar_word(next, encoded))
+        else {
+            return false;
+        };
         match &self.context_grabbers {
             Some(grabbers) => grabbers
                 .get(&parent.to_lowercase())
@@ -104,9 +115,12 @@ impl LegacyXmlConfig {
         }
     }
 
-    pub(super) fn no_indent(&self, tag: &str) -> bool {
+    pub(super) fn no_indent(&self, tag: &str, encoded: bool) -> bool {
+        let Some(tag) = scalar_word(tag, encoded) else {
+            return false;
+        };
         match &self.do_not_indent {
-            Some(tags) => tags.contains(tag),
+            Some(tags) => tags.contains(tag.as_ref()),
             None => self.html_mode && tag == "pre",
         }
     }

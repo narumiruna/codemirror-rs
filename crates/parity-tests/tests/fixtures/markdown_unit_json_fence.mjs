@@ -152,7 +152,7 @@ try {
         emit({name, lines: lines.map(units), variants});
     }
 
-    // The pinned strict inner parser throws. The Rust host keeps the outer tree instead.
+    // The pinned strict inner parser throws at the document position.
     const lines = ['```jj', '[,]', '```'];
     const doc = Text.of(lines);
     const state = EditorState.create({doc, extensions: [install('jj'), data, closeBrackets()]});

@@ -155,6 +155,19 @@ impl Builder<'_> {
                 last_ahead = ahead;
             }
         }
-        self.tree(term, level.start, level.end, level.children, last_ahead)
+        let hash = if self.sql_hashes.is_empty() {
+            None
+        } else {
+            level
+                .children
+                .iter()
+                .find(|&&id| self.tree_term(id).is_some())
+                .and_then(|i| self.sql_hashes.source(*i))
+        };
+        let id = self.tree(term, level.start, level.end, level.children, last_ahead)?;
+        if let Some(hash) = hash {
+            self.sql_hashes.insert(id, hash);
+        }
+        Ok(id)
     }
 }

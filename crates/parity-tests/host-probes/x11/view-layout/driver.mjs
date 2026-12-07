@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {driveBrowser} from '../browser-driver.mjs';
+export default (chrome,args,url)=>driveBrowser(chrome,args,url,async({page,evaluate,ready})=>{
+    assert.equal((await page('Browser.getVersion')).product,'Chrome/159.0.8154.6');await ready('scene');
+    const pin=JSON.parse(readFileSync(new URL('../../../../../docs/codemirror-upstream-exports.json',import.meta.url))).packages.find(p=>p.name==='@codemirror/view');
+    assert.equal(pin.version,'6.44.0');
+    const runtime=await evaluate('scene.exports');assert.deepEqual(runtime,pin.modules[0].exports.toSorted());
+    const inventory=JSON.parse(readFileSync(new URL('./exports.json',import.meta.url)));
+    assert.deepEqual(inventory.flatMap(row=>row.exports).toSorted(),runtime);
+    const frames=()=>evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+    const pixels=async label=>{await frames();const {data}=await page('Page.captureScreenshot',{format:'png'});await evaluate(`scene.pixels('${label}','${data}')`);};
+    await frames();await evaluate('scene.geometry()');await pixels('initial');
+    const [x,y]=await evaluate('scene.point(0,.1)'),[dx,dy]=await evaluate('scene.point(4,.2)');
+    await page('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
+    await page('Input.dispatchMouseEvent',{type:'mouseMoved',x:dx,y:dy,button:'left',buttons:1});
+    await page('Input.dispatchMouseEvent',{type:'mouseReleased',x:dx,y:dy,button:'left',buttons:0});
+    await frames();await evaluate('scene.selection()');await pixels('selection');
+    await page('Input.imeSetComposition',{text:'´',selectionStart:1,selectionEnd:1});await frames();await evaluate('scene.input("preedit")');
+    await page('Input.insertText',{text:'é'});await frames();await evaluate('scene.input("commit")');
+    const undo={key:'z',code:'KeyZ',windowsVirtualKeyCode:90,modifiers:2};
+    await page('Input.dispatchKeyEvent',{type:'keyDown',...undo});await page('Input.dispatchKeyEvent',{type:'keyUp',...undo});await frames();await evaluate('scene.input("undo")');await pixels('reflow');
+    const q={key:'q',code:'KeyQ',windowsVirtualKeyCode:81};
+    await page('Input.dispatchKeyEvent',{type:'keyDown',text:'q',...q});await page('Input.dispatchKeyEvent',{type:'keyUp',...q});await frames();await evaluate('scene.blocked()');
+    await page('Input.dispatchMouseEvent',{type:'mouseWheel',x:60,y:60,deltaX:0,deltaY:46});await frames();await evaluate('scene.scroll()');
+    await evaluate('scene.reveal()');await frames();await evaluate('scene.revealed();scene.finish()');
+});

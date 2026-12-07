@@ -1,0 +1,6 @@
+selection	partial	1/1/0/0/0	1	1:1..2
+selection	complete	1,0/1/0/0/0	2	0:0..1,1:1..2
+remove	partial	1/2/0/0/0	1	1:1..2
+remove	complete	1,0/1/0/0/0	2	0:0..1,1:1..2
+replace-equal	partial	-	0	-
+replace-equal	complete	-	0	-

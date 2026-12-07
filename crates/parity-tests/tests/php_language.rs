@@ -373,7 +373,8 @@ fn configured_html_routes_match_upstream_after_original_source_edits() {
     ] {
         let doc =
             PhpDocument::parse_with_html_nesting(Text::new(source), options, dialect, nesting);
-        assert!(doc.html().is_none());
+        // Program starts in PHP but can still expose text after ?>.
+        assert_eq!(doc.html().is_some(), options.html);
     }
 }
 
@@ -466,6 +467,9 @@ fn mapped_html_has_no_php_ranges_and_recovery_keeps_real_prefix() {
         .children()
         .map(|node| (node.name(), node.range()))
         .collect();
-    assert_eq!(nodes, [("EchoStatement", 0..7), ("⚠", 8..15)]);
-    assert_eq!(doc.highlights(8..15).unwrap().count(), 0);
+    assert_eq!(
+        nodes,
+        [("EchoStatement", 0..7), ("ExpressionStatement", 8..15)]
+    );
+    assert_eq!(doc.highlights(8..15).unwrap().count(), 4);
 }

@@ -7,7 +7,7 @@ use crate::{
     Assoc, ConfigurationError, LanguageData,
     autocomplete::utf16::CompletionSource,
     language_data::NativeLanguage,
-    utf16::{EditorState, Extension, Facet, StateContext, StateField, Text},
+    utf16::{EditorState, Extension, StateContext, Text},
 };
 
 use super::{
@@ -19,7 +19,8 @@ use super::{
         unit_indent,
     },
     liquid,
-    template_html_overlay::TemplateHtmlOverlay,
+    template_html_overlay::{TemplateBase, TemplateHtmlOverlay, UnitMountParser},
+    template_mixed::attachment::{self, Snapshot, Stage},
     unit_language,
     utf16::{
         FoldSyntax, IndentContext, IndentSyntax, fold_syntax_provider, indent_syntax_provider,
@@ -37,12 +38,12 @@ pub struct TemplateLanguage {
 }
 
 #[derive(Clone, Debug)]
-struct Config {
-    kind: NativeLanguage,
+pub(super) struct Config {
+    pub(super) kind: NativeLanguage,
     name: Arc<str>,
     strict: bool,
     rows: NodeTypes,
-    html_base: Option<HtmlLanguage>,
+    html_base: Option<TemplateBase>,
 }
 
 /// The stock permissive Jinja outer grammar, without HTML mounts.
@@ -75,6 +76,10 @@ pub fn liquid_language() -> &'static TemplateLanguage {
 
 impl TemplateLanguage {
     fn new(config: Config) -> Self {
+        Self::build(config, false)
+    }
+
+    fn build(config: Config, stock: bool) -> Self {
         static FOLDS: LazyLock<Extension> = LazyLock::new(|| {
             fold_syntax_provider(|state| {
                 syntax_utf16(state)
@@ -91,8 +96,7 @@ impl TemplateLanguage {
         });
         let config = Arc::new(config);
         let extension = Extension::group([
-            unit_language::register(config.kind, None),
-            ACTIVE.of(config.clone()),
+            attachment::register(attachment::Config::Template(config.clone()), stock, None),
             unit_language::metadata_provider(),
             FOLDS.clone(),
             INDENTATION.clone(),
@@ -125,9 +129,24 @@ impl TemplateLanguage {
     }
 
     /// Add the stock permissive HTML base and its stock CSS and script mounts.
-    /// This does not install completion or input handlers.
+    /// This does not install completion or input handlers. For a stock outer
+    /// handle, return the mixed parser identity used by the stock bundle.
     pub fn with_html_overlay(&self) -> Self {
-        self.with_html_base(&html_language().with_stock_mounts())
+        static JINJA: LazyLock<TemplateLanguage> = LazyLock::new(|| {
+            jinja_language().html_parser(&html_language().with_stock_mounts(), true)
+        });
+        static LIQUID: LazyLock<TemplateLanguage> = LazyLock::new(|| {
+            liquid_language().html_parser(&html_language().with_stock_mounts(), true)
+        });
+        match self.config.kind {
+            NativeLanguage::Jinja if Arc::ptr_eq(&self.config, &jinja_language().config) => {
+                JINJA.clone()
+            }
+            NativeLanguage::Liquid if Arc::ptr_eq(&self.config, &liquid_language().config) => {
+                LIQUID.clone()
+            }
+            _ => self.html_parser(&html_language().with_stock_mounts(), false),
+        }
     }
 
     /// Parse the template's `Text` and `RawText` ranges with the given HTML
@@ -135,8 +154,26 @@ impl TemplateLanguage {
     /// configured JSON child error rejects the state change. This does not
     /// install the base's support extensions or change direct parsing.
     pub fn with_html_base(&self, base: &HtmlLanguage) -> Self {
+        if base.same_configuration(&html_language().with_stock_mounts()) {
+            return self.with_html_overlay();
+        }
+        self.html_parser(base, false)
+    }
+
+    fn html_parser(&self, base: &HtmlLanguage, stock: bool) -> Self {
+        Self::build(
+            Config {
+                html_base: Some(TemplateBase::Html(base.clone())),
+                ..self.config.as_ref().clone()
+            },
+            stock,
+        )
+    }
+
+    /// Parse all selected template ranges together with a caller-supplied parser.
+    pub fn with_base_parser(&self, parser: UnitMountParser) -> Self {
         Self::new(Config {
-            html_base: Some(base.clone()),
+            html_base: Some(TemplateBase::Parser(parser)),
             ..self.config.as_ref().clone()
         })
     }
@@ -156,7 +193,26 @@ impl TemplateLanguage {
         self.config.parse(source)
     }
 
-    /// Attach synchronous syntax and root metadata. The winner parses the
+    /// Parser for a caller-driven mixed job using this configuration.
+    pub fn mixed_parser(&self) -> super::TemplateMixedParser {
+        self.config.mixed_parser()
+    }
+
+    /// Start a bounded outer parse. A staged tree can be used to find the
+    /// disjoint selections for a mounted base at the same viewport cutoff.
+    pub fn parse_job_utf16(&self, source: Vec<u16>) -> super::TemplateUnitParseJob {
+        super::TemplateUnitParseJob::new(
+            source,
+            self.config.parser(),
+            self.config.rows.clone(),
+            self.config.kind,
+            self.config.strict,
+        )
+    }
+
+    /// Attach syntax and root metadata. The stock HTML overlay uses
+    /// [`super::template_view_worker_utf16`]. Other configurations parse
+    /// synchronously and preserve strict validation. The winner parses the
     /// accepted text with one LF per stored break and unchanged line content.
     /// Parse errors reject state changes. A first install into a state without
     /// a registered unit language also checks the starting text.
@@ -208,6 +264,26 @@ impl TemplateLanguage {
 }
 
 impl Config {
+    fn parser(&self) -> &'static super::lezer::Parser {
+        match self.kind {
+            NativeLanguage::Jinja => &jinja::PARSER,
+            NativeLanguage::Liquid => &liquid::PARSER,
+            _ => unreachable!("outer template language"),
+        }
+    }
+
+    pub(super) fn mixed_parser(&self) -> super::TemplateMixedParser {
+        super::TemplateMixedParser::outer(
+            (
+                self.parser().raw(),
+                self.rows.clone(),
+                self.kind,
+                self.strict,
+            ),
+            self.html_base.clone(),
+        )
+    }
+
     fn parse(&self, source: &[u16]) -> Result<SyntaxTree, ParseError> {
         let parse = match self.kind {
             NativeLanguage::Jinja => jinja::parse_raw_utf16,
@@ -219,45 +295,6 @@ impl Config {
     }
 }
 
-static ACTIVE: LazyLock<Facet<Arc<Config>, Option<Arc<Config>>>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&Arc<Config>]| inputs.first().map(|value| (*value).clone()))
-});
-
-static SYNTAX: LazyLock<StateField<Option<Arc<TemplateUnitSyntax>>>> = LazyLock::new(|| {
-    StateField::new(
-        |state| {
-            active(state)?
-                .map(|config| TemplateUnitSyntax::parse(config, state.text()))
-                .transpose()
-        },
-        |previous: &Option<Arc<TemplateUnitSyntax>>, update| {
-            let state = update.state();
-            let Some(config) = active(state)? else {
-                return Ok(None);
-            };
-            if update.changes().is_empty()
-                && let Some(previous) = previous
-                && Arc::ptr_eq(&previous.config, &config)
-            {
-                return Ok(Some(previous.clone()));
-            }
-            TemplateUnitSyntax::parse(config, state.text()).map(Some)
-        },
-    )
-});
-
-fn active(state: &StateContext<'_>) -> Result<Option<Arc<Config>>, ConfigurationError> {
-    let config = state.facet(&ACTIVE)?;
-    match config.as_ref() {
-        Some(config) if unit_language::is_active(state, config.kind)? => Ok(Some(config.clone())),
-        _ => Ok(None),
-    }
-}
-
-pub(super) fn unit_syntax_field() -> Extension {
-    (&*SYNTAX).into()
-}
-
 pub(super) fn syntax_utf16(
     state: &EditorState,
 ) -> Result<Option<Arc<TemplateUnitSyntax>>, ConfigurationError> {
@@ -267,9 +304,10 @@ pub(super) fn syntax_utf16(
 pub(super) fn syntax_in_context(
     state: &StateContext<'_>,
 ) -> Result<Option<Arc<TemplateUnitSyntax>>, ConfigurationError> {
-    Ok(state
-        .field(&SYNTAX)?
-        .and_then(|value| value.as_ref().clone()))
+    Ok(match attachment::snapshot(state)? {
+        Some(Snapshot::Template(syntax)) => Some(syntax),
+        _ => None,
+    })
 }
 
 /// Read the published Jinja snapshot without parsing. Returns `None` if Jinja did not win.
@@ -286,7 +324,7 @@ pub fn liquid_syntax_utf16(
     Ok(syntax_utf16(state)?.filter(|syntax| syntax.config.kind == NativeLanguage::Liquid))
 }
 
-/// A synchronous template snapshot with exact UTF-16 positions.
+/// An adopted template snapshot with exact UTF-16 positions.
 pub struct TemplateUnitSyntax {
     config: Arc<Config>,
     text: Text,
@@ -295,13 +333,31 @@ pub struct TemplateUnitSyntax {
 }
 
 impl TemplateUnitSyntax {
-    fn parse(config: Arc<Config>, text: &Text) -> Result<Arc<Self>, ConfigurationError> {
+    pub(in crate::language) fn from_stage(
+        config: Arc<Config>,
+        text: &Text,
+        stage: Stage,
+    ) -> Arc<Self> {
+        let (tree, overlay) = stage.outer(text);
+        Arc::new(Self {
+            config,
+            tree,
+            text: text.clone(),
+            html_overlay: overlay,
+        })
+    }
+
+    pub(in crate::language) fn parse(
+        config: Arc<Config>,
+        text: &Text,
+        previous: Option<(&TemplateHtmlOverlay, &crate::utf16::ChangeDesc)>,
+    ) -> Result<Arc<Self>, ConfigurationError> {
         let units = text.to_units();
         let tree = config
             .parse(&units)
             .map_err(ConfigurationError::StrictSyntax)?;
         let html_overlay = if let Some(base) = &config.html_base {
-            TemplateHtmlOverlay::parse(&tree, text, &units, base)
+            TemplateHtmlOverlay::parse(&tree, text, &units, base, true, previous)
                 .map_err(ConfigurationError::StrictSyntax)?
         } else {
             None
@@ -331,19 +387,25 @@ impl TemplateUnitSyntax {
 
     /// The stock HTML overlay, if enabled and at least one range was included.
     pub fn html_overlay(&self) -> Option<&TemplateHtmlOverlay> {
+        self.base_overlay()
+            .filter(|_| matches!(self.config.html_base, Some(TemplateBase::Html(_))))
+    }
+
+    /// The configured base tree, including non-HTML parsers.
+    pub fn base_overlay(&self) -> Option<&super::TemplateBaseOverlay> {
         self.html_overlay.as_ref()
     }
 
-    pub(super) fn has_html_services(&self) -> bool {
+    pub(super) fn has_base_services(&self) -> bool {
         self.config.html_base.is_some()
     }
 
     pub(super) fn data_facet_at(&self, position: usize, side: Assoc) -> Option<&LanguageFacet> {
         match self
-            .html_overlay()
-            .filter(|html| html.contains(position, side))
+            .base_overlay()
+            .filter(|html| html.contains(position, Some(side)))
         {
-            Some(html) => html.0.data_facet_at(position, side),
+            Some(html) => html.syntax.data_facet_at(position, side),
             None => self.tree.root().node_type().and_then(NodeType::data_facet),
         }
     }
@@ -355,7 +417,7 @@ impl TemplateUnitSyntax {
         side: Option<Assoc>,
     ) -> Result<Vec<Arc<LanguageData>>, ConfigurationError> {
         SparseHtml::template_data_at(
-            self.html_overlay().map(|html| &html.0),
+            self.base_overlay().map(|base| &base.syntax),
             self.tree.root(),
             state,
             position,
@@ -366,7 +428,13 @@ impl TemplateUnitSyntax {
 
 impl FoldSyntax for TemplateUnitSyntax {
     fn foldable(&self, state: &EditorState, line: Range<usize>) -> Option<Range<usize>> {
-        fold_unit_node(UnitNode::template(self), state, line, true, self.text.len())
+        fold_unit_node(
+            UnitNode::template(self),
+            state,
+            line,
+            self.tree.root().range().end == self.text.len(),
+            self.text.len(),
+        )
     }
 }
 

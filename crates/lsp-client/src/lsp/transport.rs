@@ -15,6 +15,7 @@ use std::{
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +34,8 @@ use super::{
 };
 
 mod client;
+mod message;
+pub use message::MessageStdio;
 
 pub use client::{
     DeferredNotification, DeferredRequest, PreparedRequest, StdioClient, StdioClientError,
@@ -266,45 +269,17 @@ enum ReplyKind {
 /// Use [`Self::shutdown`] for a graceful stop; dropping the transport
 /// closes the streams and kills and reaps the direct child, not its descendants.
 pub struct StdioTransport {
-    child: Child,
-    stdin: Option<UnixStream>,
-    stdout: Option<UnixStream>,
-    codec: StdioCodec,
+    io: MessageStdio,
     session: LspSession,
     deadlines: BTreeMap<RequestId, (Deadline, ReplyKind)>,
-    outgoing: VecDeque<Outbound>,
-    incoming: VecDeque<Vec<u8>>,
-    disconnect_reason: Option<TransportError>,
 }
 
 impl StdioTransport {
     pub fn spawn(program: &Program) -> Result<Self, TransportError> {
-        if !program.executable.is_absolute() {
-            return Err(TransportError::InvalidProgram);
-        }
-        let codec = StdioCodec::new(MAX_HEADER_BYTES, MAX_BODY_BYTES)?;
-        // Only the parent endpoints are nonblocking. We can close them without
-        // waiting for an I/O worker, even if a descendant holds a child endpoint.
-        let (stdin, child_stdin) = stdio_pair()?;
-        let (stdout, child_stdout) = stdio_pair()?;
-        let child = Command::new(&program.executable)
-            .args(&program.args)
-            .env_clear()
-            .stdin(child_stdin)
-            .stdout(child_stdout)
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| io_error("start LSP process", error))?;
         Ok(Self {
-            child,
-            stdin: Some(stdin),
-            stdout: Some(stdout),
-            codec,
+            io: MessageStdio::spawn(program)?,
             session: LspSession::new(MAX_PENDING),
             deadlines: BTreeMap::new(),
-            outgoing: VecDeque::new(),
-            incoming: VecDeque::new(),
-            disconnect_reason: None,
         })
     }
 
@@ -338,6 +313,28 @@ impl StdioTransport {
         self.queue_request(id, message, timeout)
     }
 
+    /// Queue a custom request with host-owned parameter identity. The matching
+    /// cancellation is advisory and does not settle the request or release its slot.
+    pub fn request_with_params(
+        &mut self,
+        method: impl Into<String>,
+        params: Arc<Value>,
+        timeout: Duration,
+    ) -> Result<RequestId, TransportError> {
+        let (id, message) = self.session.request_with_params(method, params)?;
+        self.queue_request(id, message, timeout)
+    }
+
+    /// Queue a notification for the oldest pending request with these exact parameters.
+    /// Repeat calls notify again until the peer replies or the request expires.
+    pub fn cancel_request(&mut self, params: &Arc<Value>) -> Result<(), TransportError> {
+        self.check_queue()?;
+        if let Some((id, message)) = self.session.cancel_request(params) {
+            self.push(message, Some(id))?;
+        }
+        Ok(())
+    }
+
     /// Queue a prepared lossless rename request. The caller sends preceding
     /// document-sync events in order and checks the server capability. Name
     /// units reach the peer unchanged, including isolated surrogate escapes.
@@ -351,8 +348,11 @@ impl StdioTransport {
         let (id, _) = self.session.request(request.method(), None)?;
         self.finish_queue_request(id, timeout, ReplyKind::Rename, |transport| {
             transport.check_queue()?;
-            let bytes = transport.codec.encode_utf16_rename(id, request.params())?;
-            transport.push_frame(bytes, Some(id));
+            let bytes = transport
+                .io
+                .codec
+                .encode_utf16_rename(id, request.params())?;
+            transport.io.push_frame(bytes, Some(id));
             Ok(())
         })
     }
@@ -385,8 +385,8 @@ impl StdioTransport {
         let (id, _) = self.session.request(request.method(), None)?;
         self.finish_queue_request(id, timeout, ReplyKind::Completion, |transport| {
             transport.check_queue()?;
-            let bytes = transport.codec.encode_utf16_completion(id, request)?;
-            transport.push_frame(bytes, Some(id));
+            let bytes = transport.io.codec.encode_utf16_completion(id, request)?;
+            transport.io.push_frame(bytes, Some(id));
             Ok(())
         })
     }
@@ -403,8 +403,8 @@ impl StdioTransport {
         let (id, _) = self.session.request(request.method(), None)?;
         self.finish_queue_request(id, timeout, ReplyKind::Signature, |transport| {
             transport.check_queue()?;
-            let bytes = transport.codec.encode_utf16_signature(id, request)?;
-            transport.push_frame(bytes, Some(id));
+            let bytes = transport.io.codec.encode_utf16_signature(id, request)?;
+            transport.io.push_frame(bytes, Some(id));
             Ok(())
         })
     }
@@ -444,8 +444,8 @@ impl StdioTransport {
     ) -> Result<(), TransportError> {
         self.session.require_ready()?;
         self.check_queue()?;
-        let bytes = self.codec.encode_utf16_document(event)?;
-        self.push_frame(bytes, None);
+        let bytes = self.io.codec.encode_utf16_document(event)?;
+        self.io.push_frame(bytes, None);
         Ok(())
     }
 
@@ -551,30 +551,20 @@ impl StdioTransport {
                 self.deadlines.remove(&id);
                 // A partial frame must still be written in full. Remove only
                 // frames that have not started, including unsent cancellations.
-                self.outgoing
+                self.io
+                    .outgoing
                     .retain(|frame| frame.id != Some(id) || frame.written != 0);
                 self.stop_if_failed();
                 return Ok(Some(TransportEvent::TimedOut(id).into()));
             }
-            let mut progress = false;
-            if self.disconnect_reason.is_none() {
-                if self.incoming.is_empty() {
-                    progress = self.read_once();
-                }
-                if self.disconnect_reason.is_none() {
-                    match self.write_once() {
-                        Ok(written) => progress |= written,
-                        Err(error) => self.disconnect_reason = Some(error),
-                    }
-                }
-            }
-            if let Some(body) = self.incoming.pop_front() {
+            let progress = self.io.pump();
+            if let Some(body) = self.io.incoming.pop_front() {
                 return receive(self, &body).map(Some);
             }
-            if let Some(reason) = self.disconnect_reason.take() {
+            if let Some(reason) = self.io.disconnect_reason.take() {
                 let pending = self.session.close();
                 self.deadlines.clear();
-                self.stop();
+                self.io.stop();
                 return Ok(Some(
                     TransportEvent::Disconnected { reason, pending }.into(),
                 ));
@@ -625,10 +615,11 @@ impl StdioTransport {
             if remaining.is_zero() {
                 return Err(TransportError::ShutdownTimedOut);
             }
-            let mut progress = self.write_once()?;
-            if self.outgoing.is_empty() {
-                self.stdin.take();
+            let mut progress = self.io.write_once()?;
+            if self.io.outgoing.is_empty() {
+                self.io.stdin.take();
                 if let Some(status) = self
+                    .io
                     .child
                     .try_wait()
                     .map_err(|e| io_error("wait for LSP process", e))?
@@ -641,10 +632,10 @@ impl StdioTransport {
                 }
             }
             // Drain stdout while waiting; the child need not close it before exit.
-            if let Some(stdout) = self.stdout.as_mut() {
+            if let Some(stdout) = self.io.stdout.as_mut() {
                 match stdout.read(&mut [0; IO_CHUNK_BYTES]) {
                     Ok(0) => {
-                        self.stdout.take();
+                        self.io.stdout.take();
                     }
                     Ok(_) => progress = true,
                     Err(error) if retryable(&error) => {}
@@ -685,7 +676,7 @@ impl StdioTransport {
     }
 
     fn check_queue(&self) -> Result<(), TransportError> {
-        if self.outgoing.len() >= MAX_QUEUED {
+        if self.io.outgoing.len() >= MAX_QUEUED {
             return Err(TransportError::QueueFull);
         }
         Ok(())
@@ -697,17 +688,9 @@ impl StdioTransport {
     }
 
     fn push(&mut self, message: RpcMessage, id: Option<RequestId>) -> Result<(), TransportError> {
-        let bytes = self.codec.encode(&message.into())?;
-        self.push_frame(bytes, id);
+        let bytes = self.io.codec.encode(&message.into())?;
+        self.io.push_frame(bytes, id);
         Ok(())
-    }
-
-    fn push_frame(&mut self, bytes: Vec<u8>, id: Option<RequestId>) {
-        self.outgoing.push_back(Outbound {
-            bytes,
-            id,
-            written: 0,
-        });
     }
 
     fn handle_message(
@@ -844,87 +827,12 @@ impl StdioTransport {
         }
     }
 
-    fn read_once(&mut self) -> bool {
-        let mut input = [0; IO_CHUNK_BYTES];
-        match self.stdout.as_mut().unwrap().read(&mut input) {
-            Ok(0) => {
-                self.disconnect_reason = Some(match self.codec.finish() {
-                    Ok(()) => TransportError::Eof(self.child.try_wait().ok().flatten()),
-                    Err(error) => error.into(),
-                });
-                false
-            }
-            Ok(count) => {
-                let incoming = &mut self.incoming;
-                // Retain only this read's complete bodies. It can finish one
-                // buffered body, plus frames entirely within the read chunk.
-                if let Err(error) = self.codec.feed(&input[..count], |body| {
-                    incoming.push_back(body.to_vec());
-                }) {
-                    self.disconnect_reason = Some(error.into());
-                }
-                true
-            }
-            Err(error) if retryable(&error) => false,
-            Err(error) => {
-                self.disconnect_reason = Some(io_error("read LSP stdout", error));
-                false
-            }
-        }
-    }
-
-    fn write_once(&mut self) -> Result<bool, TransportError> {
-        let Some(frame) = self.outgoing.front_mut() else {
-            return Ok(false);
-        };
-        let remaining = &frame.bytes[frame.written..];
-        match self
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write(&remaining[..remaining.len().min(IO_CHUNK_BYTES)])
-        {
-            Ok(0) => Err(io_error("write LSP stdin", io::ErrorKind::WriteZero.into())),
-            Ok(count) => {
-                frame.written += count;
-                if frame.written == frame.bytes.len() {
-                    self.outgoing.pop_front();
-                }
-                Ok(true)
-            }
-            Err(error) if retryable(&error) => Ok(false),
-            Err(error) => Err(io_error("write LSP stdin", error)),
-        }
-    }
-
     fn stop_if_failed(&mut self) {
         if self.state() == LspState::Failed {
             self.deadlines.clear();
-            self.stop();
+            self.io.stop();
         }
     }
-
-    fn stop(&mut self) {
-        self.stdin.take();
-        self.stdout.take();
-        self.outgoing.clear();
-        self.incoming.clear();
-        if !matches!(self.child.try_wait(), Ok(Some(_))) && self.child.kill().is_ok() {
-            let _ = self.child.wait();
-        }
-    }
-}
-
-impl Drop for StdioTransport {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-struct Outbound {
-    bytes: Vec<u8>,
-    id: Option<RequestId>,
-    written: usize,
 }
 
 struct Deadline {

@@ -38,28 +38,31 @@ impl fmt::Display for LintPanelRowId {
 }
 
 #[derive(Debug)]
-pub enum LintPanelRowContent {
-    Diagnostic(Arc<Diagnostic>),
+pub enum LintPanelRowContent<D = Diagnostic, S = String> {
+    Diagnostic(Arc<D>),
     /// The localized message of the nonselectable empty option. Its severity
     /// is info.
-    Empty(String),
+    Empty(S),
 }
 
 /// One Diagnostics listbox option in display order.
 #[derive(Debug)]
-pub struct LintPanelRow {
+pub struct LintPanelRow<D = Diagnostic, S = String> {
     pub id: LintPanelRowId,
-    pub content: LintPanelRowContent,
+    pub content: LintPanelRowContent<D, S>,
 }
 
 /// Render data for one open Diagnostics panel. Render the rows as options in
 /// a focusable listbox. Only the active descendant has `aria-selected=true`.
 /// The host still routes events and measures and draws the panel.
 #[derive(Debug)]
-pub struct LintPanelPresentation {
-    pub list_label: String,
-    pub close_label: String,
-    pub rows: Vec<LintPanelRow>,
+pub struct LintPanelPresentation<D = Diagnostic, S = String> {
+    /// Identity of the mounted listbox, not the panel registration. A change
+    /// replaces the list control, including its platform focus and scroll state.
+    pub instance: crate::view::panels::PanelId,
+    pub list_label: S,
+    pub close_label: S,
+    pub rows: Vec<LintPanelRow<D, S>>,
     /// The selected option, independent of the editor selection.
     pub active_descendant: Option<LintPanelRowId>,
     /// After each view transition, use this request to bring the option into
@@ -174,16 +177,17 @@ impl PresentationPlugin {
         }
         let open = self.0.get_or_insert_with(|| OpenPanel {
             phrases,
-            data: LintPanelPresentation {
-                list_label: state.phrase("Diagnostics", &[]),
-                close_label: state.phrase("close", &[]),
-                rows: Vec::new(),
-                active_descendant: None,
-                reveal: None,
-            },
+            data: LintPanelPresentation::new(
+                state.phrase("Diagnostics", &[]),
+                state.phrase("close", &[]),
+            ),
             fired: RefCell::default(),
         });
-        open.data.sync(state, &lint);
+        open.data.sync(
+            &lint.panel_diagnostics(),
+            lint.selected().map(|s| &s.diagnostic),
+            || state.phrase("No diagnostics", &[]),
+        );
         let fired = open.fired.get_mut();
         if !fired.is_empty() {
             let live: HashSet<_> = open.data.rows.iter().map(|row| row.id).collect();
@@ -198,8 +202,20 @@ impl ViewPlugin for PresentationPlugin {
     }
 }
 
-impl LintPanelPresentation {
-    fn diagnostic(&self, id: LintPanelRowId) -> Option<&Arc<Diagnostic>> {
+impl<D, S> LintPanelPresentation<D, S> {
+    pub(crate) fn new(list_label: S, close_label: S) -> Self {
+        Self {
+            instance: crate::view::panels::PanelId::new(),
+            list_label,
+            close_label,
+            rows: Vec::new(),
+            active_descendant: None,
+            reveal: None,
+        }
+    }
+
+    /// Resolve a mounted option. An empty or removed option has no diagnostic.
+    pub fn diagnostic(&self, id: LintPanelRowId) -> Option<&Arc<D>> {
         let row = self.rows.iter().find(|row| row.id == id)?;
         match &row.content {
             LintPanelRowContent::Diagnostic(diagnostic) => Some(diagnostic),
@@ -207,9 +223,35 @@ impl LintPanelPresentation {
         }
     }
 
-    fn sync(&mut self, state: &EditorState, lint: &LintState) {
-        let diagnostics = lint.panel_diagnostics();
-        let previous_active = self.active_descendant.take();
+    /// Scroll only the list, after layout. Supply the option and list bounds in
+    /// the same screen coordinates and the list's rendered-to-layout scale.
+    /// A tall option reveals its top if above the list, otherwise its bottom.
+    /// Ignore a delayed measurement for an option which is no longer active.
+    pub fn scroll_delta(
+        &self,
+        id: LintPanelRowId,
+        option: std::ops::Range<f64>,
+        list: std::ops::Range<f64>,
+        scale: f64,
+    ) -> f64 {
+        if self.active_descendant != Some(id) || !(scale.is_finite() && scale > 0.) {
+            return 0.;
+        }
+        if option.start < list.start {
+            (option.start - list.start) / scale
+        } else if option.end > list.end {
+            (option.end - list.end) / scale
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn sync(
+        &mut self,
+        diagnostics: &[Arc<D>],
+        selected: Option<&Arc<D>>,
+        empty: impl FnOnce() -> S,
+    ) {
         if diagnostics.is_empty() {
             if !matches!(
                 self.rows.first().map(|row| &row.content),
@@ -217,7 +259,7 @@ impl LintPanelPresentation {
             ) {
                 self.rows = vec![LintPanelRow {
                     id: LintPanelRowId::new(),
-                    content: LintPanelRowContent::Empty(state.phrase("No diagnostics", &[])),
+                    content: LintPanelRowContent::Empty(empty()),
                 }];
             }
         } else {
@@ -234,32 +276,35 @@ impl LintPanelPresentation {
                 .collect();
             let mut scan = 0;
             self.rows = diagnostics
-                .into_iter()
+                .iter()
                 .map(|diagnostic| {
                     // The pin reuses a row by scanning forward. To reuse a later
                     // row it removes any earlier rows that it skipped.
-                    let id = match previous.get(&Arc::as_ptr(&diagnostic)) {
+                    let id = match previous.get(&Arc::as_ptr(diagnostic)) {
                         Some(&(index, id)) if index >= scan => {
                             scan = index + 1;
                             id
                         }
                         _ => LintPanelRowId::new(),
                     };
-                    if lint
-                        .selected()
-                        .is_some_and(|selected| Arc::ptr_eq(&selected.diagnostic, &diagnostic))
-                    {
-                        self.active_descendant = Some(id);
-                    }
                     LintPanelRow {
                         id,
-                        content: LintPanelRowContent::Diagnostic(diagnostic),
+                        content: LintPanelRowContent::Diagnostic(diagnostic.clone()),
                     }
                 })
                 .collect();
         }
-        self.reveal = self
-            .active_descendant
-            .filter(|&id| previous_active != Some(id));
+        self.sync_selection(selected);
+    }
+
+    pub(crate) fn sync_selection(&mut self, selected: Option<&Arc<D>>) {
+        let next = selected.and_then(|d| {
+            self.rows.iter().find_map(|row| match &row.content {
+                LintPanelRowContent::Diagnostic(option) if Arc::ptr_eq(d, option) => Some(row.id),
+                _ => None,
+            })
+        });
+        self.reveal = next.filter(|id| Some(*id) != self.active_descendant);
+        self.active_descendant = next;
     }
 }

@@ -44,21 +44,21 @@ try {
         const stream = new StringStream(source, 4, 2);
         const state = parser.startState(2);
         const tokens = [];
-        const bytes = pos => {
-            // A UTF-8 token cannot end within a scalar. Assign that scalar to
-            // the first token and discard any resulting zero-width token.
-            if (pos > 0 && source.codePointAt(pos - 1) > 0xFFFF) pos++;
-            return Buffer.byteLength(source.slice(0, pos));
-        };
+        const byteTokens = [];
+        let start = 0, representable = true;
         while (!stream.eol()) {
             stream.start = stream.pos;
-            const style = parser.token(stream, state);
+            const style = parser.token(stream, state) ?? null;
             assert.ok(stream.pos > stream.start);
-            const start = bytes(stream.start), end = bytes(stream.pos);
-            if (start !== end) tokens.push([start, end, style ?? null]);
+            tokens.push([stream.start, stream.pos, style]);
+            if (start !== stream.start && tokens.at(-2)[2] !== style) representable = false;
+            if (!(source.codePointAt(stream.pos - 1) > 0xffff)) {
+                byteTokens.push([Buffer.byteLength(source.slice(0,start)), Buffer.byteLength(source.slice(0,stream.pos)), style]);
+                start = stream.pos;
+            }
         }
         const indents = ['😀z', 'éz', ')'].map(text => parser.indent(state, text, {unit: 2}));
-        console.log(JSON.stringify({name, source, tokens, indents}));
+        console.log(JSON.stringify({name, source, tokens, byteTokens:representable ? byteTokens : null, indents}));
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

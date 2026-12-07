@@ -1,0 +1,8 @@
+[package]
+name = "perex"
+version = "0.1.22"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT AND Unicode-3.0"
+repository = "https://github.com/PerryTS/perex"
+publish = false

@@ -1,5 +1,6 @@
 use std::{
     any::Any,
+    borrow::Cow,
     fmt,
     marker::PhantomData,
     sync::{Arc, LazyLock},
@@ -21,6 +22,29 @@ pub(crate) fn event_matches(actual: &str, event: &str) -> bool {
             || actual
                 .strip_prefix(event)
                 .is_some_and(|rest| rest.starts_with('.')))
+}
+
+pub(crate) fn event_matches_units(actual: &[u16], query: &[u16]) -> bool {
+    !actual.is_empty()
+        && actual
+            .strip_prefix(query)
+            .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&u16::from(b'.')))
+}
+
+pub(crate) fn matches_event_name(annotations: &[Annotation], name: &str) -> bool {
+    let Some(first) = annotations
+        .iter()
+        .find(|a| Arc::ptr_eq(&a.id, &USER_EVENT.id))
+    else {
+        return false;
+    };
+    if let Some(label) = first.get(&USER_EVENT) {
+        event_matches(label, name)
+    } else {
+        first.user_event_name_units().is_some_and(|units| {
+            event_matches_units(&units, &name.encode_utf16().collect::<Vec<_>>())
+        })
+    }
 }
 
 impl Transaction {
@@ -49,7 +73,8 @@ impl Transaction {
         }
     }
 
-    /// Return the first user-event annotation, including an explicit empty value.
+    /// Return the first user-event label if it is a valid Rust string, including
+    /// an explicit empty value. Do not substitute a later label for a lone surrogate.
     pub fn user_event(&self) -> Option<&str> {
         self.annotation(&USER_EVENT).map(String::as_str)
     }
@@ -57,8 +82,7 @@ impl Transaction {
     /// Match a user event or one of its dot-separated subtypes.
     /// A missing or empty annotation never matches.
     pub fn is_user_event(&self, event: &str) -> bool {
-        self.user_event()
-            .is_some_and(|actual| event_matches(actual, event))
+        matches_event_name(&self.annotations, event)
     }
 
     /// The shared annotation key for a timestamp in milliseconds.
@@ -163,6 +187,13 @@ impl<T> AnnotationType<T> {
 }
 
 impl<T: Send + Sync + 'static> AnnotationType<T> {
+    pub(crate) fn first_value<'a>(&self, annotations: &'a [Annotation]) -> Option<&'a T> {
+        annotations
+            .iter()
+            .find(|a| Arc::ptr_eq(&a.id, &self.id))?
+            .get(self)
+    }
+
     /// Define an annotation whose values can reject a transaction. The validator
     /// receives the annotation, transaction, start state, and validation phase.
     pub fn with_validation(
@@ -192,9 +223,14 @@ impl<T: Send + Sync + 'static> AnnotationType<T> {
     }
 
     pub fn of(&self, value: T) -> Annotation {
+        self.of_arc(Arc::new(value))
+    }
+
+    /// Attach a shared value without changing its allocation identity.
+    pub fn of_arc(&self, value: Arc<T>) -> Annotation {
         Annotation {
             id: self.id.clone(),
-            value: Arc::new(value),
+            value,
             validation: self.validation.clone(),
         }
     }
@@ -225,6 +261,34 @@ pub struct Annotation {
 }
 
 impl Annotation {
+    /// Attach an explicit stock user event in exact UTF-16 units. This includes
+    /// an empty name. Well-formed labels also support the ordinary `String` lookup.
+    pub fn user_event_units(units: &[u16]) -> Self {
+        match String::from_utf16(units) {
+            Ok(label) => USER_EVENT.of(label),
+            // Keep the stock key, so a later scalar label cannot take its place.
+            Err(_) => Self {
+                id: USER_EVENT.id.clone(),
+                value: Arc::new(units.to_vec()),
+                validation: None,
+            },
+        }
+    }
+
+    /// Read this annotation as a stock event label, without replacing lone surrogates.
+    pub fn user_event_name_units(&self) -> Option<Cow<'_, [u16]>> {
+        if !Arc::ptr_eq(&self.id, &USER_EVENT.id) {
+            return None;
+        }
+        if let Some(label) = self.value.downcast_ref::<String>() {
+            Some(Cow::Owned(label.encode_utf16().collect()))
+        } else {
+            self.value
+                .downcast_ref::<Vec<u16>>()
+                .map(|u| Cow::Borrowed(u.as_slice()))
+        }
+    }
+
     pub(crate) fn same_value(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.id, &other.id) && Arc::ptr_eq(&self.value, &other.value)
     }
@@ -260,12 +324,38 @@ impl fmt::Debug for Annotation {
     }
 }
 
-type Mapper = Arc<dyn Fn(&Value, &ChangeDesc) -> Option<Value> + Send + Sync>;
+/// The result of mapping a typed effect into new coordinates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EffectMap<T> {
+    /// Keep the original value and its allocation identity.
+    Keep,
+    /// Use a new value with a distinct allocation.
+    Replace(T),
+    /// Remove the effect.
+    Drop,
+}
+
+type MapCallback<T> = dyn Fn(&T, &ChangeDesc) -> EffectMap<T> + Send + Sync;
+struct Mapping<T>(Box<MapCallback<T>>);
+
+trait Mapper: Send + Sync {
+    fn apply(&self, value: &Value, changes: &ChangeDesc) -> Option<Value>;
+}
+
+impl<T: Send + Sync + 'static> Mapper for Mapping<T> {
+    fn apply(&self, value: &Value, changes: &ChangeDesc) -> Option<Value> {
+        match (self.0)(value.downcast_ref::<T>()?, changes) {
+            EffectMap::Keep => Some(value.clone()),
+            EffectMap::Replace(new) => Some(Arc::new(new)),
+            EffectMap::Drop => None,
+        }
+    }
+}
 
 /// A unique key for an effect with an optional rule for mapping its positions.
 pub struct StateEffectType<T> {
     key: AnnotationType<T>,
-    mapper: Option<Mapper>,
+    mapper: Option<Arc<Mapping<T>>>,
 }
 
 impl<T: Send + Sync + 'static> StateEffectType<T> {
@@ -300,18 +390,32 @@ impl<T: Send + Sync + 'static> StateEffectType<T> {
     pub fn with_mapping(
         map: impl Fn(&T, &ChangeDesc) -> Option<T> + Send + Sync + 'static,
     ) -> Self {
+        Self::with_mapping_result(move |value, changes| {
+            map(value, changes).map_or(EffectMap::Drop, EffectMap::Replace)
+        })
+    }
+
+    /// Define a mapper that can preserve the original effect's identity.
+    pub fn with_mapping_result(
+        map: impl Fn(&T, &ChangeDesc) -> EffectMap<T> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             key: AnnotationType::new(),
-            mapper: Some(Arc::new(move |value, changes| {
-                Some(Arc::new(map(value.downcast_ref::<T>()?, changes)?))
-            })),
+            mapper: Some(Arc::new(Mapping(Box::new(map)))),
         }
+    }
+
+    /// Run the type's mapping rule without constructing an effect.
+    pub fn map_value(&self, value: &T, changes: &ChangeDesc) -> EffectMap<T> {
+        self.mapper
+            .as_ref()
+            .map_or(EffectMap::Keep, |m| (m.0)(value, changes))
     }
 
     pub fn of(&self, value: T) -> StateEffect {
         StateEffect {
             annotation: self.key.of(value),
-            mapper: self.mapper.clone(),
+            mapper: self.mapper.clone().map(|m| m as Arc<dyn Mapper>),
         }
     }
 }
@@ -335,7 +439,7 @@ impl<T> Clone for StateEffectType<T> {
 #[derive(Clone)]
 pub struct StateEffect {
     annotation: Annotation,
-    mapper: Option<Mapper>,
+    mapper: Option<Arc<dyn Mapper>>,
 }
 
 impl StateEffect {
@@ -347,7 +451,7 @@ impl StateEffect {
         let Some(map) = &self.mapper else {
             return Some(self.clone());
         };
-        let value = map(&self.annotation.value, changes)?;
+        let value = map.apply(&self.annotation.value, changes)?;
         Some(Self {
             annotation: Annotation {
                 id: self.annotation.id.clone(),

@@ -1,0 +1,8 @@
+["open","find",[[[0,"ffffab"],[24,"ffffff"],[44,"ffffab"],[57,"ffffff"]],[[0,"ffffab"],[24,"ffffff"],[44,"ffffab"],[57,"ffffff"]],[[0,"ffffff"],[24,"ffffab"],[72,"ffffff"]],[[0,"ffffab"],[24,"ffffff"]]],[]]
+["bidi-first","find",[[[0,"ffceab"],[24,"ffffff"],[44,"ffceab"],[57,"ffffff"]],[[0,"ffffab"],[24,"ffffff"],[44,"ffffab"],[57,"ffffff"]],[[0,"ffffff"],[24,"ffffab"],[72,"ffffff"]],[[0,"ffffab"],[24,"ffffff"]]],["current match. x אבג on line 1."]]
+["bidi-second","find",[[[0,"ffffab"],[24,"ffffff"],[44,"ffffab"],[57,"ffffff"]],[[0,"ffceab"],[24,"ffffff"],[44,"ffceab"],[57,"ffffff"]],[[0,"ffffff"],[24,"ffffab"],[72,"ffffff"]],[[0,"ffffab"],[24,"ffffff"]]],["current match. x אבג on line 2."]]
+["selection-only","find",[[[0,"ccffbb"],[24,"ffffff"],[44,"ccffbb"],[57,"ffffff"]],[[0,"ffffff"]],[[0,"ffffff"]],[[0,"ffffff"]]],[]]
+["wrapped","find",[[[0,"ffffff"]],[[0,"ffffff"]],[[0,"ffffff"],[24,"ffceab"],[72,"ffffff"]],[[0,"ffceab"],[24,"ffffff"]]],["current match. abcdefabcdef on line 3."]]
+["repeat","find",[[[0,"ffffff"]],[[0,"ffffff"]],[[0,"ffffff"],[24,"ffceab"],[72,"ffffff"]],[[0,"ffceab"],[24,"ffffff"]]],["current match. abcdefabcdef on line 3."]]
+["miss","find",[[[0,"ffffff"]],[[0,"ffffff"]],[[0,"ffffff"]],[[0,"ffffff"]]],[]]
+["closed","editor",[],[]]

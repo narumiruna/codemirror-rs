@@ -79,10 +79,12 @@ pub use template_install::{
 pub use tracked::{
     CppLanguage, GoLanguage, JavaLanguage, JsonLanguage, LezerLanguage, RustLanguage, WastLanguage,
     XmlLanguage, YamlLanguage, attached_language_snapshot, cpp_language, go_language,
-    java_language, json_language, lezer_language, rust_language, wast_language, xml_language,
-    yaml_language,
+    java_language, json_language, lezer_language, parse_attached_language, rust_language,
+    wast_language, xml_language, yaml_language,
 };
-pub(crate) use tracked::{LrConfig, WastConfig, active_lr_viewport, active_wast_viewport};
+pub(crate) use tracked::{
+    LrConfig, WastConfig, active_lr_viewport, active_wast_viewport, independent_parser,
+};
 pub use update::SyntaxUpdateError;
 pub use xml_install::{
     XmlCompletionSource, xml_auto_close_tags_extension, xml_extension, xml_language_extension,
@@ -345,6 +347,18 @@ impl SupportedDocument {
         self.language
     }
 
+    pub(crate) fn staged_lezer_body(document: lezer_grammar::LezerDocument) -> Self {
+        Self {
+            language: NativeLanguage::LezerGrammar,
+            syntax: NativeSyntax::LezerGrammar(document),
+            settings: StreamSettings::default(),
+            markdown_parser: None,
+            markdown_mounts: Vec::new(),
+            strict_parser: None,
+            html_base: None,
+        }
+    }
+
     pub(crate) fn parse_stylesheet_for_editor(
         language: NativeLanguage,
         text: Text,
@@ -544,6 +558,13 @@ impl SupportedDocument {
             let map = mount.source_map();
             match mount.syntax() {
                 NativeSyntax::Python(doc) => doc.foldable_in_markdown(self.text(), map, start..end),
+                syntax @ NativeSyntax::Xml(_) if mount.has_mounted_folds() && !splits_raw => {
+                    let inner = syntax.foldable_in_markdown(state, map, start..end)?;
+                    let NativeSyntax::Markdown(markdown) = self.syntax() else {
+                        return Some(inner);
+                    };
+                    markdown.block_fold_with_inner(start, end, inner)
+                }
                 NativeSyntax::Markdown(doc) if !splits_raw => {
                     let inner = mount.stock_markdown()?;
                     let (segment, local) = map.segment_at(end, Assoc::Before)?;
@@ -644,9 +665,11 @@ impl SupportedDocument {
         let position = lines.position();
         if let NativeSyntax::Markdown(markdown) = self.syntax() {
             for mount in self.markdown_mounts() {
-                let NativeSyntax::Python(python) = mount.syntax() else {
+                if !matches!(mount.syntax(), NativeSyntax::Python(_))
+                    && !matches!(mount.code_parser(), Some(MarkdownCodeParser::Xml(_)))
+                {
                     continue;
-                };
+                }
                 let map = mount.source_map();
                 let bounds = map.bounds();
                 if !(bounds.start..=bounds.end).contains(&position) {
@@ -656,7 +679,13 @@ impl SupportedDocument {
                 // At a segment start or inside a gap, use the host's stack fallback.
                 let from_left = map.segment_at(position, Assoc::Before).is_some();
                 if from_left || markdown.indent_overlay_at(position, bounds) {
-                    return python.indentation_in_markdown(state, map, lines, from_left);
+                    return match mount.syntax() {
+                        NativeSyntax::Python(python) => {
+                            python.indentation_in_markdown(state, map, lines, from_left)
+                        }
+                        NativeSyntax::Xml(_) => mount.code_indentation(state, lines),
+                        _ => unreachable!(),
+                    };
                 }
             }
         }

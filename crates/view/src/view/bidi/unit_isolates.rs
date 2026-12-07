@@ -59,7 +59,30 @@ fn isolates(state: &EditorState, range: Range<usize>) -> Result<Vec<BidiIsolate>
     if range.is_empty() {
         return Ok(Vec::new());
     }
-    let sources = state.facet(&UNIT_BIDI_ISOLATED_RANGES)?;
+    isolates_from_sets(&state.facet(&UNIT_BIDI_ISOLATED_RANGES)?, range)
+}
+
+/// Order an addressable line using its snapshot's isolation facet without
+/// projecting a selection. The line range is in document coordinates.
+pub fn bidi_spans_from_marks_utf16(
+    units: &[u16],
+    range: Range<usize>,
+    direction: Direction,
+    sources: &[MarkSet],
+) -> Result<Vec<BidiSpan>, EditError> {
+    if range.len() != units.len() {
+        return Err(EditError::InvalidRange);
+    }
+    if units.len() > MAX_LINE_UNITS {
+        return Ok(order::trivial(units.len(), Direction::Ltr));
+    }
+    bidi_spans_utf16(units, direction, &isolates_from_sets(sources, range)?)
+}
+
+fn isolates_from_sets(
+    sources: &[MarkSet],
+    range: Range<usize>,
+) -> Result<Vec<BidiIsolate>, EditError> {
     let sets: Vec<_> = sources.iter().map(Arc::as_ref).collect();
     let mut visitor = Isolates {
         start: range.start,

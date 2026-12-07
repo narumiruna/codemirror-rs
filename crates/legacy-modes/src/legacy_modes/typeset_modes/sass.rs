@@ -87,7 +87,10 @@ impl State {
         }
         if style.is_some() {
             // Upstream compares the raw UTF-16 offset, without expanding tabs.
-            let start = stream.line()[..stream.start()].encode_utf16().count();
+            let start = stream.line()[..stream.start()]
+                .chars()
+                .map(|c| stream.unit_width(c))
+                .sum::<usize>();
             let offset = start + usize::from(self.indented) * stream.indent_unit();
             while self.indent() > offset {
                 self.scopes.pop();

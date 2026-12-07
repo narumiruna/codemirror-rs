@@ -585,5 +585,12 @@ fn parses_deeply_nested_elements_without_call_stack_recursion() {
             .count(),
         depth
     );
-    assert!(!doc.nodes().any(|node| node.kind() == XmlNodeKind::Error));
+    // The pinned LR parser force-reduces at its stack cut even for balanced
+    // input. xml_recovery_sweep checks the complete layout at this depth.
+    assert_eq!(
+        doc.nodes()
+            .filter(|n| n.kind() == XmlNodeKind::Error)
+            .count(),
+        8001
+    );
 }

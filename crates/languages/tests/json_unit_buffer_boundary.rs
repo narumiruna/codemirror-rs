@@ -157,6 +157,7 @@ fn check(
         .unwrap();
         let old = snapshot(&seed);
         let old_raw = old.tree().raw();
+        assert!(old_raw.has_fragment_objects(), "missing seed");
         assert_eq!(object(old_raw, 30).range(), 30..30 + width);
         let old_object = object(old_raw, target - 1);
         assert_eq!(sample(&old, None), expected["seed"]);
@@ -204,7 +205,13 @@ fn check(
             expected["warm"],
             "{kind} strict={strict}"
         );
-        assert_eq!(old_raw.has_staged_json_fragment(), !shared.is_empty());
+        for start in shared {
+            assert!(
+                old_raw
+                    .wast_objects()
+                    .any(|o| o.term() == Some(9) && o.range().start == *start)
+            );
+        }
         let old_spans: Vec<_> = shared
             .iter()
             .map(|&pos| object(old_raw, pos).range())

@@ -4,6 +4,9 @@ use codemirror_state::utf16::Text;
 
 use crate::SearchError;
 
+pub(in crate::search) use pattern::{UnitRegex, compile, uses_multiline_window};
+pub(in crate::search) use thompson::Window;
+
 mod pattern;
 mod thompson;
 
@@ -23,10 +26,50 @@ pub struct RegExpMatch {
     pub captures: Vec<Option<Vec<u16>>>,
 }
 
+/// Exec-array data for a direct regex candidate. All offsets and text here
+/// use UTF-16, including when the outer cursor reports a byte range.
+#[derive(Debug)]
+pub struct RegExpExec<'a> {
+    pub index: usize,
+    pub input: &'a [u16],
+    pub captures: Vec<Option<&'a [u16]>>,
+    /// Absent without named groups. An unmatched group has a key but no value.
+    pub groups: Option<RegExpGroups<'a>>,
+}
+
+/// Named captures in declaration order, including nonparticipating groups.
+#[derive(Debug)]
+pub struct RegExpGroups<'a>(pub(super) Vec<(&'a str, Option<&'a [u16]>)>);
+
+impl<'a> RegExpGroups<'a> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'a str, Option<&'a [u16]>)> + '_ {
+        self.0.iter().copied()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Option<&'a [u16]>> {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+    }
+}
+
+impl<'a> std::ops::Index<&str> for RegExpGroups<'a> {
+    type Output = Option<&'a [u16]>;
+    fn index(&self, name: &str) -> &Self::Output {
+        self.get(name).expect("no such named group")
+    }
+}
+
+pub(in crate::search) type ExecTest<'a> =
+    dyn FnMut(Range<usize>, RegExpExec<'_>) -> bool + Send + Sync + 'a;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RegExpError {
     InvalidRange,
     Pattern(SearchError),
+    ResourceLimit,
+    Engine(String),
 }
 
 impl fmt::Display for RegExpError {
@@ -34,6 +77,8 @@ impl fmt::Display for RegExpError {
         match self {
             Self::InvalidRange => f.write_str("search range is not a valid UTF-16 unit range"),
             Self::Pattern(error) => error.fmt(f),
+            Self::ResourceLimit => f.write_str("regular expression resource limit exceeded"),
+            Self::Engine(message) => f.write_str(message),
         }
     }
 }
@@ -42,7 +87,7 @@ impl std::error::Error for RegExpError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Pattern(error) => Some(error),
-            Self::InvalidRange => None,
+            _ => None,
         }
     }
 }
@@ -53,7 +98,8 @@ impl std::error::Error for RegExpError {
 /// delimiters or flags. Compilers can reject valid patterns based on static
 /// work limits.
 ///
-/// Supported `*`, `+`, and `{n,}` use an ordered Thompson matcher. It accepts
+/// The ordered Thompson tier handles `*`, `+`, and `{n,}` without a VM work
+/// limit when the pattern does not need to copy captured text. It accepts
 /// literals, dot, classes and shorthand sets, anchors, word boundaries,
 /// alternation, numbered and named captures, and noncapturing groups with or
 /// without scoped flags. A required iteration can match empty text. Once the
@@ -64,20 +110,18 @@ impl std::error::Error for RegExpError {
 /// `Script`, and `Script_Extensions` values and binary code-point properties.
 /// These sets use Unicode 17.0 and accept exact ECMAScript aliases and `\P`
 /// complements. Search does not use `v` mode, so string-valued properties such
-/// as `RGI_Emoji` are invalid. Lookaround and backreferences are not supported
-/// in the ordered matcher. Each execution visits an instruction at most once
-/// per input position. Repeated executions can revisit the input.
-///
-/// Patterns with `\B` can return empty matches inside a surrogate pair. In
-/// the bounded tier, negative lookaround can do this too. The generated
-/// bounded program must still fit its work limits.
-/// Bounded numbered and named backreferences cannot copy part of a pair. A reference
-/// to an enclosing capture matches empty text, even inside a pair. Other
-/// references fail inside a pair, even if their capture is empty or unset.
-/// Other references inside captures require all target slots to be closed
-/// before the reference in the source. Both patterns, before and after the
-/// compiler rewrites references, must fit the work limits.
-/// Unicode tables and other syntax depend on the backend.
+/// as `RGI_Emoji` are invalid. Positive and negative lookaround use an ordered
+/// pass per assertion over the current window. Results and positive captures
+/// are cached by position until the window changes. For a fixed pattern,
+/// these tables use space proportional to the window length. Lookbehind reads backward.
+/// Patterns outside the bounded and Thompson tiers use the native UTF-16
+/// RegExp VM. This includes general references that copy captured text. The
+/// VM limits work and scratch. Use [`Self::try_next`] to distinguish an
+/// execution error from the end of the scan. The Iterator stops on either.
+/// On VM exhaustion, a bounded ASCII replay can compare captured spans exactly;
+/// a regular superset can prove a miss but cannot supply a match. If neither
+/// settles the scan, `try_next` returns the error. Oversized patterns with a
+/// verified syntax but no executable program also return a limit on execution.
 ///
 /// As in Search 6.7.3, the raw pattern chooses between two kinds of input
 /// windows. Patterns containing `\s`, `\W`, `\D`, `\n`, `\r`, a literal LF or
@@ -89,10 +133,16 @@ impl std::error::Error for RegExpError {
 /// end. As in Search 6.7.3, this can return a match past the requested end
 /// (but never past the document end).
 ///
+/// For folded backreferences, the VM also uses the pinned V8 subject width.
+/// Editing a line can retain a wide backing without retaining the removed
+/// units. Multiline cursors on the same logical document share the width of
+/// their cached window; independent documents with equal units do not. Width
+/// can change a comparison, but cannot expose text outside the input window.
+///
 /// A right cut can expose an unpaired high surrogate. Scan starts and
 /// post-match positions skip runs of low surrogates, even lone ones, as in
 /// Search 6.7.3. This does not change the input seen by assertions or round
-/// the ranges of matches. No whole-word filtering or candidate test is applied.
+/// the ranges of matches. Use [`Self::with_exec_test`] to filter candidates.
 pub struct RegExpCursor<'a> {
     text: &'a Text,
     regex: pattern::UnitRegex,
@@ -102,7 +152,10 @@ pub struct RegExpCursor<'a> {
     position: usize,
     last_end: Option<usize>,
     input: Vec<u16>,
+    window: thompson::Window,
+    wide: bool,
     done: bool,
+    test: Option<Box<ExecTest<'a>>>,
 }
 
 impl<'a> RegExpCursor<'a> {
@@ -110,7 +163,8 @@ impl<'a> RegExpCursor<'a> {
     ///
     /// # Errors
     ///
-    /// Return [`RegExpError::Pattern`] for invalid or unsupported patterns.
+    /// Return a compilation error for invalid or unsupported patterns, or
+    /// [`RegExpError::ResourceLimit`] if VM compilation exceeds its budget.
     pub fn new(text: &'a Text, pattern: &[u16]) -> Result<Self, RegExpError> {
         Self::in_range(text, pattern, 0..text.len(), false)
     }
@@ -120,7 +174,7 @@ impl<'a> RegExpCursor<'a> {
     /// # Errors
     ///
     /// Return [`RegExpError::InvalidRange`] for a reversed or out-of-bounds
-    /// range, and [`RegExpError::Pattern`] for invalid or unsupported patterns.
+    /// range. Otherwise compilation errors are the same as for [`Self::new`].
     pub fn in_range(
         text: &'a Text,
         pattern: &[u16],
@@ -130,8 +184,19 @@ impl<'a> RegExpCursor<'a> {
         if range.start > range.end || range.end > text.len() {
             return Err(RegExpError::InvalidRange);
         }
-        let regex = pattern::compile(pattern, ignore_case).map_err(RegExpError::Pattern)?;
-        let mut cursor = Self {
+        let mut cursor = Self::compiled(text, pattern, ignore_case)?;
+        cursor.restart(range);
+        Ok(cursor)
+    }
+
+    // Compile a command scanner without requesting a fictitious 0..0 window.
+    pub(super) fn compiled(
+        text: &'a Text,
+        pattern: &[u16],
+        ignore_case: bool,
+    ) -> Result<Self, RegExpError> {
+        let regex = pattern::compile(pattern, ignore_case)?;
+        Ok(Self {
             text,
             regex,
             multiline: pattern::uses_multiline_window(pattern),
@@ -140,10 +205,11 @@ impl<'a> RegExpCursor<'a> {
             position: 0,
             last_end: None,
             input: Vec::new(),
-            done: false,
-        };
-        cursor.restart(range);
-        Ok(cursor)
+            window: thompson::Window::default(),
+            wide: false,
+            done: true,
+            test: None,
+        })
     }
 
     // Command windows always use validated endpoints within this document.
@@ -168,12 +234,17 @@ impl<'a> RegExpCursor<'a> {
 
     fn set_line(&mut self, range: Range<usize>) {
         self.origin = range.start;
+        self.window = thompson::Window::default();
         self.input.clear();
-        self.input.extend(
-            self.text
-                .iter_units(range.start..range.end.min(self.limit))
-                .expect("valid line range"),
-        );
+        let range = range.start..range.end.min(self.limit);
+        if self.regex.needs_width() {
+            self.wide = self
+                .text
+                .slice_string_is_wide(range.clone())
+                .expect("valid line range");
+        }
+        self.input
+            .extend(self.text.iter_units(range).expect("valid line range"));
     }
 
     fn advance_line(&mut self) -> bool {
@@ -187,6 +258,7 @@ impl<'a> RegExpCursor<'a> {
     }
 
     fn grow_chunk(&mut self, units: usize) {
+        self.window = thompson::Window::default();
         let cut = self.origin.saturating_add(units);
         let end = if cut < self.limit {
             self.text.line_at(cut).expect("valid chunk cut").range.end
@@ -196,6 +268,11 @@ impl<'a> RegExpCursor<'a> {
         // The nominal cut can be inside the last line before `limit`, in
         // which case the window goes all the way to that line's end. The
         // following growth step then cuts it back to `limit`.
+        // Even a width-insensitive regex warms the document for later cursors.
+        self.wide = self
+            .text
+            .flattened_search_is_wide(self.origin..end)
+            .expect("valid chunk range");
         let previous_end = self.input_end();
         if end < previous_end {
             self.input.truncate(end - self.origin);
@@ -208,20 +285,33 @@ impl<'a> RegExpCursor<'a> {
         }
     }
 
-    fn exec(&self, mut offset: usize) -> Option<UnitMatch> {
-        if offset > self.input.len() {
-            return None;
-        }
-        // The multiline empty-match retry adds one *unit*, not one code
-        // point. JS exec in Unicode mode restarts at the lead of a pair
-        // when lastIndex is inside it. The main cursor position is unchanged.
-        if offset > 0
-            && self.input.get(offset).is_some_and(|&unit| is_low(unit))
-            && matches!(self.input[offset - 1], 0xd800..=0xdbff)
-        {
-            offset -= 1;
-        }
-        self.regex.find_from(&self.input, offset)
+    fn exec(&mut self, offset: usize) -> Result<Option<UnitMatch>, RegExpError> {
+        self.regex.exec(
+            &self.input,
+            offset,
+            &mut self.window,
+            self.wide,
+            self.multiline,
+        )
+    }
+
+    /// Receive the candidate document range and exec data from its actual window.
+    /// Rejecting it resumes after the candidate, without updating the last accepted end.
+    pub fn with_exec_test(
+        mut self,
+        test: impl FnMut(Range<usize>, RegExpExec<'_>) -> bool + Send + Sync + 'a,
+    ) -> Self {
+        self.test = Some(Box::new(test));
+        self
+    }
+
+    fn accepts_exec(&mut self, hit: &UnitMatch) -> bool {
+        self.test.as_mut().is_none_or(|test| {
+            test(
+                self.origin + hit.range.start..self.origin + hit.range.end,
+                self.regex.exec_data(&self.input, hit),
+            )
+        })
     }
 
     fn result(&self, matched: UnitMatch) -> RegExpMatch {
@@ -242,23 +332,25 @@ impl<'a> RegExpCursor<'a> {
     fn next_linewise(
         &mut self,
         accept: &mut impl FnMut(&[u16], usize, Range<usize>) -> bool,
-    ) -> Option<RegExpMatch> {
+    ) -> Result<Option<RegExpMatch>, RegExpError> {
         let mut offset = self.position.saturating_sub(self.origin);
         while !self.done && self.position <= self.limit {
-            if let Some(matched) = self.exec(offset) {
+            if let Some(matched) = self.exec(offset)? {
                 let from = self.origin + matched.range.start;
                 let eligible =
                     !matched.range.is_empty() || self.last_end.is_none_or(|end| from > end);
                 self.resume_after(&matched);
                 let at_line_end = matched.range.start == self.input.len();
-                let hit = (eligible && accept(&self.input, self.origin, matched.range.clone()))
-                    .then(|| self.result(matched));
+                let hit = (eligible
+                    && accept(&self.input, self.origin, matched.range.clone())
+                    && self.accepts_exec(&matched))
+                .then(|| self.result(matched));
                 if at_line_end && !self.advance_line() {
                     self.done = true;
                 }
                 if let Some(hit) = hit {
                     self.last_end = Some(hit.range.end);
-                    return Some(hit);
+                    return Ok(Some(hit));
                 }
                 offset = self.position.saturating_sub(self.origin);
             } else if self.advance_line() {
@@ -269,34 +361,30 @@ impl<'a> RegExpCursor<'a> {
                 break;
             }
         }
-        None
+        Ok(None)
     }
 
     fn next_multiline(
         &mut self,
         accept: &mut impl FnMut(&[u16], usize, Range<usize>) -> bool,
-    ) -> Option<RegExpMatch> {
+    ) -> Result<Option<RegExpMatch>, RegExpError> {
         loop {
             let offset = self.position - self.origin;
-            let mut candidate = self.exec(offset);
-            if candidate
-                .as_ref()
-                .is_some_and(|m| m.range == (offset..offset))
-            {
-                candidate = self.exec(offset + 1);
-            }
+            let candidate = self.exec(offset)?;
             let end = self.input_end();
             if let Some(matched) = candidate
                 && (end >= self.limit || self.input.len() - matched.range.end >= CHUNK_MARGIN)
             {
                 self.resume_after(&matched);
-                if accept(&self.input, self.origin, matched.range.clone()) {
-                    return Some(self.result(matched));
+                if accept(&self.input, self.origin, matched.range.clone())
+                    && self.accepts_exec(&matched)
+                {
+                    return Ok(Some(self.result(matched)));
                 }
                 continue;
             }
             if end == self.limit {
-                return None;
+                return Ok(None);
             }
             self.grow_chunk(self.input.len().saturating_mul(2));
         }
@@ -305,17 +393,22 @@ impl<'a> RegExpCursor<'a> {
     pub(super) fn next_filtered(
         &mut self,
         mut accept: impl FnMut(&[u16], usize, Range<usize>) -> bool,
-    ) -> Option<RegExpMatch> {
+    ) -> Result<Option<RegExpMatch>, RegExpError> {
         if self.done {
-            return None;
+            return Ok(None);
         }
         let hit = if self.multiline {
             self.next_multiline(&mut accept)
         } else {
             self.next_linewise(&mut accept)
         };
-        self.done |= hit.is_none();
+        self.done |= !matches!(hit, Ok(Some(_)));
         hit
+    }
+
+    /// Return the next match, or the VM error that terminated the scan.
+    pub fn try_next(&mut self) -> Result<Option<RegExpMatch>, RegExpError> {
+        self.next_filtered(|_, _, _| true)
     }
 }
 
@@ -323,15 +416,15 @@ impl Iterator for RegExpCursor<'_> {
     type Item = RegExpMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_filtered(|_, _, _| true)
+        self.try_next().ok().flatten()
     }
 }
 
 impl FusedIterator for RegExpCursor<'_> {}
 
-struct UnitMatch {
-    range: Range<usize>,
-    captures: Vec<Option<Range<usize>>>,
+pub(in crate::search) struct UnitMatch {
+    pub(in crate::search) range: Range<usize>,
+    pub(in crate::search) captures: Vec<Option<Range<usize>>>,
 }
 
 fn is_low(unit: u16) -> bool {

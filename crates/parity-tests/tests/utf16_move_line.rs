@@ -264,16 +264,30 @@ fn lossless_line_operations_match_pinned_commands() {
         let after = &row["after"];
         let decode = |key| ChangeSet::from_json(after[key].as_str().unwrap()).unwrap();
         assert_eq!(plan.changes, decode("changes"), "{name}: change sections");
-        let mut expected_selection = after["selection"].clone();
-        if after["hasMain"] == false {
-            // The pin keeps an invalid primary index after dropping edge
-            // ranges. Rust uses the last remaining range instead.
-            let count = expected_selection["ranges"].as_array().unwrap().len();
-            expected_selection["main"] = json!(count - 1);
+        let expected_selection = &after["selection"];
+        if let Some(pending) = &plan.pending_selection {
+            let raw = pending.as_numeric();
+            assert_eq!(raw.main().is_some(), after["hasMain"], "{name}");
+            assert_eq!(Some(raw.main_index()), expected_selection["main"].as_f64());
+            let ranges: Vec<_> = raw
+                .ranges()
+                .iter()
+                .map(|r| r.unwrap().to_checked().unwrap())
+                .collect();
+            assert_eq!(
+                snapshot(&EditorSelection::new(ranges, 0).unwrap())["ranges"],
+                expected_selection["ranges"]
+            );
+            assert!(matches!(
+                plan.apply(&state),
+                Err(EditError::InvalidSelection)
+            ));
+            continue;
         }
+        assert_eq!(after["hasMain"], true);
         assert_eq!(
             snapshot(plan.selection.as_ref().expect("explicit selection")),
-            expected_selection,
+            *expected_selection,
             "{name}: proposed selection",
         );
         let tr = state
@@ -300,7 +314,7 @@ fn lossless_line_operations_match_pinned_commands() {
         );
         assert_eq!(
             snapshot(tr.state.selection()),
-            expected_selection,
+            *expected_selection,
             "{name}: selection"
         );
         assert_eq!(tr.inverse, decode("inverse"), "{name}: inverse sections");

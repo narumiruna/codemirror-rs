@@ -82,8 +82,13 @@ fn deleting_a_member_name_keeps_the_scope_and_following_syntax() {
                 name.ends_with(": delete member"),
                 "{name}"
             );
-            if row["change"].is_array() {
+            if doc.is_recovered() {
                 assert_eq!(doc.reuse_stats(), ReuseStats::default(), "{name}: {kind}");
+            } else if let Some(from) = row["change"].get(0).and_then(Value::as_u64) {
+                assert!(
+                    doc.reuse_stats().resumed_at <= from as usize,
+                    "{name}: {kind}"
+                );
             }
         }
         assert_eq!(
@@ -115,29 +120,5 @@ fn deleting_a_member_name_keeps_the_scope_and_following_syntax() {
                 "{name}: fresh completion at {at}"
             );
         }
-    }
-}
-
-#[test]
-fn other_dot_errors_keep_prefix_fallback() {
-    const PREFIX: &str = "root = 1\n";
-    for suffix in [
-        "import module.\nuse(module)\n", // A dotted import is not a member expression.
-        "call(obj.)\nuse(root)\n",       // No statement boundary after the dot.
-        "x = obj.?\nuse(root)\n",        // Recovery would have to delete a token.
-        "x = obj..\nuse(root)\n",        // Two missing names.
-        "x = obj.\ny = obj.\n",          // One missing name on each line.
-    ] {
-        let source = format!("{PREFIX}{suffix}");
-        let doc = PythonDocument::parse(Text::new(source.as_str()));
-        assert!(doc.is_recovered(), "{suffix:?}");
-        assert_eq!(
-            doc.root()
-                .children()
-                .map(|node| (node.name(), node.range()))
-                .collect::<Vec<_>>(),
-            [("AssignStatement", 0..8), ("⚠", PREFIX.len()..source.len())],
-            "{suffix:?}"
-        );
     }
 }

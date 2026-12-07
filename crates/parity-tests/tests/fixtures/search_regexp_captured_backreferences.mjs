@@ -19,6 +19,10 @@ try {
 
     const encoder = new TextEncoder();
     for (const example of [
+        {id: 'a captured forward number consumes no text', doc: 'ab aab', pattern: '(a)(\\3)(b)', replace: '[$1/$2/$3]'},
+        {id: 'captured forward name and later copy', doc: 'bb b', pattern: '(\\k<n>)(?<n>b)\\2', replace: '[$1/$2]'},
+        {id: 'bounded enclosing named reference', doc: 'ab a', pattern: '(?<n>a(\\k<n>b?))', replace: '[$1/$2]'},
+        {id: 'forward duplicate slot beside a closed one', doc: 'aa!b', pattern: '(?:(?<n>a)(\\k<n>)|(?<n>b))', replace: '[$1/$2/$3]'},
         {id: 'a later group captures a copy', doc: '🦀 ab ababb abab', pattern: '(ab)(\\1)', replace: '<$2:$1>'},
         {id: 'a parent copies a completed child', doc: '🦀é éé\néé', pattern: '((é)\\2)', replace: '[$1/$2]'},
         {id: 'captured copies can feed later references', doc: '🦀aabab aab aabab', pattern: '(a)(\\1b)(\\2)', replace: '[$3/$2/$1]'},

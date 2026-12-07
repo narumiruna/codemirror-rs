@@ -30,16 +30,15 @@ mod outer;
 mod parser;
 mod tables;
 mod tokens;
-mod unit_html;
 mod unit_rows;
 mod unit_syntax;
 
+pub use super::TemplateBaseOverlay as PhpUnitHtml;
 pub use outer::PhpHtml;
 pub use parser::{PhpTop, parse_raw_utf16};
-pub use unit_html::PhpUnitHtml;
 pub use unit_rows::{PhpLanguage, php_language, php_utf16_extension};
+pub(super) use unit_syntax::syntax_in_context;
 pub use unit_syntax::{PhpUnitSyntax, php_syntax_utf16};
-pub(super) use unit_syntax::{syntax_in_context, unit_syntax_field};
 
 pub const NAME: &str = "php";
 pub const LINE_COMMENT: &str = "//";
@@ -102,7 +101,7 @@ pub struct PhpOptions {
     /// Use `Program` for PHP without opening or closing tags. The default
     /// `Template` mode recognizes `<?php`, `<?=`, and `<?` without a dialect flag.
     pub plain: bool,
-    /// Parse template text using native HTML. Has no effect in plain mode.
+    /// Parse non-PHP text using HTML, including text after `?>` in plain mode.
     pub html: bool,
 }
 
@@ -204,7 +203,7 @@ impl PhpDocument {
     /// Parse template text with the specified HTML dialect and nesting rules.
     /// Rules check tag names and attributes in the original source before the
     /// stock rules. Child parsers receive projected text without PHP gaps.
-    /// The HTML settings have no effect in plain mode or when HTML is disabled.
+    /// The HTML settings have no effect when HTML is disabled.
     pub fn parse_with_html_nesting(
         text: Text,
         options: PhpOptions,
@@ -271,7 +270,7 @@ impl PhpDocument {
             strict: strict.map(Box::new),
         };
         doc.highlights = highlight::collect(doc.root());
-        if !options.plain && options.html {
+        if options.html {
             doc.html = PhpHtml::parse(&doc, html_options, nesting);
         }
         doc
@@ -348,10 +347,13 @@ impl PhpDocument {
                 && (line_start..=line_end).contains(&range.start)
                 && line_end < range.end
             {
-                found = Some(range);
+                found = Some((node.range(), range));
             }
         }
-        found.or_else(|| self.html()?.foldable(line_start, line_end))
+        match self.html() {
+            Some(html) => html.foldable(line_start, line_end, found),
+            None => found.map(|(_, fold)| fold),
+        }
     }
 
     /// Compute indentation in columns. HTML host rules measure the original

@@ -24,8 +24,11 @@ pub struct Completion<'a> {
     pub detail: Option<&'a [u16]>,
     pub kind: Option<&'a [u16]>,
     pub info: Option<&'a [u16]>,
+    pub info_markdown: bool,
     /// String-valued `apply`. Stock application falls back to `label` if absent or empty.
     pub insert: Option<&'a [u16]>,
+    /// Function-valued apply. Compare by callback identity, not by result.
+    pub apply: Option<&'a crate::autocomplete::utf16::CompletionApply>,
     /// A native snippet action. A shared allocation has one apply identity.
     pub snippet: Option<&'a Arc<Snippet>>,
     /// Exact UTF-16 commit keys. `None` inherits the result's keys. An empty
@@ -46,7 +49,9 @@ impl<'a> Completion<'a> {
             detail: None,
             kind: None,
             info: None,
+            info_markdown: false,
             insert: None,
+            apply: None,
             snippet: None,
             commit_characters: None,
             boost: None,
@@ -63,7 +68,11 @@ impl<'a> Completion<'a> {
     }
 
     fn specificity(&self) -> u8 {
-        u8::from(self.snippet.is_some() || self.insert.is_some_and(|text| !text.is_empty())) * 10
+        u8::from(
+            self.apply.is_some()
+                || self.snippet.is_some()
+                || self.insert.is_some_and(|text| !text.is_empty()),
+        ) * 10
             + u8::from(self.info.is_some_and(|text| !text.is_empty())) * 5
             + u8::from(self.kind.is_some_and(|text| !text.is_empty()))
     }
@@ -72,6 +81,7 @@ impl<'a> Completion<'a> {
         self.label == other.label
             && self.detail == other.detail
             && (self.kind == other.kind || self.kind.is_none() || other.kind.is_none())
+            && self.apply == other.apply
             && match (self.snippet, other.snippet) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => self.insert == other.insert,
@@ -79,6 +89,11 @@ impl<'a> Completion<'a> {
             }
             && self.boost == other.boost
     }
+}
+
+/// Compare sort keys with ICU root collation, preserving lone surrogate order.
+pub fn compare_completions(a: &Completion<'_>, b: &Completion<'_>) -> Ordering {
+    crate::autocomplete::collation::compare_units(a.sort_key(), b.sort_key())
 }
 
 /// A section declaration. The first included candidate with this name in

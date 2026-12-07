@@ -1,7 +1,7 @@
 use std::{
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -68,21 +68,45 @@ impl DeferredCompletionSource {
 #[derive(Clone, Debug)]
 pub struct CompletionRequest(Arc<Request>);
 
-#[derive(Debug)]
+type AbortListener = Box<dyn FnOnce(&CompletionRequest) + Send>;
+
 struct Request {
     state: EditorState,
     position: usize,
     explicit: bool,
+    owner: Arc<()>,
+    settled: AtomicBool,
     aborted: AtomicBool,
+    abort_on_change: AtomicBool,
+    listeners: Mutex<Vec<AbortListener>>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompletionRequest")
+            .field("position", &self.position)
+            .field("explicit", &self.explicit)
+            .field("aborted", &self.aborted)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CompletionRequest {
-    pub(super) fn new(state: &EditorState, position: usize, explicit: bool) -> Self {
+    pub(super) fn new(
+        state: &EditorState,
+        position: usize,
+        explicit: bool,
+        owner: Arc<()>,
+    ) -> Self {
         Self(Arc::new(Request {
             state: state.clone(),
             position,
             explicit,
+            owner,
+            settled: AtomicBool::new(false),
             aborted: AtomicBool::new(false),
+            abort_on_change: AtomicBool::new(false),
+            listeners: Mutex::default(),
         }))
     }
 
@@ -100,13 +124,59 @@ impl CompletionRequest {
     }
 
     /// Whether the session canceled this request before settlement. The host
-    /// can stop work when this becomes true. Settled requests do not abort.
+    /// can stop work when this becomes true. Edits can still abort a reply
+    /// waiting for shared publication. Published requests do not abort.
     pub fn aborted(&self) -> bool {
         self.0.aborted.load(Ordering::Acquire)
     }
 
+    /// Register an abort listener on this request only. A true flag also
+    /// cancels the request on a document edit. During a callback `aborted()`
+    /// is still false. Registration after cancellation is inert.
+    pub fn on_abort(
+        &self,
+        on_doc_change: bool,
+        f: impl FnOnce(&CompletionRequest) + Send + 'static,
+    ) {
+        let mut listeners = self.0.listeners.lock().unwrap();
+        if !self.aborted() {
+            listeners.push(Box::new(f));
+            if on_doc_change {
+                self.0.abort_on_change.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(super) fn abort_on_change(&self) -> bool {
+        self.0.abort_on_change.load(Ordering::Acquire)
+    }
+
     pub(super) fn abort(&self) {
-        self.0.aborted.store(true, Ordering::Release);
+        loop {
+            let mut listeners = self.0.listeners.lock().unwrap();
+            if listeners.is_empty() {
+                self.0.aborted.store(true, Ordering::Release);
+                return;
+            }
+            let batch = std::mem::take(&mut *listeners);
+            drop(listeners);
+            for listener in batch {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(self)))
+                    .is_err()
+                {
+                    codemirror_view::view::utf16::log_exception(
+                        self.state(),
+                        &codemirror_view::view::ViewException::new(
+                            "completion abort listener panicked",
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn claim(&self, owner: &Arc<()>) -> bool {
+        Arc::ptr_eq(owner, &self.0.owner) && !self.0.settled.swap(true, Ordering::AcqRel)
     }
 
     pub(super) fn same_request(&self, other: &Self) -> bool {

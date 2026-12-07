@@ -30,6 +30,9 @@ pub struct StringStream<'line> {
     tab_size: NonZeroUsize,
     indent_unit: usize,
     indentation_override: Option<usize>,
+    unit_line: Option<&'line utf16::scanner_line::ScannerLine>,
+    encoded: std::cell::OnceCell<utf16::scanner_line::ScannerLine>,
+    unit_column: Cell<(usize, usize)>,
     // Token start, column, and whether the column uses UTF-16.
     column_cache: Cell<(usize, usize, bool)>,
 }
@@ -43,6 +46,9 @@ impl<'line> StringStream<'line> {
             tab_size,
             indent_unit,
             indentation_override: None,
+            unit_line: None,
+            encoded: Default::default(),
+            unit_column: Default::default(),
             column_cache: Cell::new((0, 0, false)),
         }
     }
@@ -55,6 +61,63 @@ impl<'line> StringStream<'line> {
 
     pub fn line(&self) -> &'line str {
         self.line
+    }
+
+    pub fn tab_size(&self) -> NonZeroUsize {
+        self.tab_size
+    }
+
+    /// Original units and one-scalar-per-unit spelling, cached for this line.
+    pub fn encoded_line(&self) -> &utf16::scanner_line::ScannerLine {
+        self.unit_line.unwrap_or_else(|| {
+            self.encoded.get_or_init(|| {
+                utf16::scanner_line::ScannerLine::new(self.line.encode_utf16().collect())
+            })
+        })
+    }
+    pub fn has_unit_scalars(&self) -> bool {
+        self.unit_line.is_some()
+    }
+    pub fn unit_width(&self, ch: char) -> usize {
+        if self.has_unit_scalars() {
+            1
+        } else {
+            ch.len_utf16()
+        }
+    }
+    /// Index of the current cursor in the original units.
+    pub fn unit_position(&self) -> usize {
+        if let Some(line) = self.unit_line {
+            return line.unit(self.pos);
+        }
+        let (mut byte, mut unit) = self.unit_column.get();
+        if byte > self.pos {
+            byte = 0;
+            unit = 0;
+        }
+        unit += self.line[byte..self.pos].encode_utf16().count();
+        self.unit_column.set((self.pos, unit));
+        unit
+    }
+    /// Run a callback on the original units of an encoded scanner line. Return
+    /// an error for a replaced line, changed token start, or invalid cursor.
+    pub fn with_unit_cursor<T>(
+        &mut self,
+        f: impl FnOnce(&mut utf16::StringStream<'_>) -> T,
+    ) -> Result<T, InvalidStreamPosition> {
+        let line = self.unit_line.ok_or(InvalidStreamPosition)?;
+        let mut raw = line.cursor(self);
+        let start = raw.start;
+        let value = f(&mut raw);
+        if raw.start != start
+            || !std::ptr::eq(raw.string, line.units())
+            || raw.pos < start
+            || raw.pos > line.len() as isize
+        {
+            return Err(InvalidStreamPosition);
+        }
+        self.pos = line.byte(raw.pos as usize);
+        Ok(value)
     }
 
     pub fn indent_unit(&self) -> usize {
@@ -154,7 +217,11 @@ impl<'line> StringStream<'line> {
     /// The zero-based UTF-16 column at the token start. Tabs move to the next
     /// tab stop. Cursor positions and token ranges remain UTF-8 byte offsets.
     pub fn column_utf16(&self) -> usize {
-        self.column_with::<true>()
+        if self.has_unit_scalars() {
+            self.column()
+        } else {
+            self.column_with::<true>()
+        }
     }
 
     fn column_with<const UTF16: bool>(&self) -> usize {
@@ -300,6 +367,18 @@ pub trait StreamParser {
         _indent_unit: usize,
     ) -> Option<usize> {
         None
+    }
+
+    /// Raw indentation before clamping to an editor column. A dedent at the
+    /// root can be negative. The signed type also represents every `usize`.
+    fn indent_signed(
+        &self,
+        state: &Self::State,
+        text_after: &str,
+        indent_unit: usize,
+    ) -> Option<i128> {
+        self.indent(state, text_after, indent_unit)
+            .map(|n| n as i128)
     }
 
     /// A preference for a downstream tree builder. Raw tokenizer output is not merged.

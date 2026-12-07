@@ -1,9 +1,9 @@
-use crate::{EditorState, Transaction, view::keymap::KeyBinding};
+use crate::{Transaction, view::keymap::KeyBinding};
 
 use super::{
-    SearchPanelInput, close_search_panel, find_next, find_previous, open_search_panel,
-    query_state::stored_query, replace_all, replace_next, select_matches, select_next_occurrence,
-    select_selection_matches,
+    SearchPanelInput, SearchTarget, close_search_panel, find_next, find_previous,
+    open_search_panel, query_state::stored_query, replace_all, replace_next, select_matches,
+    select_next_occurrence, select_selection_matches,
 };
 
 /// Search commands that a host can bind to keys or other input.
@@ -36,30 +36,31 @@ impl SearchAction {
     /// Run the state portion of an action. Unlike the standalone match
     /// commands, actions request the search panel if the stored query is
     /// missing or invalid. The host owns focus, scrolling, and dialogs.
-    pub fn run(self, state: &EditorState, input: SearchPanelInput) -> SearchActionResult {
-        let command = match self {
+    pub fn run(self, target: &dyn SearchTarget, input: SearchPanelInput) -> SearchActionResult {
+        let state = target.state();
+        let transaction = match self {
             Self::OpenSearchPanel => {
                 return SearchActionResult::OpenSearchPanel(open_search_panel(state, input));
             }
-            Self::CloseSearchPanel => close_search_panel,
-            Self::SelectSelectionMatches => select_selection_matches,
-            Self::SelectNextOccurrence => select_next_occurrence,
+            Self::CloseSearchPanel => close_search_panel(state),
+            Self::SelectSelectionMatches => select_selection_matches(state),
+            Self::SelectNextOccurrence => select_next_occurrence(state),
             Self::GotoLine => return SearchActionResult::OpenGotoLine,
             action => {
                 if stored_query(state).is_none_or(|query| !query.is_valid()) {
                     return SearchActionResult::OpenSearchPanel(open_search_panel(state, input));
                 }
                 match action {
-                    Self::FindNext => find_next,
-                    Self::FindPrevious => find_previous,
-                    Self::SelectMatches => select_matches,
-                    Self::ReplaceNext => replace_next,
-                    Self::ReplaceAll => replace_all,
+                    Self::FindNext => find_next(target),
+                    Self::FindPrevious => find_previous(target),
+                    Self::SelectMatches => select_matches(state),
+                    Self::ReplaceNext => replace_next(target),
+                    Self::ReplaceAll => replace_all(target),
                     _ => unreachable!("only stored-query commands remain"),
                 }
             }
         };
-        command(state).map_or(SearchActionResult::Unhandled, SearchActionResult::Update)
+        transaction.map_or(SearchActionResult::Unhandled, SearchActionResult::Update)
     }
 }
 

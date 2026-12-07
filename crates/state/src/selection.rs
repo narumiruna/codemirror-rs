@@ -8,8 +8,9 @@ use crate::{Assoc, ChangeDesc, ChangeSet, EditError, MapMode};
 /// [`Self::eq_with_assoc`] to also compare cursor association.
 #[derive(Clone, Copy, Debug)]
 pub struct SelectionRange {
-    anchor: usize,
-    head: usize,
+    from: usize,
+    to: usize,
+    inverted: bool,
     assoc: Option<Assoc>,
     bidi_level: Option<u8>,
     goal_column: Option<f64>,
@@ -22,19 +23,30 @@ impl SelectionRange {
     }
 
     pub fn anchor(self) -> usize {
-        self.anchor
+        if self.inverted { self.to } else { self.from }
     }
 
     pub fn head(self) -> usize {
-        self.head
+        if self.inverted { self.from } else { self.to }
     }
 
+    /// The mapped lower endpoint. A covering replacement can map it past `to`.
+    pub fn from(self) -> usize {
+        self.from
+    }
+
+    /// The mapped upper endpoint, before applying the range direction.
+    pub fn to(self) -> usize {
+        self.to
+    }
+
+    /// The ordered byte span, suitable for slicing the document.
     pub fn range(self) -> Range<usize> {
-        self.anchor.min(self.head)..self.anchor.max(self.head)
+        self.from.min(self.to)..self.from.max(self.to)
     }
 
     pub fn is_empty(self) -> bool {
-        self.anchor == self.head
+        self.from == self.to
     }
 
     /// The side of the head that the range is associated with, if set.
@@ -65,12 +77,13 @@ impl SelectionRange {
     /// Extend from the anchor to the farther endpoint, or use both endpoints
     /// if they surround the anchor. Do not retain the old range's metadata.
     pub fn extend(self, from: usize, to: usize, assoc: Option<Assoc>) -> Self {
-        let (anchor, head) = if from <= self.anchor && to >= self.anchor {
+        let anchor = self.anchor();
+        let (anchor, head) = if from <= anchor && to >= anchor {
             (from, to)
-        } else if from.abs_diff(self.anchor) > to.abs_diff(self.anchor) {
-            (self.anchor, from)
+        } else if from.abs_diff(anchor) > to.abs_diff(anchor) {
+            (anchor, from)
         } else {
-            (self.anchor, to)
+            (anchor, to)
         };
         EditorSelection::range(anchor, head, None, None, assoc)
     }
@@ -92,33 +105,25 @@ impl SelectionRange {
     }
 
     fn map_positions(
-        mut self,
+        self,
         assoc: Assoc,
         f: impl Fn(usize, Assoc) -> Option<usize>,
     ) -> Option<Self> {
-        let range = self.range();
-        if self.is_empty() {
-            let pos = f(range.start, assoc)?;
-            self.anchor = pos;
-            self.head = pos;
+        let (from, to) = if self.is_empty() {
+            let pos = f(self.from, assoc)?;
+            (pos, pos)
         } else {
-            let start = f(range.start, Assoc::After)?;
-            let end = f(range.end, Assoc::Before)?;
-            (self.anchor, self.head) = if self.head < self.anchor {
-                (end, start)
-            } else {
-                (start, end)
-            };
-        }
-        Some(self)
+            (f(self.from, Assoc::After)?, f(self.to, Assoc::Before)?)
+        };
+        Some(Self { from, to, ..self })
     }
 }
 
 impl PartialEq for SelectionRange {
     /// Compare the anchor, head, and goal column. Ignore the other metadata.
     fn eq(&self, other: &Self) -> bool {
-        self.anchor == other.anchor
-            && self.head == other.head
+        self.anchor() == other.anchor()
+            && self.head() == other.head()
             && self.goal_column == other.goal_column
     }
 }
@@ -126,7 +131,8 @@ impl PartialEq for SelectionRange {
 // A range only stores finite goal columns.
 impl Eq for SelectionRange {}
 
-/// A nonempty set of ordered, normalized selection ranges and one primary range.
+/// A nonempty selection with one primary range. Mapping uses the stored
+/// endpoints, so the ordered byte spans of mapped ranges can coincide.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorSelection {
     ranges: Vec<SelectionRange>,
@@ -163,8 +169,9 @@ impl EditorSelection {
         assoc: Option<Assoc>,
     ) -> SelectionRange {
         SelectionRange {
-            anchor,
-            head,
+            from: anchor.min(head),
+            to: anchor.max(head),
+            inverted: head < anchor,
             assoc: assoc.or(if head < anchor {
                 Some(Assoc::After)
             } else if head > anchor {
@@ -181,8 +188,9 @@ impl EditorSelection {
     /// Make a range with no fixed direction and bidi level zero.
     pub fn undirectional_range(from: usize, to: usize) -> SelectionRange {
         SelectionRange {
-            anchor: from.min(to),
-            head: from.max(to),
+            from,
+            to,
+            inverted: false,
             assoc: None,
             bidi_level: Some(0),
             goal_column: None,
@@ -195,6 +203,11 @@ impl EditorSelection {
             return Err(EditError::InvalidSelection);
         }
         Ok(Self::normalize(ranges, main))
+    }
+
+    pub(crate) fn from_wire_ranges(ranges: Vec<SelectionRange>, main: usize) -> Self {
+        debug_assert!(main < ranges.len());
+        Self { ranges, main }
     }
 
     pub fn main(&self) -> SelectionRange {
@@ -244,31 +257,36 @@ impl EditorSelection {
     }
 
     fn normalize(ranges: Vec<SelectionRange>, main: usize) -> Self {
-        if ranges.len() == 1 {
+        let mut end = 0;
+        if ranges.len() == 1
+            || ranges.iter().all(|range| {
+                let disjoint = range.from() > end || (range.from() == end && !range.is_empty());
+                end = range.to();
+                disjoint
+            })
+        {
             return Self { ranges, main };
         }
         let mut indexed: Vec<_> = ranges.into_iter().enumerate().collect();
-        indexed.sort_by_key(|(_, range)| range.range().start);
+        indexed.sort_by_key(|(_, range)| range.from());
         let mut ranges: Vec<SelectionRange> = Vec::with_capacity(indexed.len());
         let mut primary = 0;
         for (index, next) in indexed {
-            let range = next.range();
-            if let Some(last) = ranges.last_mut() {
-                let previous = last.range();
-                if range.start < previous.end || (range.is_empty() && range.start == previous.end) {
-                    // A merged span takes the later range's direction but not its metadata.
-                    let start = previous.start;
-                    let end = previous.end.max(range.end);
-                    *last = if next.head < next.anchor {
-                        SelectionRange::new(end, start)
-                    } else {
-                        SelectionRange::new(start, end)
-                    };
-                    if index == main {
-                        primary = ranges.len() - 1;
-                    }
-                    continue;
+            if let Some(last) = ranges.last_mut()
+                && (next.from() < last.to() || (next.is_empty() && next.from() == last.to()))
+            {
+                // A merged span takes the later range's direction but not its metadata.
+                let start = last.from();
+                let end = last.to().max(next.to());
+                *last = if next.head() < next.anchor() {
+                    SelectionRange::new(end, start)
+                } else {
+                    SelectionRange::new(start, end)
+                };
+                if index == main {
+                    primary = ranges.len() - 1;
                 }
+                continue;
             }
             if index == main {
                 primary = ranges.len();
@@ -292,6 +310,10 @@ impl EditorSelection {
         changes: &ChangeDesc,
         assoc: Assoc,
     ) -> Result<Self, EditError> {
+        if changes.is_empty() {
+            // EditorSelection.map does not visit endpoints for an empty edit.
+            return Ok(self.clone());
+        }
         let ranges = self
             .ranges
             .iter()
@@ -301,6 +323,9 @@ impl EditorSelection {
     }
 
     pub fn map(&self, changes: &ChangeSet) -> Self {
+        if changes.is_empty() {
+            return self.clone();
+        }
         Self::normalize(
             self.ranges
                 .iter()
@@ -320,7 +345,7 @@ impl EditorSelection {
         if self
             .ranges
             .iter()
-            .any(|range| !is_boundary(range.anchor) || !is_boundary(range.head))
+            .any(|range| !is_boundary(range.from) || !is_boundary(range.to))
         {
             Err(EditError::InvalidSelection)
         } else {

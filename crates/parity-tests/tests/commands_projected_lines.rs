@@ -225,7 +225,12 @@ fn projected_line_edits_do_not_join_separate_breaks() {
 fn projected_moves_drop_blocked_ranges_and_handle_an_endpoint_inside_crlf() {
     // The native API permits a selection inside CRLF; pinned state has no such position.
     let raw = "a\r😀b\r\nc\r終";
-    let mut state = state(raw, selection(&[(8, 2), (14, 14)], 1, |pos| pos));
+    let blocked_main = state(raw, selection(&[(8, 2), (14, 14)], 1, |pos| pos));
+    assert_eq!(
+        move_line_with_projection(&blocked_main, &projection(raw), true).unwrap_err(),
+        EditError::InvalidSelection
+    );
+    let mut state = state(raw, selection(&[(8, 2), (14, 14)], 0, |pos| pos));
     let edit = move_line_with_projection(&state, &projection(raw), true)
         .unwrap()
         .unwrap();

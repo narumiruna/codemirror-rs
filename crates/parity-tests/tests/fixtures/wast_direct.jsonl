@@ -8,9 +8,11 @@
 {"name":"repair","source":"(func \"🦀\"\r\n  i64)","raw":[[0,"Module",0,20],[1,"App",0,20],[2,"(",0,1],[2,"Keyword",1,5],[2,"String",6,12],[2,"Type",16,19],[2,")",19,20]],"editor":[[0,"Module",0,20],[1,"App",0,20],[2,"(",0,1],[2,"Keyword",1,5],[2,"String",6,12],[2,"Type",16,19],[2,")",19,20]],"error":null,"change":[16,17,"i64"]}
 {"name":"long","bytes":94208,"nodes":24577,"hash":1081843192}
 {"name":"deep","bytes":4107,"nodes":6146,"hash":1398280479}
+{"name":"nested-errors","part":"(@","repeat":2048,"lookahead":{"nodes":8192,"hash":2864277495}}
 {"name":"unclosed-comment","part":"(;","repeat":256,"lookahead":{"nodes":1024,"hash":1180639004}}
 {"name":"unclosed-comment-crlf","part":"(;\r\n","repeat":256,"lookahead":{"nodes":1024,"hash":3839559605}}
 {"name":"escaped-string","part":"\"\\","repeat":512,"lookahead":{"nodes":2,"hash":584737884}}
+{"name":"escaped-string-long","part":"\"\\","repeat":2048,"lookahead":{"nodes":2,"hash":4101586924}}
 {"part":"(","depth":2799,"permissive":{"nodes":8398,"errors":0,"hash":519806062}}
 {"part":"(","depth":2800,"permissive":{"nodes":10003,"errors":1602,"hash":307662420}}
 {"part":"(","depth":3000,"permissive":{"nodes":10603,"errors":1602,"hash":3249529839}}

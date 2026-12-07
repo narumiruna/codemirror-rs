@@ -198,9 +198,20 @@ fn pinned_go_syntax_services_and_explicit_completion_follow_publication() {
     assert_eq!(snapshot(&prefix, &row), row["partial"]);
     let stock = sources(&prefix, split);
     assert_eq!(stock.len(), 2);
-    for source in &stock {
-        assert!(source(&state, split, true).unwrap().is_none());
-    }
+    assert!(
+        !stock[0](&state, split, true)
+            .unwrap()
+            .unwrap()
+            .options
+            .is_empty()
+    );
+    assert!(
+        stock[1](&state, split, true)
+            .unwrap()
+            .unwrap()
+            .options
+            .is_empty()
+    );
     assert!(GoUnitViewport::default().available(&prefix, split).unwrap());
     assert!(worker.force(&prefix, split, 0).unwrap().is_none());
     let query = at(&row, "query");
@@ -209,7 +220,7 @@ fn pinned_go_syntax_services_and_explicit_completion_follow_publication() {
     assert!(!worker.available(&word, query + 1).unwrap());
     for source in &stock {
         assert!(source(&word, query, true).unwrap().is_some());
-        assert!(source(&word, query + 1, true).unwrap().is_none());
+        assert!(source(&word, query + 1, true).unwrap().is_some());
     }
     let closed = force(&mut worker, &word, at(&row, "close"));
     assert_eq!(snapshot(&closed, &row), row["closed"]);
@@ -230,9 +241,14 @@ fn pinned_go_syntax_services_and_explicit_completion_follow_publication() {
     let edited = edit.apply(&full).unwrap().state;
     assert!(go_syntax_utf16(&edited).unwrap().is_none());
     assert!(worker.publication_plan(&edited).unwrap().is_none());
-    for source in &stock {
-        assert!(source(&edited, query, true).unwrap().is_none());
-    }
+    assert!(sources(&edited, query).is_empty());
+    assert!(
+        stock[1](&edited, query, true)
+            .unwrap()
+            .unwrap()
+            .options
+            .is_empty()
+    );
     let edited = force(&mut worker, &edited, edited.text().len());
     assert_eq!(snapshot(&edited, &row), row["edited"]);
     let mut detach = TransactionPlan::new(ChangeSet::of(edited.text().len(), []).unwrap());

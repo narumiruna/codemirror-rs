@@ -21,7 +21,7 @@ use codemirror_languages::{
     language_data::{CppLanguage, cpp_language},
 };
 use codemirror_state::{
-    Assoc, LanguageData,
+    Assoc, ConfigurationError, EditError, LanguageData,
     utf16::{
         Change, ChangeSet, EditorSelection, EditorState, Extension, StateConfig, Text, TextInput,
         TransactionChanges, TransactionSpec,
@@ -331,6 +331,13 @@ fn cpp_code_mounts_match_pinned_services_and_retain_editor_snapshots() {
                 ..Default::default()
             }])
             .unwrap();
+        if let Some(at) = row["error"].as_u64() {
+            assert!(
+                matches!(prepared.state(), Err(EditError::Configuration(ConfigurationError::StrictSyntax(ParseError::UnexpectedToken {offset,..}))) if offset == at as usize)
+            );
+            parsers.check(&state, &row);
+            continue;
+        }
         let proposed = markdown_syntax_utf16(prepared.state().unwrap())
             .unwrap()
             .unwrap();

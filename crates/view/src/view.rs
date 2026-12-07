@@ -62,11 +62,11 @@ pub use matches::{
 };
 use parse_viewport::ConfiguredViewport;
 pub use parse_viewport::{
-    ParseIdleStep, ParseIdleWork, ParseViewportError, ViewportBinding, ViewportConfig, ViewportJob,
-    ViewportOutput, ViewportWorker, viewport_worker,
+    INITIAL_PARSE_UNITS, ParseIdleStep, ParseIdleWork, ParseViewportError, ViewportBinding,
+    ViewportConfig, ViewportJob, ViewportOutput, ViewportWorker, viewport_worker,
 };
 use plugins::ConfiguredPlugins;
-pub use plugins::{ViewPluginType, update_listener};
+pub use plugins::{PluginContext, ViewHost, ViewPluginType, update_listener};
 pub use pointer_selection::{
     PointerClick, PointerHit, PointerSelection, click_adds_selection_range,
 };
@@ -411,6 +411,7 @@ struct UpdateDetails<'a> {
 /// Editor state and history with the lifecycle needed by a native view host.
 pub struct EditorView<M> {
     history: History<M>,
+    host: ViewHost,
     viewport: Viewport,
     measurements: Option<ViewMeasurements>,
     viewport_worker: ConfiguredViewport,
@@ -427,24 +428,38 @@ pub struct EditorView<M> {
 
 impl<M: Clone> EditorView<M> {
     pub fn new(state: EditorState) -> Self {
-        Self::create(state, None)
+        Self::create(state, None, ViewHost::default())
+    }
+
+    /// Bind plugin constructors to this host across state replacement.
+    pub fn new_with_host(state: EditorState, host: ViewHost) -> Self {
+        Self::create(state, None, host)
     }
 
     /// Create a view with an initial scroll request in the given state's coordinates.
     pub fn new_with_scroll(state: EditorState, request: ScrollRequest) -> Self {
-        Self::create(state, Some(request))
+        Self::create(state, Some(request), ViewHost::default())
     }
 
-    fn create(state: EditorState, request: Option<ScrollRequest>) -> Self {
+    fn create(state: EditorState, request: Option<ScrollRequest>, host: ViewHost) -> Self {
         let viewport = Viewport::complete(state.text());
         let scroll_request = request.and_then(|request| request.clip(state.text()));
         let mut history = History::new(state);
         let mut viewport_worker = ConfiguredViewport::default();
         viewport_worker.sync(history.state_mut(), None, None, 0);
         let mut configured = ConfiguredPlugins::default();
-        configured.refresh(history.state(), None);
+        configured.refresh(
+            PluginContext {
+                state: history.state(),
+                viewport: &viewport,
+                focused: false,
+                host: &host,
+            },
+            None,
+        );
         Self {
             history,
+            host,
             viewport,
             measurements: None,
             viewport_worker,
@@ -491,7 +506,19 @@ impl<M: Clone> EditorView<M> {
         self.history = History::new(state);
         self.viewport_worker
             .sync(self.history.state_mut(), None, None, 0);
-        self.configured.refresh(self.history.state(), None);
+        self.refresh_configured();
+    }
+
+    fn refresh_configured(&mut self) {
+        self.configured.refresh(
+            PluginContext {
+                state: self.history.state(),
+                viewport: &self.viewport,
+                focused: self.focused,
+                host: &self.host,
+            },
+            None,
+        );
     }
 
     /// Read the typed instance installed by an extension. A missing or failed
@@ -1002,15 +1029,13 @@ impl<M: Clone> EditorView<M> {
             syntax_changes,
             self.viewport.interval().end,
         );
-        if start.is_none() {
-            self.configured.refresh(self.history.state(), None);
-        }
         let explicit_scroll = explicit_scroll(&accepted.effects);
         if start.is_none()
             && accepted.changes.is_none()
             && explicit_scroll.is_none()
             && !accepted.scroll_into_view
         {
+            self.refresh_configured();
             return;
         }
         let changes = changes.unwrap_or_else(|| {
@@ -1069,6 +1094,9 @@ impl<M: Clone> EditorView<M> {
                     layout: LayoutFlags::default(),
                 },
             );
+        } else {
+            // A newly installed constructor sees the mapped viewport of the accepted state.
+            self.refresh_configured();
         }
     }
 
@@ -1121,7 +1149,10 @@ impl<M: Clone> EditorView<M> {
                     .any(|step| step.transaction.is_focus_change()),
             focused: self.focused,
         };
-        self.configured.refresh(update.state, Some(&update));
+        self.configured.refresh(
+            PluginContext::from_update(&update, &self.host),
+            Some(&update),
+        );
         self.plugins
             .retain_mut(|(_, plugin)| match plugin.try_update(&update) {
                 Ok(()) => true,

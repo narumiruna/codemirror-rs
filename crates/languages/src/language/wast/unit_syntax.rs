@@ -1,10 +1,9 @@
 use std::{
-    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
-use codemirror_syntax::TreeFragment;
+use codemirror_syntax::{TreeFragment, session::PhysicalFragments};
 
 use crate::{
     ConfigurationError, LanguageData,
@@ -61,11 +60,11 @@ pub use viewport::{
     WastUnitViewport, WastUnitViewportError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum WastUnitMode {
     Direct,
     ManualViewport,
-    StockViewport { edit_rounds: NonZeroUsize },
+    StockViewport(PrefixBudget),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -81,10 +80,28 @@ static ACTIVE: LazyLock<Facet<ActiveWast, Option<ActiveWast>>> = LazyLock::new(|
 static PUBLISH: LazyLock<StateEffectType<Publication<WastUnitSyntax>>> =
     LazyLock::new(Publication::effect_type);
 
+use crate::language::lezer::{
+    LrParseOutput, LrUnitParseJob, PrefixBudget,
+    timed::{Timed, TimedLanguage},
+};
+
+impl TimedLanguage for WastLanguage {
+    type Syntax = WastUnitSyntax;
+    type Job = LrUnitParseJob;
+    fn job(&self, units: Vec<u16>) -> LrUnitParseJob {
+        self.parse_job_utf16(units).0
+    }
+    fn snapshot(&self, text: &Text, out: LrParseOutput) -> Self::Syntax {
+        WastUnitSyntax::from_tree(self.clone(), text, out.tree, out.parsed_to, out.complete)
+    }
+}
+
 struct Attachment {
+    timed: Option<Arc<Timed<WastLanguage>>>,
     active: ActiveWast,
     syntax: Option<Arc<WastUnitSyntax>>,
     revision: Option<Arc<Revision>>,
+    physical: PhysicalFragments,
 }
 
 impl Attachment {
@@ -93,6 +110,16 @@ impl Attachment {
         text: &Text,
         fragments: &[TreeFragment<'_>],
     ) -> Result<Arc<Self>, ConfigurationError> {
+        if let WastUnitMode::StockViewport(budget @ PrefixBudget::Timed(_)) = &active.mode {
+            let timed = Timed::initial(active.language.clone(), text, budget)?;
+            return Ok(Arc::new(Self {
+                syntax: timed.ready(),
+                active,
+                revision: Some(Arc::new(Revision::new(true))),
+                physical: PhysicalFragments::default(),
+                timed: Some(timed),
+            }));
+        }
         let (syntax, revision) = if active.mode == WastUnitMode::Direct {
             let tree = active
                 .language
@@ -107,10 +134,18 @@ impl Attachment {
                 Some(Arc::new(Revision::default())),
             )
         };
+        let physical = syntax
+            .as_ref()
+            .filter(|_| revision.is_some())
+            .map_or_else(PhysicalFragments::default, |s| {
+                PhysicalFragments::default().add_tree(s.tree.raw())
+            });
         Ok(Arc::new(Self {
+            timed: None,
             active,
             syntax,
             revision,
+            physical,
         }))
     }
 }
@@ -130,16 +165,66 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
             let Some(previous) = previous.as_ref().filter(|old| old.active == active) else {
                 return Attachment::new(active, state.text(), &[]).map(Some);
             };
+            if let (Some(cx), Some(revision), WastUnitMode::StockViewport(budget)) =
+                (&previous.timed, &previous.revision, &active.mode)
+            {
+                let Some(next) = cx.update(
+                    revision,
+                    previous.syntax.as_ref(),
+                    update,
+                    &PUBLISH,
+                    budget,
+                    WastUnitSyntax::coverage,
+                )?
+                else {
+                    return Ok(Some(previous.clone()));
+                };
+                return Ok(Some(Arc::new(Attachment {
+                    active,
+                    syntax: next.syntax,
+                    revision: Some(next.revision),
+                    timed: Some(next.context),
+                    physical: PhysicalFragments::default(),
+                })));
+            }
             if !update.changes().is_empty() {
                 return match &previous.revision {
-                    Some(revision) => Ok(Some(Arc::new(Attachment {
-                        syntax: viewport::edit_prefix(&active, state.text())?,
-                        active,
-                        revision: Some(revision.changed(update.changes())),
-                    }))),
+                    Some(revision) => {
+                        let c = update.changes();
+                        let mapped =
+                            previous
+                                .physical
+                                .apply_changes(c.gaps(), c.length(), c.new_length());
+                        let syntax = viewport::edit_prefix(
+                            &active,
+                            state.text(),
+                            revision.edit_target(
+                                update.changes(),
+                                previous.syntax.as_ref().map_or(0, |s| s.parsed_to),
+                            ),
+                            previous
+                                .syntax
+                                .as_deref()
+                                .and_then(|s| s.prefix.as_ref())
+                                .map(|p| (p, update.changes())),
+                            &mapped,
+                        )?;
+                        Ok(Some(Arc::new(Attachment {
+                            timed: None,
+                            physical: syntax
+                                .as_ref()
+                                .map(|s| mapped.add_tree(s.tree.raw()))
+                                .unwrap_or(mapped),
+                            syntax,
+                            active,
+                            revision: Some(revision.changed(update.changes())),
+                        })))
+                    }
                     None => {
                         let old = previous.syntax.as_deref().expect("synchronous WAST syntax");
-                        let fragments = if old.tree.has_incremental_state() {
+                        let fragments = if old.tree.has_incremental_state()
+                            || old.tree.raw().wast_objects().next().is_some()
+                        {
                             update
                                 .changes()
                                 .gaps()
@@ -166,9 +251,11 @@ static SYNTAX: LazyLock<StateField<Option<Arc<Attachment>>>> = LazyLock::new(|| 
                 )
             {
                 return Ok(Some(Arc::new(Attachment {
+                    timed: None,
                     active,
                     syntax: Some(syntax.clone()),
                     revision: Some(revision.clone()),
+                    physical: previous.physical.add_tree(syntax.tree.raw()),
                 })));
             }
             Ok(Some(previous.clone()))
@@ -213,11 +300,20 @@ pub(crate) fn install_wast_utf16(
                 .map(|snapshot| snapshot as Arc<dyn IndentSyntax>)
         })
     });
+    let input = |mode| {
+        ACTIVE.of(ActiveWast {
+            language: language.clone(),
+            mode,
+        })
+    };
     Extension::group([
-        unit_language::register_published(KIND, &SYNTAX, |value| {
-            value.syntax.as_deref().map(WastUnitSyntax::tree)
-        }),
-        ACTIVE.of(ActiveWast { language, mode }),
+        unit_language::register_published(
+            KIND,
+            &SYNTAX,
+            |value| value.syntax.as_deref().map(WastUnitSyntax::tree),
+            input(mode),
+            input(WastUnitMode::Direct),
+        ),
         metadata,
         unit_quote_provider(),
         unit_bracket_provider(),
@@ -234,6 +330,7 @@ pub struct WastUnitSyntax {
     tree: SyntaxTree,
     parsed_to: usize,
     complete: bool,
+    prefix: Option<Arc<crate::language::lezer::session::UnitPrefix>>,
 }
 
 impl WastUnitSyntax {
@@ -250,6 +347,7 @@ impl WastUnitSyntax {
             tree,
             parsed_to,
             complete,
+            prefix: None,
         }
     }
 
@@ -258,7 +356,7 @@ impl WastUnitSyntax {
         self.parsed_to
     }
 
-    /// Whether the live parser finished at the document's EOF.
+    /// Whether the publication covers EOF, including a stopping token that reaches EOF.
     pub fn complete(&self) -> bool {
         self.complete
     }

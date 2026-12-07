@@ -149,24 +149,27 @@ fn completion_source(facet: &'static LrDataFacet) -> StylesheetCompletionSource 
         if let Some(site) = route::html_data_site(&active, at, Assoc::Before)
             && !matches!(site, HtmlDataSite::MarkdownRoot)
         {
-            if NativeLanguage::Css.stylesheet_data_facet()? != facet {
-                return None;
-            }
             let HtmlDataSite::Mount(mount, query) = site else {
                 return None;
             };
+            let properties = properties
+                .as_deref()
+                .unwrap_or_else(|| CssPropertySnapshot::stock());
+            if let Some(style) = mount.configured_stylesheet() {
+                if query.at == 0 || style.kind.stylesheet_data_facet()? != facet {
+                    return None;
+                }
+                return active
+                    .project_completion(&query, style.complete(query.at, explicit, properties)?);
+            }
             let HtmlEmbeddedDocument::Css(doc) = mount.document() else {
                 return None;
             };
             // The callable is present at the left bracket, but its
             // left-biased syntax query does not see the CSS tree there.
-            if query.at == 0 {
+            if query.at == 0 || NativeLanguage::Css.stylesheet_data_facet()? != facet {
                 return None;
             }
-            let properties = match properties.as_deref() {
-                Some(properties) => properties,
-                None => CssPropertySnapshot::stock(),
-            };
             let result =
                 css_completion_source_with_properties(doc, query.at, explicit, properties)?;
             return active.project_completion(&query, result);

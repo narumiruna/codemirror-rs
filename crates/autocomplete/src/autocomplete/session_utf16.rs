@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, collections::HashMap, ops::Range, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, num::NonZeroUsize, ops::Range, sync::Arc};
 
 use codemirror_state::{
     Annotation, EditError,
@@ -15,7 +15,7 @@ use super::{
 /// The native action to prepare for an eligible ready-list row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CompletionAction {
-    /// Use the row's nonempty `insert`, or its label if absent or empty.
+    /// Apply the row's configured action, insertion, or label.
     Text,
     /// Use a parsed template instead of the row's string insertion.
     Snippet {
@@ -52,21 +52,38 @@ pub struct CompletionRow {
 
 /// A synchronous completion list for host-supplied ready results. The host
 /// owns source execution, result lifetimes across edits, and interaction timing.
+#[derive(Clone)]
 pub struct CompletionSession {
-    select_on_open: bool,
+    pub(super) select_on_open: bool,
+    pub(super) render_limit: NonZeroUsize,
     ready: Option<Ready>,
 }
 
+/// Identity of one ranked option array. Mapping ranges or changing the
+/// selected row does not replace the array.
+#[derive(Clone, Debug)]
+pub struct PublishedOptions(pub(super) Arc<[Arc<PickedCompletion>]>);
+impl PartialEq for PublishedOptions {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for PublishedOptions {}
+
+#[derive(Clone)]
 struct Ready {
+    publication: PublishedOptions,
     snapshot: SnapshotIdentity,
-    rows: Vec<Arc<CompletionRow>>,
+    rows: Arc<[Arc<CompletionRow>]>,
     selected: Option<usize>,
+    window: Range<usize>,
 }
 
 impl CompletionSession {
     pub fn new(select_on_open: bool) -> Self {
         Self {
             select_on_open,
+            render_limit: NonZeroUsize::new(100).unwrap(),
             ready: None,
         }
     }
@@ -127,20 +144,46 @@ impl CompletionSession {
                 rows.iter().position(|row| Arc::ptr_eq(item, &row.item))
             });
             self.ready = Some(Ready {
+                publication: PublishedOptions(rows.iter().map(|row| row.item.clone()).collect()),
                 snapshot: state.snapshot_identity(),
-                rows,
+                window: super::session::window_around(
+                    rows.len(),
+                    kept.or(default),
+                    self.render_limit,
+                ),
+                rows: rows.into(),
                 selected: kept.or(default),
             });
             Ok(true)
         }
     }
 
-    pub(super) fn rebind(&mut self, state: &EditorState, ranges: Vec<Range<usize>>) {
+    pub(super) fn bind_snapshot(&mut self, state: &EditorState) {
+        if let Some(ready) = &mut self.ready {
+            ready.snapshot = state.snapshot_identity();
+        }
+    }
+
+    pub(super) fn rebind(
+        &mut self,
+        state: &EditorState,
+        ranges: Vec<Range<usize>>,
+        renew_handles: bool,
+    ) {
         let ready = self.ready.as_mut().expect("rows to rebind");
         assert_eq!(ready.rows.len(), ranges.len());
         ready.snapshot = state.snapshot_identity();
-        for (row, range) in ready.rows.iter_mut().zip(ranges) {
-            if row.range != range {
+        if !renew_handles
+            && ready
+                .rows
+                .iter()
+                .zip(&ranges)
+                .all(|(row, range)| row.range == *range)
+        {
+            return;
+        }
+        for (row, range) in Arc::make_mut(&mut ready.rows).iter_mut().zip(ranges) {
+            if renew_handles || row.range != range {
                 Arc::make_mut(row).range = range;
             }
         }
@@ -162,6 +205,16 @@ impl CompletionSession {
         self.ready.as_ref().map_or(&[], |ready| &ready.rows)
     }
 
+    pub(super) fn publication(&self) -> Option<&PublishedOptions> {
+        self.ready.as_ref().map(|r| &r.publication)
+    }
+
+    pub(super) fn render_window(&self) -> Range<usize> {
+        self.ready
+            .as_ref()
+            .map_or(0..0, |ready| ready.window.clone())
+    }
+
     pub fn selected_index(&self) -> Option<usize> {
         self.ready.as_ref()?.selected
     }
@@ -174,6 +227,10 @@ impl CompletionSession {
         };
         if index.is_some_and(|index| index >= ready.rows.len()) {
             return false;
+        }
+        if index.is_some_and(|i| !ready.window.contains(&i)) {
+            ready.window =
+                super::session::window_around(ready.rows.len(), index, self.render_limit);
         }
         ready.selected = index;
         true
@@ -196,20 +253,26 @@ impl CompletionSession {
     }
 
     fn move_by(&mut self, forward: bool, page_step: Option<usize>) -> bool {
-        let Some(ready) = &mut self.ready else {
+        let Some(at) = self.selection_after_move(forward, page_step) else {
             return false;
         };
+        self.set_selected_index(Some(at))
+    }
+
+    /// The row reached by a move, without changing the dialog. A page step is
+    /// already measured in options; a missing step moves one and wraps.
+    pub fn selection_after_move(&self, forward: bool, page_step: Option<usize>) -> Option<usize> {
+        let ready = self.ready.as_ref()?;
         let last = ready.rows.len() - 1;
         let step = page_step.unwrap_or(1);
-        ready.selected = Some(match (ready.selected, forward) {
+        Some(match (ready.selected, forward) {
             (Some(at), true) if page_step.is_some() => at.saturating_add(step).min(last),
             (Some(at), false) if page_step.is_some() => at.saturating_sub(step),
             (Some(at), true) if at < last => at + 1,
             (Some(at), false) if at > 0 => at - 1,
             (_, true) => 0,
             (_, false) => last,
-        });
-        true
+        })
     }
 
     /// Prepare a filtered string pick only for a row from this publication
@@ -227,9 +290,9 @@ impl CompletionSession {
     /// Like [`Self::accept`], but resolve a native action for the current row.
     /// Call `resolve` only after checking the snapshot, row identity, and
     /// read-only state. The session does not store the action, and the action
-    /// does not affect ranking or deduplication. Both actions give hooks the
-    /// row's original picked metadata, `input.complete`, and caller annotations
-    /// (for example, the history clock timestamp).
+    /// does not affect ranking or deduplication. String and snippet actions
+    /// attach the picked metadata and caller annotations before filters. A
+    /// function-valued apply callback supplies its own transaction metadata.
     pub fn accept_with_action<'a>(
         &self,
         state: &'a EditorState,
@@ -248,6 +311,37 @@ impl CompletionSession {
             return Ok(None);
         }
         prepare_action(state, row, row.range.clone(), annotations, resolve(row)?)
+    }
+
+    /// Prepare a commit-character pick for the selected row in this exact
+    /// snapshot. Like the pinned keydown listener, this checks the character
+    /// list, not the Enter command's interaction delay or read-only policy.
+    pub fn accept_commit_character<'a>(
+        &self,
+        state: &'a EditorState,
+        character: u16,
+        annotations: &[Annotation],
+    ) -> Result<Option<PreparedTransaction<'a>>, EditError> {
+        let Some(ready) = self.ready.as_ref().filter(|r| r.snapshot.matches(state)) else {
+            return Ok(None);
+        };
+        let Some(row) = ready.selected.map(|index| &ready.rows[index]) else {
+            return Ok(None);
+        };
+        if !row
+            .commit_characters
+            .iter()
+            .any(|key| key.as_slice() == [character])
+        {
+            return Ok(None);
+        }
+        prepare_action(
+            state,
+            row,
+            row.range.clone(),
+            annotations,
+            CompletionAction::Text,
+        )
     }
 
     pub fn accept_selected<'a>(

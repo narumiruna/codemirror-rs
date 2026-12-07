@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use super::{SearchOptions, SearchQuery, panel};
+use super::{SearchConfig, SearchOptions, SearchQuery, config, panel};
 use crate::{
     ConfigurationError, EditorState, Extension, Facet, LINE_SEPARATOR, StateContext, StateEffect,
     StateEffectType, StateField, StateFieldOptions, Transaction,
@@ -8,26 +8,21 @@ use crate::{
     view::panels::{Panel, PanelId, PanelPlacement, SHOW_PANEL},
 };
 
-static SEARCH_OPTIONS: LazyLock<Facet<SearchOptions, SearchOptions>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&SearchOptions]| {
-        inputs.first().map_or_else(SearchOptions::default, |v| **v)
-    })
-});
+type Options = Result<SearchOptions, ConfigurationError>;
+static SEARCH_OPTIONS: LazyLock<Facet<SearchConfig, Options>> =
+    LazyLock::new(|| Facet::new(config::options));
 static PANEL_ID: LazyLock<PanelId> = LazyLock::new(PanelId::new);
-static PLACEMENT: LazyLock<Facet<PanelPlacement, PanelPlacement>> = LazyLock::new(|| {
-    Facet::new(|inputs: &[&PanelPlacement]| {
-        inputs
-            .first()
-            .map_or_else(PanelPlacement::default, |first| **first)
-    })
+type Placement = Result<PanelPlacement, ConfigurationError>;
+static PLACEMENT: LazyLock<Facet<PanelPlacement, Placement>> = LazyLock::new(|| {
+    Facet::new(|inputs: &[&PanelPlacement]| config::merge(inputs.iter().map(|v| **v)))
 });
 
 /// Set the placement of the registered search panel. The default is bottom.
-/// Multiple inputs use extension precedence. The stock panel keeps its
+/// Conflicting explicit sides reject the configuration. The stock panel keeps its
 /// identity when its declared placement changes. An open custom panel keeps
 /// the placement it had when it opened.
 pub fn search_panel_placement(placement: PanelPlacement) -> Extension {
-    PLACEMENT.of(placement)
+    Extension::group([PLACEMENT.of(placement), search_installation()])
 }
 
 /// Identify the native search panel in the shared panel registry.
@@ -46,13 +41,20 @@ struct SearchState {
 static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
     StateField::define(
         |state| {
+            (*state.facet(&PLACEMENT)?)?;
             Ok(SearchState {
-                query: Arc::new(default_query(state, *state.facet(&SEARCH_OPTIONS)?, None)?),
+                query: Arc::new(default_query(
+                    state,
+                    (*state.facet(&SEARCH_OPTIONS)?)?,
+                    None,
+                )?),
                 panel_open: false,
                 custom_placement: None,
             })
         },
         |value, update| {
+            (*update.state().facet(&SEARCH_OPTIONS)?)?;
+            let placement = (*update.state().facet(&PLACEMENT)?)?;
             let mut next = value.clone();
             for effect in update.transaction().effects() {
                 if let Some(query) = effect.get(&SET_QUERY) {
@@ -64,7 +66,7 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
             if !next.panel_open {
                 next.custom_placement = None;
             } else if !value.panel_open && panel::has_factory(update.state())? {
-                next.custom_placement = Some(*update.state().facet(&PLACEMENT)?);
+                next.custom_placement = Some(placement);
             }
             Ok(next)
         },
@@ -87,9 +89,10 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
                             else {
                                 return Ok(None);
                             };
-                            let placement = search
-                                .custom_placement
-                                .map_or_else(|| state.facet(&PLACEMENT).map(|value| *value), Ok)?;
+                            let placement = search.custom_placement.map_or_else(
+                                || state.facet(&PLACEMENT).and_then(|value| *value),
+                                Ok,
+                            )?;
                             Ok(Some(Panel::Custom {
                                 id: search_panel_id(),
                                 placement,
@@ -104,18 +107,24 @@ static SEARCH_STATE: LazyLock<StateField<SearchState>> = LazyLock::new(|| {
 static SET_QUERY: LazyLock<StateEffectType<SearchQuery>> = LazyLock::new(StateEffectType::new);
 static TOGGLE_PANEL: LazyLock<StateEffectType<bool>> = LazyLock::new(StateEffectType::new);
 
-fn search_installation() -> Extension {
+pub(super) fn search_installation() -> Extension {
     Extension::group([
         SEARCH_STATE.extension(),
         codemirror_view::view::stock_paint::BasePaint::Find.extension(),
     ])
 }
 
-/// Enable persistent search query state. The first options input wins.
+/// Install all four explicit defaults. Use [`extension_with_config`] to omit fields.
 /// The initial query uses the main selection at installation. If appending the
 /// extension in a transaction, the initial query uses the start state.
 pub fn extension(options: SearchOptions) -> Extension {
-    Extension::group([SEARCH_OPTIONS.of(options), search_installation()])
+    extension_with_config(options.into())
+}
+
+/// Install partial defaults. Equal explicit values agree; unequal ones conflict.
+/// Reconfiguration preserves the stored query.
+pub fn extension_with_config(config: SearchConfig) -> Extension {
+    Extension::group([SEARCH_OPTIONS.of(config), search_installation()])
 }
 
 /// Get the stored query. Without the extension, derive it from the main

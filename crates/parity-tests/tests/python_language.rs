@@ -198,7 +198,7 @@ fn crlf_and_escape_spans_are_valid_byte_ranges() {
 }
 
 #[test]
-fn malformed_lines_keep_prefix_syntax_and_suffix_highlights() {
+fn malformed_lines_keep_the_following_class_syntax_and_highlights() {
     let source = "def ok():\n    return 3\n?\nclass Later:\n    data = 1\n";
     let doc = PythonDocument::parse(Text::new(source));
     assert!(doc.is_recovered());
@@ -207,7 +207,7 @@ fn malformed_lines_keep_prefix_syntax_and_suffix_highlights() {
             .children()
             .map(|node| node.name())
             .collect::<Vec<_>>(),
-        ["FunctionDefinition", "⚠"]
+        ["FunctionDefinition", "⚠", "ClassDefinition"]
     );
     let start = source.find("Later").unwrap();
     let span = doc.highlights(start..start + 5).unwrap().next().unwrap();
@@ -236,10 +236,9 @@ fn unfinished_delimiters_keep_a_tree_and_do_not_leak_synthetic_text() {
 }
 
 #[test]
-fn fallback_is_safe_at_the_document_and_context_limits() {
-    let large = format!("{}\nprint(1)\n", " ".repeat(1 << 20));
-    let deep = format!("{}0{}\nprint(1)\n", "(".repeat(257), ")".repeat(257));
-    for source in [&large, &deep] {
+fn fallback_preserves_highlights_after_deep_nesting() {
+    for depth in [257, 300] {
+        let source = format!("{}0{}\nprint(1)\n", "(".repeat(depth), ")".repeat(depth));
         let doc = PythonDocument::parse(Text::new(source.as_str()));
         assert!(doc.is_recovered());
         assert_eq!(doc.root().range(), 0..source.len());

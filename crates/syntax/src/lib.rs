@@ -16,17 +16,21 @@
 //! context trackers are eligible only for prefix reuse and only with an explicit
 //! deterministic callback contract. Specialization callbacks are not eligible.
 //! [`Parser::parse_recovering`] adds error nodes and can return partial output
-//! at EOF. It does not implement all upstream recovery heuristics. No mode
-//! supports dialects, ranged or nested parsing, or CodeMirror's time and
-//! viewport scheduling. The tree does not use Lezer's packed buffers.
+//! at EOF. It does not implement all upstream recovery heuristics.
+//! [`Parser::parse_lr_utf16_ranges`] and the corresponding resumable session
+//! read selected ranges without including the gaps in token text. They parse
+//! a child input; they do not discover mounts or attach trees to a host.
+//! A session can stop between position rounds, not during a tokenizer call.
+//! Some ordinary UTF-16 parses retain packed layout. This is not available
+//! for all recovered, forked, or staged trees.
 //!
 //! Upstream `TreeFragment` maps edit ranges and open edges in UTF-16. Above
 //! its input size threshold, the LR parser trims open edges, skips packed
 //! buffers, and checks stored lookahead. It reuses a nonempty tree through a
 //! goto, a node type identity check, and (for strict trackers) a context hash
-//! check. It can update context with a reuse hook. The native parser instead
-//! checks bytes and reuses checkpoints or scan decisions. It does not implement
-//! upstream fragment traversal, edge heuristics, or context reuse hooks.
+//! check. Native byte parsing generally reuses checkpoints or scan decisions.
+//! Tracked WAST and XML unit jobs can instead shift verified physical Trees.
+//! The stock XML tracker updates tag context on a reused opening tag.
 //!
 //! State masks select tokenizer slots. Each local DFA scans with group bit 0
 //! and its own precedence list. `@else` consumes input up to the next match
@@ -84,11 +88,13 @@ pub use external::{
     Tokenizer,
 };
 pub use grammar::{GrammarError, GrammarSpec, Parser, STOCK_JSON_GRAMMAR};
-#[doc(hidden)]
-pub use parse::session;
 pub use parse::{ReuseStats, StackView, TreeFragment};
+#[doc(hidden)]
+pub use parse::{session, sql};
 pub use tokenize::LocalTokenGroup;
-pub use tree::{ColdMountBoundary, ColdMountLookup, SyntaxNode, SyntaxTree};
+pub use tree::{
+    ColdMountBoundary, ColdMountLookup, NodeValues, SyntaxNode, SyntaxTree, WastObject,
+};
 
 pub const SERIALIZED_VERSION: u32 = 14;
 const STATE_SIZE: usize = 6;

@@ -1,12 +1,13 @@
 //! Synchronous Go completion source queries from `@codemirror/lang-go` 6.0.1.
 //! Positions and labels use exact UTF-16 units. These sources do not install
 //! a completion session, ranking, input handlers, or a popup. They query the
-//! active Go tree at covered positions, including mounted Go code. Different
+//! published syntax tree, including a partial root or mounted Go code. Different
 //! parser recovery can give different results on incomplete code.
 //! See `docs/licenses/codemirror-lang-go.txt`.
 
 use std::{
     iter,
+    ops::Range,
     sync::{Arc, LazyLock},
 };
 
@@ -17,17 +18,19 @@ use crate::{
         ListSource, PickedCompletion,
     },
     language::{
-        go::go_syntax_utf16,
+        angular::angular_syntax_utf16,
         lezer::{SyntaxNode, UnitNode},
         markdown::markdown_syntax_utf16,
         unit_language,
         yaml::frontmatter_language::utf16::yaml_frontmatter_syntax_utf16,
     },
-    language_data::{NativeLanguage, go_language},
-    utf16::{EditorState, Extension, Text},
+    language_data::go_language,
+    utf16::{EditorState, Extension},
 };
 
 use super::{GoSnippet, KEYWORDS, SNIPPETS};
+mod scope;
+use scope::{LocalOption, get_scope, is_scope};
 
 /// An `autocomplete` value. Query it on the state that supplied it, at a
 /// UTF-16 offset. Clones retain source identity (`Arc::ptr_eq`).
@@ -66,10 +69,13 @@ impl CompletionResult {
 /// Read the sources with [`crate::autocomplete::utf16::completion_sources_at`]
 /// or use `language_data_at::<CompletionSource>("autocomplete", pos, Assoc::Before)`
 /// for the Go-specific API. Each call creates a new fixed source for each API
-/// and reuses the local sources and fixed catalogs. To use these sources with
+/// and shares the local sources and individual fixed items. To use them with
 /// caller-driven parsing, give a Go viewport attachment higher precedence.
 pub fn go_extension() -> Extension {
-    Extension::group([go_language().utf16_extension(), completion_support()])
+    Extension::group([
+        go_language().viewport_with_budget(crate::language::lezer::timed::stock_budget()),
+        completion_support(),
+    ])
 }
 
 /// Register both completion sources without attaching a parser. Use this
@@ -80,19 +86,28 @@ pub fn completion_support() -> Extension {
             let (from, options) = local_options(state, pos, explicit).ok()??;
             Some(CompletionResult {
                 from,
-                options: options.into(),
+                options: options
+                    .into_iter()
+                    .map(|o| CompletionOption {
+                        label: o.item.label.clone(),
+                        kind: o.kind,
+                        detail: None,
+                        snippet: None,
+                    })
+                    .collect(),
                 valid_for: identifier,
             })
         })
     });
-    let fixed: CompletionSource = Arc::new(|state, pos, explicit| {
+    let shared = fixed_source();
+    let list = shared.clone();
+    let fixed: CompletionSource = Arc::new(move |state, pos, explicit| {
         Some(CompletionResult {
-            from: shared_fixed(state, pos, explicit).ok()??.from,
+            from: list(state, pos, explicit).ok()??.from,
             options: FIXED_OPTIONS.clone(),
             valid_for: |text| text.iter().copied().all(ascii_word),
         })
     });
-    let shared: SharedSource = Arc::new(shared_fixed);
     let language = go_language();
     let register = |data| language.utf16_data(data);
     Extension::group([
@@ -146,25 +161,29 @@ fn picked(option: &CompletionOption) -> Arc<PickedCompletion> {
     Arc::new(item)
 }
 
-fn shared_fixed(
-    state: &EditorState,
-    position: usize,
-    explicit: bool,
-) -> Result<Option<CompletionSourceResult>, EditError> {
-    static LIST: LazyLock<SharedSource> =
-        LazyLock::new(|| ListSource::new(FIXED_OPTIONS.iter().map(picked).collect()).into_source());
-    with_go_root(state, position, |root| {
-        if let Some(root) = root {
-            if resolve_path(root, position)
-                .iter()
-                .any(|node| suppressed(node.name()))
-            {
-                return Ok(None);
+static ITEMS: LazyLock<Vec<Arc<PickedCompletion>>> =
+    LazyLock::new(|| FIXED_OPTIONS.iter().map(picked).collect());
+
+/// The stock snippet options, in export order. A Go picker returns these same objects.
+pub fn snippets() -> &'static [Arc<PickedCompletion>] {
+    &ITEMS[..SNIPPETS.len()]
+}
+
+fn fixed_source() -> SharedSource {
+    // Each go() has its own array, but shares every snippet and keyword.
+    let list = ListSource::new(ITEMS.clone()).into_source();
+    Arc::new(move |state, position, explicit| {
+        with_path(state, position, |path, _, _| {
+            for node in path.iter().rev() {
+                if suppressed(node.name()) {
+                    return Ok(None);
+                }
+                if node.node_type().is_some_and(|row| row.is_top()) {
+                    break;
+                }
             }
-        } else if !go_language().is_active_at_utf16(state, position, Assoc::Before)? {
-            return Ok(None);
-        }
-        LIST(state, position, explicit)
+            list(state, position, explicit)
+        })
     })
 }
 
@@ -179,7 +198,7 @@ fn shared_local(
         local_options(state, position, explicit)?.map(|(from, options)| CompletionSourceResult {
             from,
             to: None,
-            options: options.iter().map(picked).collect(),
+            options: options.into_iter().map(|o| o.item).collect(),
             filter: true,
             commit_characters: Vec::new(),
             valid_for: Some(VALID.clone()),
@@ -191,103 +210,73 @@ fn local_options(
     state: &EditorState,
     position: usize,
     explicit: bool,
-) -> Result<Option<(usize, Vec<CompletionOption>)>, EditError> {
-    with_go_root(state, position, |root| {
-        if let Some(root) = root {
-            return local_options_in_path(state, position, explicit, &resolve_path(root, position));
+) -> Result<Option<(usize, Vec<LocalOption>)>, EditError> {
+    with_path(state, position, |path, name, range| {
+        if suppressed(name) {
+            return Ok(None);
         }
-        if let Some(syntax) = unit_language::syntax(state)? {
-            // Go's exported source tests the current syntax by name, even
-            // when called directly in a state that has a different parser.
-            let path: Vec<_> = iter::successors(Some(syntax.unit_root()), |node| {
-                node.enter(position, Some(Assoc::Before))
-            })
-            .map(UnitNode::absolute)
-            .collect();
-            return local_options_in_path(state, position, explicit, &path);
+        let from = if name == "VariableName"
+            || (range.len() < 20 && identifier(&state.slice_doc(range.clone())?))
+        {
+            range.start
+        } else if explicit {
+            position
+        } else {
+            return Ok(None);
+        };
+        let mut options = Vec::new();
+        for node in path.iter().rev().filter(|node| is_scope(node.name())) {
+            options.extend_from_slice(&get_scope(state.text(), *node).0);
         }
-        Ok(explicit.then(|| (position, Vec::new())))
+        Ok(Some((from, options)))
     })
 }
 
-fn local_options_in_path(
+// Resolve on the public snapshot only. A lookup past its last child stays on
+// the root. Availability can include private work and is not a syntax lookup.
+fn with_path<T>(
     state: &EditorState,
     position: usize,
-    explicit: bool,
-    path: &[SyntaxNode<'_>],
-) -> Result<Option<(usize, Vec<CompletionOption>)>, EditError> {
-    let inner = *path.last().expect("path includes root");
-    if suppressed(inner.name()) {
-        return Ok(None);
-    }
-    let range = inner.range();
-    let from = if inner.name() == "VariableName"
-        || (range.len() < 20 && identifier(&state.slice_doc(range.clone())?))
-    {
-        range.start
-    } else if explicit {
-        position
-    } else {
-        return Ok(None);
-    };
-    let mut options = Vec::new();
-    for scope in path
-        .iter()
-        .copied()
-        .rev()
-        .filter(|node| is_scope(node.name()))
-    {
-        collect_scope(state.text(), scope, &mut options);
-    }
-    Ok(Some((from, options)))
-}
-
-fn with_go_root<T>(
-    state: &EditorState,
-    position: usize,
-    query: impl FnOnce(Option<SyntaxNode<'_>>) -> Result<Option<T>, EditError>,
+    query: impl Fn(&[SyntaxNode<'_>], &str, Range<usize>) -> Result<Option<T>, EditError>,
 ) -> Result<Option<T>, EditError> {
     if position > state.text().len() {
         return Ok(None);
     }
-    if let Some(syntax) = go_syntax_utf16(state)? {
-        if syntax.covers(position) {
-            return query(Some(syntax.tree().root()));
-        }
-        return Ok(None);
-    }
-    if unit_language::is_active(&state.context(), NativeLanguage::Go)? {
-        // The active viewport has not published a tree yet.
-        return Ok(None);
+    let resolve = |root: UnitNode<'_>| {
+        let path: Vec<_> =
+            iter::successors(Some(root), |node| node.enter(position, Some(Assoc::Before)))
+                .map(UnitNode::absolute)
+                .collect();
+        let inner = *path.last().unwrap();
+        query(&path, inner.name(), inner.range())
+    };
+    if let Some(syntax) = unit_language::syntax(state)? {
+        return resolve(match &syntax {
+            unit_language::UnitSyntax::Template(s) => UnitNode::template(s),
+            unit_language::UnitSyntax::Php(s) => UnitNode::php(s),
+            _ => syntax.unit_root(),
+        });
     }
     if let Some(markdown) = markdown_syntax_utf16(state)? {
-        // Language data enters both sides of a fenced segment's start, but
-        // completion syntax resolves only from the left.
-        let root = markdown
-            .code_content_at(position, Some(Assoc::Before))
-            .map(|code| code.root_in_source())
-            .filter(|root| root.language_id() == Some(NativeLanguage::Go.into()));
-        return query(root);
+        if let Some(root) = markdown.mounted_root_at(position, Some(Assoc::Before)) {
+            return resolve(root);
+        }
+        let inner = markdown
+            .node_path(position, Assoc::Before)
+            .last()
+            .unwrap_or(markdown.root());
+        return query(&[], inner.kind().name(), inner.range());
     }
     if let Some(wrapper) = yaml_frontmatter_syntax_utf16(state)? {
-        let root = wrapper.body_root_before(position, |mount| {
-            mount.tree.root().language_id() == Some(NativeLanguage::Go.into())
-        });
-        return query(root);
+        return resolve(UnitNode::frontmatter(&wrapper));
     }
-    query(None)
-}
-
-fn resolve_path(mut node: SyntaxNode<'_>, position: usize) -> Vec<SyntaxNode<'_>> {
-    let mut path = vec![node];
-    while let Some(child) = node.children().find(|child| {
-        let range = child.range();
-        range.start < position && position <= range.end
-    }) {
-        path.push(child);
-        node = child;
+    if let Some(syntax) = angular_syntax_utf16(state)? {
+        return resolve(UnitNode::angular(&syntax));
     }
-    path
+    if let Some(tree) = unit_language::foreign_tree(state)? {
+        return resolve(UnitNode::unmounted(tree.root()));
+    }
+    query(&[], "", 0..0)
 }
 
 fn suppressed(name: &str) -> bool {
@@ -302,65 +291,6 @@ fn suppressed(name: &str) -> bool {
             | "."
             | "?."
     )
-}
-
-fn is_scope(name: &str) -> bool {
-    matches!(
-        name,
-        "SourceFile"
-            | "Block"
-            | "FunctionDecl"
-            | "MethodDecl"
-            | "FunctionLiteral"
-            | "ForStatement"
-            | "SwitchStatement"
-            | "TypeSwitchStatement"
-            | "IfStatement"
-    )
-}
-
-fn collect_scope(text: &Text, scope: SyntaxNode<'_>, options: &mut Vec<CompletionOption>) {
-    let mut pending: Vec<_> = scope.children().rev().collect();
-    while let Some(node) = pending.pop() {
-        let (kind, spec) = match node.name() {
-            "FunctionDecl" => ("function", None),
-            "VarDecl" => ("var", Some("VarSpec")),
-            "ConstDecl" => ("constant", Some("ConstSpec")),
-            "TypeDecl" => ("type", Some("TypeSpec")),
-            "ImportDecl" => ("constant", Some("ImportSpec")),
-            "Parameter" => ("var", None),
-            name => {
-                if !is_scope(name) {
-                    pending.extend(node.children().rev());
-                }
-                continue;
-            }
-        };
-        collect_defs(text, node, kind, spec, options);
-    }
-}
-
-fn collect_defs(
-    text: &Text,
-    node: SyntaxNode<'_>,
-    kind: &'static str,
-    spec: Option<&str>,
-    options: &mut Vec<CompletionOption>,
-) {
-    for child in node.children() {
-        if child.name() == "DefName" {
-            if let Ok(label) = text.iter_units(child.range()) {
-                options.push(CompletionOption {
-                    label: label.collect(),
-                    detail: None,
-                    kind,
-                    snippet: None,
-                });
-            }
-        } else if child.name() == "SpecList" || spec == Some(child.name()) {
-            collect_defs(text, child, kind, spec, options);
-        }
-    }
 }
 
 fn ascii_word(unit: u16) -> bool {

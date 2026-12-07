@@ -17,6 +17,7 @@ pub(in crate::tree) struct Layout {
     pub(super) objects: Vec<Object>,
     pub(super) root: usize,
     pub(super) named: usize,
+    pub(super) sql_hashes: super::sql::Hashes,
 }
 
 #[derive(Clone, Copy)]
@@ -676,6 +677,7 @@ mod tests {
             objects,
             root: MAX_ENTRIES,
             named: 2,
+            sql_hashes: Default::default(),
         };
         let mut targets = Targets::default();
         targets.path.insert(layout.root);

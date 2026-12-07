@@ -32,14 +32,19 @@ pub fn parse_raw_utf16(
     source: &[u16],
     strict: bool,
 ) -> Result<SyntaxTree, ParseError> {
-    let parser = match top {
-        PhpTop::Template => &*TEMPLATE,
-        PhpTop::Program => &*PROGRAM,
-    };
-    parser
+    top.parser()
         .raw()
         .parse_lr_utf16(source, strict)
         .map(SyntaxTree::from_raw)
+}
+
+impl PhpTop {
+    pub(super) fn parser(self) -> &'static Parser {
+        match self {
+            Self::Template => &TEMPLATE,
+            Self::Program => &PROGRAM,
+        }
+    }
 }
 
 fn parser(top_rule: [u16; 2]) -> Parser {
@@ -104,12 +109,9 @@ pub(super) fn parse(
     if let ParseError::UnexpectedToken { offset, .. } = failure
         && input.len() <= 64 * 1024
     {
-        // Try one bounded recovery pass for template text (including later
-        // HTML segments) and incomplete plain PHP at EOF. Never reuse its tree
-        // as a strict checkpoint.
-        if (!plain || offset == input.len())
-            && let Ok(tree) = parser.parse_recovering(input)
-        {
+        // Either top rule can contain later HTML after a closing PHP tag.
+        // Never reuse a recovered tree as a strict checkpoint.
+        if let Ok(tree) = parser.parse_recovering(input) {
             return (flatten(&tree, source.len(), byte), true, None);
         }
         // Keep only a prefix that the pinned grammar accepts on its own.

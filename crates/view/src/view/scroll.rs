@@ -109,14 +109,23 @@ impl ScrollTarget {
         self,
         text: &Text,
         scroller: FixedScroller,
+        coords_at: impl FnMut(usize, Assoc) -> Option<ScrollRect>,
+        clip: impl FnOnce(FixedScroller) -> Option<FixedScroller>,
+    ) -> Option<ScrollDelta> {
+        self.clip(text)?
+            .plan_clipped_reveal(scroller, coords_at, clip)
+    }
+
+    pub(super) fn plan_clipped_reveal(
+        self,
+        scroller: FixedScroller,
         mut coords_at: impl FnMut(usize, Assoc) -> Option<ScrollRect>,
         clip: impl FnOnce(FixedScroller) -> Option<FixedScroller>,
     ) -> Option<ScrollDelta> {
-        let target = self.clip(text)?;
         if !scroller.is_valid() || !self.x_margin.is_finite() || !self.y_margin.is_finite() {
             return None;
         }
-        let range = target.range;
+        let range = self.range;
         let backward = range.head() < range.anchor();
         let head_side = range.assoc().unwrap_or(if range.head() > range.anchor() {
             Assoc::Before

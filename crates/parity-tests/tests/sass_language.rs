@@ -182,12 +182,9 @@ fn dialect_selection_controls_indented_tokens() {
 }
 
 #[test]
-fn reports_an_error_when_the_input_limit_is_exceeded() {
+fn large_whitespace_input_is_an_empty_stylesheet() {
     let source = " ".repeat((1 << 20) + 1);
     let doc = SassDocument::parse(Text::new(&source), SassDialect::Scss);
-    let mut children = doc.root().children();
-    let error = children.next().unwrap();
-    assert!(error.is_error());
-    assert_eq!(error.range(), 0..source.len());
-    assert!(children.next().is_none());
+    assert_eq!(doc.root().range(), 0..source.len());
+    assert_eq!(doc.root().children().len(), 0);
 }

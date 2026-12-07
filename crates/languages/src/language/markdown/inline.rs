@@ -7,7 +7,7 @@ use super::{
 };
 
 mod links;
-pub(super) use links::{definition, definition_with_unclosed_destination};
+pub(super) use links::definition;
 
 // Keep recursive tree queries bounded on input with unusually deep markup.
 const MAX_INLINE_DEPTH: u8 = 96;
