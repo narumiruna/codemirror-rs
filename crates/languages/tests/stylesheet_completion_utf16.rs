@@ -324,6 +324,9 @@ fn large_variable_options_follow_the_published_snapshot() {
             .update(&ChangeSet::of(len, [change]).unwrap(), None)
             .unwrap()
             .state;
+        // The edit's 20 ms parse slice can stop before the reference. Publish
+        // the full edited tree before comparing its options with the original.
+        let edited = full(edited);
         let new = query(&edited, reference_at + 2);
         assert!(!Arc::ptr_eq(&original, &new));
         assert_eq!(

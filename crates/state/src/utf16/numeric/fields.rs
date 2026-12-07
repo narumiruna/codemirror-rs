@@ -77,7 +77,7 @@ impl<T: Send + Sync + 'static> StateField<T> {
         Self::define_shared(
             move |s| create(s).map(Arc::new),
             move |old, tr| update(old, tr).map(Arc::new),
-            options,
+            options.for_owned_values(),
         )
     }
     /// Return the same allocation when an object-valued field has not changed.

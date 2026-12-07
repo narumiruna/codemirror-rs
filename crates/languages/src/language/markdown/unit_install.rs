@@ -253,8 +253,9 @@ pub fn markdown_utf16_with_json_fence(
 
 /// Attach lossless CommonMark with stock Markdown support and configured
 /// code overlays. A block uses only its nonempty `CodeText` ranges, without
-/// joining them or rewriting source units. A live strict JSON or Lezer grammar
-/// error rejects the edit at its document offset. Published overlays supply unit syntax services and root language
+/// joining them or rewriting source units. A strict syntax error in a CSS,
+/// JavaScript, JSON, or Lezer grammar mount rejects publication at its document
+/// offset. Published overlays supply unit syntax services and root language
 /// data without installing the selected languages' editor extensions.
 /// JSON, Lezer, Rust, SQL, WAST, and XML fences stage the initial 3,000 UTF-16 units. The current
 /// Markdown block and its final token may end later. Deliver idle work through
@@ -279,8 +280,9 @@ pub fn markdown_utf16_with_code_languages(
 /// Reusing a complete mounted block or reading a snapshot does not call the resolver.
 ///
 /// Returning a parser selects it without installing its editor extension.
-/// Returning `None` selects the default, if present. A parse failure omits
-/// the overlay and does not try the default. Reuse the same resolver `Arc`
+/// Returning `None` selects the default, if present. A selected parser follows
+/// the same error rules as [`markdown_utf16_with_code_languages`]. Failure
+/// does not select the default. Reuse the same resolver `Arc`
 /// and default parser handle to retain the snapshot on reconfiguration when
 /// the document does not change.
 pub fn markdown_utf16_with_code_language_resolver(

@@ -77,6 +77,13 @@ fn scalar_equal(a: &dyn Any, b: &dyn Any) -> Option<bool> {
     );
     None
 }
+
+// Owned fields wrap each update result in a fresh Arc. Only primitive values
+// can compare equal by default.
+pub(crate) fn default_owned_compare<T: 'static>(compare: &mut Option<Box<Compare<T>>>) {
+    compare.get_or_insert_with(|| Box::new(|a, b| scalar_equal(a, b).unwrap_or(false)));
+}
+
 pub(crate) fn same_value(a: &Value, b: &Value) -> bool {
     scalar_equal(a.as_ref(), b.as_ref()).unwrap_or_else(|| Arc::ptr_eq(a, b))
 }
@@ -89,10 +96,7 @@ pub(crate) fn update_value<T: Send + Sync + 'static>(
     let previous = from_value(previous)?;
     let next = update(&previous)?;
     let equal = compare.map_or_else(
-        || {
-            scalar_equal(previous.as_ref(), next.as_ref())
-                .unwrap_or_else(|| Arc::ptr_eq(&previous, &next))
-        },
+        || Arc::ptr_eq(&previous, &next),
         |equal| equal(&previous, &next),
     );
     if equal {

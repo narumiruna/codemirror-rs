@@ -5,11 +5,14 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pinnedModules} from '../../../parity-tests/tests/fixtures/pinned_modules.mjs';
 const scratch = mkdtempSync(join(tmpdir(),'cm-sql-support-'));
+const now = Date.now;
 try {
     const {load} = pinnedModules(resolve(process.argv[2]),scratch,{offline:true});
     const sql = await load('@codemirror/lang-sql');
     const {EditorState} = await load('@codemirror/state');
     const {CompletionContext,insertCompletionText} = await load('@codemirror/autocomplete');
+    // Complete the initial parse before querying the schema, even on a slow host.
+    Date.now = () => 0;
     const table = {};
     for (const [name,d] of Object.entries(sql)) if (d.spec) {
         function hash(s) { return Array.from(s).reduce((h,c) => Math.imul(h ^ c.charCodeAt(0),16777619)>>>0,2166136261); }
@@ -47,4 +50,4 @@ try {
     const loneKey=[units(key),units(keyDoc),keyResult.options.map(o=>o.label)];
     assert.deepEqual(loneKey[2],['id']);
     console.log(JSON.stringify({picks,loneKey,table,names,spec,root:encode(root),child:encode(child),kw:encode(kw),shared:child.options.map(o=>root.options.includes(o)), sameSpec:renamed.spec===spec}));
-} finally {rmSync(scratch,{recursive:true,force:true});}
+} finally {Date.now = now; rmSync(scratch,{recursive:true,force:true});}

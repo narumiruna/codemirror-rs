@@ -70,13 +70,13 @@ try {
         ], '<T', 0, {from: 16, to: 37, insert: '>{/edited/u.source}</T>'}],
         [1, 'competing type and shift at the cutoff', [
             'const x = f<T<U>>(x) / 2;',
-        ], '>>', 0, null, true],
+        ], '>>', 0],
         [0, 'strict failure after a regex prefix', [
             'const re = /ok/u;',
             'let missing = ;',
         ], '/ok/', 1],
     ];
-    for (const [dialect, name, lines, at, delta, edit, witness = false] of cases) {
+    for (const [dialect, name, lines, at, delta, edit] of cases) {
         const original = Text.of(lines);
         const views = [false, true].map(strict => {
             const language = dialects[dialect].configure({strict});
@@ -115,7 +115,7 @@ try {
             return {strict, before, full, cutoff, stage: error ? null : rows(stage)};
         });
         emit({dialect, name, lines: lines.map(units),
-            edit: edit && [edit.from, edit.to ?? edit.from, units(edit.insert)], witness, views});
+            edit: edit && [edit.from, edit.to ?? edit.from, units(edit.insert)], views});
     }
 } finally {
     rmSync(scratch, {recursive: true, force: true});

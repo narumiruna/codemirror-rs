@@ -6,9 +6,13 @@ use codemirror_rs::{
         Completion, CompletionSourceConfig, CompletionSourceSession, completion_sources_at,
         picked_completion,
     },
-    language::xml::utf16::{
-        XmlAttrSpec, XmlAttribute, XmlElementSpec, XmlSchema, XmlValue, complete_from_schema,
-        xml_extension,
+    language::xml::{
+        XmlUnitViewport,
+        utf16::{
+            XmlAttrSpec, XmlAttribute, XmlElementSpec, XmlSchema, XmlValue, complete_from_schema,
+            xml_extension,
+        },
+        xml_syntax_utf16,
     },
     utf16::{
         EditorSelection, EditorState, Extension, StateConfig, Text, TextInput,
@@ -80,18 +84,25 @@ fn namespaced_schema_keys_reach_the_lossless_completion_input_route() {
         let pos = serde_json::from_value(row["pos"].clone()).unwrap();
         let explicit = row["explicit"].as_bool().unwrap();
         let key: Vec<u16> = serde_json::from_value(row["key"].clone()).unwrap();
-        let mut view = EditorView::new(
-            EditorState::new_with_extensions(
-                TextInput::Text(&text),
-                EditorSelection::single(pos, pos),
-                extension.clone(),
-            )
-            .unwrap(),
+        let state = EditorState::new_with_extensions(
+            TextInput::Text(&text),
+            EditorSelection::single(pos, pos),
+            extension.clone(),
+        )
+        .unwrap();
+        // The pinned sources read a tree published through the end of the document.
+        let state = XmlUnitViewport::default()
+            .force(&state, text.len(), usize::MAX)
+            .unwrap()
+            .map_or(state, |tr| tr.state);
+        assert!(
+            xml_syntax_utf16(&state).unwrap().unwrap().complete(),
+            "{case}: incomplete published XML tree"
         );
-        let state = view.state().clone();
+        let mut view = EditorView::new(state.clone());
         let direct = complete_from_schema(&state, pos, explicit, schema)
             .unwrap()
-            .unwrap();
+            .unwrap_or_else(|| panic!("{case}: no direct completion at {pos}"));
         let sources = completion_sources_at(&state, pos).unwrap();
         let [source] = sources.as_slice() else {
             panic!("{case}: expected one registered source");

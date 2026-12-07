@@ -39,9 +39,9 @@ impl JavascriptUnitParseJob {
     /// Run up to `rounds` position rounds. A round can scan a whole token.
     /// Ranges and the requested cutoff count exact units, including lone
     /// surrogates. A staged tree can extend past the cutoff. Staging does not
-    /// move the live frontier. A staged close can contain error nodes even
-    /// in strict mode, and ambiguous cutoffs can select a different branch
-    /// from Lezer's `stopAt`. A live error ends the job.
+    /// move the live frontier. A staged tree can contain error nodes even
+    /// in strict mode. At an ambiguous cutoff, the staged tree can select
+    /// a different branch than the tree at EOF. A live error ends the job.
     ///
     /// # Panics
     /// Panics if `upto`, clamped to document length, is below an earlier cutoff.

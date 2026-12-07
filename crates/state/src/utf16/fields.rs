@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     ConfigurationError, StateFieldReader,
-    field_value::{Compare, Key, Value, from_value, update_value},
+    field_value::{Compare, Key, Value, default_owned_compare, from_value, update_value},
 };
 
 use super::{
@@ -325,6 +325,14 @@ impl<T> Default for StateFieldOptions<T> {
 }
 
 impl<T> StateFieldOptions<T> {
+    pub(super) fn for_owned_values(mut self) -> Self
+    where
+        T: 'static,
+    {
+        default_owned_compare(&mut self.compare);
+        self
+    }
+
     /// Retain the previous allocation when the comparator returns `true`
     /// for the previous value and the result of the update, in that order.
     pub fn compare(mut self, compare: impl Fn(&T, &T) -> bool + Send + Sync + 'static) -> Self {
@@ -420,7 +428,7 @@ impl<T: Send + Sync + 'static> StateField<T> {
         Self::define(create, update, StateFieldOptions::default())
     }
 
-    /// Define a field that can retain its previous value with a comparator.
+    /// Define a field with options. By default, native scalars compare by value.
     pub fn define(
         create: impl Fn(&StateContext<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
         update: impl Fn(&T, &StateUpdate<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
@@ -429,12 +437,12 @@ impl<T: Send + Sync + 'static> StateField<T> {
         Self::define_shared(
             move |state| create(state).map(Arc::new),
             move |previous, update_context| update(previous, update_context).map(Arc::new),
-            options,
+            options.for_owned_values(),
         )
     }
 
-    /// Define callbacks that return shared values. An update can return a
-    /// clone of the previous `Arc` without a comparator.
+    /// Define a field whose callbacks return shared values. Without a custom
+    /// comparator, two values compare equal only if they share an allocation.
     pub fn define_shared(
         create: impl Fn(&StateContext<'_>) -> Result<Arc<T>, ConfigurationError> + Send + Sync + 'static,
         update: impl Fn(&Arc<T>, &StateUpdate<'_>) -> Result<Arc<T>, ConfigurationError>

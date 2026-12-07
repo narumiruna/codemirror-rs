@@ -119,6 +119,7 @@ impl MarkdownUnitCodeParser {
         match self {
             Self::Cpp(language) => language.is_strict(),
             Self::Go(language) => language.is_strict(),
+            Self::Javascript(language) => language.is_strict(),
             Self::Json(language) => language.is_strict(),
             Self::Lezer(language) => language.is_strict(),
             Self::Java(language) => language.is_strict(),

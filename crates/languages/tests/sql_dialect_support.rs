@@ -3,12 +3,37 @@ use codemirror_autocomplete::autocomplete::{
     utf16::{Completion, CompletionSourceResult, PickedCompletion, completion_sources_at},
 };
 use codemirror_languages::{
-    language::sql::{SqlDialect, SqlDialectSpec, SqlLanguage, SqlNamespace, SqlSchemaConfig},
+    language::sql::{
+        SqlDialect, SqlDialectSpec, SqlLanguage, SqlNamespace, SqlSchemaConfig,
+        sql_parse_clock_utf16,
+    },
     language_data::SqlCompletionSource,
 };
 use codemirror_state::{Assoc, EditorState, utf16 as unit};
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+fn dialect_spec(pin: &Value) -> SqlDialectSpec<'_> {
+    let spec = &pin["spec"];
+    SqlDialectSpec {
+        keywords: spec["keywords"].as_str().unwrap(),
+        types: spec["types"].as_str().unwrap(),
+        builtin: spec["builtin"].as_str().unwrap(),
+        identifier_quotes: spec["identifierQuotes"].as_str().unwrap(),
+        case_insensitive_identifiers: spec["caseInsensitiveIdentifiers"].as_bool().unwrap(),
+        ..Default::default()
+    }
+}
+
+fn parsed_state(doc: &[u16], pos: usize, support: unit::Extension) -> unit::EditorState {
+    // These completion queries need the whole tree, independent of the 20 ms parse budget.
+    unit::EditorState::new_with_extensions(
+        unit::TextInput::Units(doc),
+        unit::EditorSelection::single(pos, pos),
+        unit::Extension::group([support, sql_parse_clock_utf16(|| 0)]),
+    )
+    .unwrap()
+}
 
 fn encoded(result: &CompletionSourceResult) -> Value {
     let s = |units: &Vec<u16>| String::from_utf16(units).unwrap();
@@ -37,9 +62,9 @@ fn original_lone_table_key_returns_columns_from_the_installed_source() {
         key,
         SqlNamespace::Completions(vec![vec![105, 100].into()]),
     )]);
-    let state = unit::EditorState::new_with_extensions(
-        unit::TextInput::Units(&doc),
-        unit::EditorSelection::single(doc.len(), doc.len()),
+    let state = parsed_state(
+        &doc,
+        doc.len(),
         SqlDialect::StandardSql.language().utf16_support_units(
             false,
             SqlUnitSchemaConfig {
@@ -48,8 +73,7 @@ fn original_lone_table_key_returns_columns_from_the_installed_source() {
             },
             false,
         ),
-    )
-    .unwrap();
+    );
     let sources = completion_sources_at(&state, doc.len()).unwrap();
     let result = sources[0](&state, doc.len(), true).unwrap().unwrap();
     assert_eq!(
@@ -67,24 +91,29 @@ fn original_lone_table_key_returns_columns_from_the_installed_source() {
 #[test]
 fn function_valued_schema_item_keeps_identity_until_quoted() {
     use codemirror_autocomplete::autocomplete::utf16::{
-        CompletionApply, apply_picked_completion, insert_completion_text,
+        CompletionApply, apply_shared_completion, insert_completion_text,
     };
     use codemirror_languages::language::sql::{
         SqlSchemaOption, schema_completion_source_items_utf16,
     };
     let pin: Value =
         serde_json::from_str(include_str!("fixtures/sql_dialect_support.json")).unwrap();
-    let dialect = SqlLanguage::define(SqlDialectSpec {
-        identifier_quotes: "[",
-        ..Default::default()
-    });
-    let item = Arc::new(PickedCompletion {
-        apply: Some(CompletionApply::new(|state, _, range| {
-            let plan =
-                insert_completion_text(state, range, &"chosen".encode_utf16().collect::<Vec<_>>())?;
-            state.prepare_transaction(&[plan.as_spec()]).map(Some)
-        })),
-        ..PickedCompletion::from(&Completion::new(&[73, 68, 0xd800]))
+    let dialect = SqlLanguage::define(dialect_spec(&pin)).configure_language(&[], Some("reports"));
+    let item = Arc::new_cyclic(|weak: &std::sync::Weak<PickedCompletion>| {
+        let weak = weak.clone();
+        PickedCompletion {
+            kind: Some("property".encode_utf16().collect()),
+            apply: Some(CompletionApply::new(move |state, option, range| {
+                assert!(std::ptr::eq(weak.as_ptr(), option));
+                let plan = insert_completion_text(
+                    state,
+                    range,
+                    &"chosen".encode_utf16().collect::<Vec<_>>(),
+                )?;
+                state.prepare_transaction(&[plan.as_spec()]).map(Some)
+            })),
+            ..PickedCompletion::from(&Completion::new(&[73, 68, 0xd800]))
+        }
     });
     let schema = SqlNamespace::Namespaces(vec![(
         "stock".into(),
@@ -99,12 +128,11 @@ fn function_valued_schema_item_keeps_identity_until_quoted() {
     for row in pin["picks"].as_array().unwrap() {
         let doc = row[0].as_str().unwrap();
         let pos = row[1].as_u64().unwrap() as usize;
-        let state = unit::EditorState::new_with_extensions(
-            unit::TextInput::Units(&doc.encode_utf16().collect::<Vec<_>>()),
-            unit::EditorSelection::single(pos, pos),
+        let state = parsed_state(
+            &doc.encode_utf16().collect::<Vec<_>>(),
+            pos,
             dialect.utf16_support_items(false, config, false),
-        )
-        .unwrap();
+        );
         let sources = completion_sources_at(&state, pos).unwrap();
         assert_eq!(sources.len(), 2);
         let result = sources[0](&state, pos, true).unwrap().unwrap();
@@ -113,7 +141,7 @@ fn function_valued_schema_item_keeps_identity_until_quoted() {
             source(&state, pos, true).unwrap().unwrap().options
         );
         let option = &result.options[0];
-        let tr = apply_picked_completion(&state, result.from..result.to.unwrap_or(pos), option)
+        let tr = apply_shared_completion(&state, result.from..result.to.unwrap_or(pos), option)
             .unwrap()
             .unwrap()
             .apply()
@@ -149,14 +177,7 @@ fn definitions_keep_original_options_and_configured_providers_keep_option_identi
             "{name}"
         );
     }
-    let spec = SqlDialectSpec {
-        keywords: "true  dup sql",
-        types: "dup ty",
-        builtin: "cmd",
-        identifier_quotes: "[",
-        case_insensitive_identifiers: true,
-        ..Default::default()
-    };
+    let spec = dialect_spec(&pin);
     let language = SqlLanguage::define(spec);
     let renamed = language.configure_language(&[], Some("reports"));
     let unnamed = renamed.configure_language(&[], Some(""));
@@ -185,12 +206,7 @@ fn definitions_keep_original_options_and_configured_providers_keep_option_identi
             ..Completion::new(&units(&format!("@{label}")))
         })
     });
-    let state = unit::EditorState::new_with_extensions(
-        unit::TextInput::Units(&units(doc)),
-        unit::EditorSelection::single(0, 0),
-        ext,
-    )
-    .unwrap();
+    let state = parsed_state(&units(doc), 0, ext);
     let sources = completion_sources_at(&state, 0).unwrap();
     let [schema, keywords] = &sources[..] else {
         panic!("expected two sources")

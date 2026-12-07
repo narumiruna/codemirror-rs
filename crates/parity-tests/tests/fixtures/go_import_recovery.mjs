@@ -7,12 +7,13 @@ import {pinnedModules} from './pinned_modules.mjs';
 
 assert.equal(process.argv.length, 3, 'provide local npm archives');
 const scratch = mkdtempSync(join(tmpdir(), 'go-import-recovery-'));
+const now = Date.now;
 try {
     const {load} = pinnedModules(resolve(process.argv[2]), scratch, {offline: true});
     const {parser} = await load('@lezer/go');
     const {go} = await load('@codemirror/lang-go');
     const {EditorState, Text} = await load('@codemirror/state');
-    const {ensureSyntaxTree} = await load('@codemirror/language');
+    const {Language, ensureSyntaxTree, syntaxTree} = await load('@codemirror/language');
     const strict = parser.configure({strict: true});
     const units = source => Array.from({length: source.length}, (_, index) => source.charCodeAt(index));
     function rows(tree) {
@@ -33,11 +34,21 @@ try {
         ['explicit separators', 'import (\n a "one";β "two"\n . "three"\n)\n'],
     ]) {
         const lines = input.split('\n');
+        // Expire the stock 20 ms initial slice after the first advance.
+        let clock = 0;
+        Date.now = () => (clock += 21);
         const state = EditorState.create({
             doc: Text.of(lines),
             extensions: [go(), EditorState.lineSeparator.of('::')],
         });
+        Date.now = now;
+        const initial = syntaxTree(state);
+        if (name === 'coverage witness') {
+            assert.equal(state.field(Language.state).context.treeLen, 7);
+            assert.equal(initial.length, 8);
+        }
         const attached = ensureSyntaxTree(state, state.doc.length, 1000);
+        assert.equal(syntaxTree(state), initial);
         const raw = parser.parse(input);
         assert.equal(attached.length, raw.length);
         assert.deepEqual(rows(attached), rows(raw));
@@ -53,5 +64,6 @@ try {
         console.log(JSON.stringify({name, units: units(input), rows: rows(raw), offset}));
     }
 } finally {
+    Date.now = now;
     rmSync(scratch, {recursive: true, force: true});
 }

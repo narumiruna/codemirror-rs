@@ -109,7 +109,8 @@ fn field_identity_and_callback_order_match_pinned_state() {
                         *state.field(&id)?.unwrap(),
                         state.field(&missing_id)?.as_deref(),
                     ]));
-                    Ok(Arc::new(()))
+                    // The shared allocation represents the object, not its scalar payload.
+                    Ok(Arc::new(0))
                 }
             },
             {
@@ -122,7 +123,7 @@ fn field_identity_and_callback_order_match_pinned_state() {
                     Ok(if update.changes().is_empty() {
                         old.clone()
                     } else {
-                        Arc::new(())
+                        Arc::new(**old)
                     })
                 }
             },

@@ -10,7 +10,7 @@ use std::{
 pub use crate::field_value::StateFieldReader;
 use crate::{
     ChangeDesc, EditorSelection, StateEffect, StateEffectType, Text, Transaction,
-    field_value::{Compare, Key, Value, from_value, next_key, update_value},
+    field_value::{Compare, Key, Value, default_owned_compare, from_value, next_key, update_value},
 };
 
 mod registry;
@@ -231,13 +231,13 @@ impl<T: Send + Sync + 'static> StateField<T> {
         Self::define(create, update, StateFieldOptions::default())
     }
 
-    /// Define a field with options. To reuse an allocation without a
-    /// comparator, use [`Self::define_shared`].
+    /// Define a field with options. By default, native scalars compare by value.
     pub fn define(
         create: impl Fn(&StateContext<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
         update: impl Fn(&T, &StateUpdate<'_>) -> Result<T, ConfigurationError> + Send + Sync + 'static,
-        options: StateFieldOptions<T>,
+        mut options: StateFieldOptions<T>,
     ) -> Self {
+        default_owned_compare(&mut options.compare);
         Self::define_shared(
             move |state| create(state).map(Arc::new),
             move |previous, transaction| update(previous, transaction).map(Arc::new),
@@ -245,8 +245,8 @@ impl<T: Send + Sync + 'static> StateField<T> {
         )
     }
 
-    /// Define a field whose callbacks return shared values. An update can
-    /// return a clone of the previous `Arc` to keep the same allocation.
+    /// Define a field whose callbacks return shared values. Without a custom
+    /// comparator, two values compare equal only if they share an allocation.
     pub fn define_shared(
         create: impl Fn(&StateContext<'_>) -> Result<Arc<T>, ConfigurationError> + Send + Sync + 'static,
         update: impl Fn(&Arc<T>, &StateUpdate<'_>) -> Result<Arc<T>, ConfigurationError>

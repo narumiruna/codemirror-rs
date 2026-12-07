@@ -11,7 +11,10 @@ use codemirror_rs::{
             PickedCompletion, completion_sources_at, picked_completion,
         },
     },
-    language::go::utf16::{CompletionOption, CompletionSource, go_extension},
+    language::go::{
+        GoUnitViewport,
+        utf16::{CompletionOption, CompletionSource, go_extension},
+    },
     language_data::{go_language, json_language},
     utf16::{
         ChangeSpec, EditorSelection, EditorState, Extension, Precedence, StateConfig, Text,
@@ -56,11 +59,19 @@ fn base(extensions: Extension) -> EditorState {
     )
 }
 
+// The completion fixture calls forceParsing before querying each editor snapshot.
+fn publish_go_tree(state: EditorState) -> EditorState {
+    GoUnitViewport::default()
+        .force(&state, state.text().len(), usize::MAX)
+        .unwrap()
+        .map_or(state, |tr| tr.state)
+}
+
 fn fixture_state(row: &Value, extensions: Extension) -> (EditorState, usize) {
     let lines: Vec<Vec<u16>> = serde_json::from_value(row["lines"].clone()).unwrap();
     let lines: Vec<_> = lines.iter().map(Vec::as_slice).collect();
     let at = row["at"].as_u64().unwrap() as usize;
-    (state(&lines, at, extensions), at)
+    (publish_go_tree(state(&lines, at, extensions)), at)
 }
 
 fn sources(state: &EditorState, at: usize) -> Vec<CompletionSource> {
@@ -291,6 +302,7 @@ fn local_source_reads_the_queried_snapshot_after_an_edit() {
         )
         .unwrap()
         .state;
+    let after = publish_go_tree(after);
     for (state, tag) in [(&before, "before"), (&after, "after")] {
         let at = state.selection().main().head();
         assert!(Arc::ptr_eq(&local, &sources(state, at)[1]));

@@ -83,7 +83,7 @@ fn exact_spec_drives_installed_sources_raw_rows_and_reconfiguration() {
     };
     let mut calls = vec![];
     use codemirror_autocomplete::autocomplete::utf16::{
-        CompletionApply, apply_picked_completion, insert_completion_text,
+        CompletionApply, apply_shared_completion, insert_completion_text,
     };
     let shared = Arc::new_cyclic(|weak: &std::sync::Weak<PickedCompletion>| {
         let weak = weak.clone();
@@ -130,7 +130,7 @@ fn exact_spec_drives_installed_sources_raw_rows_and_reconfiguration() {
         p["keyword"]
     );
     let option = a.options.iter().find(|o| Arc::ptr_eq(o, &shared)).unwrap();
-    let picked = apply_picked_completion(&state, a.from..a.to.unwrap_or(0), option)
+    let picked = apply_shared_completion(&state, a.from..a.to.unwrap_or(0), option)
         .unwrap()
         .unwrap()
         .apply()

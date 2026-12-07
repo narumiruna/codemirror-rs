@@ -90,6 +90,10 @@ impl JavascriptLanguage {
         self.options
     }
 
+    pub(in crate::language) fn is_strict(&self) -> bool {
+        self.strict
+    }
+
     pub(in crate::language) fn same_configuration(&self, other: &Self) -> bool {
         self.metadata == other.metadata
     }
