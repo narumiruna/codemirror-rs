@@ -149,6 +149,8 @@ query('closed-by-empty-scout','fn f() {\n\tcall(  1\n« );\n}',[[141,null]],{clo
 query('closed-by-multiple-closers','fn f() {\n\tcall(  1\n« );\n}',[],{closedBy:{'(':['?',')']}});
 query('closed-by-override-wins','fn f() {\n\tcall(  1\n« );\n}',[[141,'17']],{closedBy:{'(':[]}});
 query('closed-by-recovered-missing','fn f() {\r\n\tcall(  1\r\n«',[],{closedBy:{'(':['⚠']}});
+query('zero-width-opener-aligns-after-first-parameter', '// 😀\r\n\tstruct S x:T,\r\n« y:T> {}', [], {closedBy:{'⚠':['>']}});
+query('zero-width-opener-aligns-closer', '// 😀\r\n\tstruct S x:T,\r\n y:T\r\n« > {}', [], {closedBy:{'⚠':['>']}});
 query('angle-list-is-not-delimited','fn f() {\n  let a: Foo<\n«    i32\n  > = b;\n}',[]);
 query('closed-by-added-opener','fn f() {\r\n  let a: Foo<  i32,\r«    f32\n  > = b;\r\n}',[],{strict:true,closedBy:{'<':['>']}});
 query('closed-by-added-closer','fn f() {\r\n  let a: Foo<  i32,\r    f32\n«  > = b;\r\n}',[],{strict:true,closedBy:{'<':['>']}});
