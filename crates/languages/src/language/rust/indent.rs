@@ -189,12 +189,8 @@ pub(in crate::language) fn indentation_from<'a>(
         let closed = closes
             && source(last.data().range.start) == position + (after.len() - trimmed.len())
             && !cx.at_double_break();
-        if let Some(column_at) = aligned(node, open, cx, source) {
-            let at = if closed {
-                source(open.data().range.start)
-            } else {
-                column_at
-            };
+        if let Some((open, after)) = aligned(node, cx, source) {
+            let at = if closed { open } else { after };
             return Some(cx.column(at, Assoc::After)?.max(0) as usize);
         }
         let base = base(node)?;
@@ -247,10 +243,13 @@ fn enter_unfinished(mut node: RustNode<'_>, position: usize) -> RustNode<'_> {
 
 fn aligned(
     node: RustNode<'_>,
-    open: RustNode<'_>,
     cx: &IndentContext<'_>,
     source: impl Fn(usize) -> usize,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
+    // firstChild selects the delimiter rule, but childAfter(node.from)
+    // supplies its alignment anchor. Skip a zero-width missing opener.
+    let mut children = node.children();
+    let open = children.find(|n| n.data().range.end > node.data().range.start)?;
     let range = &open.data().range;
     let end = source(range.end);
     let line = cx.text().line_at(source(range.start))?;
@@ -258,7 +257,7 @@ fn aligned(
         .simulated_break()
         .filter(|&at| at > line.range.start)
         .map_or(line.range.end, |at| at.min(line.range.end));
-    let next = node.children().skip(1).find(|next| {
+    let next = children.find(|next| {
         let range_end = next.data().range.end;
         range_end > range.end
             && !matches!(next.kind(), LineComment | BlockComment | Shebang | Error)
@@ -270,7 +269,7 @@ fn aligned(
             .bytes()
             .take_while(|&b| b == b' ')
             .count();
-        Some(end + spaces)
+        Some((source(range.start), end + spaces))
     } else {
         None
     }
